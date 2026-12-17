@@ -1,15 +1,13 @@
 import {observeWallet,walletState} from "../../scripts/live-lightning";
-import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {receiveArkAddress, confirmOffer,prepareOfferReview,openSettingsSection} from "./helpers";
-import {openDisclosure} from "./helpers";
+import {chooseReceiveFormat,confirmOffer,prepareOfferReview,openSettingsSection,openDisclosure,navigate} from "../../scripts/live-browser";
+import {receiveArkAddress,createWallet,restoreWallet,unlockWallet,configureRecovery} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress, DefaultVtxo, HDDescriptorProvider, InMemoryWalletRepository, deriveDescriptorLeafPubKey } from "@arkade-os/sdk";
 import {deriveKeys} from "../src/wallet/keys";
 import { boardingFixture } from "./boarding-fixture";
 import { relayFixture } from "./relay-fixture";
-import { createWallet, restoreWallet, unlockWallet, navigate, configureRecovery } from "./helpers";
 import { uiCapture } from "./ui-review";
-import {recoveryEvent} from "../src/wallet/recovery";
+import {recoveryBundle} from "../src/wallet/recovery";
 
 test("welcome and locked views do not load the wallet worker before authorization",async({browser})=>{
   const context=await browser.newContext();
@@ -242,7 +240,7 @@ test("adding a third backup copies exact history and retains all three locations
   let key:Uint8Array|undefined;
   try{
     await page.goto(f.url);const phrase=await createWallet(page);key=deriveKeys(phrase).recovery;
-    const event=recoveryEvent(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:"fixture:three",revision:1,parent:null,payload:{fixture:true}});
+    const event=recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:"fixture:three",revision:1,parent:null,payload:{fixture:true}}).event;
     for(const relay of relays.slice(0,2))relay.publish(event);
     await configureRecovery(page,relays.slice(0,2).map(relay=>relay.url));
     const originals=[...relays[0].records.keys()];expect(originals.length).toBeGreaterThan(0);

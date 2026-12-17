@@ -1,19 +1,32 @@
 import "fake-indexeddb/auto";
-import {serviceRequestDigest} from "../service";
+import {COORDINATOR,NETWORK,sessionActorBytes,hex} from "../protocol";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
 import {SimplePool,useWebSocketImplementation} from "nostr-tools/pool";
 import {relayFixture} from "../../test/relay-fixture";
-import {RecoveryReplicas} from "./recovery";
+import {RecoveryReplicas,recoveryBundle} from "./recovery";
 import {WalletRelayPool} from "../relay-route";
-import {CoordinatorChannel,coordinatorPool,closeCoordinator,fetchServiceConnection,ServiceAssembly,ServiceBackpressure,openService,wrapService,replyToken,digest,savedServiceAttempt,restoreServiceAttempt,protectedServiceSeals,serviceAttemptEvents,type ServiceRequest,type ServiceResponse} from "../service";
+import {
+  serviceRequestDigest,CoordinatorChannel,coordinatorPool,closeCoordinator,fetchServiceConnection,
+  ServiceAssembly,ServiceBackpressure,openService,wrapService,replyToken,digest,
+  savedServiceAttempt,restoreServiceAttempt,protectedServiceSeals,serviceAttemptEvents,
+  type ServiceRequest,type ServiceResponse,channelSessionBytes,
+} from "../service";
 const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const until=async(check:()=>boolean,ms=1000)=>{for(let i=0;i<ms/10&&!check();i++)await wait(10);assert.ok(check());};
 
+test("service connections require the selected coordinator even on Mutinynet",()=>{
+ const descriptor={network:NETWORK,service:"0".repeat(64),relays:["ws://127.0.0.1:1"]};
+ for(const coordinator of [undefined,"other-market"]){
+  const connection=JSON.parse(JSON.stringify({...descriptor,coordinator}));
+  assert.throws(()=>new CoordinatorChannel(connection),/Invalid service connection/);
+ }
+});
+
 async function fixture(extra:string[]=[]){
  const relay=await relayFixture(),key=generateSecretKey(),assembly=new ServiceAssembly();
- const channel=new CoordinatorChannel({network:"mutinynet",service:getPublicKey(key),relays:[relay.url,...extra]});
+ const channel=new CoordinatorChannel({network:NETWORK,coordinator:COORDINATOR,service:getPublicKey(key),relays:[relay.url,...extra]});
  const requests:ServiceRequest[]=[];
  const reply=(request:ServiceRequest,payload:unknown,over:Partial<ServiceResponse>={})=>{
   const response:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:getPublicKey(key),id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status:200,payload:JSON.stringify(payload),...over};
@@ -27,7 +40,7 @@ test("installed Tor replaces the Arket endpoint and retains public relays throug
  const onion=`wss://${"a".repeat(56)}.onion/relay`,ordinary="wss://relay.example/";
  const replicas=["wss://relay.primal.net/","wss://relay.ditto.pub/"];
  const torRelays=[onion,...replicas];
- const config={network:"mutinynet",service:"0".repeat(64),relays:[ordinary,...replicas]};
+ const config={network:NETWORK,coordinator:COORDINATOR,service:"0".repeat(64),relays:[ordinary,...replicas]};
  t.mock.method(globalThis,"fetch",async()=>Response.json({...config,torRelays}));
  for(const base of ["tauri://localhost/","https://tauri.localhost/","https://app.example/"]){
   assert.deepEqual(await fetchServiceConnection(base,true),{...config,relays:torRelays});
@@ -37,7 +50,7 @@ test("installed Tor replaces the Arket endpoint and retains public relays throug
 
 test("a Tor-only installed descriptor has no Direct route",async t=>{
  const torRelays=[`wss://${"a".repeat(56)}.onion/relay`];
- t.mock.method(globalThis,"fetch",async()=>Response.json({network:"mutinynet",service:"0".repeat(64),relays:[],torRelays}));
+ t.mock.method(globalThis,"fetch",async()=>Response.json({network:NETWORK,coordinator:COORDINATOR,service:"0".repeat(64),relays:[],torRelays}));
  assert.deepEqual((await fetchServiceConnection("https://tauri.localhost/",true)).relays,torRelays);
  await assert.rejects(fetchServiceConnection("https://tauri.localhost/"),/No coordinator relay/);
 });
@@ -46,7 +59,7 @@ test("certificate-free onion coordinator routes require the installed Tor capabi
  const onion=`ws://${"a".repeat(56)}.onion/relay`;
  const base="tauri://localhost/",relays=["wss://relay.example/"];
  let torRelays=[onion];
- t.mock.method(globalThis,"fetch",async()=>Response.json({network:"mutinynet",service:"0".repeat(64),relays,torRelays}));
+ t.mock.method(globalThis,"fetch",async()=>Response.json({network:NETWORK,coordinator:COORDINATOR,service:"0".repeat(64),relays,torRelays}));
  assert.deepEqual((await fetchServiceConnection(base,true,true)).relays,[onion]);
  await assert.rejects(fetchServiceConnection(base,true),/Tor app/);
  assert.deepEqual((await fetchServiceConnection(base,false,true)).relays,relays);
@@ -71,7 +84,7 @@ test("a saved onion backup never opens a socket outside Tor",async ()=>{
 test("an onion site prefers its advertised same-origin relay without platform metadata",async t=>{
  const host=`${"b".repeat(56)}.onion`,onion=`wss://${"a".repeat(56)}.onion/relay`,ordinary="wss://relay.example/";
  let relays=[ordinary,"/relay",onion];
- t.mock.method(globalThis,"fetch",async()=>Response.json({network:"mutinynet",service:"0".repeat(64),relays}));
+ t.mock.method(globalThis,"fetch",async()=>Response.json({network:NETWORK,coordinator:COORDINATOR,service:"0".repeat(64),relays}));
  assert.deepEqual((await fetchServiceConnection(`https://${host}/market`)).relays,[`wss://${host}/relay`,onion]);
  assert.deepEqual((await fetchServiceConnection(`http://${host}/market`)).relays,[`ws://${host}/relay`,onion]);
  assert.deepEqual((await fetchServiceConnection("https://app.example/")).relays,[ordinary,"wss://app.example/relay"]);
@@ -83,7 +96,7 @@ test("an onion site prefers its advertised same-origin relay without platform me
 
 test("a proxied client without an onion route keeps the advertised WSS relay",async t=>{
  const relays=["wss://relay.example/"];
- t.mock.method(globalThis,"fetch",async()=>Response.json({network:"mutinynet",service:"0".repeat(64),relays}));
+ t.mock.method(globalThis,"fetch",async()=>Response.json({network:NETWORK,coordinator:COORDINATOR,service:"0".repeat(64),relays}));
  assert.deepEqual((await fetchServiceConnection("https://tauri.localhost/",true)).relays,relays);
 });
 
@@ -110,7 +123,7 @@ test("a timed-out coordinator socket is closed before the next attempt",async()=
 test("Tor preconnection is read-only and reports readiness only after live EOSE",async()=>{
  const relay=await relayFixture({stallHandshake:true}),seen:boolean[]=[];
  const pool=new SimplePool({enablePing:false,enableReconnect:false});
- const channel=new CoordinatorChannel({network:"mutinynet",service:getPublicKey(generateSecretKey()),relays:[relay.url]},pool,true,ready=>seen.push(ready));
+ const channel=new CoordinatorChannel({network:NETWORK,coordinator:COORDINATOR,service:getPublicKey(generateSecretKey()),relays:[relay.url]},pool,true,ready=>seen.push(ready));
  try{
   await until(()=>relay.handshakeAttempts===1);
   assert.equal(seen.length,0);assert.equal(relay.writes.length,0);
@@ -127,16 +140,17 @@ test("Tor preconnection is read-only and reports readiness only after live EOSE"
  }finally{channel.close();await relay.close();}
 });
 
-test("replacing a recovery borrower leaves the service pool and exact requests working",async()=>{
+test("closing a backup reader leaves the service pool and exact requests working",async()=>{
  const f=await fixture(),extra=await relayFixture();
- const replicas=new RecoveryReplicas([f.relay.url,extra.url],f.channel.pool);
- const stop=replicas.watch(getPublicKey(generateSecretKey()),()=>{});
+ const key=generateSecretKey(),replicas=new RecoveryReplicas([f.relay.url,extra.url],key);
+ const stop=replicas.watch(()=>{});
  try{
-  await wait(50);stop();replicas.close();
+  await until(()=>f.relay.activeSockets===2);stop();replicas.close();
+  await until(()=>f.relay.activeSockets===1);
   const attempt=f.channel.prepare("configuration",{}),pending=f.channel.send(attempt,AbortSignal.timeout(1500));
   await until(()=>f.requests.length===1);f.reply(f.requests[0]!,{survived:true});
   assert.equal((await pending).payload,'{"survived":true}');assert.equal(new Set(f.relay.writes).size,attempt.seals.length);
- }finally{stop();replicas.close();await f.close();await extra.close();}
+ }finally{stop();replicas.close();key.fill(0);await f.close();await extra.close();}
 });
 
 test("resume retains one cursor follow-up during an interrupted read and keeps its committed cursor",async()=>{
@@ -286,7 +300,7 @@ test("closing the channel cancels cursor observation without publishing a stale 
 for(const allAcksLost of [false,true])
 test(`multipart Go replies complete while ${allAcksLost?"all three":"two"} relays lose acknowledgements`,{skip:!process.env.ARKET_TEST_DATABASE_URL},async()=>{
  const {boardingFixture}=await import("../../test/boarding-fixture"),{tradeCryptoFixture}=await import("../../test/trade-fixture");
- const {SingleKey}=await import("@arkade-os/sdk"),{signTrade}=await import("./keys"),{channelSessionBytes}=await import("../service");
+ const {SingleKey}=await import("@arkade-os/sdk"),{signTrade}=await import("./keys");
  const one=await relayFixture(),two=await relayFixture();one.loseAcks=two.loseAcks=true;
  const network=await boardingFixture({extraServiceRelays:[one.url,two.url]});
  if(allAcksLost)network.loseServiceAcks();
@@ -379,8 +393,6 @@ test("a definitive expired session releases the observer without retrying it",as
 test("two relays coalesce login and actor grants, including exact lost-reply retries",{skip:!process.env.ARKET_TEST_DATABASE_URL},async()=>{
  const {boardingFixture}=await import("../../test/boarding-fixture");
  const {ed25519}=await import("@noble/curves/ed25519.js");
- const {channelSessionBytes}=await import("../service");
- const {sessionActorBytes,hex}=await import("../protocol");
  const extra=await relayFixture(),network=await boardingFixture({extraServiceRelays:[extra.url]});
  const connection=await(await fetch(network.url+"/service.json")).json(),channel=new CoordinatorChannel(connection);
  const statuses=new Map<string,Set<number>>(),replies=new ServiceAssembly();
@@ -467,7 +479,6 @@ test("a saved encrypted attempt retains its full session binding on same-session
 
 test("a stalled frame retains only its own route capacity after healthy replies",async()=>{
  const f=await fixture(),extra=await relayFixture();
- const {SimplePool}=await import("nostr-tools/pool");
  const pool=new SimplePool({enablePing:false,enableReconnect:false});
  const channel=new CoordinatorChannel({...f.channel.connection,relays:[f.relay.url,extra.url]},pool);
  let release!:()=>void;
@@ -491,7 +502,7 @@ test("a stalled frame retains only its own route capacity after healthy replies"
 
 for(const financial of [false,true])test(`partial Go ${financial?"original command receipt":"read reply"} resumes across seconds and interleaved retries`,{skip:!process.env.ARKET_TEST_DATABASE_URL},async()=>{
  const {boardingFixture}=await import("../../test/boarding-fixture"),{tradeCryptoFixture,reportPaymentFixture}=await import("../../test/trade-fixture");
- const {SingleKey}=await import("@arkade-os/sdk"),{signTrade}=await import("./keys"),{channelSessionBytes}=await import("../service");
+ const {SingleKey}=await import("@arkade-os/sdk"),{signTrade}=await import("./keys");
  const operator=SingleKey.fromRandomBytes(),network=await boardingFixture({operator});
  const f=await tradeCryptoFixture("buyer",undefined,undefined,SingleKey.fromPrivateKey(network.arbiterKey.slice()),financial,operator);
  const channel=new CoordinatorChannel(await(await fetch(network.url+"/service.json")).json());
@@ -556,7 +567,7 @@ for(const financial of [false,true])test(`partial Go ${financial?"original comma
 });
 
 test("healthy route admits repeated reads and authentication while another handshake stalls, then reconnects",{skip:!process.env.ARKET_TEST_DATABASE_URL},async()=>{
- const {boardingFixture}=await import("../../test/boarding-fixture"),{ed25519}=await import("@noble/curves/ed25519.js"),{hex}=await import("../protocol"),{channelSessionBytes}=await import("../service");
+ const {boardingFixture}=await import("../../test/boarding-fixture"),{ed25519}=await import("@noble/curves/ed25519.js");
  const stalled=await relayFixture({stallHandshake:true}),f=await boardingFixture({extraServiceRelays:[stalled.url]});
  const connection=await(await fetch(f.url+"/service.json")).json(),channel=new CoordinatorChannel(connection);
  try{
@@ -609,14 +620,15 @@ test("resume catches the committed cursor over a healthy route while its seconda
  }finally{stop();await f.close();await secondary.close();}
 });
 
-test("resume repairs an established silent socket, preserving exact attempts and its shared recovery consumer",{timeout:26000},async()=>{
- const f=await fixture(),extra=await relayFixture(),replicas=new RecoveryReplicas([f.relay.url,extra.url],f.channel.pool),key=generateSecretKey();
- const {recoveryEvent}=await import("./recovery");let hold=false,states=0,restored=false;
- const {offchainFixture}=await import("../../test/offchain-fixture"),sdk=await offchainFixture();
+test("resume repairs an established silent socket, preserving exact attempts and its independent recovery consumer",{timeout:26000},async()=>{
+ let hold=false,states=0,restored=false;
+ const {takeFundingFixture}=await import("../../test/trade-fixture"),sdk=await takeFundingFixture();
+ const key=generateSecretKey();
  const {queueRecovery,recoveryRecord}=await import("./recovery-store"),{localFinancialReservations}=await import("./financial");
- const account=crypto.randomUUID(),saved=await queueRecovery(account,key,`financial:${sdk.built.arkTx.id}:submit`,{stage:"submit",request:sdk.request},false);
+ const account=crypto.randomUUID(),saved=await queueRecovery(account,key,`financial:${sdk.built.arkTx.id}:submit`,sdk.submit,false);
  const reservations=await localFinancialReservations(account,key);assert.equal(reservations.length,1);
- const received=new Set<string>(),watch=replicas.watch(getPublicKey(key),event=>received.add(event.id));
+ const f=await fixture(),extra=await relayFixture(),replicas=new RecoveryReplicas([f.relay.url,extra.url],key);
+ const received=new Set<string>(),watch=replicas.watch(event=>received.add(event.id));
  serve(f,request=>{if(!hold)f.reply(request,request.operation==="changes"?{events:[],cursor:"4",more:false}:{});});
  await f.channel.call("configuration");
  const stop=f.channel.observe("4",()=>{},()=>states++);
@@ -630,13 +642,13 @@ test("resume repairs an established silent socket, preserving exact attempts and
   await until(()=>f.relay.connections>connections&&states>1,22000);
   const outcome=await result;assert.ok("reply" in outcome);assert.equal(outcome.reply.status,200);
   assert.equal(JSON.stringify({request:exact.request,events:exact.seals}),bytes);
-  const record=recoveryEvent(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:"still-owned",revision:1,parent:null,payload:{}});
+  const record=recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:"still-owned",revision:1,parent:null,payload:{}}).event;
   f.relay.publish(record);await until(()=>received.has(record.id));restored=true;
   assert.equal(new Set(f.requests.filter(r=>r.id===exact.request.id).map(r=>JSON.stringify(r))).size,1);
   assert.deepEqual(await localFinancialReservations(account,key),reservations);
   assert.equal((await recoveryRecord(account,saved.entity))!.event.id,saved.event.id);
   assert.equal(sdk.calls.submit.length,0);assert.equal(sdk.calls.finalize.length,0);
-  console.info(JSON.stringify({fixture:"silent established route",recoveryMs:Math.round(performance.now()-began),connectionsBefore:connections,connectionsAfter:f.relay.connections,exactAttempt:true,sharedConsumerRestored:restored}));
+  console.info(JSON.stringify({fixture:"silent established route",recoveryMs:Math.round(performance.now()-began),connectionsBefore:connections,connectionsAfter:f.relay.connections,exactAttempt:true,backupConsumerRestored:restored}));
  }finally{watch();stop();replicas.close();key.fill(0);await f.close();await extra.close();}
 });
 

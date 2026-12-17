@@ -1,63 +1,47 @@
-import {
-  VERSION,
-  ANIMALS,
-  EXPRESSIONS,
-  BACKGROUNDS,
-  PALETTES,
-  ACCENTS,
-  PATTERNS,
-  EMBLEMS,
-  FRAMINGS,
-} from "./catalog.mjs";
+import { sha512 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { VERSION, ANIMALS, EXPRESSIONS, PALETTES, EMBLEM_COUNT, FRAMINGS } from "./catalog.mjs";
+import { BACKGROUND_COUNT, ACCENT_COUNT, PATTERN_COUNT } from "./primitives.mjs";
 import { TITLES, MIDDLE_WORDS } from "./words.mjs";
 const encoder = new TextEncoder();
-export async function createPersona(identifier) {
+const choices = {
+  animal: ANIMALS.length,
+  expression: EXPRESSIONS.length,
+  background: BACKGROUND_COUNT,
+  palette: PALETTES.length,
+  accent: ACCENT_COUNT,
+  pattern: PATTERN_COUNT,
+  emblem: EMBLEM_COUNT,
+  framing: FRAMINGS.length,
+};
+
+// The hash namespace is part of the deterministic appearance.
+const hash = (identifier, label) =>
+  sha512(encoder.encode(`ark-animals-v5\0${label}\0${identifier}`));
+const index = (identifier, label) =>
+  new DataView(hash(identifier, label).buffer).getUint32(0) % choices[label];
+
+export function freshPersonaAppearance(previous) {
+  // A different animal changes both the name and the portrait in every mood.
+  const last = previous && index(previous, "animal");
+  let next;
+  do {
+    next = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+  } while (previous && index(next, "animal") === last);
+  return next;
+}
+
+export function createPersona(identifier) {
   if (
     typeof identifier !== "string" ||
     !identifier.trim() ||
     identifier.length > 256
   )
     throw new Error("Use a public identifier between 1 and 256 characters.");
-  const labels = [
-    "animal",
-    "expression",
-    "background",
-    "palette",
-    "accent",
-    "pattern",
-    "emblem",
-    "framing",
-    "fingerprint",
-  ];
-  // This frozen selection namespace preserves the requested v7 appearances.
-  // It is a hash input, not support for an older renderer or stored schema.
-  const hashes = await Promise.all(
-    labels.map((label) =>
-      crypto.subtle.digest(
-        "SHA-512",
-        encoder.encode(`ark-animals-v5\0${label}\0${identifier}`),
-      ),
-    ),
-  );
-  const sizes = [
-    ANIMALS.length,
-    EXPRESSIONS.length,
-    BACKGROUNDS.length,
-    PALETTES.length,
-    ACCENTS.length,
-    PATTERNS.length,
-    EMBLEMS.length,
-    FRAMINGS.length,
-  ];
   const recipe = Object.fromEntries(
-    labels
-      .slice(0, -1)
-      .map((label, i) => [
-        `${label}Index`,
-        new DataView(hashes[i]).getUint32(0, false) % sizes[i],
-      ]),
+    Object.keys(choices).map(label => [`${label}Index`, index(identifier, label)]),
   );
-  const fingerprint = new Uint8Array(hashes.at(-1));
+  const fingerprint = hash(identifier, "fingerprint");
   // Only the title and middle word use unused hash bytes. The colour comes
   // from the same palette that paints the background, not a separate choice.
   const title = TITLES[fingerprint[16] % TITLES.length];
@@ -70,9 +54,7 @@ export async function createPersona(identifier) {
     name: `${title} ${colour} ${middle} ${ANIMALS[recipe.animalIndex]}`,
     portraitIndex:
       recipe.animalIndex * EXPRESSIONS.length + recipe.expressionIndex,
-    fingerprint: [...fingerprint.slice(0, 8)]
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join(""),
+    fingerprint: bytesToHex(fingerprint.subarray(0, 8)),
     mark: Object.freeze([...fingerprint.slice(8, 16)]),
   });
 }

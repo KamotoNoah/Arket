@@ -47,7 +47,7 @@ async function compilePolicy(name) {
 
 for (const [name, order] of Object.entries(paths)) {
   const artifact = await compilePolicy(name);
-  const program = arkade.programFromArtifact(artifact);
+  const program = arkade.programFromArtifact(artifact, {singleOperatorKey: true});
   assert.equal(program.name, name);
   assert.deepEqual(Object.keys(program.functions), order);
 

@@ -112,28 +112,30 @@ device identity, while fresh storage creates a different device:
 
 All entries are strings. Keys, transaction IDs and digests use 32-byte lowercase
 hexadecimal. Fences are canonical unsigned decimal strings. `status`, `claim`
-and `release` require empty operation ID, phase and digest. `authorize` and
-`dispatch` require an exact transaction ID and SHA-256 digest, and `submit` or
+and `release` require empty operation ID, phase and digest. `dispatch` requires an exact transaction ID and SHA-256 digest, and `submit` or
 `finalize` phase. Financial payload digests bind UTF-8 `JSON.stringify` of the
 saved request in this exact field order: `{signedArkTx,checkpointTxs}` or
 `{arkTxid,finalCheckpointTxs}`. Array order and every PSBT byte are significant.
 Both signatures and the domain are verified before SQL or saved-result lookup.
 Trade commands also require the participant's signature over these same bytes.
-The trade/generation scopes the SQL writer identity; account batch recovery has
-empty scope fields. There is no v1 execution fallback. `archive` authenticates
-account recovery reads without claiming a writer or granting spending authority.
+The trade and generation scope the SQL writer identity. All transaction phases,
+resumption, cancellation and reconciliation require a trade scope. Account commands
+leave these fields empty and cover only `status`, `claim`, `release` and `archive`.
+`archive` authenticates account recovery reads without
+claiming a writer or granting spending authority. The wallet SDK owns batch
+registration, confirmation, signing and cancellation outside the writer protocol.
 Mutations save accepted and semantic rejection responses under `(key,command_id)`;
-status always reads current state. A status response or replayed authorization
-is not a fresh spending permit.
-`dispatch` atomically authorizes the exact phase and records issued dispatch
-authority against the supplied fence; no prior `authorize` is required. Its saved
-receipt also cannot authorize a later effect without runtime enforcement.
-The Nostr `execute` service operation carries `{authorization,payload,recovery}`: the signed dispatch
-command plus the exact saved JSON payload string. The server verifies its digest,
+status always reads current state. Neither status nor a saved receipt grants new spending authority.
+Only the Nostr `execute` operation accepts `dispatch`. It takes
+`{authorization,payload,recovery}` with the signed dispatch command, exact saved
+JSON payload string and signed recovery record. The coordinator binds that phase
+to the supplied fence atomically. The server verifies its digest,
 phase and transaction ID. It then holds the writer handover lock through current
 authority checks, SDK transport and exact result persistence, outside any SQL
-transaction. A repeated receipt never bypasses that current-fence check. A durable
-attempt without a result remains uncertain; preflight failures stay never started.
+transaction. Repeating the exact scoped dispatch retrieves the saved result
+after checking the current fence. A durable attempt without a result remains
+uncertain. Preflight failures stay never started. The separate `receipt` service
+operation reads saved marketplace commands.
 
 The recovery envelope binds network, coordinator authority, account, participant,
 trade/generation, operation/phase, exact request digest, authorized recipient and
@@ -143,17 +145,20 @@ effects. A coordinator BIP340 signature over SHA-256 of the canonical recovery
 binding authenticates durable storage only. It is not an Ark completion receipt.
 Routine trade relay copies and full exit collection are asynchronous.
 
-`resume`, `cancel` and `reconcile` bind the active submit ID/digest and current
-fence. Resume increments the fence while retaining that intent; cancel requires
-no issued dispatch. Reconcile retrieves the accepted transaction through the
+`resume` and `reconcile` bind the active submit ID, digest and current fence.
+Resume increments the fence while retaining that intent. `cancel` can retire
+an unused standing preparation only before dispatch. It blocks late requests
+for that operation and preserves the standing count.
+Reconcile retrieves the accepted transaction through the
 public SDK by ID, then reads every exact Ark output before clearing authority;
 incomplete observations remain retryable. It uploads no wallet recovery record.
 
 Claims expire after two minutes; a different owner or reacquisition after expiry
-increments the fence. Exact authorization/dispatch records bind the device and
-fence as well as the operation digest. Authorized uncertain work blocks handover
-beyond lease expiry. Finalization requires a dispatched submit. Observed
-completion or cancellation of unused authority clears it. A proven conflicting
+increments the fence. Dispatch binds the device, fence and operation digest.
+The active operation is the writer’s only pending submission. Its input
+reservations and encrypted recovery commit in the same transaction. Even
+when a lease expires, that submission blocks ordinary handover. Finalization
+requires the same operation ID. Observed completion clears it. A proven conflicting
 seller spend can also retire that exact pairing as described below. These
 records cannot revoke retained wallet keys or prevent direct Ark transactions. The
 application enforces this for guarded saved operations and scoped marketplace
@@ -169,8 +174,11 @@ a fixture CSV delay of 86,016 seconds (168 × 512); time delays must be multiple
 of 512 seconds. It tests Go/TypeScript interoperability; it is not a funding configuration.
 
 Private standing admission and closure encrypt a `StandingWindowProof` with
-NIP-44 to the service key in `StandingWindowEnvelope` (`{sender,box}`). The
-temporary Ed25519 standing key signs this UTF-8 JSON array:
+NIP-44 to the service key. The signed payload's `standing` field and the
+private status query's `standing_window` field both carry a
+`StandingWindowEnvelope` (`{sender,box}`) directly. Only the encrypted
+opening proof contains a credential. The temporary Ed25519 standing key
+signs this UTF-8 JSON array:
 
 ```text
 ["arket.standing-window.v1",network,coordinator,key,purpose,trade_id,actor,credential]
@@ -185,18 +193,24 @@ proofs use BIP340 Schnorr signatures over SHA-256 of:
 ```text
 ["arket.rate.v1",network,coordinator,currency,rate,as_of,source]
 arket.match.v4|coordinator|network|policy|tradeID|generation|window|matchedAt|method|paymentCap|reserve|routeCurrency|routeLabel
-arket.timing.v2|coordinator|network|policy|tradeID|generation|window|paymentReadyAt|deadline|method|sendBy
+arket.timing.v3|coordinator|network|policy|tradeID|generation|window|paymentReadyAt|deadline|method
 ```
 
-Maker and taker commands bind each payment option's method, class, payment
-duration in `seconds` and optional `chatSeconds`. Both clocks start at the
+The signed price source is always `market`. The coordinator keeps individual feed names and URLs private.
+
+Maker and taker commands bind the same ordered `paymentOptions` list. Each
+entry carries `method`, `class`, the payment duration in `seconds` and an optional
+`chatSeconds`. Only the match command specifies a selected `paymentMethod`. The first option's duration
+is the trade row's `trade_window` and the `window` in the match proof.
+The taker's selected option supplies `paymentCap` and the timing proof's `window`.
+Both clocks start at the
 signed payment-ready timestamp for the method selected at match. A matched
 buyer can already chat. The seller can chat once their sale is funded.
 Chat never authorizes sending fiat. Without
 `chatSeconds`, chat closes at the payment deadline. Neither clock changes
 the ability to report or confirm a payment. Regular SEPA requires at least
-48 hours. Elapsed windows encode zero for send-by. Maker and taker commands
-both bind the SWIFT profile if offered.
+48 elapsed hours. Both commands bind the exact escrow reserve in seconds
+and the SWIFT profile if offered.
 
 Each chat message commits to its plaintext with SHA-256 of
 `["arket.chat-opening.v1",network,coordinator,trade_id,generation,actor,text,salt]`.
@@ -231,8 +245,8 @@ signing shares.
 Ordinary renewal retains the scripts. During a provider migration the signed
 `refresh.nextSigner` is the new x-only key. Both outputs must use the approved
 successor with identical amounts, participant keys and exit rules. A trader's
-`payoutKey` and optional `payoutDelegate` must reconstruct the original Ark
-address before the wallet and coordinator can derive the new receiving script.
+`payoutKey` and the original operator must reconstruct the default Ark
+receiving address before the wallet and coordinator can derive the new receiving script.
 Disputes retain each signer change in `disputeRotations` across later renewals.
 
 After observing the original inputs retired and the exact two replacements
@@ -293,15 +307,13 @@ zero-based index/count, ASCII text, expiry, and response request UUID. Each part
 has its own library-built seal/gift wrap. Reply chunk expiry equals the original
 request expiry; retained result bytes, group and count remain stable across retries.
 The encrypted rumor has exactly one tag, `["t","arket.v1/request"]`,
-`["t","arket.v1/reply"]`, `["t","arket.v1/hint"]`, or `["t","arket.v1/dispute"]`.
-Dispute content carries a bounded package fragment `{g,i,n,t}`. Verify the rumor
+`["t","arket.v1/reply"]` or `["t","arket.v1/hint"]`. Verify the rumor
 ID and require its author to match the signed kind-13 seal. Kind 58724 is an
 application convention inside kind 1059.
 
 Service wraps carry the recipient `p`. On routes advertising NIP-40 they also carry `expiration` in seconds,
 rounded up to the next five-minute boundary from the exact inner deadline.
-At startup the coordinator reads NIP-11 and lists supporting URLs under `expirationRelays` in the bootstrap descriptor. Unknown routes omit the tag. Dispute wraps have a recipient
-and can remain available for offline delivery. Backups are durable NIP-78
+At startup the coordinator reads NIP-11 and lists supporting URLs under `expirationRelays` in the bootstrap descriptor. Unknown routes omit the tag. Backups are durable NIP-78
 kind 78 records with a domain `d` tag. Replicas store the same signed ciphertext.
 The supplied relay requires NIP-42 owner authentication for backup retrieval.
 
@@ -476,7 +488,14 @@ trader, including compensation paid by the other trader's return.
 
 Either trader can open a case after the original funding window ends, once
 both paired outputs are verified and no conflicting operation is in progress.
-The current ruling payload binds `allocation` as exactly three rows keyed by
+The locked opening sets `statementDeadline` to 86,400 seconds after opening.
+Each trader may submit one statement before that cutoff. A ruling binds
+`reviewed: true` and the sorted, distinct `evidenceIDs` of both statements
+or, once the deadline has passed, of all available statements. Only an empty
+review includes `noStatementsAt`, equal to the exact deadline, alongside
+`evidenceIDs: []`. Financial checkpoints retain the deadline and signed review.
+
+The ruling payload binds `allocation` as exactly three rows keyed by
 `principal`, `maker_bond` and `taker_bond`. Each has integer `buyerBps`, `sellerBps`
 and `arbiterBps` totaling 10,000. Largest-remainder rounding is per row, with
 buyer/seller/arbiter tie order, before recipient aggregation and final dust checks.

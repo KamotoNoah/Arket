@@ -50,12 +50,12 @@ func OpenStandingWindowProof(envelope StandingWindowEnvelope, recipient nostr.Se
 		return proof, invalid
 	}
 	cleartext, err := nip44.Decrypt(envelope.Box, key)
-	if err != nil || json.Unmarshal([]byte(cleartext), &proof) != nil {
+	if err != nil || !decodeSignedObject(cleartext, &proof) {
 		return StandingWindowProof{}, invalid
 	}
 	switch proof.Purpose {
 	case "open":
-		if proof.Initial == nil || proof.Initial.Window != nil || (!proof.Initial.DeclaresNew() && !proof.Initial.PresentsPass()) {
+		if !proof.Initial.DeclaresNew() && !proof.Initial.PresentsPass() {
 			return StandingWindowProof{}, invalid
 		}
 	case "join", "close":

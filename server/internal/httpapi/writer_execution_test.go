@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"arket/server/internal/ark"
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
@@ -13,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fiatjaf.com/nostr"
-	"fmt"
 	"github.com/btcsuite/btcd/btcutil/psbt"
 	btcwire "github.com/btcsuite/btcd/wire"
 	"net/http/httptest"
@@ -70,10 +68,10 @@ func (f *executionTransport) FinalizeTx(context.Context, string, []string) error
 	}
 	return nil
 }
-func executionPayload(t *testing.T) (string, string, string) {
+func executionPayload(t *testing.T, index uint32) (string, string, string) {
 	t.Helper()
 	tx := btcwire.NewMsgTx(3)
-	tx.AddTxIn(btcwire.NewTxIn(&btcwire.OutPoint{}, nil, nil))
+	tx.AddTxIn(btcwire.NewTxIn(&btcwire.OutPoint{Index: index}, nil, nil))
 	tx.AddTxOut(btcwire.NewTxOut(10000, append([]byte{0x51, 0x20}, bytes.Repeat([]byte{1}, 32)...)))
 	packet, _ := psbt.NewFromUnsignedTx(tx)
 	encoded, _ := packet.B64Encode()
@@ -97,7 +95,7 @@ func executionCommand(d writerDevice, fence, id string, phase wire.WriterCommand
 			TradeId: d.scope.TradeId, Generation: d.scope.Generation, OperationId: id, Phase: string(phase), RequestDigest: hex.EncodeToString(hash[:]), Recipient: d.key, Payload: cipher, Digest: hex.EncodeToString(digest[:])}
 		recovery.Signature = hex.EncodeToString(ed25519.Sign(d.root, market.RecoveryBytes(recovery)))
 		recovery.ActorSignature = recovery.Signature
-		request.Recovery = &recovery
+		request.Recovery = recovery
 	}
 	return request
 }
@@ -111,7 +109,7 @@ func executeCall(t *testing.T, s *httptest.Server, request wire.WriterExecution,
 }
 
 func TestPairingDispatchBoundToMakerAndApprovedSpend(t *testing.T) {
-	id, payload, _ := executionPayload(t)
+	id, payload, _ := executionPayload(t, 0)
 	var submit writerSubmission
 	if err := json.Unmarshal([]byte(payload), &submit); err != nil {
 		t.Fatal(err)
@@ -143,42 +141,33 @@ func TestPairingDispatchBoundToMakerAndApprovedSpend(t *testing.T) {
 	}
 }
 
-func TestRetainedOffchainReceiptIsReadableWithoutRevivingItsExecutor(t *testing.T) {
-	for _, lost := range []bool{false, true} {
-		t.Run(fmt.Sprint("lost=", lost), func(t *testing.T) {
-			db, _ := setup(t)
-			server := httptest.NewServer((&API{Store: db}).testHandler(nil))
-			defer server.Close()
-			device := newWriter(t, nil)
-			requireWriter(t, server, device.sign("claim", "0", "", "", ""), 200)
-			id, payload, _ := executionPayload(t)
-			original := executionCommand(device, "1", id, "submit", payload)
-			effects := 0
-			_, err := db.ExecuteWriter(context.Background(), original.Authorization.Command, nil, []byte(payload), func(context.Context) error { return nil }, func(context.Context) ([]byte, error) {
-				effects++
-				if lost {
-					return nil, errors.New("fixture lost original reply")
-				}
-				return []byte(`{"exact":"original result"}`), nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			query := original
-			query.Authorization = device.sign("receipt", "1", id, "submit", original.Authorization.Command.Digest)
-			want := 200
-			if lost {
-				want = 409
-			}
-			body := executeCall(t, server, query, want)
-			if lost && !bytes.Contains(body, []byte(`"financial_uncertain"`)) || !lost && string(body) != `{"exact":"original result"}` {
-				t.Fatalf("receipt changed the original evidence: %s", body)
-			}
-			executeCall(t, server, original, 400)
-			if effects != 1 {
-				t.Fatal("receipt or unsupported retry repeated the original effect")
-			}
-		})
+func TestReleasedTradeReturnsOnlyExactEarlierSubmission(t *testing.T) {
+	db, server, a := setupTradeWriter(t)
+	requireWriter(t, server, a.sign("claim", "0", "", "", ""), 200)
+	id, payload, _ := executionPayload(t, 0)
+	request := executionCommand(a, "1", id, "submit", payload)
+	receipt := executeCall(t, server, request, 200)
+	if _, err := db.Pool.Exec(t.Context(), `UPDATE arket_v1.trades SET state='releasing' WHERE id=$1`, a.scope.TradeId); err != nil {
+		t.Fatal(err)
+	}
+	if got := executeCall(t, server, request, 200); !bytes.Equal(got, receipt) {
+		t.Fatal("release changed the earlier receipt")
+	}
+	other := executionCommand(a, "1", id, "submit", changedCheckpoints(t, payload))
+	if got := executeCall(t, server, other, 409); !bytes.Contains(got, []byte("trade_state")) {
+		t.Fatalf("changed payload entered dispatch after release: %s", got)
+	}
+	if fixtureAPI(server).Offchain.(*executionTransport).submits != 1 {
+		t.Fatal("release repeated the submission")
+	}
+}
+
+func TestExecutionRequiresTradeScope(t *testing.T) {
+	id, payload, _ := executionPayload(t, 0)
+	request := executionCommand(newWriter(t, nil), "1", id, "submit", payload)
+	_, failure := (&API{}).executeWriterCall(context.Background(), request)
+	if failure == nil || failure.Status != 400 || failure.Code != "invalid_writer" {
+		t.Fatalf("unscoped transaction reached execution: %v", failure)
 	}
 }
 
@@ -198,13 +187,9 @@ func waitForInputLockWaiter(t *testing.T, db *store.Store) {
 }
 
 func TestInputGuardReadsTheCommitAfterItsWaitAndDoesNotArmBlockedWork(t *testing.T) {
-	db, _ := setup(t)
-	f := &executionTransport{}
-	s := httptest.NewServer((&API{Store: db, Offchain: f}).testHandler(nil))
-	defer s.Close()
-	a, b := newWriter(t, nil), newWriter(t, nil)
+	db, s, a := setupTradeWriter(t)
+	f := fixtureAPI(s).Offchain.(*executionTransport)
 	requireWriter(t, s, a.sign("claim", "0", "", "", ""), 200)
-	requireWriter(t, s, b.sign("claim", "0", "", "", ""), 200)
 	ctx := context.Background()
 	tx, e := db.Pool.Begin(ctx)
 	if e != nil {
@@ -222,15 +207,15 @@ func TestInputGuardReadsTheCommitAfterItsWaitAndDoesNotArmBlockedWork(t *testing
 	if _, e = tx.Exec(ctx, `INSERT INTO arket_v1.trade_bitcoin_inputs(point,trade_id,generation,operation_id) VALUES($1,$2,$3,$4)`, point, trade, "11111111-1111-4111-8111-111111111111", strings.Repeat("a", 64)); e != nil {
 		t.Fatal(e)
 	}
-	id, payload, _ := executionPayload(t)
+	id, payload, _ := executionPayload(t, 0)
 	finished := make(chan []byte, 1)
 	request := executionCommand(a, "1", id, "submit", payload)
 	go func() {
-		out, err := db.ExecuteWriter(ctx, request.Authorization.Command, nil, []byte(payload), f.Ready, func(context.Context) ([]byte, error) { f.submits++; return []byte(`{}`), nil }, point)
-		if err != nil || out.Status != 409 {
-			t.Errorf("blocked input status %d: %v", out.Status, err)
+		r := fixtureRequest(fixtureAPI(s), nostr.Generate().Public(), "", "execute", request)
+		if r.Status != 409 {
+			t.Errorf("blocked input status %d: %s", r.Status, r.Payload)
 		}
-		finished <- out.Body
+		finished <- []byte(r.Payload)
 	}()
 	waitForInputLockWaiter(t, db)
 	if e = tx.Commit(ctx); e != nil {
@@ -242,34 +227,28 @@ func TestInputGuardReadsTheCommitAfterItsWaitAndDoesNotArmBlockedWork(t *testing
 	if f.submits != 0 {
 		t.Fatal("blocked input reached Ark")
 	}
-	var active string
-	if e = db.Pool.QueryRow(ctx, `SELECT active_operation FROM arket_v1.wallet_writers WHERE key=$1`, a.key).Scan(&active); e != nil || active != "" {
+	var state wire.WriterState
+	if e = json.Unmarshal(requireWriter(t, s, a.sign("status", "0", "", "", ""), 200), &state); e != nil || state.ActiveOperation != "" {
 		t.Fatal("blocked work armed a writer operation", e)
 	}
-	// The input-lock boundary above is independent of HTTP admission. Retired
-	// account-wide off-chain commands are rejected before reaching that boundary.
-	executeCall(t, s, request, 400)
 }
 
 func TestWriterInputOwnershipAndLockLifetime(t *testing.T) {
 	ctx := t.Context()
-	db, _ := setup(t)
-	// Keep a different session for probing the writer's locks. PostgreSQL
-	// lets the owning session acquire its own advisory lock again.
+	db, server, device := setupTradeWriter(t)
+	requireWriter(t, server, device.sign("claim", "0", "", "", ""), 200)
+	// Probe with a separate session because advisory locks are reentrant.
 	probe, err := db.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer probe.Release()
-	var trade string
-	if err = probe.QueryRow(ctx, `SELECT id FROM arket_v1.trades LIMIT 1`).Scan(&trade); err != nil {
-		t.Fatal(err)
-	}
-	device := newWriter(t, nil)
-	cmd := scopedCommand(device.sign("dispatch", "1", randomToken(), "submit", randomToken()).Command, trade)
-	claim := scopedCommand(device.sign("claim", "0", "", "", "").Command, trade)
-	if out, err := db.Writer(ctx, claim); err != nil || out.Status != 200 {
-		t.Fatal("claim", out.Status, err)
+	trade := device.scope.TradeId
+	cmd := device.sign("dispatch", "1", randomToken(), "submit", randomToken()).Command
+	// No active operation can be persisted without an account and its exact inputs.
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,account_key)
+        VALUES($1,$2,'submit',$3,$4)`, device.leaseKey(), cmd.OperationId, cmd.Digest, device.key); err == nil {
+		t.Fatal("accepted a pending operation without input reservations")
 	}
 	point := strings.Repeat("ac", 32) + ":1"
 	if _, err := probe.Exec(ctx, `INSERT INTO arket_v1.trade_bitcoin_inputs(point,trade_id,generation,operation_id)
@@ -286,7 +265,7 @@ func TestWriterInputOwnershipAndLockLifetime(t *testing.T) {
 	effects := 0
 	execute := func(c wire.WriterCommand, want string, points ...string) {
 		t.Helper()
-		out, err := db.ExecuteWriter(ctx, c, nil, nil, func(context.Context) error { return nil }, func(context.Context) ([]byte, error) {
+		out, err := db.ExecuteWriter(ctx, c, fixtureDispatch(c), func(context.Context) error { return nil }, func(context.Context) ([]byte, error) {
 			checkLock(false)
 			effects++
 			return []byte(`{}`), nil
@@ -326,103 +305,34 @@ func TestWriterInputOwnershipAndLockLifetime(t *testing.T) {
 		!slices.Equal(saved, []string{other, point}) || !slices.Equal(points, []string{point, other, point}) {
 		t.Fatalf("expected distinct ordered reservations without changing the request: %v %v %v", saved, points, err)
 	}
-	// Finalization inherits the same outpoint, even without explicit inputs.
-	finalize := scopedCommand(device.sign("dispatch", "1", cmd.OperationId, "finalize", randomToken()).Command, trade)
-	execute(finalize, "")
+	// Each phase takes the inputs of its own signed checkpoints.
+	finalize := device.sign("dispatch", "1", cmd.OperationId, "finalize", randomToken()).Command
+	if _, err := db.ExecuteWriter(ctx, finalize, fixtureDispatch(finalize), nil, nil); err == nil {
+		t.Fatal("finalization borrowed the submit inputs")
+	}
+	execute(finalize, "", points...)
 	if effects != 2 {
 		t.Fatalf("dispatched %d effects", effects)
 	}
 }
 
-func TestUnknownWriterInputsBlockOnlyTheirAccount(t *testing.T) {
-	ctx := t.Context()
-	db, _ := setup(t)
-	owner := newWriter(t, nil)
-	// An older maintenance dispatch has an account key but no input list.
-	for _, signed := range []wire.SignedWriterCommand{
-		owner.sign("claim", "0", "", "", ""),
-		owner.sign("dispatch", "1", randomToken(), "submit", randomToken()),
-	} {
-		if out, err := db.Writer(ctx, signed.Command); err != nil || out.Status != 200 {
-			t.Fatal("maintenance", out.Status, err)
-		}
-	}
-	point := strings.Repeat("77", 32) + ":0"
-	for _, device := range []writerDevice{owner, newWriter(t, nil)} {
-		claim := scopedCommand(device.sign("claim", "0", "", "", "").Command, "trade")
-		if out, err := db.Writer(ctx, claim); err != nil || out.Status != 200 {
-			t.Fatal("claim", out.Status, err)
-		}
-		cmd := scopedCommand(device.sign("dispatch", "1", randomToken(), "submit", randomToken()).Command, "trade")
-		started := false
-		out, err := db.ExecuteWriter(ctx, cmd, nil, nil, func(context.Context) error { return nil }, func(context.Context) ([]byte, error) {
-			started = true
-			return []byte(`{}`), nil
-		}, point)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if device.key == owner.key {
-			if started || out.Status != 409 || !bytes.Contains(out.Body, []byte(`"financial_inputs_reserved"`)) {
-				t.Fatalf("unresolved inputs lost their exclusion: %d %s", out.Status, out.Body)
-			}
-		} else if !started || out.Status != 200 {
-			t.Fatalf("unrelated account was blocked: %d %s", out.Status, out.Body)
-		}
-	}
-}
-
-func TestOrdinaryWriterInputLockCostFixture(t *testing.T) {
-	db, _ := setup(t)
-	ctx := context.Background()
-	id, payload, _ := executionPayload(t)
-	points := []string{strings.Repeat("1", 64) + ":0", strings.Repeat("2", 64) + ":0", strings.Repeat("3", 64) + ":0"}
-	baseline, guarded := []float64{}, []float64{}
-	for i := 0; i < 32; i++ {
-		for _, withInputs := range []bool{false, true} {
-			device := newWriter(t, nil)
-			claim, e := db.Writer(ctx, device.sign("claim", "0", "", "", "").Command)
-			if e != nil || claim.Status != 200 {
-				t.Fatal("claim failed", e)
-			}
-			command := executionCommand(device, "1", id, "submit", payload).Authorization.Command
-			var inputs []string
-			if withInputs {
-				inputs = points
-			}
-			start := time.Now()
-			out, e := db.ExecuteWriter(ctx, command, nil, nil, func(context.Context) error { return nil }, func(context.Context) ([]byte, error) { return []byte(`{}`), nil }, inputs...)
-			elapsed := float64(time.Since(start).Microseconds()) / 1000
-			if e != nil || out.Status != 200 {
-				t.Fatal("ordinary dispatch failed", e)
-			}
-			if withInputs {
-				guarded = append(guarded, elapsed)
-			} else {
-				baseline = append(baseline, elapsed)
-			}
-		}
-	}
-	slices.Sort(baseline)
-	slices.Sort(guarded)
-	t.Logf("fixture only, uncontended PostgreSQL SDK boundary, 32 interleaved samples each: baseline median %.3f ms; three-input lock/index/guard median %.3f ms; added %.3f ms. Excludes claims, HTTP and SDK network; includes lock release/receipt writes; not live trade latency", baseline[16], guarded[16], guarded[16]-baseline[16])
-}
-
 func TestLateSDKSuccessPersistsReceiptBeforeHandover(t *testing.T) {
 	for _, phase := range []wire.WriterCommandPhase{"submit", "finalize"} {
 		t.Run(string(phase), func(t *testing.T) {
-			db, server := setup(t)
-			a := newWriter(t, nil)
-			b := newWriter(t, a.root)
-			id, submit, final := executionPayload(t)
+			db, server, a := setupTradeWriter(t)
+			b := a.otherDevice(t)
+			id, submit, final := executionPayload(t, 0)
 			submission := executionCommand(a, "1", id, "submit", submit)
 			requireWriter(t, server, a.sign("claim", "0", "", "", ""), 200)
-			requireWriter(t, server, submission.Authorization, 200)
 			request := submission
 			if phase == "finalize" {
+				executeCall(t, server, submission, 200)
 				request = executionCommand(a, "1", id, phase, final)
+			} else {
+				fixtureAPI(server).Offchain = &executionTransport{preflightFail: true}
+				executeCall(t, server, submission, 503)
 			}
-			if _, err := db.Pool.Exec(context.Background(), `UPDATE arket_v1.wallet_writers SET expires_at='epoch' WHERE key=$1`, a.key); err != nil {
+			if _, err := db.Pool.Exec(context.Background(), `UPDATE arket_v1.wallet_writers SET expires_at='epoch' WHERE key=$1`, a.leaseKey()); err != nil {
 				t.Fatal(err)
 			}
 			checkCtx, cancelCheck := context.WithTimeout(context.Background(), 8*time.Second)
@@ -443,18 +353,24 @@ func TestLateSDKSuccessPersistsReceiptBeforeHandover(t *testing.T) {
 			entered := make(chan struct{})
 			body := []byte(`{"fixture":"exact late SDK receipt"}`)
 			calls := 0
+			point := (&btcwire.OutPoint{}).String()
+			receipt, err := fixtureAPI(server).TradeAuthority.RecoveryReceipt(checkCtx, request.Recovery)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dispatch := store.TradeDispatch{StoredCoordinatorRecovery: receipt, CheckTrade: func(wire.Trade, bool) error { return nil }}
 			go func() {
-				out, err := db.ExecuteWriter(ctx, request.Authorization.Command, nil, nil, func(context.Context) error { return nil }, func(ctx context.Context) ([]byte, error) {
+				out, err := db.ExecuteWriter(ctx, request.Authorization.Command, dispatch, func(context.Context) error { return nil }, func(ctx context.Context) ([]byte, error) {
 					calls++
 					// Hold the phase row only after the attempted marker commits.
 					// This lets us inspect the receipt write's lock independently.
-					if _, err := blocker.Exec(checkCtx, `SELECT 1 FROM arket_v1.writer_operations WHERE key=$1 AND operation_id=$2 AND phase=$3 FOR UPDATE`, a.key, id, phase); err != nil {
+					if _, err := blocker.Exec(checkCtx, `SELECT 1 FROM arket_v1.writer_operations WHERE key=$1 AND operation_id=$2 AND phase=$3 FOR UPDATE`, a.leaseKey(), id, phase); err != nil {
 						return nil, err
 					}
 					close(entered)
 					<-ctx.Done() // Expire the actual SDK budget; no timing sleep.
 					return body, nil
-				})
+				}, point)
 				finished <- outcome{out, err}
 			}()
 			select {
@@ -508,13 +424,13 @@ func TestLateSDKSuccessPersistsReceiptBeforeHandover(t *testing.T) {
 			}
 			// The new owner recovers the exact bytes even when the SDK is unavailable.
 			retry := executionCommand(b, "2", id, phase, request.Payload)
-			out.result, out.err = db.ExecuteWriter(checkCtx, retry.Authorization.Command, nil, nil, func(context.Context) error {
+			out.result, out.err = db.ExecuteWriter(checkCtx, retry.Authorization.Command, dispatch, func(context.Context) error {
 				t.Error("saved receipt called preflight")
 				return errors.New("fixture offline")
 			}, func(context.Context) ([]byte, error) {
 				calls++
 				return nil, errors.New("saved receipt repeated the SDK call")
-			})
+			}, point)
 			if out.err != nil || !bytes.Equal(out.result.Body, body) || calls != 1 {
 				t.Fatal("late receipt retry lost bytes or repeated the effect", out.err)
 			}
@@ -525,20 +441,6 @@ func TestLateSDKSuccessPersistsReceiptBeforeHandover(t *testing.T) {
 	}
 }
 
-func boardingPayloads(t *testing.T) (string, string, string, string) {
-	t.Helper()
-	tx := btcwire.NewMsgTx(2)
-	tx.AddTxIn(btcwire.NewTxIn(&btcwire.OutPoint{}, nil, nil))
-	tx.AddTxIn(btcwire.NewTxIn(&btcwire.OutPoint{Index: 1}, nil, nil))
-	tx.AddTxOut(btcwire.NewTxOut(42000, append([]byte{0x51, 0x20}, bytes.Repeat([]byte{1}, 32)...)))
-	proof, _ := psbt.NewFromUnsignedTx(tx)
-	encoded, _ := proof.B64Encode()
-	marshal := func(request ark.BatchRequest) string { raw, _ := json.Marshal(request); return string(raw) }
-	return tx.TxHash().String(),
-		marshal(ark.BatchRequest{Kind: "boarding-register", Intent: &ark.BatchIntent{Proof: encoded, Message: json.RawMessage(`{"type":"register"}`)}}),
-		marshal(ark.BatchRequest{Kind: "boarding-abort", Intent: &ark.BatchIntent{Proof: encoded, Message: json.RawMessage(`{"type":"delete"}`)}}),
-		marshal(ark.BatchRequest{Kind: "boarding-finalize", SignedCommitmentTx: encoded})
-}
 func mustTime(t *testing.T, value string) time.Time {
 	t.Helper()
 	parsed, err := time.Parse(time.RFC3339Nano, value)
@@ -546,53 +448,4 @@ func mustTime(t *testing.T, value string) time.Time {
 		t.Fatal(err)
 	}
 	return parsed
-}
-
-// Seed a retained current store row, never the removed HTTP/SDK executor.
-func retainBatchEffect(t *testing.T, db *store.Store, request wire.WriterExecution, lost bool) {
-	t.Helper()
-	_, err := db.ExecuteWriter(context.Background(), request.Authorization.Command, nil, []byte(request.Payload), func(context.Context) error { return nil }, func(context.Context) ([]byte, error) {
-		if lost {
-			return nil, errors.New("fixture lost retained reply")
-		}
-		return []byte(`{"intentId":"saved"}`), nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-func TestRetainedBatchHasOnlyExactReceiptsAndNoExecutor(t *testing.T) {
-	for _, lost := range []bool{false, true} {
-		t.Run(fmt.Sprint(lost), func(t *testing.T) {
-			db, _ := setup(t)
-			transport := &executionTransport{}
-			server := httptest.NewServer((&API{Store: db, Offchain: transport}).testHandler(nil))
-			defer server.Close()
-			device := newWriter(t, nil)
-			requireWriter(t, server, device.sign("claim", "0", "", "", ""), 200)
-			id, initial, abort, final := boardingPayloads(t)
-			request := executionCommand(device, "1", id, "submit", initial)
-			retainBatchEffect(t, db, request, lost)
-			receipt := request
-			receipt.Authorization = device.sign("receipt", "1", id, "submit", request.Authorization.Command.Digest)
-			status := 200
-			if lost {
-				status = 409
-			}
-			result := executeCall(t, server, receipt, status)
-			if lost && !bytes.Contains(result, []byte("financial_uncertain")) {
-				t.Fatal("lost reply was cleared")
-			}
-			for _, effect := range []wire.WriterExecution{request, executionCommand(device, "1", id, "abort", abort), executionCommand(device, "1", id, "finalize", final)} {
-				executeCall(t, server, effect, 400)
-			}
-			if transport.submits != 0 || transport.finalizes != 0 {
-				t.Fatal("retained batch reached transport")
-			}
-			stored, err := db.WriterRequest(context.Background(), device.key, id, "submit")
-			if err != nil || string(stored) != initial {
-				t.Fatal("retained bytes changed", err)
-			}
-		})
-	}
 }

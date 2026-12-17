@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"arket/server/internal/market"
+	"arket/server/internal/wire"
 	"context"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestRatesDoNotWaitForWalletSession(t *testing.T) {
 	// read a wallet/account. Financial commands remain separately authenticated.
 	api := API{Fixture: true, TradeAuthority: authority}
 	quote, failure := api.exchangeRateCall(context.Background(), "EUR")
-	if failure != nil || quote.Currency != "EUR" || quote.Source != market.MarketRateSource || market.VerifyRate(quote, authority.PublicKey, true) != nil {
+	if failure != nil || quote.Currency != "EUR" || quote.Source != wire.MarketRateSource || market.VerifyRate(quote, authority.PublicKey, true) != nil {
 		t.Fatal("unsigned or changed quote", failure)
 	}
 	if _, failure = api.exchangeRateCall(context.Background(), "ZZZ"); failure == nil || failure.Status != 400 {

@@ -1,7 +1,8 @@
 import {test, expect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
 import {routeExecutor} from "./executor-fixture";
-import {createWallet, unlockWallet, navigate, connectWallet, openSettingsSection} from "./helpers";
+import {createWallet,unlockWallet,connectWallet} from "./helpers";
+import {navigate,openSettingsSection} from "../../scripts/live-browser";
 
 for (const width of [1440, 390]) test(`offline renewal registers with the executor and respects pause at ${width}px`, async ({browser}) => {
   const fixture = await boardingFixture({executor: true});
@@ -15,8 +16,14 @@ for (const width of [1440, 390]) test(`offline renewal registers with the execut
     await connectWallet(page);
     await navigate(page, "Settings");
     await openSettingsSection(page,"wallet");
-    const setting = page.getByRole("checkbox", {name: "Allow offline renewal", exact: true});
+    const setting = page.getByRole("checkbox", {name: "Allow Arkade to renew funds", exact: true});
     await expect(setting).toBeChecked();
+    await expect(setting).toHaveAccessibleDescription("Up to 1,000 sats per renewal.");
+    const help = page.getByRole("button",{name:"About Wallet maintenance"});
+    await help.click();
+    await expect(page.getByRole("tooltip")).toContainText("Existing addresses keep their terms.");
+    await help.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await expect.poll(() => executor.attempts.length).toBeGreaterThan(0);
     await setting.uncheck();
     await expect(setting).toBeEnabled();

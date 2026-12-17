@@ -1,3 +1,4 @@
+import {psbtString,financialPSBT} from "./psbt";
 import "fake-indexeddb/auto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -5,17 +6,24 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { hex,unhex,type Trade } from "../protocol";
 import {CHAIN} from "../deployment";
-import { Transaction } from "@arkade-os/sdk";
+import {
+  Transaction,Wallet,RestOperatorProvider,RestIndexerProvider,InMemoryWalletRepository,
+  InMemoryContractRepository,InMemoryBatchRegistrationRepository,SingleKey,type OperatorInfo,
+  ArkAddress,collectContracts,contractSigner,
+} from "@arkade-os/sdk";
 import { serviceUnit } from "../../test/service-unit";
 import { needsPendingDetail,tradeCommands,type SavedCommand } from "./trade-runtime";
 import { read,writeCommand } from "../trade/storage";
-import {receivingAddress,tradeCommandSlot} from "../trade/model";
+import {
+  receivingAddress,tradeCommandSlot,tradeCommandBytes,type TradeCommand,type TradeMember,
+} from "../trade/model";
 import { EscrowReservations,exitReservationView } from "./escrow-reservations";
 import {InputExclusions} from "./input-exclusions";
-import { FinancialJournal } from "./financial";
+import {finalRecord,FinancialJournal,validateFunding,localFinancialReservations} from "./financial";
+import {takeFundingFixture} from "../../test/trade-fixture";
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import { deriveKeys, newPhrase, escrowKey, tradeIdentity, signTrade } from "./keys";
-import { decodeRecovery, recoveryBundle } from "./recovery";
+import {decodeRecovery,recoveryBundle,recoveryDigest} from "./recovery";
 import { coordinatorRecovery, coordinatorRecoveryBytes, openCoordinatorRecovery, verifyCoordinatorReceipt, restoreCoordinatorHistory, type StoredCoordinatorRecovery } from "./coordinator-recovery";
 
 test("fresh phrase recovery authenticates the original coordinator's exact encrypted trade record", () => {
@@ -47,7 +55,7 @@ test("fresh standing restore retains the exact closure and its private blind",as
   const phrase=newPhrase(),keys=deriveKeys(phrase),secret=schnorr.utils.randomSecretKey(),authority=hex(schnorr.getPublicKey(secret));
   const trade_id=crypto.randomUUID(),generation=crypto.randomUUID(),operation_id=crypto.randomUUID();
   const actor=tradeIdentity(keys,trade_id).actor;
-  const payload={count:1,blinded:"ab",standing:{window:{sender:"61".repeat(32),box:"fixture-ciphertext"}}};
+  const payload={count:1,blinded:"ab",standing:{sender:"61".repeat(32),box:"fixture-ciphertext"}};
   const command:TradeCommand={network:"mutinynet",coordinator:"arket-local-v1",action:"standing",command_id:operation_id,trade_id,actor,expected_revision:"2",payload:JSON.stringify(payload)};
   const signed={command,signature:signTrade(tradeCommandBytes(command),keys,trade_id)};
   const standingState={window:{secret:Array.from(crypto.getRandomValues(new Uint8Array(32))),count:1,opened:true,
@@ -68,7 +76,7 @@ test("fresh standing restore retains the exact closure and its private blind",as
   const claim=await read<SavedCommand>("commands",tradeCommandSlot(command));
   assert.ok(claim);
   assert.equal(needsPendingDetail(claim),false);
-  assert.ok(!record.recovery.payload.includes(payload.blinded+payload.standing.window.box));
+  assert.ok(!record.recovery.payload.includes(payload.blinded+payload.standing.box));
 });
 
 test("coordinator recovery is bounded to essential phase material", () => {
@@ -82,9 +90,9 @@ test("coordinator recovery is bounded to essential phase material", () => {
 
 // The same decoder/importer used by the worker, with real SDK-owned public
 // descriptors, signed/encrypted commands and coordinator storage receipts.
-async function historyWallet(keys:ReturnType<typeof deriveKeys>,operator:Uint8Array,delegateProvider?:import("@arkade-os/sdk").DelegateProvider){
-  const provider=new class extends RestArkProvider{
-    override async getInfo(){return {...arkFixtureInfo(),signerPubkey:"02"+hex(operator)} as unknown as ArkadeInfo;}
+async function historyWallet(keys:ReturnType<typeof deriveKeys>,operator:Uint8Array){
+  const provider=new class extends RestOperatorProvider{
+    override async getInfo(){return {...arkFixtureInfo(),signerPubkey:"02"+hex(operator)} as unknown as OperatorInfo;}
   }("https://fixture.invalid");
   const indexer=new class extends RestIndexerProvider{
     override async getVtxos(){return {vtxos:[]};}
@@ -92,8 +100,15 @@ async function historyWallet(keys:ReturnType<typeof deriveKeys>,operator:Uint8Ar
     override async unsubscribeForScripts(){}
     override async *getSubscription(){}
   }("https://fixture.invalid");
-  return Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:keys.bitcoin,walletMode:"hd",settlementConfig:false,delegateProvider,arkProvider:provider,indexerProvider:indexer,onchainProvider:arkOnly,
-    storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryIntentRepository()}});
+  return Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:keys.bitcoin,walletMode:"hd",settlementConfig:false,operatorProvider:provider,indexerProvider:indexer,onchainProvider:arkOnly,
+    storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryBatchRegistrationRepository()}});
+}
+async function fundingPhases(keys:ReturnType<typeof deriveKeys>,wallet:Wallet,member:TradeMember){
+  const sdk=await takeFundingFixture({account:{keys,wallet,member}}),id=sdk.built.arkTx.id;
+  validateFunding(sdk.request,sdk.funding);
+  const response=await sdk.transport.submitTx(sdk.request.signedArkTx,sdk.request.checkpointTxs);
+  const finalCheckpointTxs=await Promise.all(response.signedCheckpointTxs.map(async cp=>psbtString(await sdk.identity.sign(financialPSBT(cp)))));
+  return {id,submit:sdk.submit,final:finalRecord({arkTxid:id,finalCheckpointTxs},response)};
 }
 async function historyFixture(phrase:string,large=false){
   const keys=deriveKeys(phrase),secret=schnorr.utils.randomSecretKey(),authority=hex(schnorr.getPublicKey(secret));
@@ -121,11 +136,7 @@ async function historyFixture(phrase:string,large=false){
       payloadBytes+=new TextEncoder().encode(recovery.payload).length;
     }while(large&&payloadBytes<=17*1024*1024);
     if(large){
-      const signer=await (await import("@arkade-os/sdk")).contractSigner(wallet,member.descriptor);
-      const sdk=await offchainFixture(undefined,false,false,signer,true),id=sdk.built.arkTx.id;
-      const submit={protocol:"arket.market.v1",stage:"submit",request:sdk.request,payment:{destination:member.address,owned:[0]}};
-      const response=await sdk.transport.submitTx(sdk.request.signedArkTx,sdk.request.checkpointTxs);
-      const final={protocol:"arket.market.v1",stage:"finalize",request:{arkTxid:id,finalCheckpointTxs:await Promise.all(response.signedCheckpointTxs.map(async cp=>encodePSBT(await sdk.identity.sign(decodePSBT(cp)))))},response};
+      const {id,submit,final}=await fundingPhases(keys,wallet,member);
       const pack=(payload:typeof submit|typeof final)=>{
         const bundle=recoveryBundle(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity:`financial:${id}:${payload.stage}`,revision:1,parent:null,payload});
         const recovery=coordinatorRecovery(keys,authority,{trade_id:member.id,generation:member.generation,operation_id:id,phase:payload.stage,request_digest:recoveryDigest(payload.request)},bundle);
@@ -197,21 +208,19 @@ test("only authenticated complete account coverage admits an empty archive, with
   }finally{await wallet.dispose();keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}
 });
 
-import {Wallet,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,SingleKey,type ArkadeInfo} from "@arkade-os/sdk";
 import {arkFixtureInfo} from "../../test/ark-fixture";
 import {arkOnly} from "./ark";
 import {newTradeMember,installTradeMember} from "./trade";
-import {tradeCommandBytes,type TradeCommand,type TradeMember} from "../trade/model";
 import {recoveryImportProgress,localRecovery,saveRecovery} from "./recovery-store";
 import {RecoveryFailure} from "./types";
 
 test("financial import stages split pages without exposing orphan phases, then resumes exact reservations",async()=>{
  const phrase=newPhrase(),keys=deriveKeys(phrase),secret=schnorr.utils.randomSecretKey(),authority=hex(schnorr.getPublicKey(secret));
- const sdk=await offchainFixture(undefined,false,false,undefined,true),id=sdk.built.arkTx.id;
- const submit={protocol:"arket.market.v1",stage:"submit",request:sdk.request,payment:{destination:"fixture same-wallet recovery",owned:[0]}};
- const response=await sdk.transport.submitTx(sdk.request.signedArkTx,sdk.request.checkpointTxs);
- const final={protocol:"arket.market.v1",stage:"finalize",request:{arkTxid:id,finalCheckpointTxs:await Promise.all(response.signedCheckpointTxs.map(async cp=>encodePSBT(await sdk.identity.sign(decodePSBT(cp)))))},response};
  const trade=crypto.randomUUID(),generation=crypto.randomUUID();
+ const wallet=await historyWallet(keys,schnorr.getPublicKey(schnorr.utils.randomSecretKey()));
+ const member=await newTradeMember(wallet,keys,trade,generation,authority);
+ const {id,submit,final}=await fundingPhases(keys,wallet,member);
+ await wallet.dispose();
  const pack=(payload:typeof submit|typeof final)=>{
   const bundle=recoveryBundle(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity:`financial:${id}:${payload.stage}`,revision:1,parent:null,payload});
   const recovery=coordinatorRecovery(keys,authority,{trade_id:trade,generation,operation_id:id,phase:payload.stage,request_digest:recoveryDigest(payload.request)},bundle);
@@ -242,61 +251,47 @@ test("financial import stages split pages without exposing orphan phases, then r
   assert.equal((await localFinancialReservations(keys.accountID,keys.recovery)).length,1);
  }finally{keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);secret.fill(0);}
 });
-import {offchainFixture,encodePSBT,decodePSBT} from "../../test/offchain-fixture";
-import {localFinancialReservations} from "./financial";
-import {recoveryDigest} from "./recovery-store";
 
 
-for(const delegated of [false,true])test("a rotated trade payout restores the original HD signer, delegated="+delegated,async t=>{
- const {ArkAddress,collectContracts,contractSigner}=await import("@arkade-os/sdk");
+test("a rotated trade payout restores the original HD signer",async t=>{
  const old=CHAIN.retiredSigners.at(-1)!.slice(2),active=CHAIN.signer.slice(2);
  const phrase=newPhrase(),keys=deriveKeys(phrase),restoredKeys=deriveKeys(phrase);
- const delegate=hex(await SingleKey.fromRandomBytes().xOnlyPublicKey());
- const wallet=await historyWallet(keys,unhex(old),delegated?{
-   async getDelegateInfo(){return {pubkey:"02"+delegate,fee:"0",delegateAddress:receivingAddress(delegate,old)};},
-   async delegate(){throw new Error("restoring a payout cannot delegate funds");}
- }:undefined);
- const restored=await historyWallet(restoredKeys,unhex(active));
+ const wallet=await historyWallet(keys,unhex(old)),restored=await historyWallet(restoredKeys,unhex(active));
  t.after(async()=>{
   await wallet.dispose();await restored.dispose();
   for(const k of [keys,restoredKeys]){k.recovery.fill(0);k.coordination.fill(0);k.lifecycles.fill(0);}
  });
  const member=await newTradeMember(wallet,keys,crypto.randomUUID(),crypto.randomUUID(),hex(schnorr.getPublicKey(schnorr.utils.randomSecretKey())));
- const {pubKey,delegatePubKey}=member.params;
- assert.equal(delegatePubKey,delegated?delegate:undefined);
- assert.equal(member.address,receivingAddress(pubKey,old,delegatePubKey));
- const migrated=receivingAddress(pubKey,active,delegatePubKey);
+ const {pubKey}=member.params;
+ assert.equal(member.address,receivingAddress(pubKey,old));
+ const migrated=receivingAddress(pubKey,active);
  await installTradeMember(restored,restoredKeys,member);
  const [contract]=await collectContracts(restored.contractRepository,{script:hex(ArkAddress.decode(migrated).pkScript)});
  assert.equal(contract.address,migrated);
- assert.equal(contract.type,member.type);
+ assert.equal(contract.type,"default");
  assert.equal(contract.metadata?.signingDescriptor,member.descriptor);
  assert.equal(hex(await(await contractSigner(restored,member.descriptor)).xOnlyPublicKey()),pubKey);
  assert.equal(member.params.serverPubKey,old);
  await assert.rejects(installTradeMember(restored,restoredKeys,{...member,address:migrated}));
  await assert.rejects(installTradeMember(restored,restoredKeys,{...member,params:{...member.params,csvTimelock:"42"}}));
- await assert.rejects(installTradeMember(restored,restoredKeys,{...member,params:{...member.params,serverPubKey:delegate}}));
+ await assert.rejects(installTradeMember(restored,restoredKeys,{...member,params:{...member.params,serverPubKey:hex(await SingleKey.fromRandomBytes().xOnlyPublicKey())}}));
 });
 
-test("SDK delegated trade payouts allocate fresh descriptors and restore their exact contract without a delegate service",async()=>{
- const phrase=newPhrase(),keys=deriveKeys(phrase),operator=schnorr.getPublicKey(schnorr.utils.randomSecretKey()),delegate=SingleKey.fromRandomBytes();
- const {DefaultVtxo,collectContracts,contractSigner}=await import("@arkade-os/sdk");
- const pubkey=await delegate.xOnlyPublicKey(),address=new DefaultVtxo.Script({pubKey:pubkey,serverPubKey:operator,csvTimelock:{type:"seconds",value:2048n}}).address("tark",operator).encode();
- let effects=0;
- const wallet=await historyWallet(keys,operator,{async getDelegateInfo(){return {pubkey:"02"+hex(pubkey),fee:"0",delegateAddress:address};},async delegate(){effects++;}});
+test("trade payouts allocate fresh HD descriptors and restore the exact contract",async()=>{
+ const phrase=newPhrase(),keys=deriveKeys(phrase),operator=schnorr.getPublicKey(schnorr.utils.randomSecretKey());
+ const wallet=await historyWallet(keys,operator);
  const restoredKeys=deriveKeys(phrase),restored=await historyWallet(restoredKeys,operator);
  try{
   const member=await newTradeMember(wallet,keys,crypto.randomUUID(),crypto.randomUUID(),hex(operator));
-  assert.equal(member.type,"delegate");
   const next=await newTradeMember(wallet,keys,crypto.randomUUID(),crypto.randomUUID(),hex(operator));
   assert.notEqual(next.address,member.address);assert.notEqual(next.descriptor,member.descriptor);
   await installTradeMember(restored,restoredKeys,JSON.parse(JSON.stringify(member)));
-  const [contract]=await collectContracts(restored.contractRepository,{script:hex((await import("@arkade-os/sdk")).ArkAddress.decode(member.address).pkScript)});
-  assert.equal(contract.type,"delegate");assert.equal(contract.metadata?.signingDescriptor,member.descriptor);
+  const [contract]=await collectContracts(restored.contractRepository,{script:hex(ArkAddress.decode(member.address).pkScript)});
+  assert.equal(contract.type,"default");assert.equal(contract.metadata?.signingDescriptor,member.descriptor);
   assert.deepEqual(await(await contractSigner(wallet,member.descriptor)).xOnlyPublicKey(),await(await contractSigner(restored,member.descriptor)).xOnlyPublicKey());
   const restoredSigner=await contractSigner(restored,member.descriptor),message=sha256(new TextEncoder().encode("fixture recovery ownership"));
   assert.ok(schnorr.verify(await restoredSigner.signMessage(message,"schnorr"),message,await restoredSigner.xOnlyPublicKey()));
-  assert.equal(effects,0,"allocating or restoring a member cannot authorize delegation or spend");
+  await assert.rejects(installTradeMember(restored,restoredKeys,{...member,descriptor:next.descriptor}),/not owned/);
  }finally{await wallet.dispose();await restored.dispose();for(const k of [keys,restoredKeys]){k.recovery.fill(0);k.coordination.fill(0);k.lifecycles.fill(0);}}
 });
 
@@ -313,11 +308,7 @@ test("last-page member installation failure does not advance the cursor or admit
  const operator=schnorr.getPublicKey(schnorr.utils.randomSecretKey()),wallet=await historyWallet(keys,operator),restored=await historyWallet(keys,operator);
  try{
   const member=await newTradeMember(wallet,keys,crypto.randomUUID(),crypto.randomUUID(),authority);
-  const signer=await (await import("@arkade-os/sdk")).contractSigner(wallet,member.descriptor);
-  const sdk=await offchainFixture(undefined,false,false,signer,true),id=sdk.built.arkTx.id;
-  const submit={protocol:"arket.market.v1",stage:"submit",request:sdk.request,payment:{destination:member.address,owned:[0],trade:{member}}};
-  const response=await sdk.transport.submitTx(sdk.request.signedArkTx,sdk.request.checkpointTxs);
-  const final={protocol:"arket.market.v1",stage:"finalize",request:{arkTxid:id,finalCheckpointTxs:await Promise.all(response.signedCheckpointTxs.map(async cp=>encodePSBT(await sdk.identity.sign(decodePSBT(cp)))))},response};
+  const {id,submit,final}=await fundingPhases(keys,wallet,member);
   const submitBundle=recoveryBundle(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity:`financial:${id}:submit`,revision:1,parent:null,payload:submit});
   const finalBundle=recoveryBundle(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity:`financial:${id}:finalize`,revision:1,parent:null,payload:final});
   const headBundle=recoveryBundle(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity:`command:${id}`,revision:1,parent:null,
@@ -352,7 +343,7 @@ function sponsoredRefresh(sponsor:{txid:string;vout:number}){
   for(let index=0;index<3;index++)proof.addInput({txid:"46".repeat(32),index});
   proof.addInput({txid:sponsor.txid,index:sponsor.vout});
   for(let index=0;index<3;index++)proof.addOutput({script:new Uint8Array([0x51]),amount:1000n});
-  return {refresh:{feeSats:12,proof:encodePSBT(proof)}};
+  return {refresh:{feeSats:12,proof:psbtString(proof)}};
 }
 
 function archivedReservation(keys:ReturnType<typeof deriveKeys>,secret:Uint8Array,action:"renew_escrow"|"pair_bond",args:unknown){
@@ -387,7 +378,7 @@ for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of 
     close();
   }
   const {trade_id,generation,actor,command,signed,record}=archivedReservation(keys,secret,action,args);
-  const journal=new FinancialJournal(restored.accountID,restored.recovery,undefined);
+  const journal=new FinancialJournal(restored.accountID,restored.recovery);
   try{
     let interrupt=true;
     const replay=()=>restoreCoordinatorHistory(restored,authority,async after=>historyPage([record],after),()=>{},
@@ -445,7 +436,7 @@ test("a seller retries the same pairing after an unavailable reservation and rel
   const {record,command}=archivedReservation(keys,secret,"pair_bond",{
     locks:f.plan.locks,securePrincipal:f.trade.principal_sats,payout:f.payout,pairingConsent:f.pairingConsent});
   const points=f.coins.map(({txid,vout})=>({txid,vout}));
-  const journal=new FinancialJournal(keys.accountID,keys.recovery,undefined);
+  const journal=new FinancialJournal(keys.accountID,keys.recovery);
   await restoreCoordinatorHistory(keys,authority,async after=>historyPage([record],after),()=>{},async()=>{},
     async()=>assert.fail("unexpected financial dispatch"),journal.reservations);
   const saved=await read<SavedCommand>("commands",tradeCommandSlot(command));
@@ -486,8 +477,8 @@ test("a refused pairing frees only its exclusive input across restart, exit chec
     const head=openCoordinatorRecovery(keys,authority,stored);
     return [head.record.entity,head];
   }));
-  let journal=new FinancialJournal(keys.accountID,keys.recovery,undefined);
-  const selection=new InputExclusions(()=>journal).share(new InMemoryIntentRepository());
+  let journal=new FinancialJournal(keys.accountID,keys.recovery);
+  const selection=new InputExclusions(()=>journal).share(new InMemoryBatchRegistrationRepository());
   const locked=()=>selection.getLockedVtxoOutpoints();
   const owner=()=>tradeCommands(keys,"01".repeat(32),undefined,undefined,undefined,undefined,journal);
   const replay=(interrupt=false)=>restoreCoordinatorHistory(keys,authority,async after=>historyPage(records,after),()=>{},
@@ -511,7 +502,7 @@ test("a refused pairing frees only its exclusive input across restart, exit chec
   const rejected=await read<SavedCommand>("commands",pair.id);
   assert.ok(rejected?.inputsRefused);
   await assert.rejects(owner().sendReceipt(rejected),/inputs were refused/);
-  journal=new FinancialJournal(keys.accountID,keys.recovery,undefined,[],undefined,undefined,
+  journal=new FinancialJournal(keys.accountID,keys.recovery,[],undefined,
     await EscrowReservations.open(keys.accountID,keys.recovery));
   assert.deepEqual(await locked(),[a]);
   await replay();

@@ -24,12 +24,12 @@ export function ListingClock({end,now,label="Listed",compact=false}:{end?:number
   </span>;
 }
 
-export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<TradeDetails,"deadline"|"publicUntil"|"draftExpiresAt"|"timingProof"|"paymentOptions"|"paymentMethod"|"paymentReadyAt">;now:number}) {
+export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<TradeDetails,"deadline"|"publicUntil"|"draftExpiresAt"|"paymentOptions"|"paymentMethod"|"paymentReadyAt">;now:number}) {
   if(["draft","listed","paused"].includes(state)){
     const end=state==="draft"?terms.draftExpiresAt:terms.publicUntil;
     return <ListingClock end={end} now={now} label={state==="draft"?"Draft":state==="paused"?"Listing window":"Listed"}/>;
   }
-  const deadline=chatDeadline(terms)??0,window=deadline-(terms.timingProof?.readyAt??deadline);
+  const deadline=chatDeadline(terms)??0,window=deadline-(terms.paymentReadyAt??deadline);
   // When the two clocks differ, keep the payment deadline visible even
   // after chat closes. Neither timer restricts payment reports or release.
   if(!deadline||!["funded","payment_sent","cancelling"].includes(state))return null;
@@ -46,7 +46,6 @@ export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<
   const urgency=minutes<=10?"is-urgent":window>0&&remaining<=window*500?"is-warn":"";
   return <span className={`trade-deadline ${urgency}`} role="timer">
     Chat closes {stamped} <small>({text})</small>{payment}
-    {state==="funded"&&!!terms.timingProof?.sendBy&&<small> · Send by {new Date(terms.timingProof.sendBy*1000).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"})}</small>}
   </span>;
 }
 
@@ -75,7 +74,7 @@ export function TradeNavigation({trade,actor,onBack,backLabel}:{trade?:Trade;act
   // A matched trade keeps the advertised range in its signed terms. Only the
   // agreed payment belongs on the room heading and on the eventual receipt.
   const minimum = !trade?.taker && terms?.minimumFiat;
-  const methods = terms?.taker ? [terms.paymentMethod] : terms?.paymentMethods ?? [];
+  const methods = terms?.taker ? [terms.paymentMethod] : terms?.paymentOptions.map(o=>o.method) ?? [];
   return <header className="detail-navigation">
     <div className="detail-heading">
       <Button variant="quiet" onClick={onBack} aria-label={backLabel} title={backLabel}><ArrowLeft aria-hidden="true"/></Button>

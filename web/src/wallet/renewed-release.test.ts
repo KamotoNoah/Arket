@@ -5,11 +5,11 @@ import {preparedRenewedReleaseFixture,renewalConsent,renewEscrowFixture,reportPa
 import {
   checkpointTrade,details,originalDisputeLocks,participant,payoutTemplate,renewedReleaseDigest,validatePayoutBundle,
   verifyPayoutPreparation,verifyReleaseConsent,verifyRenewedRelease,
+  verifyTradePayment,
 } from "../trade/model";
 import {FinancialJournal} from "./financial";
-import {validatePayment} from "./payment";
 import {requireTradeIdle} from "./trade-runtime";
-import {financialPSBT,psbtString,selectedInputs,withholdCheckpoints} from "./psbt";
+import {financialPSBT,psbtString,parseSubmit,withholdCheckpoints} from "./psbt";
 import {preparePeerPayout,signPayout} from "./trade";
 
 test("the buyer's payment report covers the same distribution across two proven renewals",async()=>{
@@ -71,7 +71,7 @@ test("renewed release requires exact seller consent and arbiter signatures befor
     validatePayoutBundle(restored,signed,payoutTemplate(f.wallet,restored),[participant(restored,"seller").key,d.arbiter]);
     assert.equal(financialPSBT(signed.signedArkTx).id,id);
 
-    const journal=new FinancialJournal(crypto.randomUUID(),f.buyer.recovery,undefined);
+    const journal=new FinancialJournal(crypto.randomUUID(),f.buyer.recovery);
     const receive=(trade:typeof f.trade)=>preparePeerPayout(f.wallet,f.buyerMember,trade,"owned Bitcoin recovery destination",journal);
     const wrong=renewalConsent(f,"seller","release",{payout:unsigned,renewedRelease:"00".repeat(32)});
     const invalid={...f.trade,details:JSON.stringify({...d,releaseConsent:wrong})};
@@ -85,18 +85,20 @@ test("renewed release requires exact seller consent and arbiter signatures befor
     assert.equal(await receive(f.trade),id);
     const submit=await journal.saved(id,"submit"),final=await journal.saved(id,"finalize");
     assert.ok(submit?.stage==="submit");
-    assert.equal(submit.payment?.trade?.purpose,"recipient-approval");
-    assert.deepEqual(selectedInputs(submit.request).map(i=>[i.txid,i.vout]),d.locks.map(i=>[i.txid,i.vout]));
+    assert.equal(submit.payment?.purpose,"recipient-approval");
+    assert.deepEqual(parseSubmit(submit.request).inputs.map(i=>[i.txid,i.vout]),d.locks.map(i=>[i.txid,i.vout]));
     const saved=structuredClone(submit.payment);
-    assert.ok(saved?.trade);
-    validatePayment(submit.request,saved);
-    const ambiguous={...saved,trade:{...saved.trade,takeFunding:id}};
-    assert.throws(()=>validatePayment(submit.request,ambiguous),/unsupported instructions/);
-    const foreign={...saved,trade:{...saved.trade,route:"unrecognized"}};
-    assert.throws(()=>validatePayment(submit.request,foreign),/unsupported instructions/);
-    const snapshot=saved.trade.snapshot;
+    assert.ok(saved);
+    verifyTradePayment(submit.request,saved);
+    const {member:_,...unscoped}=saved;
+    assert.throws(()=>verifyTradePayment(submit.request,unscoped as typeof saved),/unsupported instructions/);
+    assert.throws(()=>verifyTradePayment(submit.request,{...saved,route:"unrecognized"} as typeof saved),/unsupported instructions/);
+    const ambiguous={...saved,takeFunding:id};
+    assert.throws(()=>verifyTradePayment(submit.request,ambiguous),/unsupported instructions/);
+    const {snapshot,...incomplete}=saved;
+    assert.throws(()=>verifyTradePayment(submit.request,incomplete as typeof saved),/unsupported instructions/);
     snapshot.details=JSON.stringify({...details(snapshot),paymentReport:undefined});
-    assert.throws(()=>validatePayment(submit.request,saved),/payment report/);
+    assert.throws(()=>verifyTradePayment(submit.request,saved),/payment report/);
     assert.ok(final?.stage==="finalize");
     assert.deepEqual(final.response,preparation.response);
   }finally{f.close();}
@@ -105,24 +107,24 @@ test("renewed release requires exact seller consent and arbiter signatures befor
 test("an approval at any proven renewal can coexist with a refund or dispute only for its buyer",async()=>{
   const f=await tradeCryptoFixture();
   try{
-    const journal=new FinancialJournal(f.buyer.accountID,f.buyer.recovery,undefined);
+    const journal=new FinancialJournal(f.buyer.accountID,f.buyer.recovery);
     await reportPaymentFixture(f);
     await renewEscrowFixture(f);
     const payout=await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade);
-    await journal.preparePayment(withholdCheckpoints(payout),{destination:"fixture",owned:[0],trade:{
+    await journal.preparePayment(withholdCheckpoints(payout),{destination:"fixture",
       member:f.buyerMember,snapshot:checkpointTrade(f.trade),pendingProof:payout.pendingProof,
       checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval",
-    }});
+    });
     const check=()=>requireTradeIdle(journal.operations.values(),f.buyer,f.trade);
     check();
     await renewEscrowFixture(f);
     check();
     assert.throws(()=>requireTradeIdle(journal.operations.values(),f.seller,f.trade),/finish the exact saved/);
     const op=[...journal.operations.values()][0],submit=op.stages.get("submit");
-    assert.ok(submit?.stage==="submit"&&submit.payment?.trade);
-    delete submit.payment.trade.purpose;
+    assert.ok(submit?.stage==="submit"&&submit.payment);
+    delete submit.payment.purpose;
     assert.throws(check,/finish the exact saved/);
-    submit.payment.trade.purpose="recipient-approval";
+    submit.payment.purpose="recipient-approval";
     f.data.renewalHistory![0].proof.signature="00".repeat(64);
     f.trade.details=JSON.stringify(f.data);
     assert.throws(check,/coordinator signature/);

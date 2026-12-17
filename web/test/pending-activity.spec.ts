@@ -1,10 +1,9 @@
-import {test,expect} from "@playwright/test";
-import {createServer} from "vite";
-import {realpathSync} from "node:fs";
+import {expect,type Page} from "@playwright/test";
+import {test} from "./module-test";
 import {uiCapture} from "./ui-review";
 
 
-async function expectArketTypeface(page:import("@playwright/test").Page){
+async function expectArketTypeface(page:Page){
  const result=await page.evaluate(async()=>{
   const faces=await document.fonts.load('500 16px "Source Sans 3"', "1234567890");
   const number=document.createElement("span");
@@ -26,25 +25,18 @@ async function expectArketTypeface(page:import("@playwright/test").Page){
  expect(result.proportional).toBeGreaterThan(1);
 }
 
-async function openPresetManager(page:import("@playwright/test").Page){
+async function openPresetManager(page:Page){
  await page.getByRole("button",{name:"Manage templates",exact:true}).click();
  return page.getByRole("dialog",{name:"Offer presets",exact:true});
 }
 
-async function fixture(page:import("@playwright/test").Page,name:"templateFixture"|"pendingActivityFixture"){
- const server=await createServer({configFile:"web/vite.config.ts",
-  // Include the fixture's worker imports before the first page opens. Late
-  // optimization otherwise invalidates the dynamic import on a cold cache.
-  cacheDir:"../.local/vite-pending-activity",
-  optimizeDeps:{entries:["test/pending-activity-browser.tsx","src/wallet/worker.ts","src/wallet/lnurl-payer.worker.ts"]},
-  server:{host:"127.0.0.1",port:0,strictPort:false,hmr:false,fs:{allow:[process.cwd(),realpathSync("node_modules")]}}});
- await server.listen();const address=server.httpServer!.address();if(!address||typeof address==="string")throw Error("No fixture address");
- await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+async function fixture(page:Page,moduleURL:string,name:"templateFixture"|"pendingActivityFixture"){
+ await page.goto(moduleURL);
  await page.evaluate(async name=>{const module=await import(/* @vite-ignore */ "/test/"+"pending-activity-browser.tsx");(window as any).review=await module[name]();},name);
- return {close:async()=>{await page.evaluate(()=>(window as any).review.close());await server.close();}};
+ return ()=>page.evaluate(()=>(window as any).review.close());
 }
-for(const width of [1440,390])test(`pending exact trade observation leaves ordinary activity interactive at ${width}px`,async({page})=>{
- await page.setViewportSize({width,height:844});const f=await fixture(page,"pendingActivityFixture");
+for(const width of [1440,390])test(`pending exact trade observation leaves ordinary activity interactive at ${width}px`,async({page,moduleURL})=>{
+ await page.setViewportSize({width,height:844});const close=await fixture(page,moduleURL,"pendingActivityFixture");
  try{
   await expect(page.getByText("Ark transfer · 1,234 sats",{exact:true})).toBeVisible();
   await expect(page.getByText("Ark transfer · 1,234 sats",{exact:true})).toBeInViewport({ratio:1});
@@ -60,11 +52,11 @@ for(const width of [1440,390])test(`pending exact trade observation leaves ordin
   await page.evaluate(()=>(window as any).review.replace());await expect(page.getByText("Ark transfer · 4,321 sats",{exact:true})).toBeVisible();
   await expect(page.getByText("Ark transfer · 1,234 sats",{exact:true})).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
- }finally{await f.close();}
+ }finally{await close();}
 });
 
-test("template reads, writes, reopen and accounts keep one current collection",async({page})=>{
- test.setTimeout(60000);const f=await fixture(page,"templateFixture"),dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
+test("template reads, writes, reopen and accounts keep one current collection",async({page,moduleURL})=>{
+ test.setTimeout(60000);const close=await fixture(page,moduleURL,"templateFixture"),dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
  try{
   await page.evaluate(async()=>{(window as any).review.failRead();await (window as any).review.show();});
   await expect(dialog.getByRole("button",{name:"Retry templates",exact:true})).toBeVisible();
@@ -101,11 +93,11 @@ test("template reads, writes, reopen and accounts keep one current collection",a
   expect(await page.evaluate(()=>(window as any).review.stats)).toMatchObject({writes:3,offers:0});
   await expectArketTypeface(page);
   await uiCapture(page,"templates-lifecycle","current-account",true);
- }finally{await f.close();}
+ }finally{await close();}
 });
-test("a refused template edit reloads the collection without replacing the offer draft",async({page})=>{
+test("a refused template edit reloads the collection without replacing the offer draft",async({page,moduleURL})=>{
  await page.setViewportSize({width:390,height:844});
- const f=await fixture(page,"templateFixture"),dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
+ const close=await fixture(page,moduleURL,"templateFixture"),dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
  try{
   await page.evaluate(()=>(window as any).review.show());
   await dialog.getByLabel("Offer template").selectOption("A");
@@ -124,11 +116,11 @@ test("a refused template edit reloads the collection without replacing the offer
   await expect(dialog.getByLabel("Offer template").locator("option")).toHaveText(["Custom offer","Original A"]);
   await expect(review).toBeEnabled();
   expect(await page.evaluate(()=>(window as any).review.stats)).toMatchObject({writes:1,offers:0});
- }finally{await f.close();}
+ }finally{await close();}
 });
 
-for(const failed of [false,true])test(`template settings retain ordering across draft-created wizard remount: ${failed?"refused save":"saved"}`,async({page})=>{
- const f=await fixture(page,"templateFixture"),dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
+for(const failed of [false,true])test(`template settings retain ordering across draft-created wizard remount: ${failed?"refused save":"saved"}`,async({page,moduleURL})=>{
+ const close=await fixture(page,moduleURL,"templateFixture"),dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
  try{
   await page.evaluate(()=>(window as any).review.show());
   await dialog.getByLabel("Offer template").selectOption("A");
@@ -149,5 +141,5 @@ for(const failed of [false,true])test(`template settings retain ordering across 
   expect(await page.evaluate(async()=>(await (window as any).review.saved("A"))[0].name)).toBe("Newer save");
   expect(await page.evaluate(()=>(window as any).review.stats.writes)).toBe(2);
   await uiCapture(page,"templates-remount",failed?"failed-save-recovered":"newest-save-durable",true);
- }finally{await f.close();}
+ }finally{await close();}
 });

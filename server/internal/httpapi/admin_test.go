@@ -139,7 +139,7 @@ func TestAdminResolvedTradeFeesAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, err := json.Marshal(market.TradeDetails{Arbiter: authority.PublicKey, Dispute: &wire.SignedTradeCommand{}})
+	details, err := json.Marshal(market.TradeDetails{Arbiter: authority.PublicKey, StatementDeadline: time.Now().Unix() - 60, Dispute: &wire.SignedTradeCommand{}})
 	if err != nil {
 		t.Fatal(err)
 	}

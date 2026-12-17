@@ -1,22 +1,22 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { schnorr } from "@noble/curves/secp256k1.js";
+import {verifyActorMessage,verifyAuthorityMessage} from "../trade/signatures";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type { components } from "../api.gen";
-import { COORDINATOR, NETWORK, hex, unhex } from "../protocol";
+import { COORDINATOR, NETWORK, hex } from "../protocol";
 import { signTrade, tradeActor, type WalletKeys } from "./keys";
-import { decodeRecovery, recoveryBundle, reservesWalletInputs, type RecoveryBundle, type RecoveryHead } from "./recovery";
-import {takeAccountBinding,tradeCommandBytes,tradeCommandSlot,type SignedTradeCommand} from "../trade/model";
+import { recoveryDigest, decodeRecovery, recoveryBundle, reservesWalletInputs, type RecoveryBundle, type RecoveryHead } from "./recovery";
+import {takeAccountBinding,verifiedTraderCommandBytes,tradeCommandSlot,type SignedTradeCommand} from "../trade/model";
 import {retainMatchReceipt,verifyMatchReceipt,type VerifiedMatch} from "./match-receipts";
 import {pendingCommands,retainRestoredCommand,retainMatchReceipts} from "../trade/storage";
 import type {ServiceResponse} from "../service";
-import {recoveryDigest,recoveryImportProgress,commitRecoveryImport,nextRecoveryImport,localRecovery,sameRecoveryValue,type SavedRecord} from "./recovery-store";
+import {recoveryImportProgress,commitRecoveryImport,nextRecoveryImport,localRecovery,sameRecoveryValue,type SavedRecord} from "./recovery-store";
 import {financialOperations,type FinancialOperation,type FinancialRecord} from "./financial";
 import type {TradeMember} from "../trade/model";
 import {RecoveryFailure} from "./types";
 import {reservationEntity,type EscrowReservations} from "./escrow-reservations";
-import type {StandingWindowState} from "./standing-window";
+import {validStandingEnvelope,type StandingWindowState} from "./standing-window";
 
-export type CoordinatorRecovery = components["schemas"]["CoordinatorRecovery"];
+type CoordinatorRecovery = components["schemas"]["CoordinatorRecovery"];
 export type StoredCoordinatorRecovery = components["schemas"]["StoredCoordinatorRecovery"];
 type TradeDetailRequest = components["schemas"]["TradeDetailRequest"];
 
@@ -48,12 +48,17 @@ export async function readTradeWithMatchReceipt(
 }
 
 const encode = (value: string) => new TextEncoder().encode(value);
-const bytes = unhex;
 export const coordinatorRecoveryBytes = (record: CoordinatorRecovery) => encode(JSON.stringify([
   "arket.market-recovery.v1", record.network, record.coordinator, record.authority,
   record.account, record.actor, record.trade_id, record.generation, record.operation_id,
   record.phase, record.request_digest, record.recipient, record.digest,
 ]));
+
+function payloadDigest(payload:string){
+  const bytes=encode(payload);
+  if(bytes.length>256*1024) throw new Error("Trade recovery exceeds the essential-record limit.");
+  return hex(sha256(bytes));
+}
 
 // The existing recovery bundle is encrypted and signed once, then reused by the
 // local journal, coordinator command and background relay outbox. This envelope
@@ -62,40 +67,41 @@ export function coordinatorRecovery(keys: WalletKeys, authority: string,
   binding: Pick<CoordinatorRecovery, "trade_id" | "generation" | "operation_id" | "phase" | "request_digest">,
   bundle: RecoveryBundle): CoordinatorRecovery {
   const payload = JSON.stringify({ event: bundle.event, ...(bundle.parts?.length ? { parts: bundle.parts } : {}) });
-  if (encode(payload).length > 256 * 1024) throw new Error("Trade recovery exceeds the essential-record limit.");
   const record: CoordinatorRecovery = {
     network: NETWORK, coordinator: COORDINATOR, authority,
     account: keys.coordinationPublicKey, actor: tradeActor(keys, binding.trade_id),
-    ...binding, recipient: keys.recoveryPublicKey, payload, digest: hex(sha256(encode(payload))),
+    ...binding, recipient: keys.recoveryPublicKey, payload, digest: payloadDigest(payload),
     signature: "", actor_signature: "",
   };
-  record.signature = hex(ed25519.sign(coordinatorRecoveryBytes(record), keys.coordination));
-  record.actor_signature = signTrade(coordinatorRecoveryBytes(record), keys, binding.trade_id);
+  const message = coordinatorRecoveryBytes(record);
+  record.signature = hex(ed25519.sign(message, keys.coordination));
+  record.actor_signature = signTrade(message, keys, binding.trade_id);
   return record;
 }
 
 export function verifyCoordinatorReceipt(record: CoordinatorRecovery, signature: string | null) {
-  if (!signature || !/^[0-9a-f]{128}$/.test(signature) || !/^[0-9a-f]{64}$/.test(record.authority) ||
-    !schnorr.verify(bytes(signature), sha256(coordinatorRecoveryBytes(record)), bytes(record.authority)))
+  const message = coordinatorRecoveryBytes(record);
+  if (!signature || !verifyAuthorityMessage(record.authority, signature, message))
     throw new Error("The platform's exact recovery-storage receipt is missing or invalid. Retain the saved operation.");
+  return message;
 }
 
 export function openCoordinatorRecovery(keys: WalletKeys, authority: string, stored: StoredCoordinatorRecovery) {
   const record = stored.recovery;
   if (record.network !== NETWORK || record.coordinator !== COORDINATOR || record.authority !== authority ||
     record.account !== keys.coordinationPublicKey || record.recipient !== keys.recoveryPublicKey ||
-    record.actor !== tradeActor(keys, record.trade_id) || encode(record.payload).length > 256 * 1024 ||
-    record.digest !== hex(sha256(encode(record.payload))) ||
-    !ed25519.verify(bytes(record.signature), coordinatorRecoveryBytes(record), bytes(record.account)) ||
-    !ed25519.verify(bytes(record.actor_signature), coordinatorRecoveryBytes(record), bytes(record.actor)))
+    record.actor !== tradeActor(keys, record.trade_id) || record.digest !== payloadDigest(record.payload))
     throw new Error("The saved trade recovery binding is invalid.");
-  verifyCoordinatorReceipt(record, stored.signature);
+  const message = verifyCoordinatorReceipt(record, stored.signature);
+  if (!verifyActorMessage(record.account, record.signature, message) ||
+      !verifyActorMessage(record.actor, record.actor_signature, message))
+    throw new Error("The saved trade recovery binding is invalid.");
   const bundle = JSON.parse(record.payload) as RecoveryBundle;
   const decoded = decodeRecovery(keys.recovery, bundle.event, bundle.parts);
   if(decoded.payload.protocol!=="arket.market.v1")throw new Error("This recovery record uses an unsupported trade protocol.");
   const member=decoded.payload.member as {id?:string;generation?:string;actor?:string;coordinator?:{network:string;authority:string}}|undefined;
-  const saved=decoded.payload as {stage?:string;funding?:{trade?:{member:typeof member}};payment?:{trade?:{member:typeof member}}};
-  const owner=member??saved.funding?.trade?.member??saved.payment?.trade?.member;
+  const saved=decoded.payload as {stage?:string;funding?:{member?:typeof member};payment?:{member?:typeof member}};
+  const owner=member??saved.funding?.member??saved.payment?.member;
   if(owner&&(owner.id!==record.trade_id||owner.generation!==record.generation||owner.actor!==record.actor))
     throw new Error("The encrypted trade terms differ from their storage binding.");
   if(owner&&(owner.coordinator?.network!==NETWORK||owner.coordinator.authority!==record.authority))
@@ -107,10 +113,10 @@ export function openCoordinatorRecovery(keys: WalletKeys, authority: string, sto
   if(decoded.payload.kind==="trade-command"){
     const signed=decoded.payload.signed as SignedTradeCommand;
     const command=signed?.command;
-    if(!command||command.command_id!==record.operation_id||command.trade_id!==record.trade_id||command.actor!==record.actor||
+    const commandBytes=command&&verifiedTraderCommandBytes(record.trade_id,signed);
+    if(!commandBytes||command.command_id!==record.operation_id||command.actor!==record.actor||
       command.action!==record.phase||command.action==="draft"&&JSON.parse(command.payload).generation!==record.generation||
-      hex(sha256(tradeCommandBytes(command)))!==record.request_digest||
-      !ed25519.verify(bytes(signed.signature),tradeCommandBytes(command),bytes(record.actor)))
+      hex(sha256(commandBytes))!==record.request_digest)
       throw new Error("The encrypted consent differs from its storage binding.");
     if(command.action==="match"){
       const take=JSON.parse(command.payload).take;
@@ -204,13 +210,15 @@ export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string
     }
     if(head.record.payload.standingState!==undefined){
       const c=signed?.command;
-      if(!signed||!c||!["funding","publish","match","standing"].includes(c.action)||!JSON.parse(c.payload).standing?.window)
+      if(!signed||!c||!["funding","publish","match","standing"].includes(c.action))throw new RecoveryFailure("invalid");
+      const payload=JSON.parse(c.payload);
+      if(!validStandingEnvelope(payload?.standing))
         throw new RecoveryFailure("invalid");
       const state=head.record.payload.standingState as StandingWindowState;
       let claim:SignedTradeCommand|undefined;
       if(c.action==="standing"){
         const closing=state?.window?.closing;
-        if(!closing||closing.trade!==c.trade_id||!sameRecoveryValue(closing.payload,JSON.parse(c.payload)))throw new RecoveryFailure("invalid");
+        if(!closing||closing.trade!==c.trade_id||!sameRecoveryValue(closing.payload,payload))throw new RecoveryFailure("invalid");
         claim={...signed,recovery:stored.recovery};
       }
       standingRecords.push({state,claim});
@@ -227,8 +235,8 @@ export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string
       const match=/^financial:([0-9a-f]{64}):(submit|finalize)$/.exec(record.entity);
       if(!match||record.revision!==1||record.parent!==null||record.payload.stage!==match[2])throw new RecoveryFailure("invalid");
       if(take&&match[1]===command.operation&&match[2]==="submit"){
-        const funding=(record.payload as Extract<FinancialRecord,{stage:"submit"}>).funding?.trade;
-        takeSubmit=funding?.action==="take"&&!!member&&funding.member.id===member.id&&
+        const funding=(record.payload as Extract<FinancialRecord,{stage:"submit"}>).funding;
+        takeSubmit=funding?.snapshot?.state==="listed"&&!!member&&funding.member.id===member.id&&
           funding.member.actor===member.actor&&funding.member.generation===member.generation;
       }
       const existing=records.get(record.entity);
@@ -285,7 +293,7 @@ export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string
       }
       const [operation]=financialOperations(heads),submit=operation?.stages.get("submit");
       if(submit?.stage!=="submit"||submit.protocol!=="arket.market.v1")throw new RecoveryFailure("invalid");
-      const member=submit.funding?.trade?.member??submit.payment?.trade?.member;
+      const member=submit.funding?.member??submit.payment?.member;
       if(member){await install(member);guard();}
       await commit(staged,progress,true);
       await admit(operation);guard();

@@ -92,7 +92,6 @@ export function PersonaPreview() {
   return <div className="trade-example help-persona">
     <div aria-live="polite">
       <Persona publicKey={samples[index]} mood={mood} tint />
-      <p>Standing · <strong>Established</strong></p>
     </div>
     <Button onClick={() => setIndex((index + 1) % samples.length)}>Change persona</Button>
     <div className="example-choice" role="group" aria-label="Example trade stage">
@@ -180,7 +179,7 @@ export function SignatureExample() {
       <strong>{count} of 3 · {outcome}</strong>
       <p>{count < 2 ? "No one can spend the locked Bitcoin alone."
         : count === 3 ? "Any two of these three can authorize a payout."
-        : signed[2] && signed[1] ? "The seller and Arket’s arbitrator can settle an eligible ruling or release a renewed escrow under the buyer’s prior approval."
+        : signed[2] && signed[1] ? "The seller and Arket’s arbitrator can settle a ruling or release Bitcoin with the buyer’s prior approval."
         : signed[2] ? "Arket’s arbitrator and one trader named in the ruling can settle it together."
         : "The buyer signs before paying. The seller adds their signature after receiving the money."}</p>
     </div>

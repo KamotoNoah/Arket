@@ -1,21 +1,44 @@
-import {ownedContractHandler,ownedContractKey,ownedContractTypes} from "./owned-contract";
-import {collectIntents,collectContracts,iteratePages,Estimator,isVirtualCoin} from "@arkade-os/sdk";
 import {
-  ArkAddress, classifyBoardingExpiry, Transaction, VtxoManager, contractSigner, identityDescriptor, Intent,
-  type ArkProvider, type ArkIntent, type BatchFinalizationEvent, type IntentRepository, type Wallet, VtxoScript, Ramps, type SettleParams,
+  isWalletContract, walletContractTypes,
+  collectBatchRegistrations,collectContracts,iteratePages,Estimator,isVirtualCoin,isTerminalBatchRegistrationState,PENDING_BATCH_REGISTRATION_STATES,
+  ArkAddress, classifyBoardingExpiry, type Transaction, VtxoManager, Proof,
+  type Contract, type OperatorProvider, type BatchRegistration, type BatchFinalizationEvent, type BatchRegistrationRepository, type Wallet, VtxoScript, Ramps, type SettleParams,
 } from "@arkade-os/sdk";
-import {hex,sats,fromBase64} from "../protocol";
+import {walletContractSigner} from "./contract-signing";
+import {hex,sats} from "../protocol";
+import {readPSBT} from "./psbt";
 import {RenewalPaused,FinancialPending,type WalletCommand,type WalletState} from "./types";
 import {checkRegistration,type SharedIntents} from "./input-exclusions";
 import {assertSettlementIntent,settlementBinding,intentBinding,type ObservedIntent,type WithdrawalPlan} from "./withdrawal";
 import {sameRecoveryValue} from "./recovery-store";
 
+export async function maintenanceContracts(wallet:Wallet){
+  const contracts=await collectContracts(wallet.contractRepository,{type:[...walletContractTypes,"boarding"]});
+  return new Map(contracts.map(contract=>[contract.script,contract]));
+}
+
+// A local receipt describes an exact self-settlement. Unrelated batch credits
+// and mixed or unknown inputs cannot identify a renewal.
+export function maintenanceReceipt(proof:Transaction,contracts:ReadonlyMap<string,Contract>){
+  if(proof.outputsLength!==1||proof.inputsLength<2)return;
+  const inputs=Array.from({length:proof.inputsLength-1},(_,i)=>proof.getInput(i+1));
+  const sources=inputs.map(input=>input.witnessUtxo&&contracts.get(hex(input.witnessUtxo.script)));
+  const boarding=sources.every(contract=>contract?.type==="boarding");
+  if(!boarding&&!sources.every(contract=>contract&&isWalletContract(contract)))return;
+  const output=proof.getOutput(0),destination=output.script&&contracts.get(hex(output.script));
+  if(!destination||!isWalletContract(destination)||output.amount===undefined)
+    throw new FinancialPending("The saved maintenance destination could not be authenticated. Its input reservations remain intact.");
+  const gross=inputs.reduce((sum,input)=>sum+input.witnessUtxo!.amount,0n),fee=gross-output.amount;
+  if(fee<0n)throw new FinancialPending("The saved maintenance record has invalid amounts. Its input reservations remain intact.");
+  return {boarding,inputs,destination,gross,fee,amount:output.amount};
+}
+
 export type ConversionReview={id:string;address:string;gross:string;fee:string;net:string;expiresAt?:number;
   inputs:{outpoint:string;value:string}[]};
 type ConversionPlan={params:SettleParams;binding:string;review:ConversionReview&{expiresAt:number}};
 class NoEligibleDeposits extends Error {}
-type TradeIntent=ArkIntent&{tradePreparation?:string};
-type DurableIntents=IntentRepository&{closeUnsubmitted:(prepared:ArkIntent)=>Promise<void>};
+type TradeIntent=BatchRegistration&{tradePreparation?:string};
+type DurableIntents=BatchRegistrationRepository&{closeUnsubmitted:(prepared:BatchRegistration)=>Promise<void>};
 
 // Explicit commands join the existing maintenance owner; startup and SDK
 // events still use the native methods, not these user-command checks.
@@ -66,11 +89,11 @@ async function previewBoardingSettlement(wallet:Wallet,fees:Parameters<Ramps["on
   return params;
 }
 
-export function retainBatchFinalization(repository:Pick<IntentRepository,"saveBatchRegistration">,saved:ArkIntent,
+function retainBatchFinalization(repository:Pick<BatchRegistrationRepository,"saveBatchRegistration">,saved:BatchRegistration,
   forfeits:string[],commitmentPSBT?:string){
   if(saved.partialForfeits.length&&!sameRecoveryValue(saved.partialForfeits,forfeits))
     throw new Error("The saved SDK forfeits differ from this exact round.");
-  const commitment=commitmentPSBT?Transaction.fromPSBT(fromBase64(commitmentPSBT)).id:undefined;
+  const commitment=commitmentPSBT?readPSBT(commitmentPSBT).id:undefined;
   if(commitment&&saved.commitmentTransactionId&&commitment!==saved.commitmentTransactionId)
     throw new Error("The saved SDK commitment differs from this exact round.");
   return repository.saveBatchRegistration({...saved,partialForfeits:forfeits,
@@ -81,20 +104,20 @@ export function retainBatchFinalization(repository:Pick<IntentRepository,"saveBa
 // "cancelled" after a lost delete reply. Keep its repository/lifecycle, but
 // make the public provider require the durable exact SDK row before disclosure.
 // Never turn an inconclusive SDK terminal label into permission to reuse inputs.
-export function durableSdkIntents(repository:IntentRepository,changed:(id:string,state:ArkIntent["state"])=>void=()=>{}):DurableIntents {
+export function durableSdkIntents(repository:BatchRegistrationRepository,changed:(id:string)=>void=()=>{}):DurableIntents {
   return new Proxy(repository,{get(target,name){
-    if(name==="closeUnsubmitted")return async(prepared:ArkIntent)=>{
-      const [saved]=await collectIntents(target,{proofTxIds:[prepared.proofTxId]});
+    if(name==="closeUnsubmitted")return async(prepared:BatchRegistration)=>{
+      const [saved]=await collectBatchRegistrations(target,{proofTxIds:[prepared.proofTxId]});
       if(!saved||!["waiting_to_submit","waiting_for_batch"].includes(saved.state)||saved.registrationId||saved.batchId||saved.commitmentTransactionId||saved.partialForfeits.length||
         !sameRecoveryValue({...saved,state:undefined,updatedAt:undefined},{...prepared,state:undefined,updatedAt:undefined}))
         throw new FinancialPending("The saved intent changed before local cancellation. Its exact inputs remain reserved.");
       // Called only by the live registration invocation before provider entry.
       // SDK/local cancellation labels alone never pass the normal save guard.
-      try{await target.saveBatchRegistration({...saved,state:"cancelled",cancellationReason:"Not submitted: stopped before provider transport",unsubmitted:intentBinding(saved)} as ObservedIntent);changed(saved.proofTxId,"cancelled");}
+      try{await target.saveBatchRegistration({...saved,state:"cancelled",cancellationReason:"Not submitted: stopped before provider transport",unsubmitted:intentBinding(saved)} as ObservedIntent);changed(saved.proofTxId);}
       catch(error){throw Object.assign(new FinancialPending("Local cancellation could not be saved; keep this exact intent and its input reservations.",{cause:error}),{unsubmitted:true});}
     };
-    if(name==="saveBatchRegistration")return async(intent:ArkIntent)=>{
-      const [previous]=await collectIntents(target, {proofTxIds:[intent.proofTxId]});
+    if(name==="saveBatchRegistration")return async(intent:BatchRegistration)=>{
+      const [previous]=await collectBatchRegistrations(target, {proofTxIds:[intent.proofTxId]});
       if(previous){
         if(previous.registerProof!==intent.registerProof||previous.registerProofMessage!==intent.registerProofMessage||
           previous.deleteProof!==intent.deleteProof)throw new Error("The SDK intent changed its exact signed authorization.");
@@ -103,13 +126,13 @@ export function durableSdkIntents(repository:IntentRepository,changed:(id:string
       }
       const scope=(previous as TradeIntent|undefined)?.tradePreparation;
       await target.saveBatchRegistration(scope?{...intent,tradePreparation:scope} as TradeIntent:intent);
-      changed(intent.proofTxId,intent.state);
+      changed(intent.proofTxId);
     };
     const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
   }}) as DurableIntents;
 }
 
-export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:SharedIntents<DurableIntents>,options:{
+export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repository:SharedIntents<DurableIntents>,options:{
   current:()=>boolean;allowed:(reviewedWithdrawal?:boolean)=>boolean;receiving:()=>boolean;
   watchingDeposit?:()=>boolean;
   changed:(state:{phase:"running"|"ready"|"paused";stage:string;reason?:"provider"|"fee"|"recovery"|"outcome"})=>void;
@@ -157,16 +180,26 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
       guard();currentRound?.signal.throwIfAborted();return result;
     }finally{clearTimeout(timer);}
   }
-  const native=new Proxy(provider,{get(target,name){
-    if(name==="registerIntent")return async(intent:Parameters<ArkProvider["registerIntent"]>[0])=>{
+  async function advance(key:"registrationId"|"batchId",id:string,send:()=>Promise<void>){
+    guard();
+    const [saved]=await collectBatchRegistrations(repository,{proofTxIds:[attemptID??""]});guard();
+    if(!saved||saved[key]!==id)throw new Error("The SDK round could not be retained before its next effect.");
+    return transmit(send);
+  }
+  const batch:Pick<OperatorProvider,"getInfo"|"getEventStream"|"registerIntent"|"deleteIntent"|"confirmRegistration"|
+    "submitTreeNonces"|"submitTreeSignatures"|"submitSignedForfeitTxs">={
+    getInfo:()=>provider.getInfo(),
+    getEventStream:(signal,topics)=>provider.getEventStream(AbortSignal.any([signal,lifetime.signal,...(round?[round.signal]:[])]),topics),
+    async registerIntent(intent){
       await dispatchGuard();
-      const id=Transaction.fromPSBT(fromBase64(intent.proof)).id;
-      const [saved]=await collectIntents(repository, {proofTxIds:[id]});guard();
-      if(!saved||saved.state!=="waiting_to_submit"||saved.registerProof!==intent.proof||saved.registerProofMessage!==Intent.encodeMessage(intent.message))
+      const encoded=intent.proof,proof=readPSBT(encoded),id=proof.id;
+      const [saved]=await collectBatchRegistrations(repository, {proofTxIds:[id]});guard();
+      if(!saved||saved.state!=="waiting_to_submit"||saved.registerProof!==encoded||intent.proof!==encoded||saved.registerProofMessage!==Proof.encodeMessage(intent.message))
         throw new Error("The SDK could not durably prepare this exact intent. No replacement was registered.");
-      if(tradePreparation)assertSettlementIntent(intent,tradePreparation,[]);
-      if(approvedWithdrawal)assertSettlementIntent(intent,approvedWithdrawal);
-      if(approvedConversion)assertSettlementIntent(intent,approvedConversion,[]);
+      const indices=intent.message.onchain_output_indexes;
+      if(tradePreparation)assertSettlementIntent(proof,indices,tradePreparation.params,[]);
+      if(approvedWithdrawal)assertSettlementIntent(proof,indices,approvedWithdrawal.params,[0]);
+      if(approvedConversion)assertSettlementIntent(proof,indices,approvedConversion.params,[]);
       await checkRegistration(repository,saved);
       // Persist the conservative attempted state before the first transmission.
       // A crash/lost reply stays excluded; no fresh signing session retries it.
@@ -179,7 +212,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
         if(approvedConversion)publishConversion({phase:"running",id,review:approvedConversion.review,stage:"Conversion is in progress. Waiting for the Ark provider."});
         return await transmit(async()=>{
           registrationEntered=true;
-          return target.registerIntent(intent);
+          return provider.registerIntent(intent);
         });
       }catch(error){
         if(!registrationEntered){
@@ -190,42 +223,26 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
         }
         throw error;
       }
-    };
-    if(name==="deleteIntent")return async()=>{
+    },
+    async deleteIntent(){
       throw new Error("An uncertain SDK intent needs provider completion/cancellation evidence; local cleanup cannot release it.");
-    };
-    if(name==="submitSignedForfeitTxs")return async(...args:Parameters<ArkProvider["submitSignedForfeitTxs"]>)=>{
+    },
+    async submitSignedForfeitTxs(forfeits,commitment){
       guard();
-      const [saved]=await collectIntents(repository, {proofTxIds:[attemptID??""]});guard();
+      const [saved]=await collectBatchRegistrations(repository, {proofTxIds:[attemptID??""]});guard();
       if(!saved)throw new Error("The SDK signing plan is not durable. No new signatures were sent.");
       // VTXO-only withdrawals submit forfeits without a signed commitment.
       // The SDK has just validated this round's finalization before signing.
       // Retain its transaction ID in the same write as the exact forfeits.
       if(approvedWithdrawal&&(!withdrawalFinalization||withdrawalFinalization.id!==saved.batchId))
         throw new Error("The withdrawal finalization differs from its saved SDK batch.");
-      await retainBatchFinalization(repository,saved,args[0],args[1]??withdrawalFinalization?.commitmentTx);guard();
-      return transmit(()=>target.submitSignedForfeitTxs(...args));
-    };
-    if(["confirmRegistration","submitTreeNonces","submitTreeSignatures"].includes(String(name)))
-      return async(...args:unknown[])=>{
-        guard();
-        const [saved]=await collectIntents(repository, {proofTxIds:[attemptID??""]});guard();
-        if(!saved||(name==="confirmRegistration"?saved.registrationId!==args[0]:saved.batchId!==args[0]))
-          throw new Error("The SDK round could not be retained before its next effect.");
-        return transmit(()=>(Reflect.get(target,name,target) as (...args:unknown[])=>Promise<unknown>).apply(target,args));
-      };
-    if(name==="getEventStream")return (signal:AbortSignal,topics?:string[])=>target.getEventStream(AbortSignal.any([signal,lifetime.signal,...(round?[round.signal]:[])]),topics??[]);
-    if(name==="settle")return async(params:Parameters<Wallet["settle"]>[0],callback?:Parameters<Wallet["settle"]>[1])=>{
-      try{return await transmit(()=>Reflect.get(target,"settle",target).apply(target,[params,callback]));}
-      catch(error){
-        // Batch failure persistence runs inside settle's own error path. Give
-        // it a bounded window before the guarded maintenance round ends.
-        await new Promise(resolve=>setTimeout(resolve,50)).catch(()=>{});
-        throw error;
-      }
-    };
-    const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
-  }});
+      await retainBatchFinalization(repository,saved,forfeits,commitment??withdrawalFinalization?.commitmentTx);guard();
+      return transmit(()=>provider.submitSignedForfeitTxs(forfeits,commitment));
+    },
+    confirmRegistration:id=>advance("registrationId",id,()=>provider.confirmRegistration(id)),
+    submitTreeNonces:(id,key,nonces)=>advance("batchId",id,()=>provider.submitTreeNonces(id,key,nonces)),
+    submitTreeSignatures:(id,key,signatures)=>advance("batchId",id,()=>provider.submitTreeSignatures(id,key,signatures)),
+  };
   let tip:Awaited<ReturnType<typeof options.chainTip>>|undefined,tipAt=0,tipRead:Promise<NonNullable<typeof tip>>|undefined;
   function chainTip(){
     guard();
@@ -300,8 +317,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
       if(!params?.inputs?.length||!params.outputs?.length)throw new Error("SDK maintenance needs exact selected inputs and a wallet destination.");
       if(withdrawal&&settlementBinding(params)!==withdrawal.binding)throw new Error("Financial withdrawal changes its exact approved inputs or outputs.");
       const locked=new Set((await repository.getLockedVtxoOutpoints()).map(p=>`${p.txid}:${p.vout}`));
-      const contracts=await collectContracts(wallet.contractRepository, {type:[...ownedContractTypes,"boarding"]});
-      const byScript=new Map(contracts.map(contract=>[contract.script,contract]));
+      const byScript=await maintenanceContracts(wallet);
       let inputValue=0n,outputValue=0n,boardingValue=0n;
       const boardingInputs:typeof params.inputs=[];
       for(const coin of params.inputs){
@@ -323,15 +339,9 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
         }
         const address=ArkAddress.decode(output.address),script=hex(address.pkScript);
         const contract=byScript.get(script);
-        if(!contract||!ownedContractHandler(contract.type,contract.params))
+        if(!contract||!isWalletContract(contract))
           throw new Error("Automatic maintenance must return funds to this wallet.");
-        // SDK index zero has no rotated descriptor metadata. Its baseline
-        // descriptor is valid only when it proves this exact contract key.
-        const descriptor=typeof contract.metadata?.signingDescriptor==="string"
-          ?contract.metadata.signingDescriptor:await identityDescriptor(wallet.identity);
-        const signer=await contractSigner(wallet,descriptor);
-        if(hex(await signer.xOnlyPublicKey())!==ownedContractKey(contract.type,contract.params))
-          throw new Error("The maintenance destination descriptor does not own its output.");
+        await walletContractSigner(wallet,contract);
       }
       if(withdrawal){
         if(boarding||inputValue-outputValue!==BigInt(withdrawal.review.fee))throw new Error("Financial withdrawal changes its approved fee or ordinary inputs.");
@@ -418,7 +428,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
   const view=new Proxy(wallet,{get(target,name){
     if(name==="settle")return (...[params,callback,hooks]:Parameters<Wallet["settle"]>)=>maintain(params,callback,undefined,undefined,hooks);
     if(name==="onchainProvider")return onchain;
-    if(name==="arkProvider")return native;
+    if(name==="arkProvider")return batch;
     // Keep the SDK's selection, including its in-flight input holds, while
     // routing its one boarding read through this view's pause/progress boundary.
     // This manager handles current-signer conversion. Explicit recovery owns historical Bitcoin addresses.
@@ -456,7 +466,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
       }
     };
     if(name==="getVtxos")return async(...args:Parameters<Wallet["getVtxos"]>)=>{
-      const contracts=await collectContracts(target.contractRepository, {type:ownedContractTypes});
+      const contracts=await collectContracts(target.contractRepository, {type:[...walletContractTypes]});
       const scripts=new Set(contracts.map(c=>c.script)),locked=new Set((await repository.getLockedVtxoOutpoints()).map(p=>`${p.txid}:${p.vout}`));
       return (await target.getVtxos(...args)).filter(c=>scripts.has(c.script)&&!locked.has(`${c.txid}:${c.vout}`));
     };
@@ -508,8 +518,8 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
       }
       const version=++reviewVersion;
       [intents,contracts]=await Promise.all([
-        collectIntents(repository,{states:["waiting_to_submit","waiting_for_batch","batch_in_progress"]}),
-        collectContracts(wallet.contractRepository,{type:[...ownedContractTypes,"boarding"]}),
+        collectBatchRegistrations(repository,{states:PENDING_BATCH_REGISTRATION_STATES}),
+        maintenanceContracts(wallet),
       ]);
       guard();
       if(version===reviewVersion&&!work&&selection===conversionSelection)break;
@@ -517,17 +527,15 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
     }
     const views:NonNullable<WalletState["conversion"]>[]=[];
     for(const saved of intents){
-      const proof=Transaction.fromPSBT(fromBase64(saved.registerProof));
+      const proof=readPSBT(saved.registerProof);
       const message=JSON.parse(saved.registerProofMessage) as {onchain_output_indexes?:number[]};
-      if(message.onchain_output_indexes?.length||proof.outputsLength!==1)continue;
-      const inputs=Array.from({length:proof.inputsLength-1},(_,i)=>proof.getInput(i+1));
-      if(!inputs.length||!inputs.every(input=>input.witnessUtxo&&contracts.some(contract=>contract.type==="boarding"&&contract.script===hex(input.witnessUtxo!.script))))continue;
-      const output=proof.getOutput(0),destination=contracts.find(contract=>contract.type!=="boarding"&&output.script&&contract.script===hex(output.script));
-      if(proof.id!==saved.proofTxId||!destination||output.amount===undefined)throw new FinancialPending("The saved Bitcoin conversion could not be authenticated. Its input reservations remain intact.");
-      const gross=inputs.reduce((sum,input)=>sum+input.witnessUtxo!.amount,0n),fee=gross-output.amount;
-      if(fee<0n)throw new FinancialPending("The saved Bitcoin conversion has invalid amounts. Its input reservations remain intact.");
+      if(message.onchain_output_indexes?.length)continue;
+      const receipt=maintenanceReceipt(proof,contracts);
+      if(!receipt?.boarding)continue;
+      if(proof.id!==saved.proofTxId)throw new FinancialPending("The saved Bitcoin conversion could not be authenticated. Its input reservations remain intact.");
+      const {destination,gross,fee,amount,inputs}=receipt;
       views.push({phase:"paused",id:saved.proofTxId,stage:"The conversion is paused until the provider confirms its result. Its deposits stay reserved.",
-        review:{id:saved.proofTxId,address:destination.address,gross:String(gross),fee:String(fee),net:String(output.amount),
+        review:{id:saved.proofTxId,address:destination.address,gross:String(gross),fee:String(fee),net:String(amount),
           inputs:inputs.map(input=>({outpoint:`${hex(input.txid!)}:${input.index}`,value:String(input.witnessUtxo!.amount)}))}});
     }
     const preferred=id??conversionView?.value.id;
@@ -537,7 +545,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
   }
   // The SDK calls its own wallet's provider inside settle, rather than the
   // manager view's provider. Bind only batch calls at the connection boundary.
-  return {provider:native,get started(){return !!manager;},get signal(){return round?.signal;},
+  return {provider:batch,get started(){return !!manager;},get signal(){return round?.signal;},
     active:()=>!!work,interrupt(signal:AbortSignal|undefined){if(signal&&round?.signal===signal)round.abort();},
     withdraw:(plan:WithdrawalPlan)=>maintain(plan.params,undefined,plan),
     async conversion(action:"review"|"send"|"cancel"|"inspect",id?:string){
@@ -561,7 +569,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
       publishConversion({phase:"running",review:approved.review,stage:"Checking your approved conversion against current inputs and fees"});
       void maintain(approved.params,undefined,undefined,approved).catch(()=>{});
     },
-    async pending(){return (await repository.getBatchRegistrationsPage({states:["waiting_to_submit","waiting_for_batch","batch_in_progress"]},{limit:1})).items.length>0;},
+    async pending(){return (await repository.getBatchRegistrationsPage({states:PENDING_BATCH_REGISTRATION_STATES},{limit:1})).items.length>0;},
     start(){
       guard();if(manager)return;
       // Keep one SDK poll and its failure backoff. An open Receive screen or
@@ -587,10 +595,12 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Sha
       for await(const intent of iteratePages<TradeIntent,string>(page=>repository.getBatchRegistrationsPage(undefined,page))){
         guard();
         // The caller rechecks fresh funds even when a previous renewal already finished.
-        if(intent.tradePreparation===scope && ["batch_succeeded","batch_failed","cancelled","delegation_not_submitted"].includes(intent.state))return;
-        if(intent.tradePreparation===scope)
+        const finished=isTerminalBatchRegistrationState(intent.state);
+        if(intent.tradePreparation===scope){
+          if(finished)return;
           throw new FinancialPending("This contribution already used its renewal attempt. Check the available funds.");
-        if(["waiting_to_submit","waiting_for_batch","batch_in_progress"].includes(intent.state))
+        }
+        if(!finished)
           throw new FinancialPending("Arket is still checking a saved wallet batch.");
       }
       // Scheduled renewal defers executor-watched coins until close to expiry.

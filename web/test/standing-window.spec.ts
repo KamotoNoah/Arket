@@ -3,7 +3,8 @@ import {expectStanding} from "./standing-helpers";
 import {observeWallet} from "../../scripts/live-lightning";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
-import {receiveArkAddress, createWallet,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,openSavedTrade,restoreWallet,takeOffer} from "./helpers";
+import {receiveArkAddress,createWallet,restoreWallet} from "./helpers";
+import {navigate,prepareOfferReview,confirmOffer,confirmTradeAction,openSavedTrade,openSettingsSection,takeOffer} from "../../scripts/live-browser";
 
 test("a funded offer does not block another offer, and each bond returns once",async({browser})=>{
  test.setTimeout(120000);
@@ -109,5 +110,17 @@ test("two matched trades reconcile one maker reputation without another admissio
    }
   }
   await expect.poll(()=>makerClosures.size).toBe(1);
+  await expect(maker.locator("body")).not.toContainText(/\b(?:standings?|reputation)\b/i);
+  await navigate(maker,"Settings");
+  await expect(maker.locator("body")).not.toContainText(/\b(?:standings?|reputation)\b/i);
+  await openSettingsSection(maker,"wallet");
+  const reputation=maker.locator("details").filter({has:maker.getByText("Reputation",{exact:true})});
+  await expect(reputation.locator("summary")).toBeVisible();
+  await expect(reputation.locator(".disclosure-content")).toBeHidden();
+  await reputation.locator("summary").click();
+  await expect(reputation.getByText("New · 2/10",{exact:true})).toBeVisible();
+  await expect(reputation).toContainText("This score is experimental. Arket doesn’t currently use it for trading.");
+  await navigate(maker,"Home");
+  await expect(reputation).toHaveCount(0);
  }finally{await Promise.all(contexts.map(context=>context.close()));await f.close();}
 });

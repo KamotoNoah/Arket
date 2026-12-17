@@ -7,11 +7,14 @@ import {noticeTag,noticeTarget} from "./notice-target";
 import {tradeNotifications} from "./notifications";
 import {closedTrade,tradeStatus} from "./view";
 
-const funding=(start=1000)=>({
-  maker:{actor:"maker"},taker:{actor:"taker"},matchedAt:start,matchProof:{matchedAt:start},directFunding:{fundingWindow:600},
-  fundingDeadline:start+600,takerConsent:{},locks:[{role:"maker_bond"},{role:"taker_bond"}],
+const matchedAt=1_700_000_000, fundingWindow=7200;
+const fundingEnd=matchedAt+fundingWindow, fundingWarning=fundingEnd-300;
+const funding=(start=matchedAt)=>({
+  maker:{actor:"maker"},taker:{actor:"taker"},matchedAt:start,matchProof:{matchedAt:start},directFunding:{fundingWindow},
+  latestMatchAt:start+86400,fundingDeadline:start+fundingWindow,takerConsent:{},locks:[{role:"maker_bond"},{role:"taker_bond"}],
 });
-const payment={paymentReadyAt:1100,deadline:4700,timingProof:{readyAt:1100,deadline:4700}};
+const readyAt=fundingEnd-500, deadline=readyAt+3600, paymentWarning=deadline-720;
+const payment={paymentReadyAt:readyAt,deadline,timingProof:{readyAt,deadline}};
 const row=(id:string,state:Trade["state"],details:object,maker_role:Trade["maker_role"]="seller")=>({
   id,state,maker:"maker",taker:"taker",maker_role,revision:"1",details:JSON.stringify(details),
 } as Trade);
@@ -19,48 +22,52 @@ const own=()=>"maker";
 test("Home ranks personal deadlines and actions before waiting, including the sixth trade",()=>{
  const waiting=Array.from({length:6},(_,i)=>row(String(i),"funded",payment));
  const input=[...waiting,row("refund","refunding",{...funding(),outcome:"early_refund",earlyCancellation:{returns:{taker:{}}}}),
-   row("report","payment_sent",{...payment,paymentReport:{}}),row("later","matched",funding(1100)),row("first","matched",funding())];
- const {trades,priorities,next}=prioritizeTrades(input,own,1240);
+   row("report","payment_sent",{...payment,paymentReport:{}}),row("later","matched",funding(matchedAt+100)),row("first","matched",funding())];
+ const {trades,priorities,next}=prioritizeTrades(input,own,fundingWarning-60);
  assert.deepEqual(trades.map(t=>t.id),["first","later","report","refund","0","1","2","3","4","5"]);
  assert.equal(priorities.get("report")?.label,"Check payment");
  assert.equal(priorities.get("refund")?.label,"Recover funds");
- assert.equal(next,1480);
+ assert.equal(next,fundingWarning);
  assert.equal(input[0].id,"0");
 });
 test("funding alerts follow the maker clock and switch to taker recovery at the exact deadline",()=>{
  for(const role of ["buyer","seller"] as const){
   const rows=[row("trade","matched",funding(),role)];
   const taker=()=>"taker";
-  assert.equal(prioritizeTrades(rows,own,1479).reminders.length,0);
-  assert.equal(prioritizeTrades(rows,own,1480).reminders[0].kind,"funding_due");
-  assert.equal(prioritizeTrades(rows,taker,1599).next,1600);
-  assert.equal(prioritizeTrades(rows,taker,1599).reminders.length,0);
-  assert.equal(prioritizeTrades(rows,own,1600).reminders.length,0);
-  assert.equal(prioritizeTrades(rows,taker,1600).reminders[0].kind,"recover");
-  assert.equal(prioritizeTrades(rows,()=>"visitor",1500).reminders.length,0);
+  assert.equal(prioritizeTrades(rows,own,fundingWarning-1).reminders.length,0);
+  assert.equal(prioritizeTrades(rows,own,fundingWarning).reminders[0].kind,"funding_due");
+  assert.equal(prioritizeTrades(rows,taker,fundingEnd-1).next,fundingEnd);
+  assert.equal(prioritizeTrades(rows,taker,fundingEnd-1).reminders.length,0);
+  assert.equal(prioritizeTrades(rows,own,fundingEnd).reminders.length,0);
+  assert.equal(prioritizeTrades(rows,taker,fundingEnd).reminders[0].kind,"recover");
+  assert.equal(prioritizeTrades(rows,()=>"visitor",fundingWarning).reminders.length,0);
  }
- for(const stale of [{outcome:"pairing"},{funding:{maker:{}}},{makerBondPaired:true},{paymentReadyAt:1000},{locks:[]},{fundingDeadline:1005},{matchProof:null}]){
+ for(const stale of [
+   {latestMatchAt:undefined},{directFunding:{fundingWindow:600},fundingDeadline:matchedAt+600},
+   {outcome:"pairing"},{funding:{maker:{}}},{makerBondPaired:true},{paymentReadyAt:matchedAt},{locks:[]},{fundingDeadline:matchedAt+5},{matchProof:null},
+ ]){
    const rows=[row("trade","matched",{...funding(),...stale})];
-   assert.equal(prioritizeTrades(rows,own,1500).reminders.length,0);
-   assert.equal(prioritizeTrades(rows,()=>"taker",1600).reminders.length,0);
+   assert.equal(prioritizeTrades(rows,own,matchedAt).deadlines.length,0);
+   assert.equal(prioritizeTrades(rows,own,fundingWarning).reminders.length,0);
+   assert.equal(prioritizeTrades(rows,()=>"taker",fundingEnd).reminders.length,0);
  }
 });
 test("only a funded buyer with the current payment clock receives a reminder",()=>{
  const rows=[row("trade","funded",payment,"buyer")];
- assert.equal(prioritizeTrades(rows,own,3979).next,3980);
- const due=prioritizeTrades(rows,own,3980);
- assert.equal(due.next,4700);
+ assert.equal(prioritizeTrades(rows,own,paymentWarning-1).next,paymentWarning);
+ const due=prioritizeTrades(rows,own,paymentWarning);
+ assert.equal(due.next,deadline);
  assert.equal(due.reminders[0].kind,"payment_due");
- assert.equal(prioritizeTrades(rows,()=>"taker",3980).reminders.length,0);
- assert.equal(prioritizeTrades(rows,own,4700).reminders.length,0);
+ assert.equal(prioritizeTrades(rows,()=>"taker",paymentWarning).reminders.length,0);
+ assert.equal(prioritizeTrades(rows,own,deadline).reminders.length,0);
  const migrating={...payment,...funding(),makerBondPaired:true,operator:CHAIN.retiredSigners[0].slice(2)};
- const during=prioritizeTrades([row("trade","funded",migrating,"buyer")],own,4000);
+ const during=prioritizeTrades([row("trade","funded",migrating,"buyer")],own,paymentWarning+20);
  assert.equal(during.reminders.length,0);
  assert.equal(during.priorities.get("trade")?.label,"Check escrow");
  const renewed={...migrating,locks:migrating.locks.map(lock=>({...lock,signer:CHAIN.signer.slice(2)}))};
- assert.equal(prioritizeTrades([row("trade","funded",renewed,"buyer")],own,4000).reminders[0].kind,"payment_due");
- for(const changed of [{paymentReport:{}},{cancellation:{}},{dispute:{}},{deadline:4750},{timingProof:null}]){
-  assert.equal(prioritizeTrades([row("trade","funded",{...payment,...changed},"buyer")],own,4000).reminders.length,0);
+ assert.equal(prioritizeTrades([row("trade","funded",renewed,"buyer")],own,paymentWarning+20).reminders[0].kind,"payment_due");
+ for(const changed of [{paymentReport:{}},{cancellation:{}},{dispute:{}},{deadline:deadline+50},{timingProof:null}]){
+  assert.equal(prioritizeTrades([row("trade","funded",{...payment,...changed},"buyer")],own,paymentWarning+20).reminders.length,0);
  }
  const alerts=tradeNotifications();
  alerts.start("1");

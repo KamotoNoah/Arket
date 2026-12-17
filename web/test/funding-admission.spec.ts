@@ -5,7 +5,11 @@ import {walletState,observeWallet} from "../../scripts/live-lightning";
 import {details} from "../src/trade/model";
 import {deriveKeys} from "../src/wallet/keys";
 import {boardingFixture} from "./boarding-fixture";
-import {receiveArkAddress,reviewFundedTake,confirmFundedTake,confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet,workerFaultScript} from "./helpers";
+import {receiveArkAddress,connectWallet,createWallet,restoreWallet,unlockWallet,workerFaultScript} from "./helpers";
+import {
+  reviewFundedTake,confirmFundedTake,confirmOffer,confirmTradeAction,navigate,openSavedTrade,
+  prepareOfferReview,
+} from "../../scripts/live-browser";
 
 for(const retry of ["resume","renew"] as const)
 test(`paused listing refuses a prepared take and failed cleanup survives reload and ${retry}`,async({browser})=>{
@@ -90,7 +94,7 @@ IDBObjectStore.prototype.put=function(row,...key){
     await expect.poll(async()=>(await f.trade(id)).state).toBe("paused");
     release();
     await expect(taker.locator("html")).toHaveAttribute("data-funding-cleanup-failed","true");
-    await expect.poll(async()=>(await walletState(taker)).financialRecovery?.pending?.kind).toBe("trade");
+    await expect.poll(async()=>(await walletState(taker)).financialRecovery?.pending?.tradeID).toBe(id);
     expect(f.calls.submitArk).toBe(before);
     await taker.reload();await unlockWallet(taker);await navigate(taker,"Market");
     await expect.poll(async()=>(await walletState(taker)).availableSats,{timeout:30000}).toBe("302500");
@@ -100,8 +104,14 @@ IDBObjectStore.prototype.put=function(row,...key){
     if(retry==="renew"){
       const original=details(await f.trade(id)).generation;
       await f.expireOffer(id);
+      // Let the cached room finish a local sync before the coordinator
+      // supplies the expired offer at the same revision.
+      const stop=f.serviceHook(async(request,phase)=>{
+        if(phase==="reply"&&request.operation==="snapshot")await new Promise(resolve=>setTimeout(resolve,350));
+      });
       await maker.reload();await unlockWallet(maker,false);await openSavedTrade(maker,id);
       await maker.getByRole("button",{name:"Renew offer",exact:true}).click();
+      stop();
       await expect.poll(async()=>{
         const trade=await f.trade(id);
         return trade.state==="listed"&&details(trade).generation!==original;

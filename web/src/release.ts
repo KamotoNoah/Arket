@@ -1,8 +1,8 @@
-import type {components} from "./api.gen";
+import type {components} from "./api.gen.ts";
 type Network=components["schemas"]["DeploymentNetwork"];
 type ReleaseIdentity={network:Network;coordinator:string;service:string;treasuryDescriptor?:string};
 type WebProxyPreview=ReleaseIdentity&{backupAuthRelay?:string};
-export type WebRelease={origin:string}&ReleaseIdentity;
+type WebRelease={origin:string}&ReleaseIdentity;
 
 // Replaced at build time in both the browser and worker bundles.
 declare const __ARKET_WEB_RELEASE__:WebRelease|null;
@@ -62,7 +62,7 @@ export function backupAuthTags(tags:string[][],origin=browserLocation?.origin,ca
 }
 
 export function requireReleaseIdentity(descriptor:components["schemas"]["ServiceConnection"],release:ReleaseIdentity){
-  if(descriptor.network!==release.network||(descriptor.coordinator??"arket-local-v1")!==release.coordinator||descriptor.service!==release.service)
+  if(descriptor.network!==release.network||descriptor.coordinator!==release.coordinator||descriptor.service!==release.service)
     throw new Error("The coordinator identity differs from this Arket release.");
 }
 

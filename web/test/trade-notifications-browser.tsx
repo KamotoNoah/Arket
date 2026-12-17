@@ -69,21 +69,17 @@ export function mountNotifications(offer:boolean){
       if(!peer)throw Error("This fixture needs a matched peer.");
       await personaIcon(peer.appearance??peer.actor);
     },
-    fundingClock(seq:number,remaining:number){
+    fundingClock(seq:number){
       advance("match",seq);
-      const d=JSON.parse(trade.details!),deadline=Math.floor(Date.now()/1000)+remaining;
-      d.matchedAt=deadline-600;
+      // Use the matched offer’s funding window. Its five-minute warning is one minute away.
+      const d=JSON.parse(trade.details!),now=Math.floor(Date.now()/1000);
+      d.fundingDeadline=now+360;
+      d.matchedAt=d.fundingDeadline-d.directFunding.fundingWindow;
       d.matchProof={matchedAt:d.matchedAt};
-      d.fundingDeadline=deadline;
-      d.directFunding={fundingWindow:600};
-      delete d.deadline;
-      delete d.paymentReadyAt;
-      delete d.timingProof;
-      delete d.makerBondPaired;
-      d.locks=[{role:"maker_bond"},{role:"taker_bond"}];
       trade={...trade,details:JSON.stringify(d),revision:String(Number(trade.revision)+1)};
       change({kind:"trade_changed",trade_id:trade.id,revision:trade.revision,update:event(seq,"match")});
       flush();
+      return now;
     },
     emit(seq:number,action:string,source?:TradeUpdate["source"]){
       const kind=advance(action,seq);

@@ -21,7 +21,7 @@ npm ci
 npm run build
 ```
 
-Installation checks the patched SDK and Swap packages and prepares the Nostr dependency. The build checks the generated escrow code. After editing [contract sources](../contracts/), run `npm run generate:contracts` and review both the Go and TypeScript changes. Use `npm run generate` for contracts and API bindings together.
+Installation checks both patched packages against `package-lock.json` and prepares the Nostr dependency. Run `npm run sdk:build` to rebuild the SDK and Swap archives from the pinned upstream source and compare them byte for byte. The build checks the generated escrow code. After editing [contract sources](../contracts/), run `npm run generate:contracts` and review both the Go and TypeScript changes. Use `npm run generate` for contracts and API bindings together.
 
 The coordinator uses PostgreSQL and a separately provisioned Nostr relay. Copy [`.env.example`](../.env.example) to `.env` if you have not already done so. Uncomment the local `ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` entries. If you change the Compose port, update both the port and the database URL before starting PostgreSQL.
 
@@ -41,11 +41,14 @@ In another terminal, run the coordinator from the checkout root.
 
 This fixture seeds simulated listings and disables coordinator settlement. Use the [local escrow regtest](#local-escrow-regtest) for funded scenarios.
 
-Use a fresh database and a new test wallet for `arket-market-v5`. The coordinator
-rejects an incompatible database without changing its trades. This build opens
-separate browser storage for sign-in, trades, recovery and public listings.
-Earlier test records stay on disk. There is no migration. Use a new test phrase
-because wallet keys and SDK reservations are still tied to the same account.
+Start with a fresh database, browser or app profile and test phrase for `arket-market-v5`.
+The coordinator installs the schema in one transaction. Both startup and
+`-check-schema` verify an existing database without changing saved records.
+Required structures include private case chat and the unique index that limits
+each writer to one pending submission. Wallet keys and SDK reservations stay
+tied to the account.
+
+Use a new profile for the current IndexedDB schemas (wallet 8, batch registrations 2 and swaps 7). The app leaves earlier databases untouched and does not upgrade older profiles or backups.
 
 Fresh Compose databases receive the local Mutinynet identity during initialization. The coordinator checks the identity before starting. For separate deployments, run the following from the repository root as a PostgreSQL administrator, once per fresh database. This example provisions Mutinynet.
 
@@ -116,6 +119,8 @@ Pass `ARKET_WEB_RELEASE` to the build command or export it in the invoking shell
 ARKET_WEB_RELEASE="{\"origin\":\"https://mutinynet.market.example\",\"network\":\"mutinynet\",\"coordinator\":\"arket-local-v1\",\"service\":\"$SERVICE_PUBKEY\"}" npm run build
 ```
 
+Every web and installed service descriptor includes `network`, `coordinator`, `service` and `relays`.
+Use the same coordinator identity in the descriptor and wallet configuration for each network.
 On each public browser startup the release checks the origin and fetches a fresh same-origin `/service.json` before loading the wallet. An unavailable or mismatched descriptor blocks startup, including offline unlock, until verification succeeds. Local development builds open on loopback. The native shell uses its installed configuration. Both release profiles open the wallet after verifying the coordinator identity. Run `node scripts/test-web-release.mjs` to exercise both profiles with reserved example domains in Chromium.
 
 For a Mutinynet preview behind an HTTPS reverse proxy, set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and `service` and run `npm run build`. The build pins the service identity and uses the browser's HTTPS origin to fetch `/service.json` and connect to `/relay`. If the backup relay uses a separate canonical address for owner authentication, set `backupAuthRelay` in the same JSON to its configured NIP-42 service URL. The proxy should preserve the browser-facing Host and forward WebSocket upgrades. This build also supports local loopback over HTTP.
@@ -256,7 +261,7 @@ file. If you omit the file, the coordinator uses the built-in defaults.
 
 ### Payment windows and maker deposits
 
-The fastest offered method determines the maker’s funding choices. Defaults are 2, 2½ or 3 hours for instant methods, and 2–8 whole hours for regular and slow methods. Preparing a take leaves the offer visible and available to others. The coordinator verifies funded contributions and confirms one match. Losing takers have signed returns covering their full contribution. The match starts funding and opens chat. Sellers can write once the sale amount is locked.
+The coordinator must publish the listing limits, escrow reserve, payment windows and all three funding menus (`instant`, `regular` and `slow`). The fastest offered method determines the maker’s funding choices. Defaults are 2, 2½ or 3 hours for instant methods, and 2–8 whole hours for regular and slow methods. Preparing a take leaves the offer visible and available to others. The coordinator verifies funded contributions and confirms one match. Losing takers have signed returns covering their full contribution. The match starts funding and opens chat. Sellers can write once the sale amount is locked.
 
 The seller locks the principal and deposit together. The buyer locks the other deposit. Once Arket verifies the buyer’s signed payout against both outputs, the payment window starts. A category’s `chat_hours` value of zero follows that payment deadline. A positive value sets a separate chat window from the same start. Both outputs must cover the longer window plus the reserve, 102 hours by default.
 
@@ -270,7 +275,7 @@ The VTXO enforces the earliest spend time and requires both the arbitrator and A
 
 ### Local escrow regtest
 
-Use a separate Ark regtest stack and disposable, funded CLI wallet. The [escrow runner](../scripts/test-escrow-regtest.mjs) expects `arkd` on `http://127.0.0.1:7070` and a wallet in `/tmp/arket-renew-e2e` inside that container pointing to `http://localhost:7070`. It needs at least 25,200 synthetic sats and exclusive use of the wallet. From the repository root, run
+Use a separate Ark regtest stack and disposable, funded CLI wallet. The [escrow runner](../scripts/test-escrow-regtest.mjs) defaults to the `arkd` container on `http://127.0.0.1:7070` and a wallet in `/tmp/arket-renew-e2e` inside that container pointing to `http://localhost:7070`. It needs at least 25,200 synthetic sats and exclusive use of the wallet. From the repository root, run
 
 ```sh
 node scripts/test-escrow-regtest.mjs
@@ -278,7 +283,7 @@ node scripts/test-escrow-regtest.mjs
 
 The runner checks the network and signer, then requires the original balance to return between tests. An interrupted run can strand test funds. The local development Compose file supplies only PostgreSQL.
 
-To run the first test alone from `server/`, use `ARKET_TEST_LOCAL_PENALTY=1 go test ./internal/market -run '^TestMakerPenaltyRegtest$' -count=1`. Only this standalone test supports overriding `ARKET_REGTEST_ARK_URL`, `ARKET_REGTEST_ARK_CONTAINER` and `ARKET_REGTEST_ARK_DATADIR`.
+Set `ARKET_REGTEST_ARK_URL` to the host loopback URL, `ARKET_REGTEST_ARK_CONTAINER` to the container name and `ARKET_REGTEST_ARK_DATADIR` to the CLI wallet directory inside it to select a different disposable stack. The runner supplies the same settings to every test. To run the penalty test alone, export all three settings and run `ARKET_TEST_LOCAL_PENALTY=1 go test ./internal/market -run '^TestMakerPenaltyRegtest$' -count=1` from `server/`.
 
 The penalty test funds two 5,000-sat deposits. After an early claim is rejected, it moves the first deposit to a renewed offer and withdraws it. The second deposit exercises the mature claim. The provider may index a submission after returning its ID. The test retries an empty pending lookup with the original proof, checks the exact transaction and verifies the finalized outputs through the indexer.
 

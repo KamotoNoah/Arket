@@ -126,7 +126,7 @@ for(const maker of ["buyer","seller"] as const){
    const request=tradeSigningDiagram(trade,"dispute",f.buyerMember.actor);
    assert.equal(request.outputs[0].amount,undefined);
    assert.deepEqual(request.signers.map(({signs,when})=>[signs,when]),[
-    ["Dispute request and zero-fee renewal authorization","now"],
+    ["Dispute request and one free renewal","now"],
     ["Escrow renewal if needed","later"],
    ]);
   }finally{f.close();}
@@ -138,7 +138,7 @@ test("a trade review retains its terms and expires with the revision, actor or s
  try {
   const trade={...f.trade}, actor=f.buyerMember.actor;
   const review=captureTradeReview(trade,actor,"session",{action:"dispute"});
-  const reviewedWindow=review.terms.window;
+  const reviewedWindow=review.terms.paymentOptions[0].seconds;
   assert.equal(tradeReviewIsCurrent(review,trade,actor,"session"),true);
   assert.equal(tradeReviewIsCurrent(review,trade,f.sellerMember.actor,"session"),false);
   assert.equal(tradeReviewIsCurrent(review,trade,actor,"next-session"),false);
@@ -150,9 +150,11 @@ test("a trade review retains its terms and expires with the revision, actor or s
    {details:undefined},
   ])assert.equal(tradeReviewIsCurrent(review,{...trade,...changed},actor,"session"),false);
   trade.revision=String(BigInt(trade.revision)+1n);
-  trade.details=JSON.stringify({...details(trade),window:(reviewedWindow??0)+3600});
+  const changed=details(trade);
+  changed.paymentOptions[0].seconds+=3600;
+  trade.details=JSON.stringify(changed);
   assert.equal(tradeReviewIsCurrent(review,trade,actor,"session"),false);
-  assert.equal(review.terms.window,reviewedWindow);
+  assert.equal(review.terms.paymentOptions[0].seconds,reviewedWindow);
  }finally{f.close();}
 });
 

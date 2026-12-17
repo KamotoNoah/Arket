@@ -15,9 +15,9 @@ mod tor;
 #[path = "workspace.rs"]
 mod workspace;
 
+use connection::Choice;
 use std::{
     fs::{self, File},
-    io,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -26,29 +26,6 @@ use tauri::{
     WebviewWindowBuilder,
 };
 use tor::TorProxy;
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Choice {
-    Direct,
-    Tor,
-}
-
-impl Choice {
-    fn parse(value: &str) -> Result<Self, &'static str> {
-        match value {
-            "direct" => Ok(Self::Direct),
-            "tor" => Ok(Self::Tor),
-            _ => Err("Invalid connection preference."),
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Direct => "direct",
-            Self::Tor => "tor",
-        }
-    }
-}
 
 struct Connection {
     directory: PathBuf,
@@ -59,16 +36,6 @@ struct Connection {
 struct Runtime {
     choice: Option<Choice>,
     tor: Option<TorProxy>,
-}
-
-fn saved_choice(directory: &Path) -> io::Result<Option<Choice>> {
-    match fs::read_to_string(directory.join("connection")) {
-        Ok(value) => Choice::parse(value.trim())
-            .map(Some)
-            .map_err(io::Error::other),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
-    }
 }
 
 fn local_origin(url: &tauri::Url) -> bool {
@@ -233,17 +200,22 @@ fn open_wallet(
 
 #[cfg_attr(windows, tauri::command(async))]
 #[cfg_attr(not(windows), tauri::command)]
-fn connection_choice(state: State<'_, Connection>, app: AppHandle) -> (&'static str, &'static str) {
-    let state = state.runtime.lock().unwrap();
-    let saved = state.choice.map(Choice::name).unwrap_or("");
-    let status = if app.get_webview_window("main").is_some() {
-        "running"
-    } else if state.choice.is_some() {
-        "offline"
-    } else {
-        "first"
-    };
-    (saved, status)
+fn connection_choice(state: State<'_, Connection>, app: AppHandle) -> connection::ConnectionStatus {
+    let saved = state.runtime.lock().unwrap().choice;
+    let running = app.get_webview_window("main").is_some();
+    connection::ConnectionStatus {
+        saved,
+        status: if running {
+            "running"
+        } else if saved.is_some() {
+            "offline"
+        } else {
+            "first"
+        },
+        tor_available: true,
+        direct_available: true,
+        process_route: if running { saved } else { None },
+    }
 }
 
 // The startup screen's only source: Arti's report, or nothing without Tor.
@@ -279,11 +251,7 @@ async fn leave_wallet(
     if let Some(main) = window.app_handle().get_webview_window("main") {
         main.destroy().map_err(|_| "Could not close the wallet.")?;
     }
-    match fs::remove_file(state.directory.join("connection")) {
-        Ok(()) => (),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
-        Err(_) => return Err("Could not clear the saved connection preference."),
-    }
+    connection::clear_choice(&state.directory)?;
     runtime.choice = None;
     #[cfg(windows)]
     window.app_handle().request_restart();
@@ -306,7 +274,7 @@ fn set_connection(
             return Err("Open Connection settings in the wallet window.");
         }
         if runtime.choice != Some(choice) {
-            connection::save_choice(&state.directory, choice.name())
+            connection::save_choice(&state.directory, choice)
                 .map_err(|_| "Could not save the connection preference.")?;
             app.request_restart();
         } else if retry && choice == Choice::Tor {
@@ -314,7 +282,7 @@ fn set_connection(
         }
         return Ok(());
     }
-    connection::save_choice(&state.directory, choice.name())
+    connection::save_choice(&state.directory, choice)
         .map_err(|_| "Could not save the connection preference.")?;
     runtime.choice = Some(choice);
     // WebView2 owns proxy arguments for the life of a browser environment.
@@ -397,7 +365,7 @@ pub fn run() {
                     .skip(1)
                     .map(|s| s.into_string().unwrap_or_default()),
             );
-            let choice = saved_choice(&directory)?;
+            let choice = connection::saved_choice(&directory)?;
             let mut runtime = Runtime { choice, tor: None };
             if let Some(choice) = choice {
                 match open_wallet(app.handle(), choice, &directory) {
@@ -439,14 +407,6 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn connection_has_no_implicit_direct_default() {
-        assert!(Choice::parse("").is_err());
-        assert!(Choice::parse("fallback").is_err());
-        assert!(Choice::parse("tor").unwrap() == Choice::Tor);
-        assert!(Choice::parse("direct").unwrap() == Choice::Direct);
-    }
 
     #[test]
     fn desktop_bridge_accepts_only_the_bundled_wallet_page() {

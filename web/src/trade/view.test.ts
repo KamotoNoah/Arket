@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {activityAction,closedTrade,tradeStatus,tradeStage,fundingWaiting,agreedTimePassed,emptyTradeChat,estimatedTrade,chatReadable,chatWritable,tradeTitle,tradePeople,contributionProgress} from "./view";
+import {activityAction,closedTrade,tradeStatus,tradeStage,fundingWaiting,agreedTimePassed,emptyTradeChat,estimatedTrade,chatReadable,chatWritable,tradeTitle,tradePeople} from "./view";
 import {POLICY,type Trade} from "../protocol";
 
 const trade=(id:string,revision:string,state:Trade["state"]="matched",details?:string):Trade=>({
@@ -95,10 +95,4 @@ test("empty chat asks about payment instructions only before a payment report",(
  assert.match(emptyTradeChat("payment_sent","seller",true),/Check your account/);
  assert.equal(emptyTradeChat("cancelling","buyer",true),"No messages were exchanged.");
  assert.equal(emptyTradeChat("funded","buyer",false),"No messages were exchanged.");
-});
-
-test("contribution feedback follows the actual reviewed sources",()=>{
- assert.equal(contributionProgress(["taker_bond"],"seller"),"Locking your deposit");
- assert.equal(contributionProgress(["maker_bond"],"seller"),"Locking your deposit");
- assert.equal(contributionProgress(["taker_bond"],"buyer"),"Locking your Bitcoin and deposit");
 });

@@ -20,7 +20,7 @@ func TestMakerPenaltyPersistsAcrossRestartAndSettlesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Migrate(ctx); err != nil {
+	if err = s.InitializeSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
 	id := "penalty-" + time.Now().Format("150405.000000000")
@@ -74,24 +74,26 @@ func TestExpiredReturnReservesOnlyReviewedRevisionAndCompletesOnce(t *testing.T)
 		t.Fatal(err)
 	}
 	defer s.Pool.Close()
-	if err = s.Migrate(ctx); err != nil {
+	if err = s.InitializeSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
 	id := "expiry-" + time.Now().Format("150405.000000000")
-	d := market.TradeDetails{PublicUntil: 100, LatestMatchAt: 100, DirectFunding: &wire.DirectFundingTerms{FundingWindow: 7200}, Arbiter: "arbiter"}
+	const latestMatch = 1700000100
+	d := market.TradeDetails{PublicUntil: latestMatch, LatestMatchAt: latestMatch, DirectFunding: wire.DirectFundingTerms{FundingWindow: 7200}, Arbiter: "arbiter"}
 	tr := wire.Trade{Id: id, Maker: "maker", Revision: "1", State: "listed"}
 	market.PutDetails(&tr, d)
 	_, err = s.Pool.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES ($1,'listed','seller','maker',100000,'USD',10000,$2,true,$3)`, id, market.PolicyID, tr.Details)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, now := range []int64{7299, 7300} {
+	maturity := latestMatch + d.DirectFunding.FundingWindow
+	for _, now := range []int64{maturity - 1, maturity} {
 		ids, err := s.DueMakerPenalties(ctx, id[:len(id)-1], now)
-		if err != nil || slices.Contains(ids, id) != (now == 7300) {
+		if err != nil || slices.Contains(ids, id) != (now == maturity) {
 			t.Fatalf("due at %d: %v %v", now, ids, err)
 		}
 	}
-	claim := &market.MakerPenalty{Operation: "same-transaction", At: 7300}
+	claim := &market.MakerPenalty{Operation: "same-transaction", At: maturity}
 	for _, want := range []bool{true, false} {
 		ok, err := s.ReserveExpiredReturn(ctx, tr, d, claim)
 		if err != nil || ok != want {
@@ -152,7 +154,10 @@ func TestExpiredReturnReservesOnlyReviewedRevisionAndCompletesOnce(t *testing.T)
 	if ok, err := resetReturnedOffer(ctx, tx, c, old.Generation, replacement, nil); err != nil || ok {
 		t.Fatal("renewal carried forward the old sale authority", ok, err)
 	}
-	next.DirectFunding = &wire.DirectFundingTerms{FundingWindow: old.DirectFunding.FundingWindow}
+	next.DirectFunding.AutoPairSellerMaxSats = ""
+	if old.DirectFunding.AutoPairSellerMaxSats != "100000" {
+		t.Fatal("changing a renewed offer modified the original signed sale limit")
+	}
 	market.PutDetails(&replacement, next)
 	for _, want := range []bool{true, false} {
 		ok, err := resetReturnedOffer(ctx, tx, c, old.Generation, replacement, nil)
@@ -181,7 +186,7 @@ func TestRolloverCheckpointIsBoundToOneOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Pool.Close()
-	if err = s.Migrate(ctx); err != nil {
+	if err = s.InitializeSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
 	id := "rollover-" + time.Now().Format("150405.000000000")

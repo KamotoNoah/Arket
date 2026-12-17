@@ -125,7 +125,7 @@ func (a *API) reviewCase(ctx context.Context, id, operation string) (result appl
 		return
 	}
 	d, e := market.ReadDetails(t)
-	if e != nil || d.Dispute == nil || d.Arbiter != a.TradeAuthority.PublicKey {
+	if e != nil || d.Dispute == nil || d.StatementDeadline <= 0 || d.Arbiter != a.TradeAuthority.PublicKey {
 		failure = &applicationError{409, "trade_dispute", "No dispute is available for this arbiter."}
 		return
 	}

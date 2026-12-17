@@ -125,6 +125,11 @@ the signed escrow policy. On restart, read-only checks verify the constraint,
 trade and standing columns before any wallet work. An incompatible database
 requires a fresh deployment. Startup leaves existing records untouched.
 
+Fresh profiles create wallet, batch registration and swap IndexedDB databases
+at versions 8, 2 and 7 respectively. Opening an older schema aborts without
+migrating or erasing it. Recovery imports current records only. The wallet
+keeps input reservations until a current attempt reaches a terminal outcome.
+
 One worker owns an unlocked SDK wallet, one `createSwapClient` and the SDK's
 ordinary maintenance manager. The inactivity timer counts trusted input. It can
 be set to 5, 15 or 30 minutes, 1, 4, 12 or 24 hours, or disabled. On desktop and
@@ -162,9 +167,10 @@ these projections. They do not count as authenticated detail completeness or gra
 spending authority: dispatch, consent and recovery checks still read current state.
 
 The coordinator holds market/arbiter service keys, never customer seeds or a wallet
-ledger. Retained boarding payloads have only exact receipt/observation and Bitcoin
-recovery paths; removing an old execution path never cancels signed records or releases
-reservations.
+ledger. The SDK intent repository owns wallet batch reservations and recovery.
+Activity identifies a completed conversion or renewal from its signed intent and
+the wallet’s local contracts. Bitcoin withdrawals require separate output and input
+observations before Activity reports broadcast or confirmation.
 
 | Responsibility | Existing owner / source |
 | --- | --- |
@@ -188,7 +194,7 @@ reservations.
 | Trader chat drafts, message delivery feedback and history | `web/src/trade/trade-chat.ts` |
 | Encrypted storage, replication and coordinator restore | `web/src/wallet/recovery.ts`, `web/src/wallet/recovery-store.ts`, `web/src/wallet/recovery-outbox.ts`, `web/src/wallet/coordinator-recovery.ts` |
 | Exit collection and explicit Bitcoin execution | `web/src/wallet/exit-collector.ts`, `web/src/wallet/exit.ts`, `web/src/wallet/bitcoin-recovery.ts`, `web/src/wallet/boarding-recovery.ts` |
-| Current-policy Bitcoin dispute verification and delivery | `web/src/wallet/bitcoin-dispute.ts`, `web/src/wallet/operator-delivery.ts`, `web/src/wallet/dispute-deliveries.ts`; operator authorization is per ruling |
+| Bitcoin dispute verification and handoff | `web/src/wallet/bitcoin-dispute.ts`, `web/src/wallet/bitcoin-dispute-execution.ts`, `server/internal/httpapi/bitcoin.go` |
 | Shared Bitcoin script/graph verifier | `server/internal/bitcoin`; saved exits, dispute packages and independently observed settlement |
 | Range, bond and allocation policy | `web/src/trade/terms.ts`, `web/src/trade/model.ts`, `server/internal/market` |
 | Operator dashboard and signed case review | `web/src/trade/Arbiter.tsx`, `server/internal/httpapi/arbiter.go` |
@@ -276,9 +282,10 @@ entry can be framed by its own origin.
 
 `OfferPresets` owns collection editing and retry feedback. `OfferWizard` applies presets
 to the current offer draft. Presets use account-scoped encrypted settings (`offerPresets`
-in `web/src/wallet/storage.ts`). A preset
-holds only editable offer preferences; applying it still requires current validation, rate
-review, fresh persona and explicit creation/funding consent. `offerPresets` orders admitted
+in `web/src/wallet/storage.ts`). A preset holds only editable offer preferences. For
+each payment method it saves the method ID and chosen duration. The wizard applies
+current payment classes, time limits and chat rules when reopening the preset.
+Creation still requires validation, rate review, a fresh persona and explicit funding consent. `offerPresets` orders admitted
 account reads and writes across keyed wizard remounts, rechecking session ownership when
 IndexedDB admits the transaction and after asynchronous waits; failed template reads never
 masquerade as an empty collection.
@@ -307,7 +314,9 @@ the first disclosure.
   saves the swap terms and prepares a separate Bitcoin refund for output 0.
   It reuses verified input ancestry and signed funding checkpoints when available.
   Otherwise collection depends on the indexer and Bitcoin reader. A swap record
-  alone can therefore precede a usable exit package.
+  alone can therefore precede a usable exit package. Independent Bitcoin recovery
+  reads the same `rfq:<id>` history as swap backup. A missing parent withholds that
+  swap’s terms while other exits stay readable. Full restore requires every parent.
   [The local SDK exit handler](web/src/wallet/exit.ts) selects the sender-only
   refund with its own relative delay. A saved incoming claim instead requires the
   receiver key and matching preimage. Saving a package never broadcasts it.
@@ -341,9 +350,10 @@ opens the session, while failed protection retains the same phrase for retry. Se
 logout first terminates the worker, then removes only the current encrypted sign-in under
 the same account lock after phrase-backup confirmation, preserving SDK/payment/trade
 recovery records, exclusions, device identity and backup routes. Marketplace payout
-locators retain the SDK-allocated default/delegate contract type, descriptor and
-parameters so fresh recovery reinstalls that exact owned script independently of
-delegate-service availability.
+locators retain each fresh HD address, descriptor and default contract parameters.
+Recovery verifies the descriptor and script before installing that payout address.
+Wallet funding inputs and change retain their actual SDK contract type, including
+executor contracts and delegated outputs found during phrase recovery.
 
 Seed restore watches the ordinary executor contracts shared by Arket and Arkade Money.
 The SDK scans ordinary and executor addresses together, including rotated receive keys.
@@ -426,14 +436,20 @@ trade, generation, operation and overlapping inputs (`web/src/wallet/writer.ts`,
    Writer reconciliation binds SDK-parked sub-dust change to the exact transaction ID while
    requiring the indexer to match every spendable Taproot output.
 
-Financial approval diagrams (`web/src/trade/signing.ts`, `web/src/ui/SigningFlow.tsx`) are
-read-only projections of existing reviews (`fundingTargets` and `payoutAmounts`), adding
-no provider read, preparation or spending owner.
+Each publication or take funds one escrow output at index zero. The wallet derives
+its role, amount and script from the saved trade and member with `fundingTarget`.
+A seller can add principal to a deposit. The signed transaction binds the inputs
+and change outputs. Recovery saves one wallet contract per distinct script.
+The coordinator still tracks the locks of both participants.
+
+Financial approval diagrams in `web/src/trade/signing.ts` and `web/src/ui/SigningFlow.tsx`
+show the individual contributions and payouts using `fundingContributions` and
+`payoutAmounts`. Drawing a review reads no provider and prepares no transaction.
 
 ### Publish and accept latency
 
 Publish and accept wait only for connection, reservation admission, exact terms and the
-action's own funding checks. They can proceed while unrelated SDK/delegate discovery, historical
+action's own funding checks. They can proceed while unrelated SDK discovery, historical
 receipt observation, backup replication or exit collection is pending. Claiming a trade writer reuses
 the fresh status/fence already read while SQL validates that fence atomically.
 
@@ -536,7 +552,7 @@ deferred wake for the unlocked worker. For pending work at resume or the request
 `relayHints` coalesces one on-demand zero-match query per established connection: a real
 `EOSE` within six seconds confirms a responsive socket, while silence closes only that
 socket. Relay failure deadlines sample 0–20% positive jitter once per route failure
-window, capped at 60 seconds. The worker session owns a public relay pool for coordinator traffic. Wallet backups authenticate on a dedicated pool; trade recipients keep separate NIP-42 connections.
+window, capped at 60 seconds. The worker session owns a public relay pool for coordinator traffic. Wallet backups authenticate via NIP-42 on their own connections.
 
 Trade updates use the authenticated `changes` operation: public listing hints carry
 listing data only, while private rows project committed action, state, sequence, time and
@@ -675,7 +691,7 @@ estimate and the accepted trade must fit the signed sat limits (default 22,000�
 (`server/internal/market/catalog.json`) contains RoboSats' 80 currency codes and 63 named
 payment methods with speed classes and local assets. The coordinator averages fresh
 [public BTC prices](docs/market-prices.md) in the background and signs each requested
-currency quote (`arket.rate.v1`). Signed historical prices remain verifiable.
+currency quote (`arket.rate.v1`, source `market`). A retained quote remains verifiable after the acceptance deadline.
 
 Currency amounts stay fixed while an offer is open. The maker chooses a signed
 `premiumBps` price adjustment, default zero, from `-9999` to `99900` basis points
@@ -816,7 +832,7 @@ A previous approval cannot be redirected.
 The trade retains its original operator and records the replacement signer on
 both locks. The wallet and coordinator independently rebuild both contracts,
 preserving their amounts, participants, spending paths and time limits. They
-verify each original receiving key, optional delegate and fee destination
+verify each original receiving key and fee destination
 before deriving the corresponding scripts for the new signer. Renewal proofs
 link the replacements to the original payment report. No extra spending branch
 is added. A further renewal needs a signature over the new pair.
@@ -832,13 +848,13 @@ without disclosing the shared conversation key) or no chat. Chat admission caps 
 conversation at 512 KiB under the trade-row lock; evidence parts total at most 1.5 MiB
 within the 2 MiB command limit.
 
-For new disputes the server records `statementDeadline` at opening plus 86,400 seconds.
+For every dispute the server records `statementDeadline` at opening plus 86,400 seconds.
 The locked transition rejects late statements and waits for both submissions or that
 deadline before accepting a ruling. A missed statement does not decide the award.
 The arbiter reviews the available records and signs the sorted statement IDs. With no
 submissions, the signed ruling must include an empty list and the exact elapsed
 deadline in `noStatementsAt`. Renewals and financial checkpoints preserve that
-decision. Older disputes without a deadline retain their original submission rules.
+decision. A dispute without a valid deadline cannot accept evidence or a ruling.
 
 Each trader has a distinct encrypted conversation with the platform arbiter.
 The wallet worker exchanges signed NIP-44 envelopes over `case_chat`. The platform
@@ -905,6 +921,9 @@ in `web/src/wallet/bitcoin-exit-funding.ts`. Each shared parent appears once.
 The wallet and coordinator cap the combined ancestor and payout fees at 100,000 sats.
 The executor funds these fees separately from the awards.
 The first payment funds the chain through change from each signed fee child.
+Before showing the review, the wallet checkpoints one immutable plan containing
+the payout, ancestor fee budget, ordered child IDs and standalone roots. Approval
+binds the trader's separately saved signature to the digest of that entire plan.
 On restore, the wallet checks each saved child against its original parent,
 escrow outpoint, recovery package, fee rate and budget before reusing its change.
 Status observations last only for one review. Execution checks live spendability.
@@ -1070,12 +1089,14 @@ before recording a return.
 
 ### Payment and confirmation window
 
-Both traders sign the full list of payment options and their durations. The taker selects one option. The coordinator configures categories and payment, chat and funding windows in the `payment` section of `ARKET_MARKET_CONFIG_FILE`. Regular SEPA has a 48-hour minimum measured in elapsed time. SWIFT uses a configured route for the selected currency. Set `swift_profiles` to a JSON array with `currency`, a public `route` label, and `hours` from 24 to 168, with one profile per currency.
+Both traders sign one ordered list of payment options, with the method and duration together. The first option sets the listing default and the independent `trade_window` in the row and match proof. Only the taker signs a selection. That option sets the payment deadline once funding is ready. Public listings and Telegram derive their method names from the ordered options. The coordinator configures categories and payment, chat and funding windows in the `payment` section of `ARKET_MARKET_CONFIG_FILE`. Regular SEPA has a 48-hour minimum measured in elapsed time. SWIFT uses a configured route for the selected currency. Set `swift_profiles` to a JSON array with `currency`, a public `route` label, and `hours` from 24 to 168, with one profile per currency.
 
 Publication checks budget for the funding time, the longest payment or chat
 window across all offered methods, and 102 hours of escrow reserve by default.
 Take checks use the longer of the two windows for the selected method. An operator
-can raise the reserve for new offers with `escrow_reserve_hours`. The maker also
+can set `escrow_reserve_hours` from 102 to 720 whole hours for new offers. The maker and
+taker must both sign the exact reserve in seconds, including the default.
+An existing offer keeps that value if the operator changes the settings. The maker also
 budgets for the public listing. At payment readiness the coordinator independently
 observes both outputs and records their earliest expiry. The wallet evaluates eligible inputs and reviewable timing changes in
 `web/src/wallet/contribution-coverage.ts` before funding and again with fresh inputs
@@ -1083,8 +1104,8 @@ and time after renewal. If ordinary wallet funds are short on lifetime, automati
 inputs at zero cost during the approved funding action. Readiness requires
 enough observed lifetime to reach the later deadline plus the reserve.
 
-The verified buyer payout starts both clocks. Its `arket.timing.v2` proof
-binds the selected method, readiness, payment deadline and optional send-by hint.
+The verified buyer payout starts both clocks. Its `arket.timing.v3` proof
+binds the selected method, payment window, readiness time and payment deadline.
 The chat deadline follows the payment deadline unless both traders signed
 `chatSeconds` for that method. The row lock rejects new chat writes when the
 chat deadline arrives. Payment reporting,
@@ -1172,45 +1193,33 @@ verification, maturity and fee consent:
 | Recovery material | What it permits |
 | --- | --- |
 | Ordinary owned output | Verified signed ancestors and owned CSV sweep after maturity/spend/fee checks |
-| Boarding input | Known/discovered exact input and HD locator; cancelled batch evidence where required; explicit signed CSV recovery |
+| Boarding input | Exact SDK deposit and HD signing descriptor, current intent and escrow lock checks, verified backups and explicit signed CSV recovery |
 | Escrow still locked | Unroll signed ancestors preserving the original contract; no automatic principal refund |
 | Conditional Lightning | Exact saved claim/refund or combined-fragment package, with secret/deadline and all CSV checks |
 | Unpublished root | Publish only complete authorized signed material; missing signatures block execution |
 
-### Bitcoin dispute packages, swept-escrow limit and Nostr delivery
+### Bitcoin dispute payouts and swept escrow
 
-- **Bitcoin dispute packages.** The operator can inspect a
-  current-policy `arket.bitcoin-dispute.v1` package and deliver an authenticated,
-  recipient-encrypted `BitcoinDisputeDelivery` (`arket.bitcoin-dispute-delivery.v1`) by
-  file or relay (`web/src/wallet/bitcoin-dispute.ts`). The shared Go `txscript` verifier
-  (`server/internal/bitcoin`, compiled to WASM via TinyGo for the worker) checks every
-  graph, transaction and fee child. The operator opens recovery per ruling on either network.
+- **Bitcoin dispute packages.** The operator opens recovery for a particular ruling.
+  The selected trader approves the network fees. The wallet verifies and checkpoints
+  the signed `arket.bitcoin-dispute.v1` package and the ruling before handing off
+  the exact transaction groups to the coordinator. The coordinator persists the
+  handoff and reports progress until it observes settlement. The wallet can resume
+  an interrupted handoff using its encrypted backup. The shared Go `txscript` verifier
+  (`server/internal/bitcoin`, compiled to WASM via TinyGo for the worker) checks the
+  transaction graph and fee children.
   `-isolated-bitcoin-disputes` selects isolated relay routes for a dedicated loopback
   Mutinynet acceptance runtime (`server/internal/httpapi/bitcoin.go`). Moreover, the
   provider's checkpoint reclaim branch has its own CSV clock once its source confirms,
   which VTXO expiry and the marketplace payment window do not extend.
-  Explicit package observation also reads the verified ancestor inputs through
-  the configured Bitcoin reader when the payout is absent. It reports a confirmed
-  conflict only after checking the spender's transaction ID and exact prevout.
+  The independent Bitcoin fixture in `web/test/bitcoin-dispute-fixture.ts`
+  checks the verified ancestor inputs when the payout is absent. It reports a
+  confirmed ancestor conflict only after checking the spender's transaction ID
+  and exact prevout.
 - **Swept escrow.** A recoverable, unspent contribution can use a participant-authorized
   batch. The coordinator resumes from its durable registration and signing receipts.
   With a missing registration ID, bounded queue permissions can clear a stale
   request before signing shares leave. Wallet restore keeps uncertain inputs reserved.
-- **Nostr dispute-package delivery.** `web/src/wallet/operator-delivery.ts` and
-  `web/src/wallet/relay-delivery.ts` wrap bounded delivery parts with NIP-59 (`kind 58724`
-  rumors, pinned-arbiter `kind 13` seals and `kind 1059` outer wraps per
-  [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md) and
-  [NIP-44](https://github.com/nostr-protocol/nips/blob/master/44.md)), committing the
-  complete encrypted bundle and original route before publication. The unlocked recipient's
-  delivery owner (`web/src/wallet/dispute-deliveries.ts`) subscribes using per-trade chat
-  keys and reserves a group's completion capacity on its first chunk within an
-  assembly budget of 2 MiB minus 1 KiB. `RecoveryReplicas` uses separate connections and
-  filters per trade when NIP-42 AUTH is required and tracks per-relay cursor progress
-  independently of cross-relay event dedup. File and relay imports share canonical admission
-  and storage.
-  Missing context and storage failures keep a complete group pending. A definitive
-  verification failure or package conflict releases its assembly. Local admission checks
-  session ownership before the write transaction and again after reading the canonical slot.
 
 ## Responsiveness and performance
 

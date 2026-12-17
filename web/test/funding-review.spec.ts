@@ -1,15 +1,10 @@
-import {test,expect} from "@playwright/test";
-import {createServer} from "vite";
+import {expect} from "@playwright/test";
+import {test} from "./module-test";
 import type {Scenario} from "./funding-review-browser";
 
-test("funding reviews recheck eligibility before and after wallet preparation",async({page})=>{
- test.setTimeout(60_000);
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,strictPort:false,hmr:false}});
- try{
-  await server.listen();
-  const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("funding reviews recheck eligibility before and after wallet preparation",async({page,moduleURL})=>{
+  test.setTimeout(60_000);
+  await page.goto(moduleURL);
   const check=(scenario:Scenario,expected:Record<string,unknown>)=>test.step(scenario,async()=>{
    const actual=await page.evaluate(async scenario=>{
     const {fundingReviewProbe}=await import(/* @vite-ignore */ "/test/"+"funding-review-browser.tsx");
@@ -41,5 +36,4 @@ test("funding reviews recheck eligibility before and after wallet preparation",a
   for(const scenario of ["take-shortfall","take-repriced"] as const)
    await check(scenario,{calls:[],preparations:0,receiving:false,review:false,shortfall:true,reopened:false});
   await check("reserved",{calls:[],expired:false,entry:false,confirm:false,checkedAgain:true});
- }finally{await server.close();}
 });

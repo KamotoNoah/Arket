@@ -643,7 +643,13 @@ func TestSDKPairedDisputeNeedsOnlyOneParticipantAndArbiter(t *testing.T) {
 					t.Fatal("inspection lost the signed role-specific bundle")
 				}
 
-				d.Executor = PayoutPeer(d)
+				if d.Executor != winner {
+					t.Fatal("ruling did not name the winning executor")
+				}
+				d.Executor = "seller"
+				if winner == "seller" {
+					d.Executor = "buyer"
+				}
 				if RulingApproved(f.Trade, d, f.Payout) == nil {
 					t.Fatal("changed executor accepted")
 				}

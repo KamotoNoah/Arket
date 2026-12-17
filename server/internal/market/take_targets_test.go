@@ -21,16 +21,16 @@ func testEscrowParticipants(t *testing.T) TradeDetails {
 	return TradeDetails{Operator: pub(), Arbiter: pub(), Maker: Participant{Key: pub()}, Taker: &Participant{Key: pub()}, Delay: 2048}
 }
 
-func TestTakeContributionTargetsDoNotRequireASettlementOutpoint(t *testing.T) {
+func TestTakeContributionTargetIsIndependentOfTheSettlementOutpoint(t *testing.T) {
 	d := testEscrowParticipants(t)
 	candidate := wire.Trade{PrincipalSats: "20000", TakerBondSats: "1000", MakerRole: "seller"}
-	buyer, err := takeContributionTargets(candidate, d)
-	if err != nil || len(buyer) != 1 || buyer[0].Role != "taker_bond" || buyer[0].Value != 1000 || buyer[0].Txid != "" || !ValidKey(buyer[0].Script[4:]) {
+	buyer, err := takeContributionTarget(candidate, d)
+	if err != nil || buyer.Role != "taker_bond" || buyer.Value != 1000 || buyer.Txid != "" || !ValidKey(buyer.Script[4:]) {
 		t.Fatalf("buyer taker needs one exact bond output: %v", err)
 	}
 	candidate.MakerRole = "buyer"
-	seller, err := takeContributionTargets(candidate, d)
-	if err != nil || len(seller) != 1 || seller[0].Role != "taker_bond" || seller[0].Value != 21000 || seller[0].Txid != "" || !ValidKey(seller[0].Script[4:]) {
+	seller, err := takeContributionTarget(candidate, d)
+	if err != nil || seller.Role != "taker_bond" || seller.Value != 21000 || seller.Txid != "" || !ValidKey(seller.Script[4:]) {
 		t.Fatalf("seller taker needs one combined bond and principal output: %v", err)
 	}
 }
@@ -42,7 +42,7 @@ func TestPairedEscrowHasTwoDistinctExactOutputs(t *testing.T) {
 			trade := wire.Trade{State: "matched", MakerRole: role, PrincipalSats: "100000", MaximumSats: &max, PolicyId: PolicyID}
 			d := testEscrowParticipants(t)
 			d.LatestMatchAt = 1800000000
-			d.DirectFunding = &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}
+			d.DirectFunding = wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}
 			if LockValue(trade, d, "maker_bond") != 5500 || LockValue(trade, d, "principal") != 0 || LockOwner(trade, "principal") != "" {
 				t.Fatal("publication deposit is not isolated")
 			}
@@ -66,14 +66,14 @@ func TestPairedEscrowHasTwoDistinctExactOutputs(t *testing.T) {
 			if err != nil || len(outputs) != 1 || outputs[0].Value != wantMaker {
 				t.Fatalf("wrong maker replacement: %v", err)
 			}
-			take, err := takeContributionTargets(trade, d)
-			if err != nil || len(take) != 1 || take[0].Value != wantTaker || take[0].Script != hex.EncodeToString(outputs[0].PkScript) {
+			take, err := takeContributionTarget(trade, d)
+			if err != nil || take.Value != wantTaker || take.Script != hex.EncodeToString(outputs[0].PkScript) {
 				t.Fatalf("wrong taker target: %v", err)
 			}
 			d.Outcome = ""
 			d.MakerBondPaired = true
 			txid := strings.Repeat("a", 64)
-			locks := []Lock{{Role: "maker_bond", Txid: txid, Value: wantMaker, Script: take[0].Script}, {Role: "taker_bond", Txid: txid, Vout: 1, Value: wantTaker, Script: take[0].Script}}
+			locks := []Lock{{Role: "maker_bond", Txid: txid, Value: wantMaker, Script: take.Script}, {Role: "taker_bond", Txid: txid, Vout: 1, Value: wantTaker, Script: take.Script}}
 			if !validEscrows(trade, d, locks) {
 				t.Fatal("two outputs in one renewal were rejected")
 			}

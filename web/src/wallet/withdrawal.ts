@@ -1,10 +1,10 @@
-import {collectIntents} from "@arkade-os/sdk";
 import {withdrawalScript} from "./destination";
-import {ArkAddress,Ramps,Transaction,VtxoScript,getNetwork,isValidArkAddress,type ArkIntent,type ArkProvider,type Wallet,type SettleParams,type SignedIntent,type Intent,type IntentRepository,type OnchainProvider} from "@arkade-os/sdk";
+import {collectBatchRegistrations,PENDING_BATCH_REGISTRATION_STATES,ArkAddress,Ramps,Transaction,VtxoScript,getNetwork,isValidArkAddress,type BatchRegistration,type OperatorProvider,type Wallet,type SettleParams,type Proof,type BatchRegistrationRepository,type OnchainProvider} from "@arkade-os/sdk";
 import {FinancialPending,type WalletState} from "./types";
-import {hex,fromBase64} from "../protocol";
+import {hex} from "../protocol";
+import {readPSBT} from "./psbt";
 import {CHAIN} from "../deployment";
-import {recoveryDigest} from "./recovery-store";
+import {recoveryDigest} from "./recovery";
 
 export type WithdrawalReview={id:string;address:string;amount:string;fee:string;total:string;change:string;changeAddress?:string;
   inputs:{outpoint:string;value:string}[];expiresAt:number;all:boolean};
@@ -17,27 +17,25 @@ export function settlementBinding(params:SettleParams){
 }
 // Local display evidence lives with its SDK intent, never in the selected dialog
 // or a second operation store. The binding cannot authorize an effect.
-export type ObservedIntent=ArkIntent&{unsubmitted?:string};
-export const intentBinding=(intent:ArkIntent)=>recoveryDigest({proof:intent.registerProof,message:intent.registerProofMessage,inputs:intent.proofInputs});
-export function withdrawalDetails(intent:SignedIntent<Intent.RegisterMessage>,decoded?:Transaction){
-  const proof=decoded??Transaction.fromPSBT(fromBase64(intent.proof)),index=intent.message.onchain_output_indexes[0];
+export type ObservedIntent=BatchRegistration&{unsubmitted?:string};
+export const intentBinding=(intent:BatchRegistration)=>recoveryDigest({proof:intent.registerProof,message:intent.registerProofMessage,inputs:intent.proofInputs});
+export function withdrawalDetails(proof:Transaction,index:number){
   const output=proof.getOutput(index),address=proof.getOutputAddress(index,getNetwork(CHAIN.sdk));
   if(!address||!output.amount)throw new Error("Financial withdrawal recipient is missing.");
   const input=Array.from({length:proof.inputsLength-1},(_,i)=>proof.getInput(i+1).witnessUtxo?.amount??0n).reduce((a,b)=>a+b,0n);
   const total=Array.from({length:proof.outputsLength},(_,i)=>proof.getOutput(i).amount??0n).reduce((a,b)=>a+b,0n);
   return {address,amount:String(output.amount),fee:String(input-total)};
 }
-export function assertSettlementIntent(intent:SignedIntent<Intent.RegisterMessage>,plan:Pick<WithdrawalPlan,"params">,onchainOutputs:readonly number[]=[0]){
-  const proof=Transaction.fromPSBT(fromBase64(intent.proof));
-  if(proof.inputsLength!==plan.params.inputs.length+1||proof.outputsLength!==plan.params.outputs.length||
-    JSON.stringify(intent.message.onchain_output_indexes)!==JSON.stringify(onchainOutputs))
+export function assertSettlementIntent(proof:Transaction,indices:readonly number[],params:SettleParams,expected:readonly number[]){
+  if(proof.inputsLength!==params.inputs.length+1||proof.outputsLength!==params.outputs.length||
+    !Array.isArray(indices)||indices.length!==expected.length||expected.some((index,i)=>indices[i]!==index))
     throw new Error("Financial settlement intent changes its reviewed scope.");
-  plan.params.inputs.forEach((coin,i)=>{
+  params.inputs.forEach((coin,i)=>{
     const input=proof.getInput(i+1);
     if(!input.txid||hex(input.txid)!==coin.txid||input.index!==coin.vout||!input.witnessUtxo||input.witnessUtxo.amount!==BigInt(coin.value)||
       hex(input.witnessUtxo.script)!==hex(VtxoScript.decode(coin.tapTree).pkScript))throw new Error("Financial settlement intent changes a reviewed input.");
   });
-  plan.params.outputs.forEach((output,i)=>{
+  params.outputs.forEach((output,i)=>{
     const actual=proof.getOutput(i),script=isValidArkAddress(output.address)?hex(ArkAddress.decode(output.address).pkScript):withdrawalScript(output.address);
     if(actual.amount!==output.amount||!actual.script||hex(actual.script)!==script)throw new Error("Financial settlement intent changes its reviewed output or fee.");
   });
@@ -46,28 +44,29 @@ export function assertSettlementIntent(intent:SignedIntent<Intent.RegisterMessag
 // Only the existing SDK repository owns input exclusion and observation. The
 // encrypted copy permits a phrase restore to reconstruct the exact read-only
 // attempt, never its in-memory tree signing state.
-export async function sdkWithdrawal(wallet:Wallet,repository:IntentRepository,
+export async function sdkWithdrawal(wallet:Wallet,repository:BatchRegistrationRepository,
   bitcoin:Pick<OnchainProvider,"getRawTransaction"|"getTxStatus">,id?:string,current=()=>true):Promise<WalletState["withdrawal"]>{
   const guard=()=>{if(!current())throw new Error("Financial withdrawal wallet session changed.");};
-  let intents=await collectIntents(repository, id?{proofTxIds:[id]}:{states:["waiting_to_submit","waiting_for_batch","batch_in_progress"]});
+  let intents=await collectBatchRegistrations(repository, id?{proofTxIds:[id]}:{states:PENDING_BATCH_REGISTRATION_STATES});
   guard();
   // SDK history refers to the commitment, not its intent. Resolve that exact
   // receipt only on an explicit check; completed history is not a startup scan.
   if(id&&!intents.length){
-    intents=(await collectIntents(repository, {searchText:id})).filter(saved=>saved.commitmentTransactionId===id);
+    intents=(await collectBatchRegistrations(repository, {searchText:id})).filter(saved=>saved.commitmentTransactionId===id);
   }
   guard();
   for(const saved of intents){
-    const message=JSON.parse(saved.registerProofMessage) as Intent.RegisterMessage;
+    const message=JSON.parse(saved.registerProofMessage) as Proof.RegisterMessage;
     if(message.type!=="register"||!Array.isArray(message.onchain_output_indexes)||!message.onchain_output_indexes.length)continue;
     if(message.onchain_output_indexes.length!==1)throw new Error("Financial withdrawal has an unsupported native output scope.");
-    const intent={proof:saved.registerProof,message},proof=Transaction.fromPSBT(fromBase64(saved.registerProof));
+    const proof=readPSBT(saved.registerProof);
     if(proof.id!==saved.proofTxId)throw new Error("Financial withdrawal SDK record differs from its signed intent.");
-    const pending:NonNullable<WalletState["withdrawal"]>={id:saved.proofTxId,...withdrawalDetails(intent,proof),phase:"paused",source:"sdk",
+    const pending:NonNullable<WalletState["withdrawal"]>={id:saved.proofTxId,...withdrawalDetails(proof,message.onchain_output_indexes[0]),phase:"paused",
       stage:"Waiting for withdrawal confirmation"};
     if(!saved.commitmentTransactionId)return pending;
     const txid=saved.commitmentTransactionId;
     const inputs=Array.from({length:proof.inputsLength-1},(_,index)=>proof.getInput(index+1));
+    if(!inputs.length)throw new Error("Financial withdrawal is missing its signed inputs.");
     let raw:Uint8Array,status:Awaited<ReturnType<typeof bitcoin.getTxStatus>>,observed:Awaited<ReturnType<Wallet["indexerProvider"]["getVtxos"]>>;
     try{[raw,status,observed]=await Promise.all([bitcoin.getRawTransaction(txid),bitcoin.getTxStatus(txid),
       wallet.indexerProvider.getVtxos({outpoints:inputs.map(input=>({txid:hex(input.txid!),vout:input.index!}))})]);}
@@ -86,7 +85,7 @@ export async function sdkWithdrawal(wallet:Wallet,repository:IntentRepository,
       seen.add(point);if(coin.settledBy!==txid)return pending;
     }
     guard();
-    const stored=await repository.updateIntentObservation(saved,{binding:intentBinding(saved),txid,confirmed:status.confirmed,checkedAt:Date.now()});
+    const stored=await repository.updateWithdrawalObservation(saved,{binding:intentBinding(saved),txid,confirmed:status.confirmed,checkedAt:Date.now()});
     if(!stored){guard();return pending;}
     guard();
     return {...pending,txid,confirmed:status.confirmed,phase:status.confirmed?"confirmed":"broadcast",
@@ -98,7 +97,7 @@ export async function sdkWithdrawal(wallet:Wallet,repository:IntentRepository,
 // bindings. Stop Ramps at its public settle boundary, before intent signing or
 // MuSig. Execute the exact SDK-produced plan through the same guarded settle;
 // no copied fee arithmetic, selection or second execution/recovery engine.
-export async function prepareWithdrawal(wallet:Wallet,address:string,amount?:string,provider:Pick<ArkProvider,"getInfo">=wallet.arkProvider):Promise<WithdrawalPlan>{
+export async function prepareWithdrawal(wallet:Wallet,address:string,amount?:string,provider:Pick<OperatorProvider,"getInfo">=wallet.arkProvider):Promise<WithdrawalPlan>{
   const unavailable="Financial withdrawal could not be checked. Retry when the wallet provider is available; your entered details are unchanged.";
   const script=withdrawalScript(address),info=await provider.getInfo().catch(()=>{throw new Error("Financial withdrawal fees are unavailable. Retry review; no withdrawal has started.");});
   if(amount!==undefined&&(!/^[1-9][0-9]*$/.test(amount)||BigInt(amount)>BigInt(Number.MAX_SAFE_INTEGER)))
@@ -160,7 +159,7 @@ export async function prepareWithdrawal(wallet:Wallet,address:string,amount?:str
 export function withdrawalSession(connection:Pick<Awaited<ReturnType<typeof import("./ark").connectArk>>,
   "prepareWithdrawal"|"withdraw"|"checkWithdrawal"|"ordinaryPending">,
   publish:(state:NonNullable<import("./types").WalletState["withdrawal"]>)=>void,
-  observed:(id:string)=>Promise<void>,settled:()=>void){
+  settled:()=>void){
   let closed=false,plan:WithdrawalPlan|undefined,work:Promise<void>|undefined;
   let checking:{id:string;work:Promise<void>}|undefined;
   const guard=()=>{if(closed)throw new Error("Financial withdrawal wallet session changed.");};
@@ -182,14 +181,14 @@ export function withdrawalSession(connection:Pick<Awaited<ReturnType<typeof impo
       return;
     }
     plan=undefined;
-    const details={address:approved.review.address,amount:approved.review.amount,fee:approved.review.fee,source:"sdk" as const};
+    const details={address:approved.review.address,amount:approved.review.amount,fee:approved.review.fee};
     publish({...details,phase:"running",stage:"Submitting your reviewed Bitcoin withdrawal"});
     let operationID:string|undefined;
     work=(async()=>{
       operationID=await connection.withdraw(approved);
       guard();
       publish({...details,id:operationID,phase:"running",stage:"Withdrawal sent for processing. Waiting for confirmation."});
-      await observed(operationID);
+      await check(operationID);
       guard();
     })().catch(error=>{
       if(closed)return;

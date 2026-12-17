@@ -3,7 +3,8 @@ import {ArkAddress} from "@arkade-os/sdk";
 import {deriveKeys} from "../src/wallet/keys";
 import {details} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
-import {confirmOffer,confirmTradeAction,createConnectedWallet,navigate,openSavedTrade,prepareOfferReview,receiveArkAddress,restoreWallet,unlockWallet,setAutomaticSaleFunding} from "./helpers";
+import {createConnectedWallet,receiveArkAddress,restoreWallet,unlockWallet,setAutomaticSaleFunding} from "./helpers";
+import {confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview} from "../../scripts/live-browser";
 
 for(const recovery of ["restart","lost reply","fresh restore","lost registration","lost finalization","withdrawal"] as const)
 test(`offer renewal transfers the deposit once and restores the full balance after ${recovery}`,async({browser})=>{

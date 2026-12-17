@@ -3,8 +3,6 @@ package market
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -14,7 +12,6 @@ import (
 
 	"fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip44"
-	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 )
 
 const caseChatDomain = "arket.case-chat.v1"
@@ -68,14 +65,7 @@ func (c CaseThread) authentic(message CaseMessage) bool {
 	case "trader":
 		return Verify(c.Participant, message.Signature, c.MessageBytes(message))
 	case "arbiter":
-		pub, err := Key(c.Arbiter)
-		if err != nil {
-			return false
-		}
-		raw, _ := hex.DecodeString(message.Signature)
-		sig, err := schnorr.ParseSignature(raw)
-		digest := sha256.Sum256(c.MessageBytes(message))
-		return err == nil && sig.Verify(digest[:], pub)
+		return verifyAuthorityMessage(c.Arbiter, message.Signature, c.MessageBytes(message))
 	}
 	return false
 }

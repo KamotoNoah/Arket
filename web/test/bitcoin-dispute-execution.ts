@@ -6,20 +6,19 @@ import {readFile} from "node:fs/promises";
 import {OnchainWallet,Transaction,SingleKey,VtxoScript,
  MultisigTapscript,CSVMultisigTapscript,buildOffchainTx,timelockToSequence,type OnchainProvider} from "@arkade-os/sdk";
 import {bitcoinCoreFixture} from "./bitcoin-core-fixture";
-import {bitcoinDisputeFixture} from "./bitcoin-dispute-fixture";
+import {bitcoinDisputeFixture,observeBitcoinDispute} from "./bitcoin-dispute-fixture";
 import {arkOnly} from "../src/wallet/ark";
 import {deriveKeys} from "../src/wallet/keys";
 import {hex} from "../src/protocol";
-import {participant,checkpointTrade} from "../src/trade/model";
+import {participant} from "../src/trade/model";
 import type {Trade} from "../src/protocol";
-import {sealBitcoinDispute,retainBitcoinDispute} from "../src/wallet/bitcoin-dispute";
-import {bitcoinDisputeVerification} from "../src/wallet/bitcoin-dispute";
-import {RecoveryReplicas,decodeRecovery,terminalRecoveryRecord} from "../src/wallet/recovery";
-import {queueRecovery,recoveryDigest,recoveryRecord,saveRecovery} from "../src/wallet/recovery-store";
+import {checkpointBitcoinOutcome} from "../src/wallet/bitcoin-dispute-execution";
+import {verifyBitcoinDispute} from "../src/wallet/bitcoin-dispute";
+import {recoveryDigest,RecoveryReplicas,decodeRecovery,terminalRecoveryRecord} from "../src/wallet/recovery";
+import {queueRecovery,recoveryRecord,saveRecovery} from "../src/wallet/recovery-store";
 import {localFinancialReservations} from "../src/wallet/financial";
-import {financialPSBT} from "../src/wallet/psbt";
 import {relayFixture} from "./relay-fixture";
-import {offchainFixture} from "./offchain-fixture";
+import {takeFundingFixture} from "./trade-fixture";
 
 await import(new URL("../public/wasm_exec.js",import.meta.url).href);
 const go=new (globalThis as any).Go();
@@ -28,7 +27,7 @@ const bytes=(value:string)=>Uint8Array.from(Buffer.from(value,"hex"));
 
 test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restore and direct onchain spend",{timeout:120000},async t=>{
  const node=await bitcoinCoreFixture();if(!node){t.skip("Set ARKET_BITCOIND to the pinned isolated Bitcoin Core 29.2 binary.");return;}
- const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
+ const a=await relayFixture(),b=await relayFixture();let replicas:RecoveryReplicas|undefined;
  const previousDB=indexedDB,previousFetch=fetch;let restored:ReturnType<typeof deriveKeys>|undefined;
 
 
@@ -38,20 +37,19 @@ test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restor
   fixture=await bitcoinDisputeFixture("buyer","buyer",undefined,0,undefined,100000,false,undefined,async outputs=>{
    const [coin]=await node.rpc("listunspent",101),tx=new Transaction({version:3});
    tx.addInput({txid:coin.txid,index:coin.vout});for(const output of outputs)tx.addOutput(output);
-   const funded=await node.rpc("fundrawtransaction",tx.hex,{fee_rate:1});
+   const funded=await node.rpc("fundrawtransaction",tx.hex,{fee_rate:1,changePosition:outputs.length});
    const signed=await node.rpc("signrawtransactionwithwallet",funded.hex);assert.equal(signed.complete,true);
    await node.rpc("sendrawtransaction",signed.hex);await node.rpc("generatetoaddress",1,node.miner);
    return Transaction.fromRaw(bytes(signed.hex));
   });
   const f=fixture,value=structuredClone(f.value),phrase=f.phrases.buyer;let trade=structuredClone(f.trade);
-  const entity=`bitcoin-outcome:${trade.id}:${recoveryDigest(value)}`,delivery=await sealBitcoinDispute(trade,value,f.arbiterSecret,"buyer");
-  const unrelated=await offchainFixture(undefined,false,false,f.buyer.bitcoin),request=unrelated.request,pending=`financial:${financialPSBT(request.signedArkTx).id}:submit`;
-  await queueRecovery(f.buyer.accountID,f.buyer.recovery,pending,{stage:"submit",request});
-  await retainBitcoinDispute(trade,delivery,f.buyer,()=>{});
+  replicas=new RecoveryReplicas([a.url,b.url],f.buyer.recovery);
+  const entity=`bitcoin-outcome:${trade.id}:${recoveryDigest(value)}`;
+  const unrelated=await takeFundingFixture({buyerPhrase:phrase}),pending=`financial:${unrelated.built.arkTx.id}:submit`;
+  await queueRecovery(f.buyer.accountID,f.buyer.recovery,pending,unrelated.submit);
+  await checkpointBitcoinOutcome({keys:f.buyer,replicas,current:()=>{}},trade,value);
   const saved=(await recoveryRecord(f.buyer.accountID,entity))!,originalPending=(await recoveryRecord(f.buyer.accountID,pending))!;
-  const context=await queueRecovery(f.buyer.accountID,f.buyer.recovery,`trade-context:${trade.id}`,{kind:"trade-context",trade:checkpointTrade(trade)},false);
-  await replicas.checkpoint(context.event,context.parts);
-  await replicas.checkpoint(saved.event,saved.parts);
+  const context=(await recoveryRecord(f.buyer.accountID,`trade-context:${trade.id}`))!;
   await replicas.checkpoint(originalPending.event,originalPending.parts);
   const before=await localFinancialReservations(f.buyer.accountID,f.buyer.recovery);
   assert.equal(before.length,1);assert.equal(terminalRecoveryRecord(decodeRecovery(f.buyer.recovery,saved.event,saved.parts)),false);
@@ -87,25 +85,25 @@ test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restor
   await mature();await assert.rejects(provider.broadcastTransaction(value.parent,value.child),/reply lost/);
   assert.deepEqual((await node.rpc("getrawmempool")).sort(),[f.parent.id,f.child.id].sort());
   assert.equal(broadcasts.length,1);assert.deepEqual(broadcasts[0],[value.parent,value.child]);
-  f.close();fixture=undefined;
+  replicas.close();f.close();fixture=undefined;
   globalThis.indexedDB=new IDBFactory();restored=deriveKeys(phrase);
-  const heads=await replicas.restore(restored.recovery);assert.ok(heads.has(entity));assert.ok(heads.has(pending));
+  replicas=new RecoveryReplicas([a.url,b.url],restored.recovery);
+  const heads=await replicas.restore();assert.ok(heads.has(entity));assert.ok(heads.has(pending));
   const recoveredContext=heads.get(`trade-context:${trade.id}`)!;
   assert.equal(recoveredContext.event.id,context.event.id);trade=recoveredContext.record.payload.trade as Trade;
   for(const [entity,head]of heads)await saveRecovery(restored.accountID,{entity,event:head.event,parts:head.parts,digest:recoveryDigest(head.record.payload),pending:0});
   assert.deepEqual(await localFinancialReservations(restored.accountID,restored.recovery),before);
   assert.equal((await recoveryRecord(restored.accountID,entity))!.event.id,saved.event.id);
-  const verified=await bitcoinDisputeVerification(trade,value);
-  assert.equal((await verified.observe(provider)).state,"pending");
+  const {awards,parent}=await verifyBitcoinDispute(trade,value);
+  assert.equal((await observeBitcoinDispute(trade,value,provider)).state,"pending");
   await node.rpc("generatetoaddress",1,node.miner);
-  const result={summary:verified.summary,observation:await verified.observe(provider)};
-  assert.equal(result.observation.state,"confirmed");
-  assert.deepEqual(result.summary.awards,[{owner:"buyer",sats:66000},{owner:"seller",sats:33000},{owner:"arbiter",sats:11000}]);
-  for(const [index,award]of result.summary.awards.entries())assert.equal(Math.round((await node.rpc("gettxout",result.summary.parent,index)).value*1e8),award.sats);
+  assert.equal((await observeBitcoinDispute(trade,value,provider)).state,"confirmed");
+  assert.deepEqual(awards,[{owner:"buyer",sats:66000},{owner:"seller",sats:33000},{owner:"arbiter",sats:11000}]);
+  for(const [index,award]of awards.entries())assert.equal(Math.round((await node.rpc("gettxout",parent.id,index)).value*1e8),award.sats);
   assert.equal(trade.state,"disputed");assert.deepEqual(await localFinancialReservations(restored.accountID,restored.recovery),before);
 
   // Sign from the restored phrase, using the confirmed output as the sole coin.
-  const parent=Transaction.fromRaw(bytes(value.parent)),output=parent.getOutput(0);
+  const output=parent.getOutput(0);
   const destination=participant(trade,"seller").bitcoinAddress;
   const buyerWallet=await OnchainWallet.create(restored.bitcoin,"mutinynet",{...provider,
    async getCoins(address){
@@ -128,7 +126,7 @@ test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restor
  }finally{
 
   fixture?.close();restored?.recovery.fill(0);restored?.coordination.fill(0);restored?.lifecycles.fill(0);
-  replicas.close();await a.close();await b.close();await node.close();globalThis.indexedDB=previousDB;globalThis.fetch=previousFetch;
+  replicas?.close();await a.close();await b.close();await node.close();globalThis.indexedDB=previousDB;globalThis.fetch=previousFetch;
  }
 });
 

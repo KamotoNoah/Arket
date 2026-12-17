@@ -9,7 +9,7 @@ import {promisify} from "node:util";
 const run=promisify(execFile);
 // Capture before callers disable global fetch. Only the fixed loopback RPC uses this reference.
 const rpcFetch=globalThis.fetch;
-export type RPC=(method:string,...args:unknown[])=>Promise<any>;
+type RPC=(method:string,...args:unknown[])=>Promise<any>;
 export async function bitcoinCoreFixture(){
   if(!process.env.ARKET_BITCOIND)return;
   const executable=resolve(process.env.ARKET_BITCOIND),cli=resolve(dirname(executable),"bitcoin-cli");

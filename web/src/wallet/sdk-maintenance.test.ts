@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {maintenanceCommand} from "./sdk-maintenance";
+import {maintenanceCommand,sdkMaintenance} from "./sdk-maintenance";
 import type {WalletState} from "./types";
 
 test("explicit maintenance admits reviews without authorizing a conflicting effect",async()=>{
@@ -35,7 +35,6 @@ test("explicit renewal does not overwrite a newer pause or publish into a replac
 
 test("manual renewal explains SDK fee and output limits before settlement",async t=>{
  const {VtxoManager}=await import("@arkade-os/sdk");
- const {sdkMaintenance}=await import("./sdk-maintenance");
  t.mock.method(VtxoManager.prototype,"getRecoverableBalance",async()=>({recoverable:0n}));
  let reason="";
  t.mock.method(VtxoManager.prototype,"renewVtxos",async()=>{throw new Error(reason);});

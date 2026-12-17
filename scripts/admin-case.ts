@@ -1,41 +1,24 @@
 // Private coordinator subprocess. The trade and key come from the coordinator on stdin.
-import {readFile} from "node:fs/promises";
-import {resolve} from "node:path";
-import {pathToFileURL} from "node:url";
 import {CSVMultisigTapscript,SingleKey,type Wallet} from "@arkade-os/sdk";
-import {details,participant,verifyDispute,verifyRuling,approverRoles,settlementPlan,payoutTemplate,validatePayoutBundle,type Payout,type RulingApprovers,type SignedTradeCommand} from "../web/src/trade/model";
+import {verifyCase,approverRoles,settlementPlan,payoutTemplate,validatePayoutBundle,type Payout,type RulingApprovers,type SignedTradeCommand} from "../web/src/trade/model";
 import {allocateContributions,type Allocation} from "../web/src/trade/terms";
 import {arbiterCommand,decryptEvidence} from "../web/src/wallet/dispute";
-import {sealBitcoinDispute,type BitcoinDisputePackage} from "../web/src/wallet/bitcoin-dispute";
-import {wrapDisputeDelivery} from "../web/src/wallet/relay-delivery";
 import {psbtString} from "../web/src/wallet/psbt";
 import {hex,unhex,POLICY,type Trade} from "../web/src/protocol";
 
 type Input={operation:string;secret:string;trade:Trade;checkpointScript:string;chat:SignedTradeCommand[];
-  request:{revision:string;generation:string;evidenceIDs:string[];approvers:RulingApprovers;allocation:Allocation;
-    role:"buyer"|"seller";package:BitcoinDisputePackage;wrap:boolean}};
+  request:{revision:string;generation:string;evidenceIDs:string[];approvers:RulingApprovers;allocation:Allocation}};
 
 async function run({operation,secret,trade,checkpointScript,chat,request}:Input){
-  const key=unhex(secret),identity=SingleKey.fromPrivateKey(key),d=details(trade);
+  const key=unhex(secret),identity=SingleKey.fromPrivateKey(key);
   try{
-    verifyDispute(trade);
+    const d=verifyCase(trade);
     if(d.arbiter!==hex(await identity.xOnlyPublicKey()))throw Error("Wrong arbiter");
-    if(d.ruling)verifyRuling(trade);
-    if(operation==="delivery"){
-      if(!["buyer","seller"].includes(request.role))throw Error("Invalid recipient");
-      const dir=process.argv[2];
-      await import(pathToFileURL(resolve(dir,"wasm_exec.js")).href);
-      const go=new (globalThis as any).Go();
-      void go.run((await WebAssembly.instantiate(await readFile(resolve(dir,"exit-verify.wasm")),go.importObject)).instance);
-      const delivery=await sealBitcoinDispute(trade,request.package,key,request.role);
-      return {delivery,wraps:request.wrap?wrapDisputeDelivery(delivery,key,participant(trade,request.role).chat):undefined};
-    }
     const submissions=Object.values(d.evidence??{});
     const evidence=submissions.map(s=>({actor:s.command.actor,value:decryptEvidence(key,trade,s,chat)}));
     if(operation==="review")return evidence;
     const ids=submissions.map(s=>s.command.command_id).sort(),{allocation,approvers}=request;
-    const elapsed=!!d.statementDeadline&&d.statementDeadline*1000<=Date.now();
-    const pending=d.statementDeadline?!elapsed&&evidence.length<2:!evidence.length;
+    const pending=evidence.length<2&&Date.now()<d.statementDeadline!*1000;
     if(operation!=="ruling"||trade.state!=="disputed"||d.ruling||pending||trade.policy_id!==POLICY||
       request.revision!==trade.revision||d.generation!==request.generation||JSON.stringify(ids)!==JSON.stringify(request.evidenceIDs)||
       !approverRoles(approvers).length)throw Error("Case changed");

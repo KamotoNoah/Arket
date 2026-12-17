@@ -14,12 +14,11 @@
     "generate": "npm run generate:contracts && openapi-typescript api/openapi.yaml -o web/src/api.gen.ts && cd server && go generate ./internal/httpapi",
     "generate:contracts": "node scripts/compile-contracts.mjs --write",
     "check:contracts": "node scripts/compile-contracts.mjs",
-    "test": "npm run check:contracts && npm run check:boundaries && bash scripts/build-exit.sh && tsx --test --test-concurrency=2 web/src/**/*.test.ts",
-    "test:fast": "node --test scripts/native-bootstrap.test.mjs && tsx --test --test-concurrency=2 web/src/wallet/trade-consent.test.ts web/src/trade/market-reads.test.ts web/src/trade/owned-trades.test.ts web/src/wallet/ark-funding.test.ts web/src/wallet/client.test.ts web/src/wallet/command-admission.test.ts web/src/wallet/trade-follow-up.test.ts web/src/wallet/trade-recovery.test.ts web/src/wallet/trade-runtime.test.ts",
-    "check:trade-consent": "npm run check:contracts && tsx --test web/src/wallet/trade-consent.test.ts",
+    "test": "npm run check:contracts && npm run check:boundaries && bash scripts/build-exit.sh && node --import tsx --test --test-concurrency=2 'web/src/**/*.test.ts'",
+    "test:fast": "node --test scripts/native-bootstrap.test.mjs && node --import tsx --test --test-concurrency=2 web/src/wallet/trade-consent.test.ts web/src/trade/market-reads.test.ts web/src/trade/owned-trades.test.ts web/src/wallet/ark-funding.test.ts web/src/wallet/client.test.ts web/src/wallet/command-admission.test.ts web/src/wallet/trade-follow-up.test.ts web/src/wallet/trade-recovery.test.ts web/src/wallet/trade-runtime.test.ts",
+    "check:trade-consent": "npm run check:contracts && node --import tsx --test web/src/wallet/trade-consent.test.ts",
     "check:boundaries": "node --test scripts/check-boundaries.test.mjs && node scripts/check-boundaries.mjs",
     "typecheck": "npm run check:boundaries && node scripts/check-chain-profiles.mjs && tsc --noEmit -p web/tsconfig.json",
-    "test:browser:parallel": "ARKET_PARALLEL_BROWSER=1 bash scripts/test-browser.sh",
     "test:browser": "bash scripts/test-browser.sh",
     "sdk:build": "bash scripts/build-sdk-patch.sh",
     "sdk:verify": "node scripts/verify-sdk-patch.mjs",
@@ -27,8 +26,8 @@
   },
   "dependencies": {
     "@arkade-os/lnurl-client": "0.9.4",
-    "@arkade-os/sdk": "file:patches/arkade-os-sdk-0.5.22-arket.1.tgz",
-    "@arkade-os/swap": "file:patches/arkade-os-swap-0.1.24-arket.1.tgz",
+    "@arkade-os/sdk": "file:patches/arkade-os-sdk-0.5.22-arket.2.tgz",
+    "@arkade-os/swap": "file:patches/arkade-os-swap-0.1.24-arket.2.tgz",
     "@cloudflare/blindrsa-ts": "0.4.6",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
@@ -51,6 +50,7 @@
     "@types/react-dom": "19.3.0",
     "@types/ws": "8.18.1",
     "@vitejs/plugin-react": "6.1.2",
+    "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.6",
     "marked": "18.0.11",
     "openapi-typescript": "7.13.0",
@@ -63,9 +63,6 @@
     "node": ">=24.22.1 <27"
   },
   "overrides": {
-    "viem": {
-      "ws": "8.23.1"
-    },
     "@arkade-os/lnurl-client": {
       "@arkade-os/sdk": "$@arkade-os/sdk"
     }

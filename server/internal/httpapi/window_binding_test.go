@@ -39,7 +39,7 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := walletfixture.Command(t.Context(), `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
+	cmd := walletfixture.Command(t.Context(), `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("public SDK fixture failed")
@@ -54,7 +54,7 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	d, _ := market.ReadDetails(fixture.Trade)
 	authority.CheckpointScript = fixture.Checkpoint
 	reader := &tradeIndexer{}
-	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	server := httptest.NewServer(api.testHandler(nil))
 	defer server.Close()
 	maker, taker := newBrowser(t, server), newBrowser(t, server)
@@ -64,7 +64,7 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	const description = "Use the agreed account.\nLeave the reference blank."
 	draft := tradeSigned(maker, wire.Trade{Id: fixture.Trade.Id, Revision: "0"}, "draft", market.TradePayload{
 		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation,
-		Person: &d.Maker, LatestMatchAt: d.LatestMatchAt, Window: 86400, ContractDescription: description,
+		Person: &d.Maker, LatestMatchAt: d.LatestMatchAt, ContractDescription: description,
 	})
 	maker.call(t, "command", draft, 200, &receipt)
 	listed0 := receipt.Trade
@@ -72,10 +72,9 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 		t.Fatalf("listed offer row window = %#v, want the signed 86400", listed0.TradeWindow)
 	}
 
-	// A draft without a concrete window (the pre-binding client shape) has no
-	// execution meaning and is refused at consent, never stored.
+	// Each method must have an explicit payment duration before signing.
 	blocked := draft.Command
-	blocked.Payload = windowPayload(t, blocked.Payload, func(p *market.TradePayload) { p.Window = 0 })
+	blocked.Payload = windowPayload(t, blocked.Payload, func(p *market.TradePayload) { p.PaymentOptions[0].Seconds = 0 })
 	blocked.CommandId = randomToken()[:8] + "-0000-4000-8000-" + randomToken()[:12]
 	blockedSignature := hex.EncodeToString(ed25519.Sign(maker.key, market.TradeCommandBytes(blocked)))
 	maker.call(t, "command", wire.SignedTradeCommand{Command: blocked, Signature: blockedSignature}, 400, nil)
@@ -90,9 +89,15 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 		taker.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: signFixtureTrade(taker, listed, "match", payload)}, 409, nil)
 	}
 	payload.AcceptedDescription = draft.Signature
-	for _, window := range []int64{0, 3600} {
+	for _, method := range []string{"", "wise"} {
 		wrong := payload
-		wrong.Window = window
+		wrong.PaymentMethod = method
+		taker.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: signFixtureTrade(taker, listed, "match", wrong)}, 409, nil)
+	}
+	for _, window := range []int64{0, 3600, 48 * 3600} {
+		wrong := payload
+		wrong.PaymentOptions = slices.Clone(payload.PaymentOptions)
+		wrong.PaymentOptions[0].Seconds = window
 		taker.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: signFixtureTrade(taker, listed, "match", wrong)}, 409, nil)
 	}
 	exact := taker.prepareFixtureTake(t, listed, payload)
@@ -111,7 +116,7 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	if m.ContractDescription != description {
 		t.Fatalf("matched instructions changed: %q", m.ContractDescription)
 	}
-	if m.MatchedAt < before || m.Window != 86400 || m.PaymentReadyAt != 0 || m.Deadline != 0 || m.TimingProof != nil {
+	if m.MatchedAt < before || m.OfferWindow() != 86400 || m.PaymentReadyAt != 0 || m.Deadline != 0 || m.TimingProof != nil {
 		t.Fatalf("matched terms %#v, want match history only and no payment clock", m)
 	}
 	// The stamp arrives authenticated: without the coordinator's proof the
@@ -138,7 +143,7 @@ func TestTradeTimingProofFailsClosedInLockedTransitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if open.TimingProof == nil || open.PaymentReadyAt <= 0 || open.Deadline != open.PaymentReadyAt+open.Window {
+	if open.TimingProof == nil || open.PaymentReadyAt <= 0 || open.Deadline != open.PaymentReadyAt+open.SelectedPayment().Seconds {
 		t.Fatalf("funded fixture must carry its readiness clock: %#v", open)
 	}
 	release := func(expected int) {
@@ -152,7 +157,8 @@ func TestTradeTimingProofFailsClosedInLockedTransitions(t *testing.T) {
 	release(409)
 	setTradeWindow(t, f.db, f.trade.Id, 86400)
 	short := open
-	short.Window = 43200
+	short.PaymentOptions = slices.Clone(open.PaymentOptions)
+	short.PaymentOptions[0].Seconds = 43200
 	settleDetails(t, f.db, f.trade.Id, &short)
 	release(409)
 
@@ -174,7 +180,7 @@ func TestTradeTimingProofFailsClosedInLockedTransitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forged, err := impostor.SignTiming(context.Background(), f.trade.Id, open.Generation, open.Window, open.PaymentReadyAt, open.PaymentMethod)
+	forged, err := impostor.SignTiming(context.Background(), f.trade.Id, open, open.PaymentReadyAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +191,8 @@ func TestTradeTimingProofFailsClosedInLockedTransitions(t *testing.T) {
 	release(409)
 	// A window below the product floor is never a valid clock.
 	undercut := open
-	undercut.Window = 3600
+	undercut.PaymentOptions = slices.Clone(open.PaymentOptions)
+	undercut.PaymentOptions[0].Seconds = 3600
 	settleDetails(t, f.db, f.trade.Id, &undercut)
 	release(409)
 	// The payout and readiness proof alone predate the buyer's payment.
@@ -220,7 +227,7 @@ func TestReleaseAndPaymentReportingSurviveTheAgreedTimePassing(t *testing.T) {
 	f.buyer.call(t, "command", chat, 200, nil)
 	passed := open
 	passed.PaymentReadyAt = time.Now().Unix() - 86400
-	timing, err := f.authority.SignTiming(context.Background(), f.trade.Id, passed.Generation, passed.Window, passed.PaymentReadyAt, passed.PaymentMethod)
+	timing, err := f.authority.SignTiming(context.Background(), f.trade.Id, passed, passed.PaymentReadyAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +333,7 @@ func TestReadinessAfterGenuineCancellationUndoAlwaysGetsANewProof(t *testing.T) 
 				}
 				f.buyer.call(t, "command", tradeSigned(f.buyer, receipt.Trade, "payout", market.TradePayload{Payout: &f.release, Refresh: f.refresh, Generation: before.Generation, Locks: before.Locks}), 200, &receipt)
 				ready, _ := market.ReadDetails(receipt.Trade)
-				if receipt.Trade.State != "funded" || ready.ReadinessRenewal == nil || ready.TimingProof == nil || ready.PaymentReadyAt == 0 || ready.Deadline != ready.PaymentReadyAt+ready.Window {
+				if receipt.Trade.State != "funded" || ready.ReadinessRenewal == nil || ready.TimingProof == nil || ready.PaymentReadyAt == 0 || ready.Deadline != ready.PaymentReadyAt+ready.SelectedPayment().Seconds {
 					t.Fatal("funding after cancellation lost its timing proof")
 				}
 				if market.VerifyTiming(receipt.Trade.Id, ready, f.authority.PublicKey) != nil {
@@ -346,7 +353,7 @@ func TestPaymentReadinessRequiresLifetimeOnEveryContribution(t *testing.T) {
 	f.buyer.call(t, "command", tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Payout: &f.release}), 409, nil)
 	command := tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Payout: &f.release, Refresh: f.refresh, Generation: d.Generation, Locks: d.Locks})
 	for i := range f.reader.coins {
-		for _, expiry := range []time.Time{{}, time.Now().Add(time.Duration(d.Window) * time.Second)} {
+		for _, expiry := range []time.Time{{}, time.Now().Add(time.Duration(d.SelectedPayment().Seconds) * time.Second)} {
 			f.reader.mu.Lock()
 			f.reader.coins[i].ExpiresAt = expiry
 			f.reader.mu.Unlock()
@@ -403,6 +410,11 @@ func TestEscrowFollowUpSurvivesRetry(t *testing.T) {
 }
 
 func TestQuietRenewalPreservesPaymentReportAndClock(t *testing.T) {
+	t.Run("payment sent", func(t *testing.T) { renewReportedPayment(t, false) })
+	t.Run("pending cancellation", func(t *testing.T) { renewReportedPayment(t, true) })
+}
+
+func renewReportedPayment(t *testing.T, pending bool) {
 	f := fundedCancellationFixture(t, "buyer", "matched", "", true, true)
 	d, _ := market.ReadDetails(f.trade)
 	var ready wire.Receipt
@@ -410,6 +422,15 @@ func TestQuietRenewalPreservesPaymentReportAndClock(t *testing.T) {
 	var sent wire.Receipt
 	f.buyer.call(t, "command", tradeSigned(f.buyer, ready.Trade, "paid", paymentApproval(t, ready.Trade)), 200, &sent)
 	before, _ := market.ReadDetails(sent.Trade)
+	var proposal wire.SignedTradeCommand
+	var receipt []byte
+	if pending {
+		proposal = tradeSigned(f.seller, sent.Trade, "cancel", market.TradePayload{PreviousState: "payment_sent", Payout: &f.refund})
+		receipt = f.seller.call(t, "command", proposal, 200, nil)
+		if f.current().State != "cancelling" {
+			t.Fatal("missing pending cancellation before renewal")
+		}
+	}
 	for i := range f.reader.coins {
 		f.reader.coins[i].ExpiresAt = time.Now().Add(time.Hour)
 	}
@@ -439,6 +460,17 @@ func TestQuietRenewalPreservesPaymentReportAndClock(t *testing.T) {
 	after, _ := market.ReadDetails(got)
 	if batch.calls != 1 || after.ReadinessProof == nil || after.Payout != nil || got.State != "payment_sent" || after.Deadline != before.Deadline || after.Locks[0].Txid != batch.leafTxid {
 		t.Fatalf("quiet renewal did not preserve payment state: calls %d, state %s, renewed %v", batch.calls, got.State, after.ReadinessProof != nil)
+	}
+	if !reflect.DeepEqual(before.PaymentReport, after.PaymentReport) || after.PaymentReport == nil {
+		t.Fatal("renewal changed the signed payment report")
+	}
+	if pending {
+		if retry := f.seller.call(t, "receipt", proposal, 200, nil); !slices.Equal(receipt, retry) {
+			t.Fatal("renewal changed the original cancellation receipt")
+		}
+		if after.Cancellation != nil || after.CancellationState != "" || strings.Contains(*got.Details, proposal.Signature) {
+			t.Fatal("renewal kept a cancellation signed for the spent inputs")
+		}
 	}
 	if !market.CanRestorePayment(got, after) {
 		t.Fatal("authenticated renewed escrow blocked a cooperative return")

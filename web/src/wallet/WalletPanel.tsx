@@ -14,7 +14,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type FormEvent,
+  type SubmitEvent,
   type ReactNode,
 } from "react";
 import {
@@ -84,7 +84,9 @@ type Rail = "ark" | "bitcoin" | "lightning";
 type SetupMode = "choose" | "create" | "restore" | "import" | "words" | "restore-password";
 const exitOutputCount = (count: number) => `${count} ${count === 1 ? "output" : "outputs"}`;
 const enablingSaleFunding = "Enabling automatic funding…";
-export const settingsLabels = {
+const enablingService = "Enabling service…";
+const pausingService = "Pausing service…";
+const settingsLabels = {
   recovery: "Backup & recovery", lock: "Wallet lock", wallet: "Wallet settings",
   telegram: "Telegram alerts",
   connection: "Connection", advanced: "Advanced tools",
@@ -100,7 +102,7 @@ const settingsIcons = {
 };
 const settingsHints = {
   recovery: "Recovery phrase, trade and payment backups",
-  wallet: "Sell offers and offline renewal",
+  wallet: "Sell offers and wallet maintenance",
   telegram: "Trade notifications on Telegram",
   connection: "Direct or Tor",
   advanced: "Payment recovery, unilateral exit and diagnostics",
@@ -447,24 +449,11 @@ export function WalletPanel({
     unresolved:"A saved operation has an unknown outcome",
     authority:"Check device access",
   }[recoveryIssue.kind]:"Wallet connection paused";
-  const savedPaymentPending = !!state.writer?.activeOperation || !!state.financialRecovery?.unresolved;
-  const pendingKind = state.financialRecovery?.pending?.kind;
+  const tradePending=!!state.financialRecovery?.unresolved;
   const takeUpdates=Object.values(state.tradeFeedback??{}).filter(row=>
     row.takeRecovery&&(row.pending||row.id===state.tradeProgress?.id&&row.takeRecovery==="returned"));
-  const savedWalletPaymentPending = savedPaymentPending && pendingKind!=="trade";
   const settlingTransfer = !!state.withdrawal?.id&&["running","paused"].includes(state.withdrawal.phase)||
     !!state.lightningSend?.funding&&!["paid","refunded"].includes(state.lightningSend.phase);
-  const retainedBatch = ["renewal","withdrawal","boarding"].includes(pendingKind??"");
-  const pendingName = pendingKind === "renewal" ? "renewal" : pendingKind === "withdrawal" ? "Bitcoin withdrawal" : pendingKind === "boarding" ? "Bitcoin conversion" : "operation";
-  const renewalRunning = pendingKind === "renewal" && state.renewal?.phase === "running";
-  const pendingTitle = pendingKind === "renewal"
-    ? renewalRunning ? "Renewing your wallet funds" : "Waiting for renewal confirmation"
-    : pendingKind === "withdrawal" ? "Waiting for withdrawal confirmation"
-    : pendingKind === "boarding" ? "Waiting for conversion confirmation"
-    : "Waiting for the saved action's result";
-  const pendingExplanation = renewalRunning
-    ? state.renewal!.stage + ". Wait for renewal to finish before sending another payment."
-    : "The provider has not confirmed whether this action completed or was cancelled. Its funds remain reserved.";
   const conversionActive=!!state.conversion&&(state.conversion.phase!=="completed"||!!state.conversion.pending?.length);
   const recoveryNeedsRecords=state.marketRecoveryRequired&&["incomplete","invalid","unresolved"].includes(state.preparation?.issue?.kind??"");
   const canSend =
@@ -523,16 +512,6 @@ export function WalletPanel({
         setPending((old) => ({ ...old, [scope]: undefined }));
     }
   }
-  function savedOperationAction(){
-    if(pendingKind==="withdrawal"&&state.withdrawal?.id)return <Button onClick={()=>openSend("bitcoin")}>Review saved withdrawal</Button>;
-    const operation=state.writer?.operationID;
-    if(!operation)return <Button onClick={()=>onSettings("advanced")}>View details</Button>;
-    const resume=!retainedBatch&&!otherDeviceActive&&!!state.recoveryVerified;
-    return <Button disabled={!!pending.device} onClick={()=>void run("device",resume?"Continuing the saved action…":"Checking the saved action…",
-      ()=>wallet.writer(resume?"resume":state.recoveryVerified?"reconcile":"status",operation))}>
-      {resume?"Resume saved action":"Check progress"}
-    </Button>;
-  }
   function openConversion(reviewOther=false){
     setConversionOpen(true);setReceiveRail("bitcoin");setReceive(true);
     setErrors(old=>({...old,receive:undefined}));
@@ -575,7 +554,7 @@ export function WalletPanel({
       </>
     );
   }
-  function submit(event: FormEvent) {
+  function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if(pending.setup)return;
     void run(
@@ -668,7 +647,7 @@ export function WalletPanel({
     if(topUp)onTopUp?.();
   }
   usePaymentInput(state.status==="unlocked"?state.sessionActor:undefined,!!state.address&&state.connected&&
-    !state.ordinaryCheckNeeded&&!state.ordinaryOutcomeUnknown&&!pending.send&&!pending.receive&&!savedWalletPaymentPending&&
+    !state.ordinaryCheckNeeded&&!state.ordinaryOutcomeUnknown&&!pending.send&&!pending.receive&&
     !settlingTransfer&&(!state.payment||state.payment.observed),
     ()=>send&&!review&&!recipient&&!enteredAmount&&!pending.send&&!!sendEntry.current?.closest("dialog[open]")&&
       document.querySelectorAll("dialog[open], :popover-open").length===1,
@@ -879,7 +858,7 @@ export function WalletPanel({
               ) : (
                 <form className="protect-wallet" onSubmit={submit}>
                   <h1>Secure this device</h1>
-                  <p>Choose a password to unlock this wallet here. Keep it safe so you can view your recovery phrase later.</p>
+                  <p>You’ll need this password to view your recovery phrase.</p>
                   <SetupPassword unlock={false} value={password} onChange={setPassword} busy={busy}/>
                   {!creating && (ordinary
                     ? <Notice tone="caution">This import skips Arket trade recovery.</Notice>
@@ -901,7 +880,7 @@ export function WalletPanel({
       <div hidden={view !== "wallet"} className="wallet-overview" data-has-trades={hasTrades}>
         <div className="home-wallet">
         <HomeBalance state={state} hideAmounts={hideAmounts} onToggle={onToggleAmounts}
-          savedPaymentPending={savedPaymentPending} pendingName={pendingName}>
+          tradePending={tradePending}>
           <div className="action-row">
             <Button
               variant={canSend ? "primary" : "secondary"}
@@ -934,7 +913,7 @@ export function WalletPanel({
         </section>}
         {!(state.ordinaryCheckNeeded&&errors.wallet instanceof FinancialPending)&&feedback("wallet")}
         {!send&&!(state.ordinaryCheckNeeded&&errors.send instanceof FinancialPending)&&feedback("send")}
-        {!state.marketRecoveryRequired&&(state.preparation?.phase==="paused"||conversionActive||!savedPaymentPending&&(state.renewal?.phase==="running"||state.renewal?.phase==="paused"))&&<div className="wallet-security-line" role="status">
+        {!state.marketRecoveryRequired&&(state.preparation?.phase==="paused"||conversionActive||!tradePending&&(state.renewal?.phase==="running"||state.renewal?.phase==="paused"))&&<div className="wallet-security-line" role="status">
           <div>
           {state.preparation?.phase==="paused" ? state.preparation.message : state.conversion&&state.conversion.phase!=="completed"?"Bitcoin conversion · "+(state.conversion.phase==="needs_review"||state.conversion.phase==="review"?"Your fee approval is needed":state.conversion.phase==="running"?"In progress":"Paused"):state.renewal?.stage}
           {state.preparation?.issue?.service&&<Disclosure title="Service details"><p>Service: {state.preparation.issue.service}</p></Disclosure>}
@@ -945,27 +924,15 @@ export function WalletPanel({
           {state.preparation?.phase!=="paused"&&conversionActive&&<Button variant="quiet" onClick={()=>state.conversion!.phase==="completed"?openSavedConversion(state.conversion!.pending![0].id):openConversion()}>
             {state.conversion!.phase==="completed"?"View saved conversions":state.conversion!.phase==="needs_review"||state.conversion!.phase==="review"?"Review conversion":"View conversion details"}
           </Button>}
-          {state.preparation?.phase!=="paused"&&!conversionActive&&state.renewal?.phase==="paused"&&!savedPaymentPending&&
+          {state.preparation?.phase!=="paused"&&!conversionActive&&state.renewal?.phase==="paused"&&!tradePending&&
             (state.renewal.reason==="outcome"?<Button variant="quiet" onClick={()=>onSettings("advanced")}>View details</Button>:
               <Button variant="quiet" disabled={!!pending.wallet} onClick={()=>void run("wallet","Checking renewal…",()=>wallet.renew())}>Retry renewal</Button>)}
         </div>}
-        {state.inputBindingsKnown===false&&<Notice tone="caution" title="An unfinished payment needs its original records">
-          <p>Arket cannot identify which funds this unfinished payment used. Keep this browser's records. Sending is paused. You can still receive Bitcoin and view your balance.</p>
-          <Button onClick={()=>onSettings("advanced")}>View details</Button>
-        </Notice>}
-        {state.ordinaryCheckNeeded&&state.inputBindingsKnown!==false&&<Notice tone="caution" title={state.ordinaryOutcomeUnknown?"Waiting for payment confirmation":"Payment needs checking"}>
+        {state.ordinaryCheckNeeded&&<Notice tone="caution" title={state.ordinaryOutcomeUnknown?"Waiting for payment confirmation":"Payment needs checking"}>
           <p>{state.ordinaryOutcomeUnknown?"The wallet cannot identify which funds the earlier payment used. Spending is paused until the provider confirms its outcome.":"Check whether the previous payment completed before sending a replacement."}</p>
           {state.ordinaryOutcomeUnknown?<Button onClick={()=>onSettings("advanced")}>View details</Button>:
             <Button disabled={!!pending.wallet} onClick={()=>void run("wallet","Checking pending wallet payments…",()=>wallet.recoverOrdinary())}>Check pending payments</Button>}
         </Notice>}
-        {savedWalletPaymentPending && (
-          <Notice tone="caution" title={pendingTitle}>
-            <p>{pendingExplanation}</p>
-            {otherDeviceActive&&<p>This action is active on another device.</p>}
-            {savedOperationAction()}
-            {feedback("device")}
-          </Notice>
-        )}
         {state.payment && (
           <PaymentSummary
             title={state.payment.observed ? "Bitcoin sent" : "Payment saved"}
@@ -975,9 +942,6 @@ export function WalletPanel({
                 {state.payment.observed
                   ? "Payment complete in Ark"
                   : "Waiting for confirmation"}
-                {state.payment.backupPending
-                  ? " · completion backup pending"
-                  : ""}
               </>
             }
             action="View payment"
@@ -1014,7 +978,7 @@ export function WalletPanel({
           <HomeMarket onMarket={onMarket} onCreateOffer={onCreateOffer} onOpenTrade={onOpenTrade} onAllTrades={onAllTrades}
             liveTrades={liveTrades} publicOffers={publicOffers} actorFor={actorFor} priorities={priorities} hideAmounts={hideAmounts}
             showGuide={walletTotal === "0" && state.connected && !state.marketRecoveryRequired && !state.discoveryRequired &&
-              !savedPaymentPending && !conversionActive && !BigInt(state.receiving?.pendingSats ?? "0")} />
+              !tradePending && !conversionActive && !BigInt(state.receiving?.pendingSats ?? "0")} />
         )}
       </div>
       <div hidden={view !== "settings"} className="settings-page">
@@ -1045,7 +1009,7 @@ export function WalletPanel({
           <TelegramSettings key={state.sessionActor}/>
         </Suspense>}
         {settingsTab==="wallet"&&<>
-        <Section title="Sell offers" description="Applies to new fixed-amount sell offers from this wallet on this device.">
+        <Section title="Sell offers" help="Applies to new fixed-amount offers from this wallet on this device. Your wallet reserves the Bitcoin when you publish.">
           <label className="checkbox-field">
             <input type="checkbox" checked={pending.saleFunding?pending.saleFunding===enablingSaleFunding:!!state.automaticSaleFunding} disabled={!!pending.saleFunding}
               aria-describedby="sale-funding-help" onChange={event=>{
@@ -1055,30 +1019,30 @@ export function WalletPanel({
             Fund sales automatically
           </label>
           {feedback("saleFunding")}
-          <p id="sale-funding-help" className="caption">When you publish, your wallet reserves the sale amount so you can’t spend it elsewhere. When a buyer accepts, your unlocked wallet can move it into escrow. You still confirm payment and release Bitcoin yourself.</p>
+          <p id="sale-funding-help" className="caption">When a buyer accepts, your unlocked wallet can move the reserved Bitcoin into escrow. You still check payment and release it yourself.</p>
         </Section>
         {installed&&<InstalledSettings/>}
-        <Section title="Offline renewal" description="Allow Arkade to renew eligible funds while your wallet is closed."
-          help="Arkade can renew these funds only back to your wallet. It does not receive your keys. Funds reserved for trades or unfinished payments are excluded.">
+        <Section title="Wallet maintenance"
+          help="Arkade can only return funds to this wallet. It never gets your keys. Trade funds and pending payments are excluded. Turning this off stops new registrations. Existing addresses keep their terms.">
           <label className="checkbox-field">
-            <input type="checkbox" checked={pending.delegation==="Enabling offline renewal…"||pending.delegation!=="Pausing offline renewal…"&&state.delegationEnabled!==false} disabled={!!pending.delegation}
-              onChange={event=>{const enabled=event.target.checked;void run("delegation",enabled?"Enabling offline renewal…":"Pausing offline renewal…",()=>wallet.delegation(enabled));}}/>
-            Allow offline renewal
+            <input type="checkbox" checked={pending.delegation===enablingService||pending.delegation!==pausingService&&state.delegationEnabled!==false} disabled={!!pending.delegation}
+              aria-describedby="maintenance-fee" onChange={event=>{const enabled=event.target.checked;void run("delegation",enabled?enablingService:pausingService,()=>wallet.delegation(enabled));}}/>
+            Allow Arkade to renew funds
           </label>
+          <p id="maintenance-fee" className="caption">Up to 1,000 sats per renewal.</p>
           {feedback("delegation")}
-          {state.delegationEnabled&&state.executorURL&&<Button disabled={!!pending.delegation} onClick={()=>void run("delegation","Checking offline renewal…",()=>wallet.retryDelegation())}>Check offline renewal</Button>}
-          <p className="caption">Funds received at an address watched by the service can renew offline. Keep your wallet open for the next renewal of other funds.</p>
-          <Disclosure title="How offline renewal works">
-            <p>The service can renew eligible funds back to the same wallet contract without your keys. Trade escrow has its own renewal process.</p>
-            <p>Turning this off stops new registrations. Deposits already covered keep their original renewal terms.</p>
-            {state.executorURL&&<p className="caption">Service: {state.executorURL}</p>}
-          </Disclosure>
+          {state.delegationEnabled&&state.executorURL&&<Button disabled={!!pending.delegation} onClick={()=>void run("delegation","Registering address…",()=>wallet.retryDelegation())}>Retry registration</Button>}
+          {state.executorURL&&<Disclosure title="Service address"><p className="caption">{state.executorURL}</p></Disclosure>}
         </Section>
         {state.boardingEnabled&&<Section title="Bitcoin receiving" description="Convert incoming Bitcoin into spendable Ark funds while this wallet is open.">
           <Button disabled={!!pending.receive} onClick={()=>void run("receive",state.receivingEnabled?"Pausing conversion…":"Resuming conversion…",()=>wallet.receiveBitcoin(!state.receivingEnabled))}>
             {state.receivingEnabled?"Pause automatic conversion":"Resume automatic conversion"}
           </Button>{feedback("receive")}
         </Section>}
+        {view==="settings"&&state.standing&&<Disclosure title="Reputation">
+          <p>{state.standing.tier} · {state.standing.count}/10</p>
+          <p className="caption">This score is experimental. Arket doesn’t currently use it for trading.</p>
+        </Disclosure>}
         </>}
         {settingsTab==="advanced"&&<>
         <Section
@@ -1087,21 +1051,17 @@ export function WalletPanel({
         >
           <Button disabled={!!pending.wallet} onClick={()=>void run("wallet","Checking wallet connection…",()=>wallet.connect())}>Reconnect wallet</Button>
           {feedback("wallet")}
-          {pendingKind==="trade"&&<div className="wallet-security-line" role="status">
+          {tradePending&&<div className="wallet-security-line" role="status">
             <span>A saved trade still has reserved funds.</span>
             {pendingTrade&&onOpenTrade?<Button variant="quiet" onClick={()=>onOpenTrade(pendingTrade)}>Open trade</Button>:onAllTrades&&<Button variant="quiet" onClick={onAllTrades}>View trades</Button>}
           </div>}
-          {(savedWalletPaymentPending || state.ordinaryOutcomeUnknown)&&<Notice tone="caution" title={savedWalletPaymentPending?pendingTitle:"Provider confirmation needed"}>
-            {savedWalletPaymentPending&&<p>{pendingExplanation}</p>}
-            {otherDeviceActive&&savedWalletPaymentPending&&<p>This action is active on another device.</p>}
-            {savedWalletPaymentPending&&savedOperationAction()}
-            {feedback("device")}
-            {state.ordinaryOutcomeUnknown&&<p>Keep this browser’s wallet records while you wait for payment confirmation. You can still receive Bitcoin.</p>}
+          {state.ordinaryOutcomeUnknown&&<Notice tone="caution" title="Provider confirmation needed">
+            <p>Keep this browser’s wallet records while you wait for payment confirmation. You can still receive Bitcoin.</p>
           </Notice>}
-          <p>Your Ark funds renew without a fee while this wallet is open. Funds reserved for payments or trades are excluded.</p>
-          {!savedPaymentPending && state.renewal?.phase==="paused"&&!conversionActive&&<Notice tone="caution">{state.renewal.stage}</Notice>}
+          {!tradePending && state.renewal?.phase==="paused"&&!conversionActive&&<Notice tone="caution">{state.renewal.stage}</Notice>}
           {state.conversion&&state.conversion.phase!=="completed"&&<div className="form-stack"><p>{state.conversion.stage}</p><Button onClick={()=>openConversion()}>View Bitcoin conversion</Button></div>}
           <Disclosure title="Payment recovery details">
+            {state.financialRecovery?.pending&&<p className="caption">Saved operation {state.financialRecovery.pending.id.slice(0,12)}</p>}
           <p>
             {state.financialRecovery
               ? `${state.financialRecovery.unresolved} unresolved operations · ${state.financialRecovery.exitTargets} exit collection targets`
@@ -1132,14 +1092,14 @@ export function WalletPanel({
               )}
             </div>
           )}
-          {!savedPaymentPending && state.renewal && state.renewal.phase!=="paused" && (
+          {!tradePending && state.renewal && state.renewal.phase!=="paused" && (
             <p role="status">
               {state.renewal.stage}
               {state.renewal.error ? `: ${state.renewal.error}` : ""}
             </p>
           )}
           <div className="action-row">
-            <Button
+            <div className="help-label"><Button
               disabled={
                 !!pending.financial ||
                 !state.connected ||
@@ -1154,7 +1114,7 @@ export function WalletPanel({
               }
             >
               Renew expiring Ark funds
-            </Button>
+            </Button><HelpTip label="expiring Ark funds">Your open wallet can renew eligible funds for free. Funds reserved for payments or trades are excluded.</HelpTip></div>
             <Button
               disabled={
                 !!pending.financial || !state.recoveryVerified
@@ -1250,47 +1210,25 @@ export function WalletPanel({
           {feedback("deposits")}
         </Section>
         <Section
-          title="Device access for saved operations"
-          help="This setting controls which device can continue saved operations and unilateral exits. It does not enable or disable ordinary wallet payments. Switching devices keeps the saved records."
+          title="Device access for unilateral exits"
+          help="Choose which device can continue an exit. Your ordinary wallet payments and trades work independently."
         >
           <p role="status">
-            {state.writer?.activeOperation
-              ? `Your saved ${pendingName} must be resolved before switching devices.`
-              : state.writer?.leaseExpired && state.writer.owned
-                ? "This device's access to saved operations expired. Enable it to continue those operations."
-                : state.writer?.owned
-                  ? "This device can continue saved operations and unilateral exits."
-                  : state.writer
-                    ? "Another device may control these saved operations. Check before enabling this device."
-                    : "This access applies to saved operations and unilateral exits. Ordinary wallet payments do not need it."}
+            {captureClaim ? "This device can continue unilateral exits."
+              : otherDeviceActive ? "Another device has exit access."
+              : state.writer?.owned ? "Exit access expired. Enable it again to continue."
+              : "You can enable exit access on this device."}
           </p>
-          {!state.writer?.activeOperation&&<div className="action-row">
-            {captureClaim?<Button disabled={!!pending.device} onClick={()=>void run("device","Disabling saved-operation access…",()=>wallet.writer("release"))}>Disable saved-operation access</Button>:
-              <Button disabled={!!pending.device||!state.recoveryVerified} onClick={()=>void run("device",otherDeviceActive?"Checking saved-operation access…":"Enabling this device…",()=>wallet.writer(otherDeviceActive?"status":"claim"))}>
-                {otherDeviceActive?"Check again":"Enable saved-operation access"}
+          <div className="action-row">
+            {captureClaim?<Button disabled={!!pending.device} onClick={()=>void run("device","Disabling exit access…",()=>wallet.writer("release"))}>Disable exit access</Button>:
+              <Button disabled={!!pending.device||!state.recoveryVerified} onClick={()=>void run("device",otherDeviceActive?"Checking exit access…":"Enabling this device…",()=>wallet.writer(otherDeviceActive?"status":"claim"))}>
+                {otherDeviceActive?"Check again":"Enable exit access"}
               </Button>}
-          </div>}
-          {state.writer?.activeOperation && state.withdrawal?.id && (
-            <Notice tone="caution">
-              <p>{state.withdrawal.stage}</p>
-              <Button variant="quiet" onClick={() => openSend("bitcoin")}>
-                Review saved withdrawal
-              </Button>
-            </Notice>
-          )}
-          {state.writer?.activeOperation&&!state.withdrawal?.id&&!retainedBatch&&<Button variant="primary" disabled={!!pending.device||!state.recoveryVerified}
-            onClick={()=>void run("device","Continuing the saved action…",()=>wallet.writer("resume"))}>Resume on this browser</Button>}
-          <Disclosure title="Device and saved-operation details">
+          </div>
+          <Disclosure title="Exit access details">
             <p className="caption">Wallet {state.accountID?.slice(0,12)} · Platform {globalThis.location.origin}</p>
-            {state.financialRecovery?.pending&&<p className="caption">Saved operation {state.financialRecovery.pending.id.slice(0,12)}</p>}
             <Button disabled={!!pending.device} onClick={()=>void run("device","Checking device status…",()=>wallet.writer("status"))}>Check device status</Button>
-            {state.writer?.activeOperation&&<div className="action-row">
-              <Button disabled={!!pending.device} onClick={()=>void run("device","Checking the completed transfer…",()=>wallet.writer("reconcile"))}>Check completion</Button>
-              {!retainedBatch&&<Button variant="quiet" disabled={!!pending.device} onClick={()=>void run("device","Checking unused authorization…",()=>wallet.writer("cancel"))}>Cancel unused authorization</Button>}
-            </div>}
-          <p className="caption">
-            Saved-operation access expires after two idle minutes. Reserved funds stay reserved until the outcome is confirmed. Set the wallet lock timer in Preferences.
-          </p>
+            <p className="caption">Exit access expires after two idle minutes. Set the wallet lock timer in Preferences.</p>
           </Disclosure>
         </Section>
         {feedback("device")}
@@ -1634,7 +1572,7 @@ export function WalletPanel({
                 disabled={!!pending.send}
                 onClick={() =>
                   void run("send", "Checking the saved payment…", () =>
-                    wallet.resumePayment(state.payment!.id),
+                    wallet.checkPayment(state.payment!.id),
                   )
                 }
               >
@@ -1648,11 +1586,6 @@ export function WalletPanel({
               <h3>Bitcoin sent</h3>
               <strong>{sats(state.payment.amount)} sats</strong>
               <code>{state.payment.address}</code>
-              {state.payment.backupPending && (
-                <p>
-                  Your payment is complete. Its backup is still being saved.
-                </p>
-              )}
             </div>
           ) : (
             <form

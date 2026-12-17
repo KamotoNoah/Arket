@@ -1,24 +1,17 @@
-import {chooseReceiveFormat} from "../../scripts/live-browser";
+import {chooseReceiveFormat,navigate,openPayment,confirmOffer,prepareOfferReview,confirmTradeAction} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
-import {build} from "vite";
-import {resolve} from "node:path";
+import {buildProfileWorker} from "./build-profile-worker";
 import {writeFile,rm} from "node:fs/promises";
 import {boardingFixture,bitcoinRequestCounts} from "./boarding-fixture";
-import {createWallet,connectWallet,workerProfiler,navigate,openPayment,confirmOffer,prepareOfferReview,confirmTradeAction} from "./helpers";
+import {createWallet,connectWallet,workerProfiler} from "./helpers";
 
 test("ordinary receiving profile: one SDK polling owner and no unchanged balance work",async({browser})=>{
  test.setTimeout(90000);
- const source=process.env.ARKET_PROFILE_SOURCE??process.cwd();
  const byteAccounting=process.env.ARKET_PROFILE_BYTES==="1";
- const nodeEnv=process.env.NODE_ENV;
- const bundle=await build({root:source,resolve:{alias:[{find:"../src/wallet/worker",replacement:resolve(source,"web/src/wallet/worker.ts")},{find:"../src/wallet/financial",replacement:resolve(source,"web/src/wallet/financial.ts")}]},configFile:false,logLevel:"silent",build:{write:false,minify:false,target:"esnext",
-  rollupOptions:{input:resolve(process.cwd(),"web/test/maintenance-profile-worker.ts"),output:{inlineDynamicImports:true}}}}).finally(()=>{if(nodeEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=nodeEnv;});
- if(Array.isArray(bundle)||!("output" in bundle))throw new Error("fixture worker build failed");
- const code=bundle.output.find(item=>item.type==="chunk")!;
- if(code.type!=="chunk")throw new Error("fixture worker missing");
+ const code=await buildProfileWorker("maintenance");
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
  const workerFile=f.webFile("worker-maintenance-profile.js");
- await writeFile(workerFile,code.code);
+ await writeFile(workerFile,code);
  await context.route("https://**",route=>route.abort());
  await context.addInitScript(()=>{
   (window as any).profilePhases=[];
@@ -52,11 +45,11 @@ test("ordinary receiving profile: one SDK polling owner and no unchanged balance
   const depositAt=performance.now();await f.deposit(address,42000);
   await expect.poll(()=>f.calls.finalize,{timeout:30000}).toBe(1);
   await expect(page.locator("[data-wallet-total]")).toHaveText(/^42,000\s*sats$/);
-  console.info(JSON.stringify({fixture:"ordinary idle receiving",source:process.env.ARKET_PROFILE_LABEL??"current",samples:1,
+  console.info(JSON.stringify({fixture:"ordinary idle receiving",samples:1,
    bitcoinRequests:bitcoinRequestCounts(f.bitcoinRequests),windowMs:Math.round(depositAt-started),idle,depositToObservedMs:Math.round(performance.now()-depositAt),
    registrations:f.calls.register,finalizations:f.calls.finalize,liveNetwork:false}));
   if(process.env.ARKET_PROFILE_OWNERS==="1")await tracing(false);
-  if(!process.env.ARKET_PROFILE_BASELINE){expect(idle.balanceReads).toBe(0);expect(idle.reconciliationRequests).toBe(0);expect(idle.boardingReads).toBeLessThanOrEqual(3);}
+  expect(idle.balanceReads).toBe(0);expect(idle.reconciliationRequests).toBe(0);expect(idle.boardingReads).toBeLessThanOrEqual(3);
   await page.keyboard.press("Escape");await navigate(page,"Home");
   const worker=page.workers().find(worker=>worker.url().includes("worker-"))!;
   const profiler=await workerProfiler(browser,worker.url(),page);
@@ -85,14 +78,14 @@ test("ordinary receiving profile: one SDK polling owner and no unchanged balance
    await page.getByRole("button",{name:"Send 10000 sats",exact:true}).click();
    await expect(page.getByRole("dialog").getByText(/Bitcoin sent|Payment observed|Payment complete in Ark/).first()).toBeVisible();
    const observedMs=performance.now()-sendAt,attribution=await profiler.stop(),readsAfter=await sample();
-   console.info(JSON.stringify({fixture:"ordinary SDK send comparison",byteAccounting,phaseTracing:process.env.ARKET_PROFILE_PHASES==="1",source:process.env.ARKET_PROFILE_LABEL??"current",samples:1,outputs:1,
+   console.info(JSON.stringify({fixture:"ordinary SDK send comparison",byteAccounting,phaseTracing:process.env.ARKET_PROFILE_PHASES==="1",samples:1,outputs:1,
     bitcoinRequests:bitcoinRequestCounts(f.bitcoinRequests.slice(bitcoinBefore)),phases:await page.evaluate(()=>(window as any).profilePhases),excludedSetupMs:automatedSetupMs,feedbackDOMMs:await page.evaluate(()=>(window as any).profileFeedback),observedMs,indexerRequests:f.calls.vtxos-requestsBefore,
     work:Object.fromEntries(Object.entries(readsAfter).map(([key,value])=>[key,value-readsBefore[key as keyof typeof readsBefore]])),
     ...attribution,retainedBefore,retainedAfter:await profiler.collect(),mainBefore,mainAfter:await profiler.collectPage(),
     byteFields:byteAccounting?"serialized payload lengths; accounting overhead included":"not collected; byte counters disabled",
     scope:"same SDK/provider/history; setup excluded from send window; 50ms V8 high-water samples, forced-GC retained samples; DOM feedback is not physical paint; fixture only"}));
    expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
-   if(!process.env.ARKET_PROFILE_BASELINE)expect(readsAfter.preflightReads-readsBefore.preflightReads).toBe(0);
+   expect(readsAfter.preflightReads-readsBefore.preflightReads).toBe(0);
   }finally{await profiler.close();}
   if(process.env.ARKET_PROFILE_OWNERS){
    const timing=()=>page.evaluate(()=>new Promise<Record<string,number>>(resolve=>{

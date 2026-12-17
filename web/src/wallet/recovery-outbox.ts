@@ -13,8 +13,6 @@ export class RecoveryOutbox {
   private requested = false;
   private retryWaiting = false;
   private cursor?:string;
-  private emptyFrom?:string;
-  private wrapped=false;
   private unwatch?:()=>void;
   private batch=new Map<string,SavedRecord>();
   private active=new Set<string>();
@@ -31,15 +29,11 @@ export class RecoveryOutbox {
     private readonly changed: (acknowledged: readonly SavedRecord[]) => void = () => {},
     // False means independent work is still pending, not a failed publication.
     private readonly prepare:(retryPending:boolean)=>Promise<void|boolean> = async()=>{},
-    // Route-scoped operators run one outbox per original route: a record
-    // belongs to this outbox only when its pinned route matches these
-    // replicas. Records without a route (all wallet records) always belong.
-    private readonly belongs: (record: SavedRecord) => boolean = () => true,
     private readonly status?: (status:BackupStatus)=>void,
   ) {
     if(status){
       this.unwatch=watchRecoveryRecords(account,record=>{
-        if(!this.belongs(record)||!record.background)return;
+        if(!record.background)return;
         const previous=this.batch.get(record.entity);
         if(previous?.event.id===record.event.id&&previous.pending===record.pending&&
           (previous.replicated??[]).join("\n")===(record.replicated??[]).join("\n"))return;
@@ -137,22 +131,13 @@ export class RecoveryOutbox {
       let enqueueFailed=false;
       const prepared=await this.preparation().catch(()=>{enqueueFailed=true;});
       if(this.stopped)return;
-      let page=await pendingReplication(this.account,this.cursor);
-      if(!page.length&&this.cursor){this.cursor=undefined;this.wrapped=true;page=await pendingReplication(this.account);}
+      let records=await pendingReplication(this.account,this.cursor);
+      if(!records.length&&this.cursor){this.cursor=undefined;records=await pendingReplication(this.account);}
       if(this.stopped)return;
-      const records=page.filter(this.belongs);
       if(records.length){
         if(records.length!==this.batch.size||records.some(row=>this.batch.get(row.entity)?.event.id!==row.event.id))this.checked.clear();
         this.batch=new Map(records.map(row=>[row.entity,row]));this.project();
       }
-      // A route-specific borrower may have no rows in this bounded page.
-      // Continue through the same owner; stop after one empty traversal.
-      if(page.length&&!records.length){
-        if(enqueueFailed)this.retry();
-        if(this.wrapped&&this.emptyFrom&&page[0].entity>=this.emptyFrom){this.emptyFrom=undefined;this.wrapped=false;return;}
-        this.emptyFrom??=page[0].entity;this.cursor=page.at(-1)!.entity;this.requested=true;return;
-      }
-      this.emptyFrom=undefined;this.wrapped=false;
       if (!records.length) { if(enqueueFailed)this.retry();else if(prepared!==false)this.attempt = 0; return; }
       // The native outbox index orders by entity. Advance admission past the
       // last leading record so a lost ACK cannot monopolize every retry.

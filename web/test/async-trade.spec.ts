@@ -1,19 +1,20 @@
 import {loginFixtureAdmin} from "./amber-fixture";
-import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {receiveArkAddress, reviewFundedTake,confirmFundedTake,takeOffer,submitStatementWithoutChat} from "./helpers";
+import {
+  chooseReceiveFormat,reviewFundedTake,confirmFundedTake,takeOffer,navigate,openSavedTrade,
+  prepareOfferReview,confirmOffer,confirmTradeAction,reviewRuling,
+} from "../../scripts/live-browser";
+import {receiveArkAddress,submitStatementWithoutChat,createWallet,connectWallet,restoreWallet,unlockWallet,observeMarketMessages} from "./helpers";
 import {test,expect,type Page,type BrowserContext} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
 import {arkOnly} from "../src/wallet/ark";
 import {withdrawalScript} from "../src/wallet/destination";
 import {hex} from "../src/protocol";
 import {boardingFixture} from "./boarding-fixture";
-import {createWallet,connectWallet,restoreWallet,unlockWallet,navigate,openSavedTrade,prepareOfferReview,confirmOffer,confirmTradeAction,observeMarketMessages} from "./helpers";
 import {details} from "../src/trade/model";
 import {financialPSBT} from "../src/wallet/psbt";
 import {deriveKeys} from "../src/wallet/keys";
 import {decodeRecovery} from "../src/wallet/recovery";
 import {sameRecoveryValue,type SavedRecord} from "../src/wallet/recovery-store";
-import {reviewRuling} from "../../scripts/live-browser";
 import {uiCapture} from "./ui-review";
 
 async function recipientRecovered(page:Page,phrase:string,operation:string){
@@ -48,8 +49,11 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
  let fresh:BrowserContext|undefined,stop=()=>{};
  const track=(page:Page)=>{page.on("pageerror",error=>errors.push(error.message));return page;};
  const close=async(context:BrowserContext)=>{await pages.get(context)!.close();pages.delete(context);};
+ const unlock=async(context:BrowserContext)=>{
+  const page=track(await context.newPage());pages.set(context,page);await page.goto(f.url);await unlockWallet(page);return page;
+ };
  const reopen=async(context:BrowserContext,id:string)=>{
-  const page=track(await context.newPage());pages.set(context,page);await page.goto(f.url);await unlockWallet(page);await openSavedTrade(page,id);return page;
+  const page=await unlock(context);await openSavedTrade(page,id);return page;
  };
  const parkedChange=makerRole==="buyer"&&outcome==="release";
  const walletOnly=makerRole==="seller"&&outcome==="release";
@@ -190,7 +194,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
     await close(sellerContext);seller=await reopen(sellerContext,id);
     await expect(seller.getByText("Could not refresh the conversation. Retrying automatically.")).toBeVisible();
    }
-   const before=f.calls.finalizeArk;
+   const before=f.calls.finalizeArk,submitted=f.calls.submitArk;
    await confirmTradeAction(seller,"Release Bitcoin");
    await expect.poll(()=>dropped).toBe(true);
    const pending=details(await f.trade(id));expect(pending.preparation).toBeTruthy();
@@ -198,9 +202,12 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
    await expect(seller.getByText("Bitcoin received.",{exact:true})).toHaveCount(0);
    expect(f.calls.finalizeArk).toBe(before+(interruption==="finalize"?1:0));
    await close(sellerContext);await f.pauseService();stop();await f.resumeService();
-   seller=await reopen(sellerContext,id);
+   // Startup can finish the saved release before the active-trades view opens.
+   seller=await unlock(sellerContext);
    await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe("completed");
+   await openSavedTrade(seller,id,true);
    expect(attempts.size).toBe(1);expect(f.calls.finalizeArk).toBe(before+1);
+   expect(f.calls.submitArk).toBe(submitted+1);
   }
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe(outcome==="refund"?"refunded":"completed");
   const final=await f.trade(id),d=details(final),operation=financialPSBT(d.released!.signedArkTx).id;
@@ -209,7 +216,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
   await close(sellerContext);
   const before={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
   // Reopening recovers in the worker before a historical receipt is selected.
-  buyer=track(await buyerContext.newPage());pages.set(buyerContext,buyer);await buyer.goto(f.url);await unlockWallet(buyer);
+  buyer=await unlock(buyerContext);
   await recipientRecovered(buyer,phrases.get(buyerContext)!,operation);await close(buyerContext);
   fresh=await browser.newContext();
   const recipient=track(await fresh.newPage());await recipient.goto(f.url);
@@ -238,8 +245,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
    expect(f.calls.register).toBe(1);
    await panel.getByRole("button",{name:/Send .* sats to Bitcoin/}).click();
    await expect(panel.getByText("Bitcoin withdrawal confirmed",{exact:true})).toBeVisible({timeout:30000});
-   const request=f.requests.filter(request=>request.kind==="boarding-register").at(-1)!;
-   const proof=financialPSBT(request.intent!.proof);
+   const proof=financialPSBT(f.registration!.proof);
    expect(proof.inputsLength).toBe(2);
    expect(hex(proof.getInput(1).txid!)).toBe(operation);
    expect(proof.getInput(1).index).toBe(0);

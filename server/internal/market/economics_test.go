@@ -52,12 +52,14 @@ func TestOfferLimitsApplyOnlyToNewOffers(t *testing.T) {
 	if err := ConfigureOffers(DefaultEconomics(), l); err != nil {
 		t.Fatal(err)
 	}
-	base := TradePayload{Currency: "USD", PaymentMethods: []string{"wise"}, PaymentMethod: "wise", PublicDuration: l.MinListing}
+	base := TradePayload{Currency: "USD", PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: MinWindow}}, PublicDuration: l.MinListing}
 	if !withinOfferLimits(base, 100) || withinOfferLimits(base, 101) {
 		t.Fatal("fiat cap")
 	}
 	for _, change := range []func(*TradePayload){
-		func(p *TradePayload) { p.Currency = "EUR" }, func(p *TradePayload) { p.PaymentMethods = []string{"ach"}; p.PaymentMethod = "ach" },
+		func(p *TradePayload) { p.Currency = "EUR" }, func(p *TradePayload) {
+			p.PaymentOptions = []PaymentOption{{Method: "ach", Class: SpeedStandard, Seconds: 86400}}
+		},
 		func(p *TradePayload) { p.PremiumBps = l.MaxPremiumBps + 1 }, func(p *TradePayload) { p.PremiumBps = l.MinPremiumBps - 1 },
 		func(p *TradePayload) { p.PublicDuration = l.MinListing - 60 }, func(p *TradePayload) { p.PublicDuration = l.MaxListing + 60 },
 	} {

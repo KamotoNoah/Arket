@@ -1,21 +1,18 @@
 import {SingleKey} from "@arkade-os/sdk";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
-import {ed25519} from "@noble/curves/ed25519.js";
 import {sha256} from "@noble/hashes/sha2.js";
-import {NETWORK,COORDINATOR,hex,unhex,type Trade} from "../protocol";
+import {NETWORK,COORDINATOR,hex,type Trade} from "../protocol";
 import {
   chatCommitment,
   chatTranscriptDigest,
   details,
   roleOf,
-  tradeCommandBytes,
+  tradeCommandBytes,verifiedTraderCommandBytes,
   verifyDispute,
   type SignedTradeCommand,
 } from "../trade/model";
 import {tradeKeys,type WalletKeys} from "./keys";
-export {verifyDispute,verifyRuling,chatCommitment,chatTranscriptDigest} from "../trade/model";
 
-const bytes=unhex;
 export type SelectedEvidence={statement:string;chatDisclosure:"all"|"none";messages:{id:string;actor:string;text:string;salt:string;proof:SignedTradeCommand}[]};
 function verifyChatDisclosure(trade:Trade,value:SelectedEvidence){
  const d=details(trade),boundary=d.disputeTranscript??[],ids=value.messages.map(m=>m.id);
@@ -28,8 +25,8 @@ function verifyChatDisclosure(trade:Trade,value:SelectedEvidence){
   throw new Error("Financial evidence omits or changes the complete frozen chat.");
  for(const message of value.messages){
   const proof=message.proof,c=proof?.command;
-  if(!c||c.command_id!==message.id||c.actor!==message.actor||c.action!=="chat"||c.trade_id!==trade.id||
-   c.network!==NETWORK||c.coordinator!==COORDINATOR||!roleOf(trade,c.actor)||!ed25519.verify(bytes(proof.signature),tradeCommandBytes(c),bytes(c.actor)))
+  if(!c||c.command_id!==message.id||c.actor!==message.actor||c.action!=="chat"||
+   !roleOf(trade,c.actor)||!verifiedTraderCommandBytes(trade.id,proof))
    throw new Error("Financial evidence frozen chat authentication is invalid.");
   const p=JSON.parse(c.payload);
   if(typeof p.cipher!=="string"||p.commitment!==chatCommitment(trade,c.actor,message.text,message.salt,d))
@@ -60,8 +57,7 @@ export function encryptEvidence(keys:WalletKeys,trade:Trade,value:SelectedEviden
 }
 export function decryptEvidence(secret:Uint8Array,trade:Trade,s:SignedTradeCommand,proofs:SignedTradeCommand[]=[]):SelectedEvidence{
  const d=details(trade),c=s.command,person=c.actor===d.maker.actor?d.maker:d.taker;
- if(!person||c.action!=="evidence"||c.trade_id!==trade.id||c.network!==NETWORK||c.coordinator!==COORDINATOR||
-  !ed25519.verify(bytes(s.signature),tradeCommandBytes(c),bytes(c.actor)))throw new Error("Financial evidence signature is invalid.");
+ if(!person||c.action!=="evidence"||!verifiedTraderCommandBytes(trade.id,s))throw new Error("Financial evidence signature is invalid.");
  const p=JSON.parse(c.payload),conversation=getConversationKey(secret,person.chat);
  try{
   if(!Array.isArray(p.ciphers)||!p.ciphers.length||p.ciphers.length>64||p.ciphers.some((part:unknown)=>typeof part!=="string"||part.length<80||part.length>65536)||

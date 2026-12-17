@@ -2,9 +2,8 @@ import { OnchainWallet, type Wallet, type NormalizedExtendedVirtualCoin } from "
 import { prepareExitMaterial, savedOwnedExit, savedExit, readExitPackage, verifyExitMaterial, exitCollectionReader } from "./exit";
 import {prepareEscrowExit,SpentEscrowOutput} from "./escrow-exit";
 import {escrowOutput,type EscrowExitRequest} from "./contracts";
-import {recoveryDigest} from "./recovery-store";
+import {recoveryDigest,retryDelay} from "./recovery";
 import { queueRecovery, watchRecoveryRecords } from "./recovery-store";
-import { retryDelay } from "./recovery";
 import type { RecoveryOutbox } from "./recovery-outbox";
 
 export type ExitStatus = {
@@ -20,7 +19,7 @@ export type ExitStatus = {
 // owned-output snapshot instead of accumulating jobs/history. Immutable package
 // authentication is session-local; SDK eligibility always comes from fresh coins.
 export class ExitCollector {
-  private outputs = new Map<string, { coin: Pick<NormalizedExtendedVirtualCoin,"txid"|"vout"|"script"|"value">; request?:EscrowExitRequest; version: number; saved?: { id: string; entity: string; pending: number }; error?:string }>();
+  private outputs = new Map<string, { coin: Pick<NormalizedExtendedVirtualCoin,"txid"|"vout"|"script"|"value">; request?:EscrowExitRequest; version: number; saved?: { id: string; pending: number }; error?:string }>();
   private dirty = new Set<string>();
   private destination?: Promise<string>;
   private unwatch: () => void;
@@ -42,19 +41,16 @@ export class ExitCollector {
     private readonly changed: (status: ExitStatus) => void,
   ) {
     this.unwatch = watchRecoveryRecords(account, record => {
-      const points=record.entity.startsWith("exit:") ? record.outputs??[record.entity.slice(5)] :
-        /^financial:[0-9a-f]{64}:finalize$/.test(record.entity)
-          ? [...this.outputs.keys()].filter(point=>point.startsWith(record.entity.split(":")[1]+":")) : [];
-      let changed=false;
-      for(const point of points) {
-        const entry=this.outputs.get(point);
-        if (!entry) continue;
-        if (entry.saved?.id === record.event.id) { entry.saved.pending = record.pending; changed=true; }
-        else if (!entry.saved || entry.saved.entity === record.entity || record.outputs?.includes(point)) {
-          entry.version++; entry.saved = undefined; this.dirty.add(point); changed=true;
-        }
+      if(!record.entity.startsWith("exit:"))return;
+      const point=record.output??record.entity.slice(5);
+      const entry=this.outputs.get(point);
+      if(!entry)return;
+      if(entry.saved?.id===record.event.id)entry.saved.pending=record.pending;
+      else {
+        entry.version++;
+        entry.saved=undefined;
+        this.dirty.add(point);
       }
-      if(!changed) return;
       this.publish({...this.counts(),collecting:this.status.collecting,retrying:this.status.retrying});
       this.wake();
     });
@@ -165,7 +161,7 @@ export class ExitCollector {
               if (this.stopped || !this.allowed()) return;
               if (this.outputs.get(point) !== entry || entry.version !== version) continue;
               if (saved) {
-                entry.saved = { id: saved.event.id, entity: saved.entity, pending: saved.pending };
+                entry.saved = { id: saved.event.id, pending: saved.pending };
                 this.dirty.delete(point);
                 if (saved.pending) this.outbox.wake();
               } else {
@@ -182,7 +178,7 @@ export class ExitCollector {
                 this.committing = queueRecovery(this.account, this.key, `exit:${recoveryDigest(value)}`, value);
                 try {
                   const record = await this.committing as Awaited<ReturnType<typeof queueRecovery>>;
-                  entry.saved = { id: record.event.id, entity: record.entity, pending: record.pending };
+                  entry.saved = { id: record.event.id, pending: record.pending };
                   this.dirty.delete(point);
                 } finally { this.committing = undefined; }
                 if (this.stopped) return;

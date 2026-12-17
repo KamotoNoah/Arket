@@ -1,51 +1,49 @@
-import {signSellerPairing,verifyMixedPayment} from "./mixed-pairing";
+import {offerPolicy,type OfferTimingPolicy} from "../trade/offer-limits";
 import {readReservedSale,salePublication} from "./sale-reserve";
-import {ownedContractHandler,ownedContractKey,ownedContractTypes,type OwnedContractType} from "./owned-contract";
 import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
 import {takeRateDeadline,takeRateUsable} from "../trade/rates";
 import {contributionCoverage} from "./contribution-coverage";
 import {configuredRecoveryRelays} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
-import {collectContracts} from "@arkade-os/sdk";
 import {sdkMaintenance,durableSdkIntents} from "./sdk-maintenance";
 import {walletDiscoveryComplete,saveNetworkConfig} from "./storage";
 import {InputExclusions} from "./input-exclusions";
-import {PaymentAmountError,paymentAmount} from "../protocol";
+import {PaymentAmountError,paymentAmount,hex,unhex} from "../protocol";
 import {
-  CachingArkProvider,
+  isWalletContract, walletContractKey, walletContractTypes, type Recipient,
+  CachingOperatorProvider,
+  collectContracts,
+  DefaultContractHandler,
   IndexedDBContractRepository,
-  IndexedDBIntentRepository,
+  IndexedDBBatchRegistrationRepository,
   IndexedDBWalletRepository,
   Wallet,
   EsploraProvider,
   identityDescriptor,deriveDescriptorLeafPubKey,
   RestExecutorProvider,
   timelockToSequence,watchExecutorContracts,
-  RestArkProvider,
+  RestOperatorProvider,
   RestIndexerProvider,
   type OnchainProvider,
   type Identity,
   OnchainWallet,
   getArkPsbtFields,
   VtxoTaprootTree,
-  type ArkProvider,
+  type OperatorProvider,
   type SettlementEvent,
-  P2A,
   canSpendOffchain,
   canRecoverOnchain,
   ArkAddress,
-  combineTapscriptSigs,
   resolveEventSource
 } from "@arkade-os/sdk";
 import { IndexedDbAssetSwapRepository,type AssetSwapRepository } from "@arkade-os/swap";
-import {observeBoarding,observeWithdrawalBitcoin} from "./boarding";
 import {prepareWithdrawal,sdkWithdrawal} from "./withdrawal";
 import {
   validateFunding,
   finalizationObserved,
   recordedOperator,
   journaledOffchainProvider,
-  type FinancialJournal,
+  type FinancialJournal, type FundingApproval, type EscrowFunding,
   type FinancialObserver,
   resumeFinancial,
   fundingRetryPacket,
@@ -54,24 +52,20 @@ import {
 } from "./financial";
 import {
   verifySubmissionResponse,
-  selectedInputs,
+  parseSubmit,
   financialPSBT,
-  type Submit,
   withholdCheckpoints,
   MAX_ARK_INPUTS,
   MAX_ARK_PSBT_CHARS,
 } from "./psbt";
-import { requireExitCoverage,prepareSavedOwnedExit } from "./exit";
-import {checkPaymentFields, validatePayment, requireFreshInputs, type Payment, type SelectedEligibility} from "./payment";
+import {requireFreshInputs, type SelectedEligibility} from "./payment";
 import {paymentAddress} from "./destination";
-import {type EscrowFunding} from "./escrow-exit";
-import {escrowContract, type EscrowBinding} from "./contracts";
-import {installOwnedContract} from "./trade";
-import type { WriterClient } from "./writer";
+import {validStandingEnvelope} from "./standing-window";
+import type {EscrowBinding} from "./contracts";
+import {installOwnedContract,signSellerPairing} from "./trade";
 import { recoveryRecord,measured } from "./recovery-store";
-import { hex } from "../protocol";
 import type {Trade} from "../protocol";
-import {details,validateTradePolicy,escrowAddress,payoutPeer,roleOf,checkpointTrade,ownedPayouts,settlementPlan,type TradeInput,type TradeMember,type Payout} from "../trade/model";
+import {checkPaymentFields,verifyMixedPayment,verifyTradePayment,details,fundingTarget,fundingRecipient,payoutPeer,roleOf,checkpointTrade,settlementPlan,type TradeInput,type TradeMember,type Payout} from "../trade/model";
 import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
 import {WalletPaymentPending,FinancialPending,RenewalPaused,ProviderConfirmationRequired,BatchConnectionUnavailable,PublishRefusal,TradeFundsUnavailable,WalletRefusal} from "./types";
@@ -91,22 +85,18 @@ type SpendingSession={maintenanceAllowed?:(reviewedWithdrawal?:boolean)=>boolean
   boardingChanged?:(value:Omit<NonNullable<import("./types").WalletState["receiving"]>,"address">)=>void;
   conversionChanged?:(value:NonNullable<import("./types").WalletState["conversion"]>)=>void;
   maintenanceChanged?:(state:{phase:"running"|"ready"|"paused";stage:string;reason?:"provider"|"fee"|"recovery"|"outcome"})=>void;
-  refresh?:()=>Promise<unknown>;writer:WriterClient;key:Uint8Array;fence:()=>string|undefined;
+  refresh?:()=>Promise<unknown>;
   settled?:()=>void;
   tradeWriter?:(trade:Trade)=>import("./writer").WriterSession;
-  withdrawalObserved?:(id:string,status:{txid:string;confirmed:boolean;checkedAt:number})=>void;
   sdkWithdrawalChanged?:(value:NonNullable<import("./types").WalletState["withdrawal"]>)=>void;
-  intentChanged?:(id:string,state:import("@arkade-os/sdk").ArkIntent["state"])=>void;
+  intentChanged?:(id:string)=>void;
   escrowOwner:(binding:EscrowBinding)=>Promise<string>;
   current?:()=>boolean;
   reservationsKnown?:()=>boolean;
 };
 
 export const walletNetwork = {
-  offerLimits:undefined as import("../trade/offer-limits").OfferLimits|undefined,
-  economics:undefined as import("../api.gen").components["schemas"]["WalletNetwork"]["economics"],
-  fundingWindows:undefined as import("../api.gen").components["schemas"]["WalletNetwork"]["fundingWindows"],
-  paymentWindows:[] as NonNullable<import("../api.gen").components["schemas"]["WalletNetwork"]["paymentWindows"]>,
+  offerPolicy:undefined as OfferTimingPolicy|undefined,
   standingKeys: undefined as import("../api.gen").components["schemas"]["WalletNetwork"]["standingKeys"],
   url: CHAIN.arkURL as string,
   signer: CHAIN.signer as string,
@@ -122,7 +112,7 @@ export const walletNetwork = {
 let indexer = new RestIndexerProvider(walletNetwork.url);
 let configured:Promise<void>|undefined;
 export function applyWalletNetwork(config:import("../api.gen").components["schemas"]["WalletNetwork"]){
-  if((config.network??"mutinynet")!==NETWORK || (config.coordinator??"arket-local-v1")!==COORDINATOR)
+  if(config.network!==NETWORK || config.coordinator!==COORDINATOR)
     throw new Error("Financial wallet configuration belongs to another deployment.");
   const fixture=NETWORK==="mutinynet" && config.fixture===true && ["127.0.0.1","localhost","[::1]"].includes(self.location.hostname) &&
     new URL(config.arkURL).origin===self.location.origin && new URL(config.bitcoinURL).origin===self.location.origin;
@@ -137,7 +127,7 @@ export function applyWalletNetwork(config:import("../api.gen").components["schem
   // The bundled origin serves assets, not the coordinator's /relay proxy.
   // Resolve coordinator-advertised /relay for installed profiles.
   const installedRelay=import.meta.env?.MODE==="native"?defaultCoordinatorRelay():undefined;
-  Object.assign(walletNetwork,{offerLimits:config.offerLimits,economics:config.economics,fundingWindows:config.fundingWindows,paymentWindows:config.paymentWindows??[],url:config.arkURL,signer:config.signer,bitcoinURL:config.bitcoinURL,fixture,
+  Object.assign(walletNetwork,{offerPolicy:offerPolicy(config),url:config.arkURL,signer:config.signer,bitcoinURL:config.bitcoinURL,fixture,
     bitcoinDisputesAcceptance:config.bitcoinDisputesAcceptance===true,
     executorURL:fixture?fixtureExecutor:CHAIN.executorURL,
     boardingEnabled:config.boardingEnabled===true,lightningEnabled:config.lightningEnabled===true,
@@ -185,7 +175,43 @@ function operatorPin(expectedSigner: string) {
   };
 }
 
-export class PinnedArkProvider extends RestArkProvider {
+export async function fundingOwnership(wallet:Wallet,{tx,inputs}:ReturnType<typeof parseSubmit>){
+  const contracts:EscrowFunding["contracts"]={};
+  let subdust:EscrowFunding["subdust"];
+  const scripts=new Set(inputs.map(input=>input.script));
+  const parked=hex(wallet.offchainTapscript.address(wallet.network.hrp,wallet.operatorPubkey).subdustPkScript);
+  // Output zero is the agreed escrow. Ark parks small change at the wallet's
+  // own OP_RETURN key. Anchors and extensions are checked by validateFunding.
+  for(let vout=1;vout<tx.outputsLength;vout++){
+    const output=tx.getOutput(vout);
+    if(!output.amount)continue;
+    const script=hex(output.script!);
+    if(script===parked&&output.amount<330n){
+      if(subdust)throw new Error("Financial funding has more than one parked change output.");
+      subdust={vout,script,value:Number(output.amount)};
+    }else scripts.add(script);
+  }
+  const rows=await collectContracts(wallet.contractRepository,{script:[...scripts]});
+  for(const contract of rows){
+    if(!isWalletContract(contract))throw new Error("Financial funding requires an ordinary wallet contract.");
+    // The SDK can omit signing metadata for the identity's own contract.
+    const descriptor=contract.metadata?.signingDescriptor??await identityDescriptor(wallet.identity);
+    if(typeof descriptor!=="string"||hex(deriveDescriptorLeafPubKey(descriptor))!==walletContractKey(contract))
+      throw new WalletRefusal("Your wallet couldn’t verify where your change would return. Funding stopped before submission.");
+    contracts[contract.script]={type:contract.type,descriptor,params:contract.params};
+  }
+  return {contracts,subdust};
+}
+
+// An unpaid HD change address may be absent from SDK discovery on a new device.
+async function installFundingContracts(wallet:Wallet,funding:EscrowFunding){
+  for(const [script,contract] of Object.entries(funding.contracts)){
+    const address=new ArkAddress(wallet.operatorPubkey,unhex(script).slice(2),wallet.network.hrp).encode();
+    await installOwnedContract(wallet,{...contract,address});
+  }
+}
+
+export class PinnedArkProvider extends RestOperatorProvider {
   wallet?: Wallet;
   // One preparation owns SDK exclusion and its exact consent. Lightning send
   // selection belongs to that send, not a second ordinary-payment context.
@@ -193,47 +219,41 @@ export class PinnedArkProvider extends RestArkProvider {
     | {kind:"loading"}
     | {kind:"sdk-recovery"}
     | {kind:"payment";dispatched:boolean}
-    | {kind:"funding";member:TradeMember;snapshot:Trade;targets:EscrowFunding["targets"];selection:SelectedEligibility;action:"publish"|"take";standing?:NonNullable<EscrowFunding["trade"]>["standing"];retryTag?:string;execution:TradeExecution};
+    | {kind:"funding";trade:FundingApproval;selection:SelectedEligibility;execution:TradeExecution};
   get preparing() { return this.preparation !== undefined; }
   private sdkSince?:number;
-  private batchStream?:{ready:Promise<void>;signal:AbortSignal;lost:()=>void};
+  private batchStream?:{ready:Promise<void>;signal:AbortSignal};
   maintenance?:ReturnType<typeof sdkMaintenance>;
   readonly exclusions:InputExclusions;
   constructor(
-    url: string,
+    network:Pick<typeof walletNetwork,"url"|"signer">,
     private readonly journal: () => FinancialJournal | undefined,
     private readonly account: string,
     private readonly spending?: SpendingSession,
     swaps?:AssetSwapRepository,
   ) {
-    super(url,{validateInfo:operatorPin(walletNetwork.signer),eventSource:url=>{
-      const source=resolveEventSource()(url),stream=this.batchStream;
-      // The SDK iterator can be paused at our backup barrier. Its public
-      // transport hook still reports disconnects immediately, before dispatch.
-      if(new URL(url).pathname.endsWith("/v1/batch/events")&&stream)
-        source.addEventListener("error",stream.lost);
-      return source;
-    }});
+    super(network.url,{validateInfo:operatorPin(network.signer)});
     this.exclusions=new InputExclusions(journal,swaps);
   }
-  private financial(recover=false,operation?:string,execution=this.preparation?.kind==="funding"?this.preparation.execution:undefined) {
+  private tradeProvider(operation:string,recover?:SubmitRecord,execution=this.preparation?.kind==="funding"?this.preparation.execution:undefined) {
     const journal = this.journal();
-    if (!journal)
-      throw new Error("Verify both recovery replicas before financial work.");
+    if(!journal)throw new Error("The trade journal is unavailable.");
     const session=this.spending,wallet=this.wallet;
     if(!session || !wallet) throw new Error("Financial dispatch is disabled in this wallet session.");
-    const initial=operation?journal.operations.get(operation)?.stages.get("submit"):undefined;
-    const trade=initial?.stage==="submit"?(initial.funding?.trade??initial.payment?.trade):undefined;
-    if(trade&&initial?.stage==="submit"&&initial.protocol!=="arket.market.v1")
-      throw new Error("This saved trade uses an unsupported protocol. Its records and reserved inputs are retained; no effect was repeated.");
-    const writer=trade?session.tradeWriter?.(trade.snapshot):session.writer;
+    // Completed operations can be absent from startup reservations. Resume
+    // already authenticated their exact submission before choosing a writer.
+    const initial=recover??journal.operations.get(operation)?.stages.get("submit");
+    const trade=initial?.stage==="submit"?(initial.funding??initial.payment):undefined;
+    if(!trade)throw new Error("The exact saved trade submission is required before dispatch.");
+    const writer=session.tradeWriter?.(trade.snapshot);
     if(!writer)throw new Error("This trade's device authority is unavailable.");
     const fence=()=>{
-      const value=trade?(writer as import("./writer").WriterSession).dispatchFence(operation):session.fence();
+      const value=writer.dispatchFence(operation);
       if(this.journal()!==journal || !value) throw new Error("Writer coordination: verify recovery and claim this browser before financial work.");
       return value;
     };
     const submission=(id:string)=>{
+      if(id!==operation)throw new Error("Financial submission belongs to another trade operation.");
       if(journal.operations.get(id)?.status==="superseded"){
         throw new Error("Financial approval was superseded by an observed settlement.");
       }
@@ -244,23 +264,22 @@ export class PinnedArkProvider extends RestArkProvider {
       if(submit.payment)checkPaymentFields(submit.payment);
       return submit;
     };
-    const transport:Pick<ArkProvider,"submitTx"|"finalizeTx">={
+    const transport:Pick<OperatorProvider,"submitTx"|"finalizeTx">={
         submitTx: async (signedArkTx, checkpointTxs) => {
-          const id=financialPSBT(signedArkTx).id,saved=submission(id);
-          if(saved.payment?.trade&&checkpointTxs.some(cp=>{
-            const input=financialPSBT(cp).getInput(0);return input.tapScriptSig?.length||input.tapKeySig||input.finalScriptWitness?.length||input.finalScriptSig?.length;
-          }))
+          const parsed=parseSubmit({signedArkTx,checkpointTxs}),id=parsed.tx.id,saved=submission(id);
+          if(saved.payment&&parsed.inputs.some(({input})=>
+            input.tapScriptSig?.length||input.tapKeySig||input.finalScriptWitness?.length||input.finalScriptSig?.length))
             throw new Error("Financial trade checkpoint signatures must remain withheld until finalization.");
           const recovery=await recoveryRecord(this.account,`financial:${id}:submit`);
-          await this.exclusions.checkSubmission({signedArkTx,checkpointTxs},wallet.intentRepository,saved);
-          return writer.execute(fence(),id,"submit",{signedArkTx,checkpointTxs},fence,false,recovery);
+          await this.exclusions.checkSubmission(parsed,wallet.intentRepository,saved);
+          return writer.execute(fence(),id,"submit",{signedArkTx,checkpointTxs},recovery,fence);
         },
         finalizeTx: async (arkTxid,finalCheckpointTxs) => {
           submission(arkTxid);
           const beforeSend=()=>{fence();journal.checkFinalize(arkTxid);};
           beforeSend();
           const recovery=await recoveryRecord(this.account,`financial:${arkTxid}:finalize`);
-          await writer.execute(fence(),arkTxid,"finalize",{arkTxid,finalCheckpointTxs},beforeSend,false,recovery);
+          await writer.execute(fence(),arkTxid,"finalize",{arkTxid,finalCheckpointTxs},recovery,beforeSend);
         },
       };
     let funded = false;
@@ -270,34 +289,26 @@ export class PinnedArkProvider extends RestArkProvider {
       async (id,phase,saved) => {
         const destination=await onchainAddress(wallet.identity);
         if(saved.funding) {
-          for(const input of saved.funding.inputs??[])await installOwnedContract(wallet,input);
+          const {target:{binding}}=validateFunding(saved.request,saved.funding);
           if(saved.funding.destination!==destination) throw new Error("Escrow recovery wallet destination differs.");
-          for(const {binding} of saved.funding.targets)
-            if(binding.keys.operator!==walletNetwork.signer.slice(2) ||
-              binding.keys[binding.owner]!==await session.escrowOwner(binding))
-              throw new Error("Escrow funding is not bound to this wallet, platform and trade generation.");
-          // SDK restore cannot discover an unpaid HD change address while its
-          // funding transaction is still pending. Save the public descriptor
-          // before submit, then restore it through SDK APIs without scans.
-          for(const contract of saved.funding.contracts??[]){
-            const output=financialPSBT(saved.request.signedArkTx).getOutput(contract.vout);
-            await installOwnedContract(wallet,{...contract,address:new ArkAddress(wallet.operatorPubkey,output.script!.slice(2),CHAIN.hrp).encode()});
-          }
+          if(binding.keys.operator!==walletNetwork.signer.slice(2)||
+            binding.keys[binding.owner]!==await session.escrowOwner(binding))
+            throw new Error("Escrow funding is not bound to this wallet, platform and trade generation.");
+          await installFundingContracts(wallet,saved.funding);
+        }else{
+          if(saved.payment.destination!==destination)throw new Error("Payment recovery wallet destination differs.");
+          verifyTradePayment(saved.request,saved.payment);
         }
-        if(saved.payment && saved.payment.destination!==destination)
-          throw new Error("Payment recovery wallet destination differs.");
-        if(!trade)await requireExitCoverage(this.account,session.key,saved.request,destination);
-        await this.checkOutputs(saved.request,saved.funding,saved.payment);
-        if(saved.funding?.trade&&!funded){
+        if(saved.funding&&!funded){
           const reserve=execution?.funding;
           if(!reserve)throw new Error("Financial trade funding reservation is unavailable.");
           await reserve(id,saved);
           funded=true;
         }
-        if(phase==="finalize" && saved.payment?.trade&&!saved.payment.trade.takeFunding){
+        if(phase==="finalize" && saved.payment&&!saved.payment.takeFunding){
           const prepare=execution?.payout;
           if(!prepare)throw new Error("Financial trade recovery acknowledgement is unavailable.");
-          await prepare(id,saved.payment.trade.snapshot);
+          await prepare(id,saved.payment.snapshot);
         }
         if(phase==="submit") {
           // A durable coordinator reply must remain readable after inputs are
@@ -319,9 +330,10 @@ export class PinnedArkProvider extends RestArkProvider {
         if(submit?.stage!=="submit") throw new Error("Financial submission is missing.");
         submission(id);
         fence();
-        const coins=selectedInputs(submit.request).map(input=>({
+        const parsed=parseSubmit(submit.request);
+        const coins=parsed.inputs.map(input=>({
           txid:input.txid,vout:input.vout,value:Number(input.value),script:input.script,
-          createdAt:new Date(),isUnrolled:false,virtualStatus:{state:"settled" as const},
+          createdAt:new Date(),isUnrolled:false,
           tapTree:getArkPsbtFields(input.checkpoint,0,VtxoTaprootTree)[0],
           forfeitTapLeafScript:input.input.tapLeafScript![0],
           proofTapLeafScript:input.input.tapLeafScript![0],status:{confirmed:true},
@@ -330,7 +342,7 @@ export class PinnedArkProvider extends RestArkProvider {
         // can discover the exact transaction. Check the complete saved request
         // before consuming a reply, including inputs in the other chunks.
         const proofLimit=20;
-        const tradePayment=submit.payment?.trade;
+        const tradePayment=submit.payment;
         for(let i=0;i<coins.length;i+=proofLimit){
           const intent=tradePayment
             ?{message:{type:"get-pending-tx" as const,expire_at:0},proof:tradePayment.pendingProof}
@@ -339,7 +351,7 @@ export class PinnedArkProvider extends RestArkProvider {
           const response=(await this.getPendingTxs(intent)).find(tx=>tx.arkTxid===id);
           fence();
           if(response){
-            verifySubmissionResponse(submit.request,response,recordedOperator(submit,walletNetwork.signer.slice(2)));
+            verifySubmissionResponse(parsed,response,recordedOperator(submit,walletNetwork.signer.slice(2)));
             return response;
           }
           if(tradePayment)break;
@@ -348,25 +360,8 @@ export class PinnedArkProvider extends RestArkProvider {
       },
       observeArkFinalization,
       recover?transport:undefined,
-      (coin,transactions,roots,destination)=>prepareSavedOwnedExit(wallet,coin,transactions,roots,destination),
       fence,
     );
-  }
-  private async checkOutputs(request:Submit,funding?:EscrowFunding,payment?:Payment) {
-    if(funding)validateFunding(request,funding);
-    if(funding?.trade)validateTradePolicy(funding.trade.snapshot);
-    if(payment) validatePayment(request,payment);
-    if(payment?.trade)return;
-    const transaction=financialPSBT(request.signedArkTx);
-    for(let vout=0;vout<transaction.outputsLength;vout++) {
-      const output=transaction.getOutput(vout);
-      if(hex(output.script!)===hex(P2A.script) && output.amount===P2A.amount ||
-        hex(output.script!).startsWith("6a") && output.amount===0n ||
-        funding?.targets.some(target=>target.vout===vout) || funding?.subdust?.some(change=>change.vout===vout) || payment && vout===0) continue;
-      const [contract]=await collectContracts(this.wallet!.contractRepository, {script:hex(output.script!)});
-      if(!contract || !ownedContractHandler(contract.type,contract.params))
-        throw new Error("Prepare exact funding terms and recovery coverage before dispatching an unknown output.");
-    }
   }
   override submitTx(tx: string, checkpoints: string[]) {
     return this.submitWithRecovery(tx,checkpoints);
@@ -378,14 +373,16 @@ export class PinnedArkProvider extends RestArkProvider {
       checkpoints.some(cp=>cp.length+176>MAX_ARK_PSBT_CHARS)))
       throw new TradeFundsUnavailable("This contribution needs too many wallet inputs. Renew your Ark funds in Wallet and try again.");
     if(this.sdkSince!==undefined){timings.sdkPreparationMs+=performance.now()-this.sdkSince;this.sdkSince=undefined;}
-    const request={signedArkTx:tx,checkpointTxs:checkpoints};
     this.checkSession();
+    // Keep the exact bytes across SDK persistence while rechecking live reservations.
+    const request={signedArkTx:tx,checkpointTxs:[...checkpoints]};
+    const parsed=parseSubmit(request);
     if(!this.preparation||this.preparation.kind==="payment"){
       // SDK swap attempts invoke submitTx directly with their saved transaction.
       const scope=this.preparation||beforeDisclosure?"payment":"swap";
       const checkInputs=async()=>{
         this.checkSession();
-        await this.exclusions.checkSubmission(request,this.wallet!.intentRepository,scope);
+        await this.exclusions.checkSubmission(parsed,this.wallet!.intentRepository,scope);
         this.checkSession();
         if(this.spending?.reservationsKnown?.()===false)throw new FinancialPending("Saved trade reservations are not restored.");
       };
@@ -398,15 +395,17 @@ export class PinnedArkProvider extends RestArkProvider {
       }
       if(this.preparation?.kind==="payment")this.preparation.dispatched=true;
       const started=performance.now();
-      try{return await super.submitTx(tx,checkpoints);}
+      try{return await super.submitTx(tx,request.checkpointTxs);}
       finally{timings.sdkMs+=performance.now()-started;this.sdkSince=performance.now();}
     }
     const journal=this.journal();
-    if(!journal || !this.wallet) throw new Error("Verify recovery before financial preparation.");
-    await this.exclusions.checkSubmission(request,this.wallet.intentRepository,"funding");
+    if(!journal||!this.wallet||this.preparation.kind!=="funding")
+      throw new Error("Trade submission needs the current funding approval.");
+    const f=this.preparation;
+    await this.exclusions.checkSubmission(parsed,this.wallet.intentRepository,"funding");
     this.checkSession();
-    const transaction=financialPSBT(tx);
-    if(this.preparation?.kind==="funding"&&transaction.inputsLength>50){
+    const transaction=parsed.tx;
+    if(transaction.inputsLength>50){
       const info=await this.wallet.getOperatorInfo({requireLive:true});
       this.checkSession();
       // Wallet funding uses two signatures on the checkpoint's cooperative leaf.
@@ -420,52 +419,14 @@ export class PinnedArkProvider extends RestArkProvider {
       if(info.maxTxWeight!==undefined&&BigInt(weight)>info.maxTxWeight)
         throw new TradeFundsUnavailable("This contribution exceeds the Ark provider’s input size limit. Renew your Ark funds in Wallet and try again.");
     }
-    const phase=await journal.phase(transaction.id,"submit");
-    const saved=phase.value;
-    const preparing=this.preparation;
-    let preparedFunding:EscrowFunding|undefined;
-    if(preparing?.kind==="funding"){
-      const f=preparing,destination=await onchainAddress(this.wallet.identity);
-      const owned:number[]=[],contracts:NonNullable<EscrowFunding["contracts"]>=[],subdust:NonNullable<EscrowFunding["subdust"]>=[],parsed=transaction;
-      // The SDK parks change below the server dust limit as OP_RETURN plus the
-      // wallet's own vtxo key, exactly as its send path derives it. Bind that
-      // script like any other change output: it is this wallet's money, held
-      // back for later SDK recovery, and never a fee or a third party's output.
-      const parkedScript=hex(this.wallet.offchainTapscript.address(this.wallet.network.hrp,this.wallet.operatorPubkey).subdustPkScript);
-      for(let i=0;i<parsed.outputsLength;i++)if(!f.targets.some(t=>t.vout===i)){
-        const output=parsed.getOutput(i),outputScript=hex(output.script!);
-        if(outputScript===parkedScript&&output.amount!==undefined&&output.amount>0n&&output.amount<330n){
-          subdust.push({vout:i,script:outputScript,value:Number(output.amount)});continue;
-        }
-        const [contract]=await collectContracts(this.wallet.contractRepository, {script:outputScript});
-        if(contract && ownedContractHandler(contract.type,contract.params)){
-          // SDK contracts for the identity key can omit the descriptor, including
-          // its executor renewal contract. Bind the signer to the actual owner key.
-          const descriptor=contract.metadata?.signingDescriptor??await identityDescriptor(this.wallet.identity);
-          if(typeof descriptor!=="string"||hex(deriveDescriptorLeafPubKey(descriptor))!==ownedContractKey(contract.type,contract.params))
-            throw new WalletRefusal("Your wallet couldn’t verify where your change would return. Funding stopped before submission.");
-          owned.push(i);contracts.push({vout:i,type:contract.type as OwnedContractType,descriptor,params:contract.params});
-        }
-      }
-      const inputs:NonNullable<EscrowFunding["inputs"]>=[];
-      for(const input of selectedInputs(request)){
-        const [contract]=await collectContracts(this.wallet.contractRepository, {script:input.script});
-        if(!contract || !ownedContractHandler(contract.type,contract.params))throw new Error("Financial funding input contract is unknown.");
-        const descriptor=contract.metadata?.signingDescriptor??await identityDescriptor(this.wallet.identity);
-        if(typeof descriptor!=="string")throw new Error("Financial funding input locator is missing.");
-        inputs.push({outpoint:`${input.txid}:${input.vout}`,type:contract.type as OwnedContractType,address:contract.address!,descriptor,params:contract.params});
-      }
-      preparedFunding={destination,targets:f.targets,owned,contracts,subdust,inputs,trade:{member:f.member,snapshot:f.snapshot,action:f.action,...(f.standing?{standing:f.standing}:{}),...(f.retryTag?{retryTag:f.retryTag}:{})}};
-      await journal.prepareFunding(request,preparedFunding,phase);
-    }
-    // Missing terms must not create an immutable plain submission which cannot
-    // later accept its funding binding. Restored dispatch checks this too.
-    const current=preparedFunding?undefined:preparing&&preparing.kind!=="loading"&&preparing.kind!=="sdk-recovery" ? await journal.saved(transaction.id,"submit") : saved;
-    await this.checkOutputs(request,preparedFunding??(current?.stage==="submit"?current.funding:undefined),current?.stage==="submit"?current.payment:undefined);
-    if(this.journal()!==journal) throw new Error("Recovery authority changed during preparation.");
+    const destination=await onchainAddress(this.wallet.identity);
+    const ownership=await fundingOwnership(this.wallet,parsed);
+    const funding:EscrowFunding={destination,...ownership,...f.trade};
+    await journal.prepareFunding(request,funding);
+    if(this.preparation!==f||this.journal()!==journal) throw new Error("Recovery authority changed during preparation.");
     // The writer cannot dispatch until the journal has saved the exact request and inputs.
     await beforeDisclosure?.("provider");
-    const result=await this.financial(false,transaction.id).submitTx(tx,checkpoints);
+    const result=await this.tradeProvider(transaction.id).submitTx(tx,request.checkpointTxs);
     this.sdkSince=performance.now();return result;
   }
   override async finalizeTx(id: string, checkpoints: string[]) {
@@ -476,29 +437,31 @@ export class PinnedArkProvider extends RestArkProvider {
       try{return await super.finalizeTx(id,checkpoints);}
       finally{timings.sdkMs+=performance.now()-started;}
     }
-    return this.financial(false,id).finalizeTx(id,checkpoints);
+    if(this.preparation.kind!=="funding")throw new Error("Trade finalization needs the current funding approval.");
+    return this.tradeProvider(id).finalizeTx(id,checkpoints);
   }
-  // Batch settlement has different effects from offchain submit/finalize.
-  // Only explicit boarding/renewal/withdrawal open these methods: awaited hooks save
-  // signed exits before disclosure; the shared writer lock guards each effect.
-  override registerIntent: ArkProvider["registerIntent"] = async intent=>{
-    const stream=this.batchStream;
-    if(!stream||!this.maintenance?.active())return batchUnavailable();
+  // Only the current SDK maintenance operation may open a batch or send effects.
+  private batchProvider(){
+    if(!this.maintenance?.active())throw new Error("Financial batch settlement is disabled outside an active SDK operation.");
+    return this.maintenance.provider;
+  }
+  override registerIntent: OperatorProvider["registerIntent"] = async intent=>{
+    const provider=this.batchProvider(),stream=this.batchStream;
+    if(!stream)throw new BatchConnectionUnavailable("Financial batch connection is not ready. Nothing was submitted.");
     await stream.ready;
     stream.signal.throwIfAborted();
-    if(this.batchStream!==stream)throw new Error("Financial batch connection changed before submission. No new intent was registered.");
-    return this.maintenance!.provider.registerIntent(intent);
+    if(this.batchStream!==stream||this.batchProvider()!==provider)throw new Error("Financial batch connection changed before submission. No new intent was registered.");
+    return provider.registerIntent(intent);
   };
-  override deleteIntent: ArkProvider["deleteIntent"] = intent=>this.maintenance?.active()?this.maintenance.provider.deleteIntent(intent):batchUnavailable();
-  override confirmRegistration: ArkProvider["confirmRegistration"] = id=>this.maintenance?.active()?this.maintenance.provider.confirmRegistration(id):batchUnavailable();
-  override submitTreeNonces: ArkProvider["submitTreeNonces"] = (...args)=>this.maintenance?.active()?this.maintenance.provider.submitTreeNonces(...args):batchUnavailable();
-  override submitTreeSignatures: ArkProvider["submitTreeSignatures"] = (...args)=>this.maintenance?.active()?this.maintenance.provider.submitTreeSignatures(...args):batchUnavailable();
-  override submitSignedForfeitTxs: ArkProvider["submitSignedForfeitTxs"] = (...args)=>this.maintenance?.active()?this.maintenance.provider.submitSignedForfeitTxs(...args):batchUnavailable();
+  override deleteIntent: OperatorProvider["deleteIntent"] = async intent=>this.batchProvider().deleteIntent(intent);
+  override confirmRegistration: OperatorProvider["confirmRegistration"] = async id=>this.batchProvider().confirmRegistration(id);
+  override submitTreeNonces: OperatorProvider["submitTreeNonces"] = async (...args)=>this.batchProvider().submitTreeNonces(...args);
+  override submitTreeSignatures: OperatorProvider["submitTreeSignatures"] = async (...args)=>this.batchProvider().submitTreeSignatures(...args);
+  override submitSignedForfeitTxs: OperatorProvider["submitSignedForfeitTxs"] = async (...args)=>this.batchProvider().submitSignedForfeitTxs(...args);
   override getEventStream(signal:AbortSignal,topics:string[]) {
-    const currentSignal=signal;
-    // SDK 0.4.79 primes next() but registers before awaiting it. Wait for the
-    // public stream_started event, using the SAME SDK iterator, before any
-    // registration. A failed stream must not create an orphan intent.
+    // The SDK starts next() and registers before awaiting it. Wait for the
+    // stream_started event on that same connection before registration.
+    const stream=this.batchProvider().getEventStream(signal,topics);
     const openingError=()=>new BatchConnectionUnavailable("Financial batch connection could not open. Nothing was submitted; retry when the provider is available.");
     let timer!:ReturnType<typeof setTimeout>;
     let opened!:()=>void,failed!:()=>void;
@@ -507,10 +470,7 @@ export class PinnedArkProvider extends RestArkProvider {
       timer=setTimeout(()=>reject(openingError()),10000);
     });
     void ready.catch(()=>{}); // The SDK can close before it calls registerIntent.
-    const owner=this,round=this.maintenance?.signal,context=this.batchStream={ready,signal:currentSignal,lost:()=>{
-      if(owner.batchStream===context)owner.maintenance?.interrupt(round);
-    }};
-    const stream=this.maintenance?.active()?this.maintenance.provider.getEventStream(currentSignal,topics):super.getEventStream(currentSignal,topics);
+    const owner=this,context=this.batchStream={ready,signal};
     const first=stream.next();
     void first.then(result=>{
       if(result.done||result.value.type!=="stream_started")failed();else opened();
@@ -563,10 +523,9 @@ export class PinnedArkProvider extends RestArkProvider {
     try{
       this.checkSession();
       const manager=await this.wallet!.getContractManager();
-      // 0.4.79's default pending recovery omits settled inputs whose submit
-      // reply was lost before finalization. Supply SDK-annotated ordinary inputs
-      // for this explicit check; never use it as a routine history refresh.
-      const snapshots=await Promise.all(ownedContractTypes.map(type=>manager.getContractsWithVtxos({type},100,{requireSynced:true,unspentOnly:false,maxSyncAgeMs:0})));
+      // A lost submit reply can leave settled inputs outside the SDK's default
+      // pending scan. Only this explicit check supplies annotated ordinary inputs.
+      const snapshots=await Promise.all(walletContractTypes.map(type=>manager.getContractsWithVtxos({type},100,{requireSynced:true,unspentOnly:false,maxSyncAgeMs:0})));
       const coins=await this.exclusions.ordinaryCoins(snapshots.flat().flatMap(contract=>contract.vtxos),this.wallet!.intentRepository);
       this.checkSession();
       const annotated=coins.length?await manager.annotateVtxos(coins):[];
@@ -577,7 +536,7 @@ export class PinnedArkProvider extends RestArkProvider {
       return await this.wallet!.finalizePendingTxs(annotated);
     }finally{this.finishPreparation();}
   }
-  override async getPendingTxs(intent:Parameters<ArkProvider["getPendingTxs"]>[0]){
+  override async getPendingTxs(intent:Parameters<OperatorProvider["getPendingTxs"]>[0]){
     const response=await super.getPendingTxs(intent);
     if(this.preparation?.kind!=="sdk-recovery")return response;
     this.checkSession();
@@ -646,7 +605,7 @@ export class PinnedArkProvider extends RestArkProvider {
       this.checkSession();
 
       const terms=details(snapshot);
-      const assess=contributionCoverage(terms,snapshot.trade_window??0,action,amount,walletNetwork.paymentWindows,walletNetwork.offerLimits);
+      const assess=contributionCoverage(terms,snapshot.trade_window??0,action,amount,walletNetwork.offerPolicy);
       let allowRenewal=!!this.maintenance&&!reservedSale&&!execution.automaticSale;
       let coins:typeof fresh;
       for(;;){
@@ -703,34 +662,33 @@ export class PinnedArkProvider extends RestArkProvider {
         throw new Error("The selected inputs differ from the approved sale reserve.");
       this.checkSession();
       const payout=await signSellerPairing(wallet,plan,maker,coins);
-      const tx=financialPSBT(payout.signedArkTx);
-      verifyMixedPayment(plan,payout,member,tx.outputsLength===3?[1]:[],false);
-      await this.exclusions.checkSubmission(payout,wallet.intentRepository,{publication:held?.txid});
+      const parsed=verifyMixedPayment(plan,payout,member,false);
+      await this.exclusions.checkSubmission(parsed,wallet.intentRepository,{publication:held?.txid});
       if(!plan.details.fundingDeadline||Date.now()>=plan.details.fundingDeadline*1000)throw new WalletRefusal("The funding window has ended.");
       this.checkSession();
       if(!this.spending.tradeWriter(trade).dispatchFence())throw new FinancialPending("The active trade device has changed.");
       return payout;
     }finally{this.finishPreparation();}
   }
-  async fundTrade(member:TradeMember,snapshot:Trade,targets:EscrowFunding["targets"],action:"publish"|"take",standing?:NonNullable<EscrowFunding["trade"]>["standing"],execution:TradeExecution={}) {
-    const wallet=this.wallet;
-    if(!wallet||!this.spending?.tradeWriter||this.preparation||
-      (action==="take"?!standing||!details(snapshot).directFunding||snapshot.taker!==member.actor:!this.spending.tradeWriter(snapshot).dispatchFence()))
+  async fundTrade(member:TradeMember,snapshot:Trade,standing:FundingApproval["standing"],execution:TradeExecution={}) {
+    const wallet=this.wallet,action=snapshot.state==="draft"?"publish":"take";
+    if(!wallet||!this.spending?.tradeWriter||this.preparation||!validStandingEnvelope(standing)||
+      (action==="take"?snapshot.state!=="listed"||!details(snapshot).directFunding||snapshot.taker!==member.actor:!this.spending.tradeWriter(snapshot).dispatchFence()))
       throw new Error("Writer coordination: this trade needs current device authority.");
     if(wallet.isTransactionBusy())throw new FinancialPending("A wallet operation is finishing. No new payment has started; retry once it completes.");
     this.preparation={kind:"loading"};
     try{
-      const terms=details(snapshot);
+      const terms=details(snapshot),target=fundingTarget(snapshot,member.actor,terms);
       const sale=action==="publish"?Number(terms.directFunding?.autoPairSellerMaxSats??0):0;
-      const coins=await this.selectTradeCoins(wallet,member,snapshot,action,targets.reduce((sum,t)=>sum+t.value,sale),execution);
+      const coins=await this.selectTradeCoins(wallet,member,snapshot,action,target.value+sale,execution);
       // Renewal and wallet sync can outlast the review. Only a new take gets a
       // deadline; saved funding and its exact return must still reconcile.
       const rate=terms.acceptedRate;
       if(action==="take"&&!takeRateUsable(rate))throw new WalletRefusal("The price needs updating. Review the current rate before locking funds.");
       const validUntil=action==="take"&&rate?takeRateDeadline(rate):undefined;
-      const needsRetryTag=(action==="take"||action==="publish")&&[...this.journal()?.operations.values()??[]].some(operation=>{
+      const needsRetryTag=[...this.journal()?.operations.values()??[]].some(operation=>{
         const stage=operation.stages.get("submit");
-        return operation.status==="refused"&&stage?.stage==="submit"&&stage.funding?.trade?.action===action&&stage.funding.trade.member.id===member.id&&stage.funding.trade.member.generation===member.generation;
+        return operation.status==="refused"&&stage?.stage==="submit"&&stage.funding?.snapshot.state===snapshot.state&&stage.funding.member.id===member.id&&stage.funding.member.generation===member.generation;
       });
       const retryTag=needsRetryTag?crypto.randomUUID():undefined;
       // Wallet.send enters the provider once for submit and again for finalize.
@@ -744,17 +702,13 @@ export class PinnedArkProvider extends RestArkProvider {
         reserved=id;
         return reservedTrade;
       });
-      this.preparation={kind:"funding",member,snapshot:checkpointTrade(snapshot),targets,selection:{coins,until:Date.now()+30000},action,standing,retryTag,execution:{funding}};
+      const trade={member,snapshot:checkpointTrade(snapshot),standing,...(retryTag?{retryTag}:{})};
+      this.preparation={kind:"funding",trade,selection:{coins,until:Date.now()+30000},execution:{funding}};
       this.sdkSince=performance.now();
-      const retry=retryTag?fundingRetryPacket(retryTag,action==="publish"?"publish":"take"):undefined;
-      const recipients=targets.map(target=>({address:escrowAddress(snapshot,target.binding.role),amount:target.value,
-        tapTree:escrowContract(target.binding).encode(),...(retry&&target.vout===0?{extensions:[retry]}:{})}));
-      if(sale){
-        const handler=ownedContractHandler(member.type??"default",member.params);
-        if(!handler)throw new Error("The sale reserve needs a verified wallet address.");
-        recipients.push({address:member.address,amount:sale,tapTree:handler.createScript(member.params).encode()});
-      }
-      return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients:recipients as [typeof recipients[number],...typeof recipients[number][]],selectedVtxos:coins,maxChangeFee:0,validUntil})).catch(error=>{
+      const retry=fundingRetryPacket(trade);
+      const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];
+      if(sale)recipients.push({address:member.address,amount:sale,tapTree:DefaultContractHandler.createScript(member.params).encode()});
+      return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients,selectedVtxos:coins,maxChangeFee:0,validUntil})).catch(error=>{
         if(walletErrorMessage(error)||error instanceof FundingAdmissionRefused)throw error;
         if(reserved)throw new FinancialPending("The trade service reserved this contribution. Arket needs to check the exact transaction with the wallet provider.");
         if(reservationRequested)throw new FinancialPending("Arket couldn’t confirm the trade service’s reservation. Check the exact saved contribution.");
@@ -770,38 +724,32 @@ export class PinnedArkProvider extends RestArkProvider {
     const journal=this.journal(),wallet=this.wallet,session=this.spending;
     if(!journal||!wallet||!session?.tradeWriter?.(plan.trade).dispatchFence(financialPSBT(payout.signedArkTx).id))throw new Error("This trade needs current device authority.");
     const destination=await onchainAddress(wallet.identity);
-    const request=withholdCheckpoints({signedArkTx:payout.signedArkTx,checkpointTxs:payout.checkpointTxs});
-    await journal.preparePayment(request,{destination,owned:takeFunding?[0]:ownedPayouts(plan,roleOf(plan,member.actor)!,plan.details),trade:{member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,...(takeFunding?{takeFunding}:{})}});
+    const request=withholdCheckpoints(payout);
+    await journal.preparePayment(request,{destination,member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,...(takeFunding?{takeFunding}:{})});
     return this.resume(financialPSBT(payout.signedArkTx).id,execution);
   }
   async resume(id:string,execution?:TradeExecution) {
     if(this.preparation)throw new Error("Financial preparation is still running. Continue the exact saved operation after it finishes.");
     const wallet=this.wallet;
     const journal=this.journal();
-    if(!wallet || !journal) throw new Error("Verify both recovery replicas before resuming.");
+    if(!wallet||!journal)throw new Error("Reconnect the wallet before resuming the trade.");
     if(journal.operations.get(id)?.status==="superseded")throw new Error("Financial approval was superseded by an observed settlement.");
-    const saved=await journal.saved(id,"submit");
-    if(saved?.stage==="submit"&&saved.payment)checkPaymentFields(saved.payment);
-    if(saved?.stage==="submit"&&saved.funding?.inputs)for(const contract of saved.funding.inputs)await installOwnedContract(wallet,contract);
-    if(saved?.stage==="submit"&&saved.payment?.trade&&!saved.payment.trade.takeFunding&&details(saved.payment.trade.snapshot).outcome!=="withdrawal"&&roleOf(saved.payment.trade.snapshot,saved.payment.trade.member.actor)===payoutPeer(saved.payment.trade.snapshot)){
+    const phase=await journal.phase(id,"submit"),saved=phase.value;
+    if(saved?.stage!=="submit")throw new Error("Recover the exact submission before resuming.");
+    if(saved.payment)checkPaymentFields(saved.payment);
+    if(saved.funding){
+      validateFunding(saved.request,saved.funding);
+      await installFundingContracts(wallet,saved.funding);
+    }
+    if(saved.payment&&!saved.payment.takeFunding&&details(saved.payment.snapshot).outcome!=="withdrawal"&&roleOf(saved.payment.snapshot,saved.payment.member.actor)===payoutPeer(saved.payment.snapshot)){
       // Buyer authorization is the same exact incoming operation, never a
       // second dispatcher. Its normal observer finishes after seller release.
       await journal.observe(id,observeArkFinalization);return;
     }
-    await resumeFinancial(journal,this.financial(true,id,execution),id,walletNetwork.signer.slice(2),async (tx,script)=>{
-      const submit=await journal.saved(id,"submit");
-      if(submit?.stage==="submit" && submit.payment?.trade){
-        const shares=submit.payment.trade.checkpointTxs?.find(cp=>financialPSBT(cp).id===tx.id);
-        if(!shares)throw new Error("Financial trade exact checkpoint shares are missing.");
-        // The operator can normalize PSBT metadata. Merge only the retained
-        // signatures with the SDK's checkpoint helper, as Wallet.send does;
-        // combining whole PSBT maps can reject that harmless normalization.
-        return combineTapscriptSigs(financialPSBT(shares),tx);
-      }
-      const [contract]=await collectContracts(wallet.contractRepository, {script});
-      if(!contract || !ownedContractHandler(contract.type,contract.params)) throw new Error("Recovery exit resumption needs a known ordinary wallet contract. Discover HD funds separately.");
-      const descriptor=contract.metadata?.signingDescriptor;
-      const signer=typeof descriptor==="string"?await wallet.signerForDescriptor(descriptor):wallet.identity;
+    this.checkSession();
+    if(this.wallet!==wallet||this.journal()!==journal)throw new Error("Wallet session changed.");
+    await resumeFinancial(phase,this.tradeProvider(id,saved,execution),walletNetwork.signer.slice(2),async (tx,descriptor)=>{
+      const signer=await wallet.signerForDescriptor(descriptor);
       return signer.sign(tx,[0]);
     });
   }
@@ -809,9 +757,6 @@ export class PinnedArkProvider extends RestArkProvider {
 }
 const bitcoinUnavailable = async (): Promise<never> => {
   throw new Error("Bitcoin reads are outside this Ark-only wallet session.");
-};
-const batchUnavailable = async (): Promise<never> => {
-  throw new Error("Financial batch settlement is disabled outside an active SDK operation.");
 };
 export const arkOnly: OnchainProvider = {
   getCoins: bitcoinUnavailable,
@@ -837,7 +782,7 @@ export function onchainAddress(identity: Identity): Promise<string> {
 }
 export const sdkContracts=(actor:string)=>new IndexedDBContractRepository(`arket.v1.sdk.${DEPLOYMENT}:${actor}.contracts`);
 export const sdkWalletRepository=(actor:string)=>new IndexedDBWalletRepository(`arket.v1.sdk.${DEPLOYMENT}:${actor}.wallet`);
-export const sdkIntents=(actor:string)=>new IndexedDBIntentRepository(`arket.v1.sdk.${DEPLOYMENT}:${actor}.batches`);
+export const sdkIntents=(actor:string)=>new IndexedDBBatchRegistrationRepository(`arket.v1.sdk.${DEPLOYMENT}:${actor}.batches`);
 // The SDK's ordinary pending flag does not retain exact unknown input locators.
 // Until its recovery resolves that flag, another protocol cannot safely assume
 // those inputs are free. This local read also works during independent exits.
@@ -880,14 +825,14 @@ export async function connectArk(
   const started=performance.now();
   await configureWalletNetwork();
   const swaps=new IndexedDbAssetSwapRepository(`arket-swaps:${DEPLOYMENT}:${actor}`);
-  const transport=new PinnedArkProvider(walletNetwork.url,journal,actor,spending,swaps);
-  const provider = Object.assign(new CachingArkProvider(transport,30_000),{
+  const transport=new PinnedArkProvider(walletNetwork,journal,actor,spending,swaps);
+  const provider = Object.assign(new CachingOperatorProvider(transport,30_000),{
     submitWithRecovery:transport.submitWithRecovery.bind(transport),
   });
   const walletRepository = sdkWalletRepository(actor);
   const contractRepository=sdkContracts(actor);
   const storedIntents=sdkIntents(actor);
-  const intentRepository=transport.exclusions.share(durableSdkIntents(storedIntents,(id,state)=>spending?.intentChanged?.(id,state)));
+  const intentRepository=transport.exclusions.share(durableSdkIntents(storedIntents,spending?.intentChanged));
   async function close() {
     try {
       await transport.maintenance?.close();
@@ -934,7 +879,7 @@ export async function connectArk(
       const register = executorProvider.registerDelegation.bind(executorProvider);
       executorProvider.registerDelegation = (...args) => {
         if (spending?.delegating?.() !== true)
-          throw new Error("Offline renewal is paused.");
+          throw new Error("Address registration is paused.");
         return register(...args);
       };
     }
@@ -945,7 +890,7 @@ export async function connectArk(
       settlementConfig: false,
       oneShotSubmit: false,
       manualOnchainSync: true,
-      arkProvider: provider,
+      operatorProvider: provider,
       indexerProvider: indexer,
       onchainProvider: { ...arkOnly,
         getCoins: address=>addressRead(()=>explorer.getCoins(address)),
@@ -958,8 +903,8 @@ export async function connectArk(
     });
     diagnosticStage("sdk.wallet",started);
     transport.wallet=wallet;
-    const batchObserver=observeBoarding(wallet.indexerProvider,explorer,spending?.withdrawalObserved);
-    const maintenanceProvider=new RestArkProvider(walletNetwork.url,{validateInfo:transport.validateInfo,eventSource:url=>{
+    const maintenanceProvider=new RestOperatorProvider(walletNetwork.url,{validateInfo:transport.validateInfo,eventSource:url=>{
+      // Interrupt this round even when the SDK iterator is paused for backup.
       const source=resolveEventSource()(url),round=transport.maintenance?.signal;
       source.addEventListener("error",()=>transport.maintenance?.interrupt(round));
       return source;
@@ -989,7 +934,6 @@ export async function connectArk(
     };
     diagnosticStage("sdk.connect",started);
     return {
-      inputBindingsKnown:true,
       wallet,swaps,refundMaturity:{getChainTip:explorer.getChainTip.bind(explorer)},
       async renewalFeePolicy(){return (await transport.getInfo()).fees.intentFee;},
       // The Bitcoin dispute owner may recognize one exact, non-executable
@@ -1008,15 +952,14 @@ export async function connectArk(
         if (!current()) throw new Error("Wallet session changed during discovery.");
         await walletDiscoveryComplete(actor, provider, true);
       },
-      observeBoarding:batchObserver,
       get maintenanceStarted(){return transport.maintenance!.started;},
       executorURL,
       registerOfflineRenewal,
       startMaintenance:()=>transport.maintenance!.start(),
       async retryDelegation(){
-        if (!executorProvider) throw new FinancialPending("Offline renewal is unavailable.");
+        if (!executorProvider) throw new FinancialPending("Address registration is unavailable.");
         try { await registerOfflineRenewal(); }
-        catch { throw new FinancialPending("Offline renewal could not connect. Try again later."); }
+        catch { throw new FinancialPending("Couldn’t register this address. Try again later."); }
       },
       maintenancePending:()=>transport.maintenance!.pending(),
       renew:()=>transport.maintenance!.renew(),
@@ -1025,15 +968,11 @@ export async function connectArk(
       // provider's 30-second info cache. The pinned public provider is reused.
       prepareWithdrawal:(address:string,amount?:string)=>prepareWithdrawal(wallet,address,amount,transport),
       withdraw:(plan:import("./withdrawal").WithdrawalPlan)=>transport.maintenance!.withdraw(plan),
-      withdrawalById:(id:string)=>sdkWithdrawal(wallet,intentRepository,explorer,id,()=>spending?.current?.()??true),
       pendingWithdrawal:()=>sdkWithdrawal(wallet,intentRepository,explorer,undefined,()=>spending?.current?.()??true),
       async checkWithdrawal(id:string){
         const native=await sdkWithdrawal(wallet,intentRepository,explorer,id,()=>spending?.current?.()??true);
-        if(native){spending?.sdkWithdrawalChanged?.(native);return true;}
-        const initial=await journal()?.saved(id,"boarding"),final=await journal()?.saved(id,"boarding-finalize");
-        if(initial?.stage!=="boarding"||!initial.request.withdrawal||final?.stage!=="boarding-finalize")
-          throw new Error("Financial withdrawal needs its exact saved commitment.");
-        return observeWithdrawalBitcoin(initial,final,explorer,spending?.withdrawalObserved);
+        if(!native)return false;
+        spending?.sdkWithdrawalChanged?.(native);return true;
       },
       batchActive:()=>!!transport.maintenance?.active(),
       get preparing(){return transport.preparing;},
@@ -1055,10 +994,10 @@ export async function connectArk(
 type ArkReads = Pick<Wallet, "getAddress" | "getSpendableVtxos"|"getBalance"|"getContractManager"|"dustAmount"|"intentRepository">;
 const DISPLAY_SYNC_MAX_AGE_MS=30_000;
 const snapshots = new WeakMap<ArkReads, Promise<Awaited<ReturnType<typeof readArkSnapshot>>>>();
-export function arkSnapshot(wallet: ArkReads,inputBindingsKnown=true) {
+export function arkSnapshot(wallet: ArkReads) {
   const current = snapshots.get(wallet);
   if (current) return current;
-  const result = readArkSnapshot(wallet,inputBindingsKnown).finally(() => snapshots.delete(wallet));
+  const result = readArkSnapshot(wallet).finally(() => snapshots.delete(wallet));
   snapshots.set(wallet, result);
   return result;
 }
@@ -1073,26 +1012,26 @@ export function arkBalanceView(wallet: ArkReads,observedContracts?:import("@arka
       const manager=await (target as Wallet).getContractManager();
       return new Proxy(manager,{get(owner,method,view){
         if(method==="getContractsWithVtxos")return (...[filter,pageSize,options]:Parameters<typeof manager.getContractsWithVtxos>)=>
-          observedContracts?Promise.resolve(observedContracts):owner.getContractsWithVtxos({...filter,type:ownedContractTypes},pageSize,{...options,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS});
+          observedContracts?Promise.resolve(observedContracts):owner.getContractsWithVtxos({...filter,type:[...walletContractTypes]},pageSize,{...options,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS});
         return Reflect.get(owner,method,view);
       }});
     };
     return Reflect.get(target,name,receiver);
   }});
 }
-export const localArkSnapshot=(wallet:ArkReads,inputBindingsKnown:boolean)=>readArkSnapshot(wallet,inputBindingsKnown,true);
-async function readArkSnapshot(wallet: ArkReads,inputBindingsKnown:boolean,local=false) {
+export const localArkSnapshot=(wallet:ArkReads)=>readArkSnapshot(wallet,true);
+async function readArkSnapshot(wallet: ArkReads,local=false) {
   // One read-scoped SDK snapshot, never a persisted/display authorization cache.
   // Both public SDK projections use the same ordinary, unspent contract scope.
   // History retains its separate full scope; dispatch still reads fresh exclusions.
-  const manager=await wallet.getContractManager(),filter={type:ownedContractTypes};
+  const manager=await wallet.getContractManager(),filter={type:[...walletContractTypes]};
   const contracts=local?await manager.getStoredContractsWithVtxos(filter,{unspentOnly:true}):
-    await manager.getContractsWithVtxos(filter,undefined,{unspentOnly:true,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS,requireSynced:inputBindingsKnown});
+    await manager.getContractsWithVtxos(filter,undefined,{unspentOnly:true,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS,requireSynced:true});
   const reporting=arkBalanceView(wallet,contracts.map(row=>row.vtxos.some(coin=>coin.assets?.length)
     ? {...row,vtxos:row.vtxos.filter(coin=>!coin.assets?.length)} : row));
   const [address, eligible] = await Promise.all([
     wallet.getAddress(),
-    inputBindingsKnown?reporting.getSpendableVtxos({ withRecoverable: true, maxSyncAgeMs: DISPLAY_SYNC_MAX_AGE_MS, requireSynced: !local }):[],
+    reporting.getSpendableVtxos({ withRecoverable: true, maxSyncAgeMs: DISPLAY_SYNC_MAX_AGE_MS, requireSynced: !local }),
   ]);
   const balance=await reporting.getBalance();
   const now = { timestamp: new Date() };
@@ -1113,8 +1052,8 @@ async function readArkSnapshot(wallet: ArkReads,inputBindingsKnown:boolean,local
   }
   const total=balance.total-balance.boarding.total-balance.unrolled;
   if(!Number.isSafeInteger(total)||total<0)throw new Error("Invalid Ark balance.");
-  return {address,totalSats:String(total),reservedSats:String(balance.pendingSettlement+balance.reserved+balance.gated),
-    availableSats:available.toString(),recoverableSats:recoverable.toString(),pendingRecoverySats:String(balance.pendingRecovery??0),
+  return {address,totalSats:String(total),reservedSats:String(balance.pendingSettlement+balance.reserved+balance.contractLocked),
+    availableSats:available.toString(),recoverableSats:recoverable.toString(),pendingRecoverySats:String(balance.deprecatedSignerLocked),
     belowMinimum:subdust>0n?{sats:String(subdust),minimum:String(wallet.dustAmount)}:undefined,coins};
 }
 

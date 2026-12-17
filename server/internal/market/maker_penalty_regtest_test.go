@@ -1,7 +1,6 @@
 package market
 
 import (
-	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -27,9 +26,11 @@ func TestMakerPenaltyRegtest(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	url := cmp.Or(os.Getenv("ARKET_REGTEST_ARK_URL"), "http://127.0.0.1:7070")
-	container := cmp.Or(os.Getenv("ARKET_REGTEST_ARK_CONTAINER"), "arkd")
-	dataDir := cmp.Or(os.Getenv("ARKET_REGTEST_ARK_DATADIR"), "/tmp/arket-renew-e2e")
+	url := os.Getenv("ARKET_REGTEST_ARK_URL")
+	container, dataDir := os.Getenv("ARKET_REGTEST_ARK_CONTAINER"), os.Getenv("ARKET_REGTEST_ARK_DATADIR")
+	if url == "" || container == "" || dataDir == "" {
+		t.Fatal("set the regtest target or run scripts/test-escrow-regtest.mjs")
+	}
 	client, err := grpcclient.NewClient(url, "arket/0.1.0")
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +141,7 @@ func TestMakerPenaltyRegtest(t *testing.T) {
 		max := "100000"
 		maxFiat := "10000"
 		tr := wire.Trade{Id: "821f691a-3964-42f0-862e-f424d3f0b9ec", PolicyId: PolicyID, FiatCurrency: "USD", FiatMinor: maxFiat, MaximumFiatMinor: &maxFiat, State: "refunding", Maker: "maker", Taker: &taker.Actor, MakerRole: "seller", PrincipalSats: max, MaximumSats: &max}
-		d := TradeDetails{Generation: "421f691a-3964-42f0-862e-f424d3f0b9ec", MinimumFiat: maxFiat, Maker: Participant{Actor: "maker", Key: maker.PublicKey, Address: address()}, Taker: &taker, Operator: info.SignerPubKey[2:], Arbiter: arb.PublicKey, FeeAddress: address(), MatchedAt: bound - 3600, LatestMatchAt: bound, Delay: 512, Window: 86400, DirectFunding: &wire.DirectFundingTerms{FundingWindow: 7200}, Outcome: "early_refund"}
+		d := TradeDetails{Reserve: EscrowReserve, Generation: "421f691a-3964-42f0-862e-f424d3f0b9ec", MinimumFiat: maxFiat, Maker: Participant{Actor: "maker", Key: maker.PublicKey, Address: address()}, Taker: &taker, Operator: info.SignerPubKey[2:], Arbiter: arb.PublicKey, FeeAddress: address(), MatchedAt: bound - 3600, LatestMatchAt: bound, Delay: int64(info.UnilateralExitDelay), PaymentMethod: "ach", PaymentOptions: []PaymentOption{{Method: "ach", Class: SpeedStandard, Seconds: 86400}}, DirectFunding: wire.DirectFundingTerms{FundingWindow: 7200}, Outcome: "early_refund"}
 		sign := penaltySigners(t, &tr, &d)
 		stamp, err := arb.SignMatch(ctx, tr.Id, d)
 		if err != nil {
@@ -205,8 +206,8 @@ func TestMakerPenaltyRegtest(t *testing.T) {
 		tr.State, tr.Taker, tr.MinimumSats = "listed", nil, tr.MaximumSats
 		tr.MakerBondSats, tr.TakerBondSats, tr.MakerFeeSats, tr.TakerFeeSats = "5000", "5000", "500", "1000"
 		d.Outcome, d.Taker, d.EarlyCancellation = "", nil, nil
-		d.PaymentMethods, d.PaymentMethod, d.PublicDuration = []string{"ach"}, "ach", 86400
-		d.Rate = RateQuote{Currency: "USD", Rate: "100000"}
+		d.PublicDuration = 86400
+		d.Rate = wire.ExchangeRate{Currency: "USD", Rate: "100000"}
 		fresh := d
 		fresh.Generation, fresh.Locks = "521f691a-3964-42f0-862e-f424d3f0b9ec", nil
 		fresh.LatestMatchAt += 3600

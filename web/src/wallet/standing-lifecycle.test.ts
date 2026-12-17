@@ -8,7 +8,7 @@ import {RSABSSA} from "@cloudflare/blindrsa-ts";
 import {deriveKeys,newPhrase} from "./keys";
 import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
 import {decrypt,getConversationKey} from "nostr-tools/nip44";
-import type {WindowDeclaration} from "./standing-window";
+import type {StandingWindowEnvelope} from "./standing-window";
 import {standingOwner,type StandingOwner} from "./standing-store";
 import {getSecret,putSecret} from "./storage";
 import {commandReceipts,writeCommand,writeMember,pendingCommands} from "../trade/storage";
@@ -30,7 +30,7 @@ const grant=async(p:{count:number;blinded:string})=>({standing:{count:p.count,si
 beforeEach(async()=>{const db=await vaultDatabase();await new Promise<void>((resolve,reject)=>{const tx=db.transaction("vault","readwrite");tx.objectStore("vault").clear();tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);});db.close();});
 const recipient=generateSecretKey();
 const service=async()=>getPublicKey(recipient);
-const open=({window}:WindowDeclaration)=>JSON.parse(decrypt(window.box,getConversationKey(recipient,window.sender)));
+const open=({box,sender}:StandingWindowEnvelope)=>JSON.parse(decrypt(box,getConversationKey(recipient,sender)));
 const ownerFor=(keys:ReturnType<typeof deriveKeys>,list=issuer)=>standingOwner(keys,list,{service,current:()=>{}});
 const ready={ready:true,closed:false,count:1,revision:"2"};
 const name="standing:window";
@@ -59,7 +59,7 @@ test("encrypted pass reopens once and overlapping admissions share a private win
  assert.equal(Buffer.from(raw).includes(next.initial.serial),false);
  assert.equal(Buffer.from(raw).includes(next.initial.signature),false);
  assert.notEqual(next.key,key);
- assert.notEqual(a.window.sender,b.window.sender);
+ assert.notEqual(a.sender,b.sender);
  assert.equal(open(b).key,next.key);
  assert.equal(open(b).initial.serial,next.initial.serial);
  await reopened.observe(first,actor,{...ready,ready:false},next.key);
@@ -75,7 +75,7 @@ test("a pending replacement survives reopening with exactly the first blinded pa
  const raw=(await getSecret(keys.accountID,name))!;
  assert.equal(Buffer.from(raw).includes(original.payload.blinded),false);
  const reopened=ownerFor(keys);
- assert.deepEqual(await reopened.pendingClaim(),{trade,box:original.payload.standing.window.box});
+ assert.deepEqual(await reopened.pendingClaim(),{trade,box:original.payload.standing.box});
  await assert.rejects(reopened.admit(crypto.randomUUID(),actor),{code:"standing_pending"});
  const saved=(await reopened.observe(trade,actor,ready,key))!;
  assert.deepEqual(saved,original);
@@ -214,7 +214,7 @@ test(`a renewed offer closes its own standing window after a ${lostReply?"lost":
   return response.clone();
  });
  const close=(trade:Trade)=>{
-  const payload={count:0,blinded:"",standing:{window:{sender:"61".repeat(32),box:details(trade).generation}}};
+  const payload={count:0,blinded:"",standing:{sender:"61".repeat(32),box:details(trade).generation}};
   return tradeCommands(f.maker,"01".repeat(32),undefined,async()=>channel,undefined,async()=>({
    window:{secret:Array(32).fill(1),count:0,opened:true,closing:{trade:trade.id,payload}},
   })).command(trade,"standing",payload);
@@ -257,7 +257,7 @@ test(`independent return replaces standing across ${failure}, peer completion an
   const signed=JSON.parse(options.body as string);requests.push(signed);submissions++;
   assert.equal(signed.command.action,"standing","recovery must not replay a financial effect");
   if(signed.command.expected_revision!==current.revision)return Response.json({code:"revision_changed",message:"Peer return advanced the revision."},{status:409});
-  if(accepted)return Response.json({code:"standing_issued",message:"The original command already issued this replacement."},{status:409});
+  if(accepted)return Response.json({code:"standing_changed",message:"The reputation update is not ready or its score changed."},{status:409});
   const result=await grant(JSON.parse(signed.command.payload));accepted++;
   acceptedID=signed.command.command_id;
   const signature=Buffer.from(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery)))).toString("hex");

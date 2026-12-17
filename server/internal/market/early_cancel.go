@@ -53,7 +53,7 @@ func CanCancelEarly(t wire.Trade, d TradeDetails, actor string) bool {
 }
 
 func CanCloseMakerTimeout(t wire.Trade, d TradeDetails, actor string, now int64) bool {
-	return !d.MakerBondPaired && t.Taker != nil && actor == *t.Taker && d.DirectFunding != nil && d.TakerConsent != nil &&
+	return !d.MakerBondPaired && t.Taker != nil && actor == *t.Taker && d.ValidFundingTerms() && d.TakerConsent != nil &&
 		d.FundingDeadline > 0 && now >= d.FundingDeadline && d.FundingDeadline == d.MatchedAt+d.DirectFunding.FundingWindow &&
 		CanCancelEarly(t, d, actor) && VerifyMatch(t.Id, d, d.Arbiter) == nil
 }

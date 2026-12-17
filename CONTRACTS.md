@@ -455,7 +455,7 @@ a matching total does not make different destination scripts interchangeable.
 
 | Spend | Exact input → authorized outputs | Signers and where to check |
 | --- | --- | --- |
-| Pair maker bond | The buyer-maker moves the full deposit. The seller-maker combines the deposit and wallet funds into one output for deposit plus principal. Any change goes to the maker’s signed address. | Maker + A + P on the deposit. Wallet owner + P on added inputs. [Wallet](web/src/wallet/mixed-pairing.ts) · [Coordinator](server/internal/market/mixed_pairing.go) |
+| Pair maker bond | The buyer-maker moves the full deposit. The seller-maker combines the deposit and wallet funds into one output for deposit plus principal. Any change goes to the maker’s signed address. | Maker + A + P on the deposit. Wallet owner + P on added inputs. [Signing](web/src/wallet/trade.ts) · [Verification](web/src/trade/model.ts) · [Coordinator](server/internal/market/mixed_pairing.go) |
 | Normal release | Both paired locks → buyer's script: principal + buyer bond − buyer fee; seller's script: seller bond − seller fee; coordinator's fee script: both fees. | B + S + P. Buyer signs first; seller signs the saved transaction after confirming fiat receipt. [Output and signature checks](server/internal/market/funded.go); [same-total wrong-recipient test](server/internal/market/funded_test.go); [wallet signing and recovery](web/src/wallet/trade.ts). |
 | Release after verified renewal | Both replacement locks → the same amounts and recipients as normal release, including both fees. A verified provider key change also updates the receiving scripts. | S + A + P. The buyer's signed payment report and the seller's exact proposal must agree. [Coordinator checks](server/internal/market/renewed_release.go) · [Wallet signing and recovery tests](web/src/wallet/renewed-release.test.ts) |
 | Dispute payout | Both paired locks → buyer, seller and arbiter scripts with the exact sats derived from the signed allocation matrix; omit zero awards. | Selected trader + A + P. The other trader cannot replace the selected executor, even if both were eligible. [Ruling verification](server/internal/market/dispute.go); [competing approvals](server/internal/httpapi/trade_test.go); [wallet branch tests](web/src/wallet/dispute.test.ts). |
@@ -517,7 +517,10 @@ A ruling does not broadcast a transaction. It also cannot replace a missing
 participant signature, rewrite an existing script or resurrect a spent input.
 
 Opening a dispute freezes the signed chat boundary. Each participant may
-submit one encrypted statement with either the whole frozen chat or none.
+submit one encrypted statement with either the whole frozen chat or none
+during the next 24 hours. The arbiter can rule once both statements arrive
+or the deadline passes. The ruling binds the reviewed statement IDs and,
+if neither trader submitted a statement, the exact deadline.
 The [Nostr guide](docs/nostr-and-authority.md) explains that evidence path.
 
 ## 7. Checkpoints and the signatures held back until finalization
@@ -643,20 +646,21 @@ actual script and chain state before relying on a delayed branch.
 
 ## 9. Ordinary wallet contracts are separate
 
-Ordinary wallet outputs use SDK-owned default or delegate contracts.
-Their signer rules must be read from those actual scripts, not inferred from
-the marketplace escrow. The trader supplies an ordinary wallet signature to
-fund an escrow; that does not give the coordinator the wallet key.
+New trade payouts use the SDK’s default receiving contract at a fresh HD address.
+Ordinary funding inputs and change can also use executor renewal contracts or
+delegated outputs discovered from an existing Ark wallet. The SDK checks the
+signer against each script. The trader signs the funding transaction locally
+and keeps the wallet key.
 
 The SDK also owns boarding, renewal, cooperative Bitcoin withdrawal and
 Lightning claim/refund contracts. Arket checks consent, fees, durable attempts
 and shared input exclusions around those public APIs.
 
-Delegated renewal uses previously signed, limited authorization for SDK
-delegate contracts. It is not permission to renew arbitrary trade escrows or
-send funds to arbitrary recipients. Turning it off stops new authorizations,
-not ones already signed. Current automatic maintenance permits zero deduction;
-a different fee needs review.
+Offline renewal authorizes the executor to return eligible ordinary funds
+to the wallet during a 30-minute window with a 1,000-sat cap per renewal.
+Turning it off stops new registrations. Existing authorizations retain their
+terms. The wallet’s own automatic maintenance requires zero deduction.
+Trade escrow renewal requires separate approval for its exact outputs.
 
 A completed Ark payment is not necessarily a new round or Bitcoin confirmation.
 There is no universal "instant" settlement or guaranteed zero fee. The current

@@ -50,8 +50,8 @@ func TestCurrencyRangeFixesRateAtAcceptanceAndRetainsPublicationBond(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	published, _ := authority.SignRate(context.Background(), RateQuote{Currency: "EUR", Rate: "100000", AsOf: time.Now().UTC().Format(time.RFC3339Nano), Source: "Yadio"})
-	accepted, _ := authority.SignRate(context.Background(), RateQuote{Currency: "EUR", Rate: "80000", AsOf: published.AsOf, Source: "Yadio"})
+	published, _ := authority.SignRate(context.Background(), wire.ExchangeRate{Currency: "EUR", Rate: "100000", AsOf: time.Now().UTC().Format(time.RFC3339Nano), Source: wire.MarketRateSource})
+	accepted, _ := authority.SignRate(context.Background(), wire.ExchangeRate{Currency: "EUR", Rate: "80000", AsOf: published.AsOf, Source: wire.MarketRateSource})
 	if err = VerifyRate(accepted, authority.PublicKey, true); err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +60,14 @@ func TestCurrencyRangeFixesRateAtAcceptanceAndRetainsPublicationBond(t *testing.
 	if VerifyRate(changed, authority.PublicKey, true) == nil {
 		t.Fatal("changed rate acquired valid consent")
 	}
+	changed = accepted
+	changed.Source = "provider"
+	changed, err = authority.SignRate(t.Context(), changed)
+	if err != nil || VerifyRate(changed, authority.PublicKey, false) == nil {
+		t.Fatal("accepted a signed rate with a different source", err)
+	}
 	minimum, maximum, fiat := "100000", "5000000", "400001"
-	d := TradeDetails{MinimumFiat: "10000", PaymentMethods: []string{"wise"}, PublicDuration: 86400, PaymentMethod: "wise", Rate: published, AcceptedRate: &accepted}
+	d := TradeDetails{MinimumFiat: "10000", PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: 21600}}, PublicDuration: 86400, PaymentMethod: "wise", Rate: published, AcceptedRate: &accepted}
 	encoded, _ := json.Marshal(d)
 	raw := string(encoded)
 	offer := wire.Trade{FiatCurrency: "EUR", Details: &raw, MinimumSats: &minimum, MaximumSats: &maximum, MaximumFiatMinor: &fiat}
@@ -73,15 +79,24 @@ func TestCurrencyRangeFixesRateAtAcceptanceAndRetainsPublicationBond(t *testing.
 		t.Fatal("selection escaped the beta satoshi limit")
 	}
 	old := accepted
-	old.AsOf = "2020-01-01T00:00:00Z"
-	old, _ = authority.SignRate(context.Background(), old)
-	if VerifyRate(old, authority.PublicKey, true) == nil || VerifyRate(old, authority.PublicKey, false) != nil {
+	old.AsOf = "2020-01-01T09:00:00.100+09:00"
+	old, err = authority.SignRate(t.Context(), old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.AcceptedRate = &old
+	PutDetails(&offer, d)
+	stored, err := ReadDetails(offer)
+	if err != nil || stored.AcceptedRate == nil || *stored.AcceptedRate != old {
+		t.Fatal("stored quote changed the signed timestamp", err)
+	}
+	if VerifyRate(*stored.AcceptedRate, authority.PublicKey, true) == nil || VerifyRate(*stored.AcceptedRate, authority.PublicKey, false) != nil {
 		t.Fatal("freshness changed exact retained consent")
 	}
 }
 func TestRangeSelectionRetainsMakerMaximumDeposit(t *testing.T) {
 	minimum, maximum, fiat := "100000", "200000", "20000"
-	raw, _ := json.Marshal(TradeDetails{MinimumFiat: "10000", Rate: RateQuote{Currency: "USD", Rate: "100000"}})
+	raw, _ := json.Marshal(TradeDetails{MinimumFiat: "10000", Rate: wire.ExchangeRate{Currency: "USD", Rate: "100000"}})
 	details := string(raw)
 	template := wire.Trade{FiatCurrency: "USD", Details: &details, PolicyId: PolicyID, PrincipalSats: maximum, MinimumSats: &minimum, MaximumSats: &maximum, MaximumFiatMinor: &fiat}
 	selected, err := SelectAmount(template, "12346")

@@ -1,8 +1,10 @@
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {createSwapClient} from "@arkade-os/swap";
-import {ReceivingSession} from "./lightning";
+import {
+  createSwapClient,SwapRefusal,QuoteVerificationFailed,DiscoverySnapshotUnavailable,
+} from "@arkade-os/swap";
+import {ReceivingSession,lightningQuoteError} from "./lightning";
 import mainnetSolver from "./mainnet-solver.json" with {type:"json"};
 import {FinancialPending,type WalletState} from "./types";
 import {fixtureSwap} from "../../test/swap-record";
@@ -118,7 +120,6 @@ test("creating a second receive invoice while registration is pending preserves 
 
 test("failed quotation retains its invoice and a retry reviews fresh terms without acceptance",async()=>{
  const {fixtureInvoice}=await import("../../test/lightning-fixture");
- const {SwapRefusal}=await import("@arkade-os/swap");
  const bill=fixtureInvoice("31".repeat(32),30000),f=fixture();let quotes=0;
  const quote={id:"review",route:{take:{corridor:"lightning",instrument:{kind:"invoice",bolt11:bill}},give:{corridor:"arkade"}},give:{amount:30100n},take:{amount:30000n},expiresAt:Date.now()/1000+300,refundLocktime:Date.now()/1000+3600};
  f.options.publish({...f.state,lightningEnabled:true});
@@ -172,7 +173,6 @@ test(`mainnet Lightning routes through the bundled solver within its limits (${s
 });
 
 test("quote diagnostics preserve closed refusal facts without raw invoice/provider text",async()=>{
- const {lightningQuoteError}=await import("./lightning"),{SwapRefusal,QuoteVerificationFailed,DiscoverySnapshotUnavailable}=await import("@arkade-os/swap");
  const refused=lightningQuoteError(new SwapRefusal("unsupported_payload","sensitive",{errorCode:"invoice_cltv_too_large",actual:144,limit:100,unit:"blocks"}));
  assert.match(refused.error,/timelock/);assert.match(refused.detail!,/144.*100.*blocks/);assert.doesNotMatch(JSON.stringify(refused),/sensitive/);
  assert.doesNotMatch(JSON.stringify(lightningQuoteError(new SwapRefusal("secret invoice"))),/secret invoice/);
@@ -184,7 +184,6 @@ test("quote diagnostics preserve closed refusal facts without raw invoice/provid
 test("the public SDK client carries a solver refusal through retry into exact 30000-sat review",async t=>{
  const {swapClientFixture}=await import("../../test/swap-client-fixture");
  const {fixtureInvoice}=await import("../../test/lightning-fixture");
- const {SwapRefusal}=await import("@arkade-os/swap");
  const sdk=await swapClientFixture(t),f=fixture(),bill=fixtureInvoice("56".repeat(32),30000);
  const original=sdk.solver.transport.requestQuote;let requests=0;
  t.mock.method(sdk.solver.transport,"requestQuote",async (payload:Parameters<typeof original>[0])=>{

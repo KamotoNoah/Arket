@@ -9,8 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/jackc/pgx/v5"
 )
 
 // Run the automatic expiry monitor before the wallet exercises the original
@@ -86,23 +91,57 @@ func checkExpiredReturnRecovery(t *testing.T, api *API, listed wire.Trade, reade
 	return paused
 }
 
+func freshMakerKey(t *testing.T) string {
+	t.Helper()
+	key, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(schnorr.SerializePubKey(key.PubKey()))
+}
+
 func TestOfferDraftDeletionExpiryAndReservations(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
 			api, maker, other, listed, _, _ := listedOffer(t, role)
 			d, _ := market.ReadDetails(listed)
+			// A new persona cannot claim an existing publication or a service key.
+			for _, tc := range []struct {
+				key, code string
+				status    int
+			}{
+				{d.Maker.Key, "trade_exists", 409},
+				{strings.ToUpper(d.Maker.Key), "trade_exists", 409},
+				{strings.ToUpper(d.Operator), "trade_keys", 400},
+				{strings.ToUpper(d.Arbiter), "trade_keys", 400},
+			} {
+				person := d.Maker
+				person.Key, person.Actor = tc.key, other.actor
+				duplicate := wire.Trade{Id: "10000000-0000-4000-8000-" + randomToken()[:12], Revision: "0"}
+				payload := market.TradePayload{MakerRole: role, Minimum: "100000", Principal: "100000", Fiat: "10000", Generation: d.Generation, Person: &person, LatestMatchAt: d.LatestMatchAt}
+				var failure wire.Failure
+				other.call(t, "command", tradeSigned(other, duplicate, "draft", payload), tc.status, &failure)
+				if failure.Code != tc.code {
+					t.Fatalf("publication key: got %s, want %s", failure.Code, tc.code)
+				}
+				if _, err := api.Store.PublicTrade(t.Context(), duplicate.Id); !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatal("refused draft did not roll back", err)
+				}
+			}
 			create := func() wire.Trade {
 				id := make([]byte, 16)
 				rand.Read(id)
 				name := hex.EncodeToString(id)
 				name = name[:8] + "-" + name[8:12] + "-4" + name[13:16] + "-8" + name[17:20] + "-" + name[20:]
 				var receipt wire.Receipt
-				maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: name, Revision: "0"}, "draft", market.TradePayload{MakerRole: role, Minimum: "100000", Principal: "100000", Fiat: "10000", Generation: d.Generation, Person: &d.Maker, PaymentMethods: []string{"ach", "wise"}, PublicDuration: 3 * 3600}), 200, &receipt)
+				person := d.Maker
+				person.Key = freshMakerKey(t)
+				maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: name, Revision: "0"}, "draft", market.TradePayload{MakerRole: role, Minimum: "100000", Principal: "100000", Fiat: "10000", Generation: d.Generation, Person: &person, PaymentOptions: fixturePaymentOptions("ach", "wise"), PublicDuration: 3 * 3600}), 200, &receipt)
 				terms, _ := market.ReadDetails(receipt.Trade)
 				if terms.Maker.BitcoinAddress == "" || terms.Maker.BitcoinAddress != d.Maker.BitcoinAddress {
 					t.Fatal("draft dropped the signed Bitcoin address")
 				}
-				if terms.DraftExpiresAt < time.Now().Unix()+1790 || len(terms.PaymentMethods) != 2 || terms.PublicDuration != 3*3600 {
+				if terms.DraftExpiresAt < time.Now().Unix()+1790 || !slices.Equal(terms.PaymentOptions, fixturePaymentOptions("ach", "wise")) || terms.PublicDuration != 3*3600 {
 					t.Fatal("draft lost its canonical terms")
 				}
 				return receipt.Trade
@@ -236,9 +275,14 @@ func TestOfferedMethodAndPublicDurationBounds(t *testing.T) {
 	missingAddress.BitcoinAddress = ""
 	patches := []map[string]any{
 		{"person": missingAddress},
-		{"paymentMethods": []string{}}, {"paymentMethods": []string{"ach", "ach"}},
-		{"paymentMethods": []string{"bank"}}, {"paymentMethods": []string{"wise"}, "paymentMethod": "ach"},
-		{"paymentMethods": []string{"ach", "wise"}, "window": int64(48 * 3600)},
+		{"reserve": nil}, {"reserve": 0}, {"reserve": market.EscrowReserve + 3600},
+		{"paymentOptions": []market.PaymentOption{}}, {"paymentOptions": fixturePaymentOptions("ach", "ach")},
+		{"paymentOptions": fixturePaymentOptions("bank")}, {"paymentOptions": fixturePaymentOptions("wise"), "paymentMethod": "ach"},
+		{"paymentOptions": fixturePaymentOptions("ach", "wise", "paypal", "cash", "revolut")},
+		{"paymentOptions": []market.PaymentOption{
+			{Method: "ach", Class: market.SpeedStandard, Seconds: 86400},
+			{Method: "wise", Class: market.SpeedInstant, Seconds: 48 * 3600},
+		}},
 		{"publicDuration": 599}, {"publicDuration": 86460}, {"publicDuration": 601},
 	}
 	for _, patch := range patches {
@@ -263,9 +307,11 @@ func TestOfferedMethodAndPublicDurationBounds(t *testing.T) {
 
 func TestPublicationCoverageBoundary(t *testing.T) {
 	const now int64 = 1800000000
-	d := market.TradeDetails{PublicDuration: 3600, Window: 14400}
+	d := market.TradeDetails{Reserve: market.EscrowReserve, PublicDuration: 3600, PaymentMethod: "wise",
+		PaymentOptions: []market.PaymentOption{{Method: "wise", Class: market.SpeedInstant, Seconds: 14400}},
+		LatestMatchAt:  now + 5400, DirectFunding: wire.DirectFundingTerms{FundingWindow: market.DefaultFundingWindow}}
 	deadline := now + d.PublicDuration
-	expires := deadline + market.OfferCoverageWindow(d)
+	expires := deadline + market.OfferCoverageWindow(d) + market.DefaultFundingWindow
 	for _, tc := range []struct{ now, expiry, want int64 }{
 		{now, expires, deadline}, {now, expires - 1, 0}, {now + 1, expires, 0}, {now, 0, 0},
 	} {

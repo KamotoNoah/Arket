@@ -42,17 +42,10 @@ WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202)`,
 
 var ErrTakeAdmission = errors.New("the listing or standing pass is no longer available")
 
-type standingTake struct {
-	TradeID  string
-	Revision string
-	Rate     market.RateQuote
-}
-
 type TakeWriterGrant struct {
-	Signature string `json:"-"`
-	Actor     string
-	Funding   string
-	Return    string
+	Actor   string
+	Funding string
+	Return  string
 }
 
 func (s *Store) TakeWriterGrant(ctx context.Context, c wire.WriterCommand) (*TakeWriterGrant, error) {
@@ -88,8 +81,12 @@ func takeWriterGrant(ctx context.Context, q rowQuerier, c wire.WriterCommand) (*
 
 // PrepareTake records one wallet's exact authorization. It neither reserves
 // the offer nor changes its public projection. Match commits the funded winner.
-func (s *Store) PrepareTake(ctx context.Context, c wire.TradeCommand, review market.TakeReview,
-	value wire.StoredCoordinatorRecovery, window *market.StandingWindowProof, grant ...TakeWriterGrant) (wire.StoredCoordinatorRecovery, error) {
+func (s *Store) PrepareTake(ctx context.Context, signed wire.SignedTradeCommand, review market.TakeReview,
+	value wire.StoredCoordinatorRecovery, window market.StandingWindowProof, funding, returnID string) (wire.StoredCoordinatorRecovery, error) {
+	c := signed.Command
+	if c.Action != "match" || signed.Signature == "" || !market.ValidKey(funding) || !market.ValidKey(returnID) {
+		return value, ErrTakeAdmission
+	}
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return value, err
@@ -103,14 +100,25 @@ func (s *Store) PrepareTake(ctx context.Context, c wire.TradeCommand, review mar
 	refusalID := "take-refused:" + c.CommandId
 	commandDigest := market.TradeDigest(c)
 	var denied bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2)`,
-		c.Actor, refusalID).Scan(&denied); err != nil {
+	var retained []byte
+	if err := tx.QueryRow(ctx, `SELECT
+ EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2),
+ (SELECT result FROM arket_v1.commands WHERE actor=$3 AND command_id=$4 AND digest=$5 AND status=202)`,
+		c.Actor, refusalID, r.Account, market.RecoveryID(r), market.RecoveryDigest(r)).Scan(&denied, &retained); err != nil {
 		return value, err
 	}
 	if denied {
 		return value, ErrTakeAdmission
 	}
-	refuse := func() (wire.StoredCoordinatorRecovery, error) {
+	if retained != nil {
+		// The recovery, grants and observation job commit together. Replaying
+		// the receipt must not restart an observation that already finished.
+		var receipt wire.StoredCoordinatorRecovery
+		err := json.Unmarshal(retained, &receipt)
+		return receipt, err
+	}
+	d, err := market.ReadDetails(current)
+	if err != nil || d.Generation != r.Generation || review.Eligibility(current, d, c.ExpectedRevision, time.Now()) != market.TakeEligible {
 		if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES($1,$2,$3,409,$4)`,
 			c.Actor, refusalID, commandDigest, []byte("{}")); err != nil {
 			return value, err
@@ -120,100 +128,54 @@ func (s *Store) PrepareTake(ctx context.Context, c wire.TradeCommand, review mar
 		}
 		return value, ErrTakeAdmission
 	}
-	var retained bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202)`,
-		r.Account, market.RecoveryID(r), market.RecoveryDigest(r)).Scan(&retained); err != nil {
+	key := market.TradeWriterKey(r.Account, c.TradeId, r.Generation)
+	window.WriterKey = key
+	if _, err := reserveStandingWindow(ctx, tx, c, window, true); err != nil {
+		if errors.Is(err, errStandingWindow) {
+			// Roll back any pass redemption with the failed reservation.
+			return value, ErrTakeAdmission
+		}
 		return value, err
 	}
-	if !retained {
-		d, err := market.ReadDetails(current)
-		if err != nil || d.Generation != r.Generation || review.Eligibility(current, d, c.ExpectedRevision, time.Now()) != market.TakeEligible {
-			return refuse()
-		}
-		if window != nil {
-			if _, err := reserveStandingWindow(ctx, tx, c, *window, true); err != nil {
-				if errors.Is(err, errStandingWindow) {
-					// Do not commit private accounting or a pass redemption from
-					// a failed reservation. No writer authority has been issued.
-					return value, ErrTakeAdmission
-				}
-				return value, err
-			}
-		} else {
-			return refuse()
-		}
+	raw, err := json.Marshal(TakeWriterGrant{Actor: c.Actor, Funding: funding, Return: returnID})
+	if err != nil {
+		return value, err
 	}
-	if len(grant) != 0 {
-		raw, err := json.Marshal(grant[0])
-		if err != nil {
-			return value, err
-		}
-		key, digest := market.TradeWriterKey(r.Account, c.TradeId, r.Generation), market.TradeDigest(c)
-		_, err = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,'take-writer',$2,202,$3)
-ON CONFLICT(actor,command_id) DO NOTHING`, key, digest, raw)
-		if err != nil {
-			return value, err
-		}
-		tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
+	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,'take-writer',$2,202,$3)
+ON CONFLICT(actor,command_id) DO NOTHING`, key, commandDigest, raw)
+	if err != nil {
+		return value, err
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
 SELECT $1,command_id,$2,202,$3 FROM unnest($4::text[]) AS scoped(command_id)
 ON CONFLICT(actor,command_id) DO UPDATE SET status=excluded.status WHERE arket_v1.commands.digest=excluded.digest`,
-			key, digest, raw, []string{"take-writer:" + grant[0].Funding, "take-writer:" + grant[0].Return})
-		if err != nil {
-			return value, err
-		}
-		if tag.RowsAffected() != 2 {
-			return value, errors.New("the take writer has conflicting exact operation bytes")
-		}
+		key, commandDigest, raw, []string{"take-writer:" + funding, "take-writer:" + returnID})
+	if err != nil {
+		return value, err
 	}
-	if !retained && len(grant) > 0 && grant[0].Signature != "" {
-		signed, err := json.Marshal(wire.SignedTradeCommand{Command: c, Signature: grant[0].Signature})
-		if err != nil {
-			return value, err
-		}
-		asOf, err := time.Parse(time.RFC3339Nano, review.Terms.AcceptedRate.AsOf)
-		if err != nil {
-			return value, err
-		}
-		_, err = tx.Exec(ctx, `INSERT INTO arket_v1.pending_takes(actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, c.Actor, c.CommandId, c.TradeId, c.ExpectedRevision, grant[0].Funding, signed, r.Account, market.RecoveryID(r), asOf.Add(market.RateQuoteLifetime))
-		if err != nil {
-			return value, err
-		}
+	if tag.RowsAffected() != 2 {
+		return value, errors.New("the take writer has conflicting exact operation bytes")
+	}
+	// Store the payer's signed consent. The encrypted archive is joined by
+	// account and recovery ID when the coordinator observes funding.
+	consent, err := json.Marshal(wire.SignedTradeCommand{Command: c, Signature: signed.Signature})
+	if err != nil {
+		return value, err
+	}
+	asOf, err := time.Parse(time.RFC3339Nano, review.Terms.AcceptedRate.AsOf)
+	if err != nil {
+		return value, err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.pending_takes(actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, c.Actor, c.CommandId, c.TradeId, c.ExpectedRevision, funding, consent, r.Account, market.RecoveryID(r), asOf.Add(market.RateQuoteLifetime))
+	if err != nil {
+		return value, err
 	}
 	value, err = saveCoordinatorRecovery(ctx, tx, value)
 	if err != nil {
 		return value, err
 	}
 	return value, tx.Commit(ctx)
-}
-
-func lockStandingPass(ctx context.Context, tx pgx.Tx, serial string, command wire.TradeCommand) (bool, error) {
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "take-standing:"+serial); err != nil {
-		return false, err
-	}
-	var digest string
-	var raw []byte
-	err := tx.QueryRow(ctx, `SELECT digest,result FROM arket_v1.commands WHERE actor=$1 AND command_id='take-standing'`, serial).Scan(&digest, &raw)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && digest == market.TradeDigest(command) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	var previous standingTake
-	if err = json.Unmarshal(raw, &previous); err != nil {
-		return false, err
-	}
-	trade, err := scanTrade(tx.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1`, previous.TradeID))
-	if err != nil {
-		return false, err
-	}
-	d, err := market.ReadDetails(trade)
-	if err != nil {
-		return false, err
-	}
-	return trade.State != "listed" || trade.Revision != previous.Revision ||
-		market.OfferExpired(d, time.Now().Unix()) || market.VerifyRate(previous.Rate, d.Arbiter, true) != nil, nil
 }
 
 func saveCoordinatorRecovery(ctx context.Context, tx pgx.Tx, value wire.StoredCoordinatorRecovery) (wire.StoredCoordinatorRecovery, error) {
@@ -326,11 +288,8 @@ WHERE r.actor=$1 AND r.command_id LIKE 'recovery:%' AND r.recovery_seq>$2 ORDER 
 		err = tx.QueryRow(ctx, `WITH recovery AS MATERIALIZED (
  SELECT (convert_from(result,'UTF8')::jsonb->'recovery')-'payload'-'signature'-'actor_signature' AS r FROM arket_v1.commands WHERE actor=$1 AND command_id LIKE 'recovery:%'),
  members AS (SELECT DISTINCT r->>'actor' AS actor,r->>'trade_id' AS trade FROM recovery)
- SELECT NOT EXISTS(SELECT 1 FROM arket_v1.writer_operations w WHERE (w.account_key=$1 OR w.key=$1) AND NOT EXISTS(
+ SELECT NOT EXISTS(SELECT 1 FROM arket_v1.writer_operations w WHERE w.account_key=$1 AND NOT EXISTS(
  SELECT 1 FROM recovery WHERE r->>'operation_id'=w.operation_id AND r->>'phase'=w.phase AND r->>'request_digest'=w.digest))
- AND NOT EXISTS(SELECT 1 FROM arket_v1.wallet_writers w WHERE w.active_operation<>'' AND
- (w.key=$1 OR EXISTS(SELECT 1 FROM arket_v1.writer_operations o WHERE o.key=w.key AND o.account_key=$1)) AND NOT EXISTS(
- SELECT 1 FROM recovery WHERE r->>'operation_id'=w.active_operation AND r->>'phase'='submit'))
  AND NOT EXISTS(SELECT 1 FROM arket_v1.events e JOIN members m ON m.actor=e.actor AND m.trade=e.trade_id WHERE e.action=ANY($2) AND NOT EXISTS(
  SELECT 1 FROM recovery WHERE r->>'actor'=e.actor AND r->>'trade_id'=e.trade_id AND r->>'operation_id'=e.command_id AND r->>'phase'=e.action))
  AND NOT EXISTS(SELECT 1 FROM arket_v1.trades t JOIN members m ON m.trade=t.id CROSS JOIN LATERAL jsonb_each(coalesce(t.details::jsonb->'funding','{}')) f

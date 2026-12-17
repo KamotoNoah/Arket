@@ -1,6 +1,6 @@
 # Trade chat, payment windows and escrow coverage
 
-The original design proposed a Brussels banking calendar and a suggested send-by time for SEPA. Arket uses elapsed hours, counts weekends and holidays, and sets no send-by time. The examples below assume a steady local UTC offset.
+Arket counts elapsed hours, including weekends and holidays. The examples below assume a steady local UTC offset.
 
 ## 1. Timing policy
 

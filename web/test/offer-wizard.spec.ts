@@ -1,6 +1,6 @@
 import {test,expect} from "@playwright/test";
-import {createWallet,navigate,confirmOffer,prepareOfferReview,unlockWallet,openSettingsSection,setAutomaticSaleFunding} from "./helpers";
-import { chooseOfferCurrency,replaceOfferMethod } from "../../scripts/live-browser";
+import {createWallet,unlockWallet,setAutomaticSaleFunding} from "./helpers";
+import {navigate,confirmOffer,prepareOfferReview,openSettingsSection,chooseOfferCurrency,replaceOfferMethod} from "../../scripts/live-browser";
 import {boardingFixture} from "./boarding-fixture";
 import {validFundingWindow} from "../src/trade/terms";
 import {uiCapture} from "./ui-review";
@@ -8,9 +8,12 @@ import {uiCapture} from "./ui-review";
 test("wallet accepts every funding duration advertised by the coordinator",async()=>{
  const fixture=await boardingFixture();
  try{
-  const {fundingWindows}=await fixture.configuration();
-  expect(fundingWindows).toBeDefined();
-  for(const [group,policy] of Object.entries(fundingWindows!)){
+  const {fundingWindows,offerLimits,paymentWindows,escrowReserve}=await fixture.configuration();
+  expect(Object.keys(fundingWindows).sort()).toEqual(["instant","regular","slow"]);
+  expect(offerLimits.defaultListing).toBe(86400);
+  expect(paymentWindows.length).toBeGreaterThan(0);
+  expect(escrowReserve).toBe(102*3600);
+  for(const [group,policy] of Object.entries(fundingWindows)){
    expect(policy.choices,group).toContain(policy.default);
    for(const seconds of policy.choices)expect(validFundingWindow(seconds),group+" funding window "+seconds).toBe(true);
   }
@@ -101,7 +104,12 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   await expect(dialog.getByRole("button",{name:"Update rate",exact:true})).toBeEnabled();
   await expect(amount).toHaveValue("100.00");
   await expect(dialog.getByRole("slider")).toHaveCount(0);
-  await expect(dialog.getByLabel("Premium (%)")).toBeVisible();
+  await expect(dialog.getByLabel("Premium (%)",{exact:true})).toBeVisible();
+  const premiumHelp=dialog.getByRole("button",{name:"About Premium (%)",exact:true});
+  await premiumHelp.click();
+  await expect(dialog.getByRole("tooltip")).toContainText("2% above the market rate");
+  await premiumHelp.press("Escape");
+  await expect(dialog.getByRole("tooltip")).toHaveCount(0);
   await uiCapture(page,`offer-controls/${width}`,"payment-and-amount",true);
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   const chat=dialog.getByRole("slider",{name:/Wise/});
@@ -131,7 +139,8 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
   await uiCapture(page,`offer-controls/${width}`,"review",true);
   const command=f.waitCommand("draft");await confirmOffer(page);const id=JSON.parse((await command).payload).command.trade_id,trade=await f.trade(id),d=JSON.parse(trade.details!);
-  expect(d).toMatchObject({paymentMethods:["wise","zengin"],publicDuration:25200,window:43200,directFunding:{fundingWindow:10800}});expect(d.draftExpiresAt).toBeGreaterThan(Date.now()/1000+1750);expect(f.calls.submitArk).toBe(0);
+  expect(d).not.toHaveProperty("paymentMethods");
+  expect(d).toMatchObject({publicDuration:25200,paymentOptions:[{method:"wise",seconds:43200},{method:"zengin"}],directFunding:{fundingWindow:10800}});expect(d.draftExpiresAt).toBeGreaterThan(Date.now()/1000+1750);expect(f.calls.submitArk).toBe(0);
   await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
   const row=page.locator(`[data-owned-offer="${id}"]`);await row.getByRole("button",{name:"Delete draft",exact:true}).click();
   await expect(page.getByRole("dialog",{name:"Delete draft?"})).toBeVisible();await page.getByRole("dialog").getByRole("button",{name:"Delete draft",exact:true}).click();
@@ -215,7 +224,8 @@ test("review edits return to the summary and only the corrected terms reach the 
   await confirmOffer(page);
   const trade=await f.trade(JSON.parse((await draft).payload).command.trade_id),payload=JSON.parse(JSON.parse(trade.details!).makerConsent.command.payload);
   expect(trade.maker_role).toBe("buyer");
-  expect(payload).toMatchObject({fiat:"11000",minimumFiat:"11000",paymentMethods:["wise"],publicDuration:86400,paymentMethod:"wise",window:6*3600});
+  expect(payload).toMatchObject({fiat:"11000",minimumFiat:"11000",publicDuration:86400,paymentOptions:[{method:"wise",seconds:6*3600}]});
+  for(const field of ["window","paymentMethods","paymentMethod"])expect(payload).not.toHaveProperty(field);
   expect(f.calls.submitArk).toBe(0);
  }finally{await context.close();await f.close();}
 });

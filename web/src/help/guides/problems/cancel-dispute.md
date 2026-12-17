@@ -29,7 +29,7 @@ If you get a cancellation request after paying, [check your transfer](trade-paym
 
 Once both traders have secured their funds, **Dispute available at** shows when you can ask Arket to decide. This follows the original funding deadline, even if the payment window is still open.
 
-Choosing **Open dispute** freezes the conversation between the traders and [authorizes one free escrow renewal](../how/behind-a-trade.md#what-does-a-dispute-request-authorize). The Bitcoin stays locked.
+Choosing **Open dispute** freezes the trade chat. The Bitcoin stays locked. Tap **Request** in the review to [check what you’re signing](../how/behind-a-trade.md#what-does-a-dispute-request-authorize).
 
 ## How long do I have?
 

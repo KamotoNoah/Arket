@@ -125,15 +125,9 @@ func reserveStandingWindow(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, 
 		if err := openStandingWindow(ctx, tx, proof.Key, p.Count); err != nil {
 			return 0, err
 		}
-		if p.PresentsPass() {
-			ok, err := lockStandingPass(ctx, tx, p.Serial, c)
-			if err != nil {
-				return 0, err
-			}
-			if !ok {
-				return 0, errStandingWindow
-			}
-			tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.standing_spent(serial,trade_id,actor,count) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, p.Serial, c.TradeId, c.Actor, p.Count)
+		if !p.New {
+			// The serial's unique constraint arbitrates simultaneous openings.
+			tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.standing_spent(serial) VALUES ($1) ON CONFLICT DO NOTHING`, p.Serial)
 			if err != nil {
 				return 0, err
 			}
@@ -145,24 +139,6 @@ func reserveStandingWindow(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, 
 		return 0, errStandingWindow
 	}
 	return admitStandingWindowTrade(ctx, tx, proof.Key, c.TradeId, c.Actor, operation, proof.WriterKey)
-}
-
-// The writer already proved this exact authorization was never dispatched
-// and has retired it permanently. This releases only standing; it neither
-// removes signed trade records nor weakens a financial exclusion.
-func retireUndispatchedStanding(ctx context.Context, tx pgx.Tx, c wire.WriterCommand) error {
-	if c.Scope == nil {
-		return nil
-	}
-	var key string
-	err := tx.QueryRow(ctx, `SELECT window_key FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2 AND operation=$3 AND writer_key=$4 AND outcome IS NULL`, c.Scope.TradeId, c.Scope.Actor, c.OperationId, market.WriterKey(c)).Scan(&key)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return finishStandingWindowTrade(ctx, tx, key, c.Scope.TradeId, c.Scope.Actor, standingPreserve)
 }
 
 // Run only for a committed outcome, including an independently observed early
@@ -209,11 +185,6 @@ func applyStandingWindowOutcomes(ctx context.Context, tx pgx.Tx, trade wire.Trad
 		}
 	}
 	return nil
-}
-
-type StandingCloseAuthorization struct {
-	Proof   market.StandingWindowProof
-	Archive *wire.CoordinatorRecovery
 }
 
 type StandingClosure struct {

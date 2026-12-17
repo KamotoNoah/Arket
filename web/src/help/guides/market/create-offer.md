@@ -32,7 +32,7 @@ The **payment window** starts once the buyer’s wallet verifies escrow and Arke
 
 Chat usually closes when the payment window ends. If **Chat** shows a different duration, it starts at the same time. Exchange payment details before chat closes.
 
-Your [Ark funds](../wallet/renewal.md) need to last past both deadlines, with time for disputes. Arket also allows for the listing and funding windows. If prompted, choose **Edit timing** or review a shorter window.
+If your funds won’t last through the trade and any dispute, choose **Edit timing** or review the shorter window Arket suggests.
 
 ## How do I publish or pause?
 
@@ -44,7 +44,7 @@ Lock your deposit to publish. If you need more sats, [add them from the draft](.
 
 If you’ll be away, choose **Pause offer** under **Your trades → Your public offers**. The listing clock keeps running and your deposit stays locked. Resume before expiry or [close for a full return](../problems/cancel-dispute.md#can-i-get-my-deposit-back).
 
-Expiry stops new matches. **Renew offer** can reuse a deposit that still covers the price and duration. Otherwise, choose **Withdraw now**. Once the deposit returns, renewing requires a new deposit approval. A renewed sale needs your confirmation when it matches.
+Once your offer expires, [check your deposit or list the offer again](../problems/trade-payment.md#my-offer-expired-without-a-match).
 
 ## No matching offers?
 

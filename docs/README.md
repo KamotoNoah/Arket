@@ -215,8 +215,7 @@ to change those locations; a default change does not move their records.
 The supplied relay permits public reads of gift wraps. It accepts signed kind 78 backups and requires
 owner authentication for retrieval under the supplied configuration. Payloads remain encrypted
 and authenticated by the application. A gift wrap exposes the recipient and
-traffic metadata. Dispute delivery supports recipient-scoped AUTH on replicas
-that require it. AUTH neither authorizes spending nor proves that a backup was saved.
+traffic metadata. Owner authentication alone cannot authorize spending or prove that a backup was saved.
 
 ## Terms used in the guides
 

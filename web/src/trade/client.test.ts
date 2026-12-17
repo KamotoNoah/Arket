@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {marketRates,RequestError,savedTradeFailure} from "./client";
+import {marketRates,RequestError,savedTradeFailure,request} from "./client";
 
 test("opening a listing shares the market read while cancellation, expiry and retries stay independent",async t=>{
  const now=Date.now();
@@ -42,7 +42,7 @@ test("saved-trade causes distinguish unavailable, missing and unauthorized recor
 });
 
 test("authenticated service failures preserve status without rendering payload details",async()=>{
- const {request}=await import("./client"),{wallet}=await import("../wallet/client");
+ const {wallet}=await import("../wallet/client");
  const original=wallet.service;
  try{
   for(const [status,expected]of [[503,/unavailable/],[401,/renew access/],[404,/original platform/]]as const){

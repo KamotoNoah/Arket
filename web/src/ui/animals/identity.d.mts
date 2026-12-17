@@ -14,4 +14,5 @@ export interface AnimalPersona {
   readonly fingerprint: string;
   readonly mark: readonly number[];
 }
-export function createPersona(identifier: string): Promise<AnimalPersona>;
+export function freshPersonaAppearance(previous?: string): string;
+export function createPersona(identifier: string): AnimalPersona;

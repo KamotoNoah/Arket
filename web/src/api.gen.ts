@@ -43,8 +43,8 @@ export interface components {
         /** @enum {string} */
         DeploymentNetwork: "mutinynet" | "mainnet";
         ServiceConnection: {
-            /** @description Stable coordinator identity required for pinned browser deployments */
-            coordinator?: string;
+            /** @description Stable coordinator identity for this deployment */
+            coordinator: string;
             service: string;
             network: components["schemas"]["DeploymentNetwork"];
             relays: string[];
@@ -92,9 +92,13 @@ export interface components {
             currency: string;
             /** @description Currency units per BTC */
             rate: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description Preserve the original signed timestamp, including fractional seconds and offset.
+             */
             as_of: string;
-            source: string;
+            /** @enum {string} */
+            source: "market";
             signature: string;
         };
         AdminEvent: {
@@ -194,8 +198,8 @@ export interface components {
             checkpoints: string[];
         };
         WalletNetwork: {
-            network?: components["schemas"]["DeploymentNetwork"];
-            coordinator?: string;
+            network: components["schemas"]["DeploymentNetwork"];
+            coordinator: string;
             executorURL?: string;
             signer: string;
             arkURL: string;
@@ -212,12 +216,12 @@ export interface components {
                 [key: string]: unknown;
             }[];
             economics?: components["schemas"]["TradeEconomics"];
-            offerLimits?: components["schemas"]["OfferLimits"];
-            escrowReserve?: number;
+            offerLimits: components["schemas"]["OfferLimits"];
+            escrowReserve: number;
             swiftProfiles?: components["schemas"]["SWIFTProfile"][];
-            fundingWindows?: components["schemas"]["FundingWindows"];
+            fundingWindows: components["schemas"]["FundingWindows"];
             /** @description Effective whole-hour payment policy per catalog method, with durations expressed in seconds. */
-            paymentWindows?: components["schemas"]["PaymentMethodPolicy"][];
+            paymentWindows: components["schemas"]["PaymentMethodPolicy"][];
         };
         /** @description Maker and taker sign these integer terms. Omission selects the fixed protocol defaults. */
         TradeEconomics: {
@@ -258,8 +262,8 @@ export interface components {
         };
         FundingWindows: {
             instant: components["schemas"]["FundingWindowPolicy"];
-            other: components["schemas"]["FundingWindowPolicy"];
-            slow?: components["schemas"]["FundingWindowPolicy"];
+            regular: components["schemas"]["FundingWindowPolicy"];
+            slow: components["schemas"]["FundingWindowPolicy"];
         };
         FundingWindowPolicy: {
             choices: number[];
@@ -283,7 +287,7 @@ export interface components {
             authorization: components["schemas"]["SignedWriterCommand"];
             /** @description Exact saved JSON request bytes bound by the authorization digest */
             payload: string;
-            recovery?: components["schemas"]["CoordinatorRecovery"];
+            recovery: components["schemas"]["CoordinatorRecovery"];
         };
         CoordinatorRecovery: {
             network: components["schemas"]["DeploymentNetwork"];
@@ -323,22 +327,16 @@ export interface components {
             cursor: string;
             next?: string;
         };
-        ArkSubmission: {
-            intentId?: string;
-            arkTxid?: string;
-            finalArkTx?: string;
-            signedCheckpointTxs?: string[];
-        };
         WriterCommand: {
             key: string;
             device: string;
             command_id: string;
             /** @enum {string} */
-            action: "status" | "claim" | "release" | "authorize" | "dispatch" | "receipt" | "reconcile" | "resume" | "cancel" | "archive";
+            action: "status" | "claim" | "release" | "dispatch" | "reconcile" | "resume" | "cancel" | "archive";
             expected_fence: components["schemas"]["Decimal"];
             operation_id: string;
             /** @enum {string} */
-            phase: "" | "submit" | "finalize" | "confirm" | "nonces" | "signatures" | "abort";
+            phase: "" | "submit" | "finalize";
             digest: string;
             network: components["schemas"]["DeploymentNetwork"];
             coordinator: string;
@@ -399,7 +397,7 @@ export interface components {
             maximum_sats?: components["schemas"]["Decimal"];
             maximum_fiat_minor?: components["schemas"]["Decimal"];
             economics?: components["schemas"]["TradeEconomics"];
-            /** @description Maker-signed fixed window in seconds for methods using the class policy. SEPA and SWIFT use their signed method-specific rules. */
+            /** @description Duration in seconds of the first maker-signed payment option. The payment clock uses the option selected by the taker. */
             trade_window?: number;
             fiat_currency: string;
             fiat_minor: components["schemas"]["Decimal"];

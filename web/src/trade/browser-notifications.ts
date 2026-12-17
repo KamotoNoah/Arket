@@ -11,7 +11,7 @@ const copy={
   payment_due:["Payment window ending","Review your trade before the deadline."],
   recover:["Funds ready to return","Open Arket to review your return."],
   offer_due:["Offer ending soon","Review the listing time in Arket."],
-  escrow_due:["Check your escrow","Open Arket to check whether renewal needs your attention."],
+  escrow_due:["Check your escrow","Open the trade before escrow expires."],
   case_reply:["Arbiter reply","Open Arket to read your private message."],
   statement_due:["Statement deadline soon","Submit your dispute statement before time runs out."],
   message:["New trade message","Your trading partner sent you a message."],

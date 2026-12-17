@@ -1,6 +1,6 @@
 import {deviceKey,type WalletKeys} from "./keys";
 import {validatePresets,type OfferPreset} from "../trade/presets";
-import {vaultDatabase,type VaultEnvelope} from "./vault";
+import {vaultDatabase} from "./vault";
 // Public installation salt, not a spending/device secret. Deriving the device
 // signer from this salt and the unlocked coordination key preserves the same
 // browser's identity across reload while fresh profiles remain distinct.
@@ -17,66 +17,20 @@ export async function deviceScope(account:string):Promise<string>{
     tx.oncomplete=()=>resolve(value);tx.onerror=tx.onabort=()=>reject(new Error("Could not retain this device's trade identity."));
   });}finally{db.close();}
 }
-export {loadVault} from "./vault";
 
-// Secrets enter IndexedDB only as the authenticated ciphertext envelope. SDK
-// repositories have separate per-wallet names and remain its source of truth.
-export async function installVault(envelope: VaultEnvelope, discover = false, ordinaryOnly = false): Promise<void> {
-  const db = await vaultDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("vault", "readwrite", { durability: "strict" });
-      // add(), not put(): a failed/repeated restore must never replace this vault.
-      tx.objectStore("vault").add(envelope, "current");
-      if (discover) tx.objectStore("vault").put(true, "discoveryPending");
-      tx.objectStore("vault").put(discover&&!ordinaryOnly,"reservationRestorePending");
-      tx.oncomplete = () => resolve();
-      tx.onabort = tx.onerror = () =>
-        reject(
-          new Error(
-            "A vault already exists here, or storage could not save it.",
-          ),
-        );
-    });
-  } finally {
-    db.close();
-  }
-}
-
-// A phrase does not encode Arket's old unsent approvals/reservations. An absent
-// marker is unknown, including profiles opened before this admission check.
-// New wallets start with no historical reservations; normal unlock is local.
-export async function reservationRestorePending(completedAccount?:string):Promise<boolean>{
+// A late completion must never change another wallet's settings or clear its recovery checks.
+export async function saveWalletFlag(account:string, key:"discoveryPending"|"reservationRestorePending"|"receiving"|"delegation", value:boolean) {
   const db=await vaultDatabase();
-  try{return await new Promise((resolve,reject)=>{
-    const tx=db.transaction("vault",completedAccount?"readwrite":"readonly"),store=tx.objectStore("vault");
-    if(completedAccount){
-      const vault=store.get("current");
-      vault.onsuccess=()=>{if(vault.result?.accountID!==completedAccount){tx.abort();return;}store.put(false,"reservationRestorePending");};
-      tx.oncomplete=()=>resolve(false);
-    }
-    else{const read=store.get("reservationRestorePending");read.onsuccess=()=>resolve(read.result!==false);}
-    tx.onerror=tx.onabort=()=>reject(new Error("Could not save financial reservation restoration."));
-  });}finally{db.close();}
-}
-
-// Phrase discovery stays pending across interrupted setup.
-export async function completeDiscovery(account: string): Promise<void> {
-  const db = await vaultDatabase();
   try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("vault", "readwrite", { durability: "strict" });
-      const store = tx.objectStore("vault");
-      const current = store.get("current");
-      current.onsuccess = () => {
-        if (current.result?.accountID !== account) {
-          tx.abort();
-          return;
-        }
-        store.delete("discoveryPending");
+    await new Promise<void>((resolve,reject)=>{
+      const tx=db.transaction("vault","readwrite",{durability:"strict"}), store=tx.objectStore("vault");
+      const current=store.get("current");
+      current.onsuccess=()=>{
+        if(current.result?.accountID!==account){tx.abort();return;}
+        store.put(value,key);
       };
-      tx.oncomplete = () => resolve();
-      tx.onerror = tx.onabort = () => reject(new Error("Could not save wallet discovery progress."));
+      tx.oncomplete=()=>resolve();
+      tx.onerror=tx.onabort=()=>reject(new Error("Could not save wallet settings."));
     });
   } finally { db.close(); }
 }
@@ -98,7 +52,7 @@ export async function walletDiscoveryComplete(account:string,value:string,comple
     tx.onerror=tx.onabort=()=>reject(new Error("Could not retain wallet discovery progress."));
   });}finally{db.close();}
 }
-export type CachedWalletSnapshot = {
+type CachedWalletSnapshot = {
   accountID: string;
   address?: string;
   totalSats?: string;
@@ -108,7 +62,7 @@ export type CachedWalletSnapshot = {
   pendingRecoverySats?: string;
   belowMinimum?: { sats: string; minimum: string };
 };
-export type CachedNetworkConfig = {
+type CachedNetworkConfig = {
   origin: string;
   config: import("../api.gen").components["schemas"]["WalletNetwork"];
 };
@@ -180,6 +134,7 @@ export async function loadWalletSettings(): Promise<{
             typeof receiving.result === "boolean" ? receiving.result : undefined,
           delegationEnabled: delegation.result !== false,
           discoveryRequired: discovery.result === true,
+          // A missing marker cannot establish that the wallet has no pending reservations.
           marketRecoveryRequired: reservations.result !== false,
           networkConfig: networkConfig.result as CachedNetworkConfig | undefined,
           walletSnapshot: walletSnapshot.result as CachedWalletSnapshot | undefined,
@@ -192,63 +147,23 @@ export async function loadWalletSettings(): Promise<{
   }
 }
 
-export async function loadReplicas(key:"replicas"|"recoveryLocations"="replicas"): Promise<string[] | undefined> {
-  const db = await vaultDatabase();
-  try {
-    return await new Promise((resolve, reject) => {
-      const request = db
-        .transaction("vault")
-        .objectStore("vault")
-        .get(key);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () =>
-        reject(new Error("Could not read recovery settings."));
-    });
-  } finally {
-    db.close();
-  }
-}
+// Active routes and their history commit together, including on the first save.
 export async function saveReplicas(relays: string[]) {
-  const db = await vaultDatabase();
+  const db=await vaultDatabase();
   try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("vault", "readwrite", { durability: "strict" });
-      const store=tx.objectStore("vault");
-      const previous=store.get("replicas");
-      previous.onsuccess=()=>{
-        const locations=store.get("recoveryLocations");
-        locations.onsuccess=()=>{
-          store.put([...new Set([...(locations.result??[]),...(previous.result??[]),...relays])],"recoveryLocations");
-          store.put(relays,"replicas");
-        };
+    return await new Promise<string[]>((resolve,reject)=>{
+      const tx=db.transaction("vault","readwrite",{durability:"strict"}),store=tx.objectStore("vault");
+      const history=store.get("recoveryLocations");
+      let locations:string[];
+      history.onsuccess=()=>{
+        locations=[...new Set<string>([...(history.result??[]),...relays])];
+        store.put(locations,"recoveryLocations");
+        store.put(relays,"replicas");
       };
-      tx.oncomplete = () => resolve();
-      tx.onabort = tx.onerror = () =>
-        reject(new Error("Could not save recovery settings."));
+      tx.oncomplete=()=>resolve(locations);
+      tx.onabort=tx.onerror=()=>reject(new Error("Could not save recovery settings."));
     });
-  } finally {
-    db.close();
-  }
-}
-export async function receivingEnabled(enabled?:boolean):Promise<boolean|undefined>{
-  const db=await vaultDatabase();
-  try{return await new Promise((resolve,reject)=>{
-    const tx=db.transaction("vault",enabled===undefined?"readonly":"readwrite");
-    const store=tx.objectStore("vault");
-    if(enabled===undefined){const request=store.get("receiving");request.onsuccess=()=>resolve(typeof request.result==="boolean"?request.result:undefined);}
-    else {store.put(enabled,"receiving");tx.oncomplete=()=>resolve(enabled);}
-    tx.onerror=tx.onabort=()=>reject(new Error("Could not save receiving settings."));
-  });}finally{db.close();}
-}
-export async function delegationEnabled(enabled?:boolean):Promise<boolean>{
-  const db=await vaultDatabase();
-  try{return await new Promise((resolve,reject)=>{
-    const tx=db.transaction("vault",enabled===undefined?"readonly":"readwrite",{durability:"strict"});
-    const store=tx.objectStore("vault");
-    if(enabled===undefined){const read=store.get("delegation");read.onsuccess=()=>resolve(read.result!==false);}
-    else{store.put(enabled,"delegation");tx.oncomplete=()=>resolve(enabled);}
-    tx.onerror=tx.onabort=()=>reject(new Error("Could not save offline renewal settings."));
-  });}finally{db.close();}
+  } finally { db.close(); }
 }
 
 // Each record holds one complete, device-encrypted state for this account.

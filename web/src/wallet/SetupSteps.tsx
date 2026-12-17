@@ -26,7 +26,6 @@ export function SetupHeader({ title, step, onBack, busy }: {
 export function RestoreChoice({ choose }: { choose: (kind: "arket" | "ordinary") => void }) {
   return <>
     <h1>What are you restoring?</h1>
-    <p>Choose the option that matches where you used this wallet.</p>
     <div className="restore-choices">
       <Button variant="quiet" data-setup-focus onClick={() => choose("arket")}
         aria-describedby="restore-account-detail" aria-label="Restore an Arket account">
@@ -45,7 +44,7 @@ export function RestoreChoice({ choose }: { choose: (kind: "arket" | "ordinary")
         <ChevronRight aria-hidden="true"/>
       </Button>
     </div>
-    <Notice>Used this wallet with Arket before? Restore your Arket account, even if you have no open trades.</Notice>
+    <Notice>If you’ve used this wallet with Arket before, restore your Arket account.</Notice>
   </>;
 }
 
@@ -89,6 +88,6 @@ export function SetupPassword({ unlock, value, onChange, busy }: {
         {shown ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
       </Button>
     </div>
-    {!unlock && <small id={hint}>At least 12 characters. This unlocks this {installed ? "device" : "browser"}. Your recovery phrase restores your wallet.</small>}
+    {!unlock && <small id={hint}>At least 12 characters. This password unlocks your wallet {installed ? "on this device" : "in this browser"}. Restore with your recovery phrase.</small>}
   </div>;
 }

@@ -1,45 +1,48 @@
-import type {OwnedContractType} from "./owned-contract";
 import { createExitChainResolver, serializeExitPackage, Transaction, getArkPsbtFields, ConditionWitness,
-  type ExitPackage, type OnchainProvider, type Wallet, type IndexerProvider } from "@arkade-os/sdk";
+  type ExitPackage, type OnchainProvider, type Wallet, type IndexerProvider, type ChainTx, type PaginationOptions } from "@arkade-os/sdk";
 import {escrowContract,escrowOutput,type EscrowBinding,type EscrowExitRequest} from "./contracts";
-import { hex, unhex, fromBase64 } from "../protocol";
+import { hex } from "../protocol";
+import {rawTx,readPSBT} from "./psbt";
 import {CHAIN} from "../deployment";
 import type { ExitMaterial } from "./exit";
 
-// SDK 0.4.79's exit resolver stops at a short page (it requests 500; the
-// Mutinynet indexer caps at 100). Follow public page metadata instead. Only
-// explicit graph capture uses this view; routine wallet reads stay unchanged.
+// Explicit exit capture needs bounded requests, progress on every page and
+// consistent shared ancestors. Routine wallet reads keep the normal SDK view.
+const exitPageSize=100;
+type ExitPage=Awaited<ReturnType<IndexerProvider["getVtxoChain"|"getVirtualTxs"]>>;
+async function* exitPages<T extends ExitPage>(read:(opts:PaginationOptions)=>Promise<T>) {
+  for(let count=0,pageIndex=0;count<32;count++) {
+    const result=await read({pageIndex,pageSize:exitPageSize});
+    yield result;
+    const {page}=result;
+    if(!page || page.current>=page.total)return;
+    const entries="chain" in result?result.chain:result.txs;
+    if(!entries.length || page.next<=Math.max(pageIndex,page.current))break;
+    pageIndex=page.next;
+  }
+  throw new Error("Recovery exit exceeded its bounded page set.");
+}
+
 export function exitIndexer(indexer:IndexerProvider):IndexerProvider {
   return new Proxy(indexer,{get(target,name){
     if(name==="getVtxoChain")return async(point:{txid:string;vout:number})=>{
-      const chain=new Map<string,Awaited<ReturnType<IndexerProvider["getVtxoChain"]>>["chain"][number]>();
-      for(let count=0,index=0;count<32;count++) {
-        const result=await target.getVtxoChain(point,{pageIndex:index,pageSize:100});
-        for(const entry of result.chain){
+      const chain=new Map<string,ChainTx>();
+      for await(const page of exitPages(opts=>target.getVtxoChain(point,opts))){
+        for(const entry of page.chain){
           const tx={...entry,spends:[...entry.spends].sort()};
           const previous=chain.get(tx.txid);
           if(previous && (previous.type!==tx.type || JSON.stringify(previous.spends)!==JSON.stringify(tx.spends)))
             throw new Error("Recovery exit ancestry changed during pagination.");
           chain.set(tx.txid,tx);
         }
-        if(!result.page || result.page.current>=result.page.total)return {chain:[...chain.values()]};
-        if(!result.chain.length || result.page.next<=result.page.current)break;
-        index=result.page.next;
       }
-      throw new Error("Recovery exit ancestry exceeded its bounded page set.");
+      return {chain:[...chain.values()]};
     };
     if(name==="getVirtualTxs")return async(ids:string[])=>{
       const txs:string[]=[];
-      for(let start=0;start<ids.length;start+=100) {
-        const batch=ids.slice(start,start+100);
-        let finished=false;
-        for(let count=0,index=0;count<32;count++) {
-          const result=await target.getVirtualTxs(batch,{pageIndex:index,pageSize:100});txs.push(...result.txs);
-          if(!result.page || result.page.current>=result.page.total){finished=true;break;}
-          if(!result.txs.length || result.page.next<=result.page.current)break;
-          index=result.page.next;
-        }
-        if(!finished)throw new Error("Recovery exit transactions exceeded their bounded page set.");
+      for(let start=0;start<ids.length;start+=exitPageSize) {
+        const batch=ids.slice(start,start+exitPageSize);
+        for await(const page of exitPages(opts=>target.getVirtualTxs(batch,opts)))txs.push(...page.txs);
       }
       return {txs};
     };
@@ -48,18 +51,6 @@ export function exitIndexer(indexer:IndexerProvider):IndexerProvider {
 }
 
 export type EscrowExitMaterial = ExitMaterial & { kind: "escrow"; escrow: EscrowBinding };
-export type EscrowFunding = { destination: string; targets: { vout: number; value: number; binding: EscrowBinding }[];
-  inputs?:{outpoint:string;type:OwnedContractType;address:string;descriptor:string;params:Record<string,string>}[];
-  // Absent type means default: only default change was recordable before
-  // delegate wallets existed, so absence carries exactly that meaning.
-  contracts?:{vout:number;type?:OwnedContractType;descriptor:string;params:Record<string,string>}[];
-  owned?:number[];
-  // Change the SDK parked below the server dust limit as OP_RETURN + the
-  // wallet's own vtxo key. It is bound money, recoverable by the SDK, not an
-  // exitable output: it never counts as owned and needs no exit package.
-  subdust?:{vout:number;script:string;value:number}[];
-  trade?:{member:import("../trade/model").TradeMember;snapshot:import("../protocol").Trade;action:"publish"|"take";
-    standing?:import("./standing-window").WindowDeclaration;retryTag?:string} };
 export function validateEscrowExit(value: EscrowExitMaterial, pkg: ExitPackage) {
   if (hex(escrowContract(value.escrow).pkScript) !== value.script || pkg.steps.some(step=>step.kind!=="bump"))
     throw new Error("Recovery exit must preserve the escrow output without a sweep or refund.");
@@ -92,7 +83,7 @@ export function signedExitAncestors(txid:string,vout:number,transactions:Map<str
     const raw=availableRoots[id];
     let tx:Transaction;
     if(raw) {
-      tx=Transaction.fromRaw(unhex(raw));
+      tx=rawTx(raw);
       if(tx.id!==id) throw new Error("Recovery exit Bitcoin root identity differs.");
       roots[id]=raw;
     } else {
@@ -120,11 +111,9 @@ export function signedExitAncestors(txid:string,vout:number,transactions:Map<str
   return {roots,steps,output};
 }
 
-// SDK 0.4.79's generic Transaction.finalize omits Ark's ConditionWitness from
-// Bitcoin witnesses. Its exit preparer handles extra witnesses only for the
-// terminal sweep, not signed claim ancestors. Preserve public PSBT condition
-// data when finalizing the saved closure; btcd verifies the complete result.
-// This assembles witnesses only: no signing, script derivation or cryptography.
+// Transaction.finalize omits Ark's ConditionWitness. Preserve the public
+// PSBT condition on signed claim ancestors as well as the terminal sweep.
+// This only assembles witnesses. btcd verifies the complete result.
 export function finalizeExitTransaction(tx:Transaction) {
   if(tx.isFinal)return tx;
   const conditions=Array.from({length:tx.inputsLength},(_,i)=>getArkPsbtFields(tx,i,ConditionWitness));
@@ -174,7 +163,7 @@ export async function captureExitAncestors(wallet:Wallet,{txid,vout}:{txid:strin
   const encoded=cached||(ids.length?await resolver.getVirtualTxs(ids):[]);
   const pending=new Map<string,Transaction>();
   for(const psbt of encoded) {
-    const tx=Transaction.fromPSBT(fromBase64(psbt));
+    const tx=readPSBT(psbt);
     const entry=virtual.find(entry=>entry.txid===tx.id);
     if(!entry || pending.has(tx.id)) throw new Error("Recovery exit has an unexpected ancestor.");
     pending.set(tx.id,tx);
@@ -196,7 +185,7 @@ export async function captureExitAncestors(wallet:Wallet,{txid,vout}:{txid:strin
     if(!missing.length)break;
     for(const id of missing)checked.add(id);
     for(const encoded of await resolver.getVirtualTxs(missing)) {
-      const tx=Transaction.fromPSBT(fromBase64(encoded));
+      const tx=readPSBT(encoded);
       if(!missing.includes(tx.id) || pending.size>=512)throw new Error("Recovery exit has an unexpected or oversized ancestor closure.");
       pending.set(tx.id,tx);
     }

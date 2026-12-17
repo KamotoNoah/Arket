@@ -4,7 +4,7 @@ import type { Event } from "nostr-tools/pure";
 import { recoveryDigest, decodeRecovery, recoveryBundle, terminalRecoveryRecord, type RecoveryRecord } from "./recovery";
 import {timings,type TimingSample} from "./timings";
 
-export type LocalDispatch = {
+type LocalDispatch = {
   state: "prepared" | "attempted" | "acknowledged" | "refused";
   response?: Event;
   responseParts?: Event[];
@@ -19,17 +19,12 @@ export type SavedRecord = {
   dispatch?: LocalDispatch;
   background?: 1;
   replicated?: string[];
-  outputs?: string[];
+  output?: string;
   // Local display projection only; never published or used as spending evidence.
-  bitcoinStatus?:{txid:string;confirmed:boolean;checkedAt:number};
   tradeObserved?:string[]; // Display-only exact outcomes, never spending authority.
-  // Operator delivery transport only: the original relay route this exact
-  // ciphertext must keep using. Never part of financial evidence.
-  route?:string[];
 };
-export const recoveryOutputs=(payload:Record<string,unknown>)=>Array.isArray(payload.exits)
-  ? payload.exits.map((exit:{outpoint:string})=>exit.outpoint)
-  : (payload.kind==="exit"||payload.kind==="escrow")&&typeof payload.outpoint==="string"?[payload.outpoint]:undefined;
+export const recoveryOutput=(payload:Record<string,unknown>)=>
+  (payload.kind==="exit"||payload.kind==="escrow")&&typeof payload.outpoint==="string"?payload.outpoint:undefined;
 // One local writer owns an account. Notify its session cache only after the
 // strict commit; replica flags can change without changing authenticated bytes.
 const listeners = new Map<string, Set<(record: SavedRecord) => void>>();
@@ -38,7 +33,6 @@ export function watchRecoveryRecords(account: string, changed: (record: SavedRec
   group.add(changed); listeners.set(account, group);
   return () => { group.delete(changed); if (!group.size) listeners.delete(account); };
 }
-export { recoveryDigest } from "./recovery";
 // Comparison only: never changes recovery hashes or existing signed bytes.
 export function sameRecoveryValue(left:unknown,right:unknown){
   const json=(value:unknown)=>JSON.stringify(value,(_,v)=>typeof v==="bigint"?v.toString():
@@ -51,7 +45,7 @@ const dbFor = (actor: string) =>
     request.onupgradeneeded = () => {
       const records = request.result.createObjectStore("records", { keyPath: "entity" });
       records.createIndex("outbox", ["background", "pending"]);
-      records.createIndex("outputs","outputs",{multiEntry:true});
+      records.createIndex("output","output");
       // Incomplete coordinator pages are durable, but not admitted financial
       // records. Unlock/audits never mistake an orphan finalize for an operation.
       request.result.createObjectStore("imports",{keyPath:"id"});
@@ -107,9 +101,8 @@ function mergeSavedRecord(previous:SavedRecord|undefined,record:SavedRecord):Sav
   return {...record,
     dispatch:same?previous.dispatch:record.dispatch,
     service:same?previous.service:record.service,
-    bitcoinStatus:same?previous.bitcoinStatus:record.bitcoinStatus,
     tradeObserved:same?previous.tradeObserved:record.tradeObserved,
-    outputs:record.outputs??(same?previous.outputs:undefined),
+    output:record.output??(same?previous.output:undefined),
     pending:same&&previous.pending===0?0:record.pending,
     background:record.background??(same?previous.background:undefined),
     replicated:same?[...new Set([...(previous.replicated??[]),...(record.replicated??[])])]:record.replicated};
@@ -223,20 +216,6 @@ export async function saveRecovery(
     changed(committed!);
   }
 }
-export async function saveBitcoinStatus(actor:string,entity:string,eventID:string,status:NonNullable<SavedRecord["bitcoinStatus"]>){
-  const db=await dbFor(actor);let committed:SavedRecord|undefined;
-  try{await new Promise<void>((resolve,reject)=>{
-    const tx=db.transaction("records","readwrite",{durability:"strict"}),store=tx.objectStore("records"),request=store.get(entity);
-    request.onsuccess=()=>{
-      const current=request.result as SavedRecord|undefined;
-      if(!current||current.event.id!==eventID){tx.abort();return;}
-      if((current.bitcoinStatus?.checkedAt??0)>status.checkedAt)return;
-      committed={...current,bitcoinStatus:status};store.put(committed);
-    };
-    tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(new Error("Could not save Bitcoin display status."));
-  });}finally{db.close();}
-  if(committed)for(const changed of listeners.get(actor)??[])changed(committed);
-}
 // Merge only display evidence into the current member record. Concurrent recovery
 // commits keep their ciphertext, transport state and financial fields intact.
 export async function saveTradeObservation(account:string,entity:string,eventID:string,id:string,current=()=>{}){
@@ -310,80 +289,18 @@ export async function queueRecovery(
     digest,
     pending: 1 as const,
     ...(dispatchable ? { dispatch: { state: "prepared" as const } } : {}),
-    outputs:recoveryOutputs(payload),
-    ...(background || terminalRecoveryRecord(record) || payload.protocol==="arket.market.v1" || payload.kind === "exit" || payload.kind === "escrow" || payload.kind==="trade" || payload.kind==="bitcoin-dispute-delivery" || payload.kind==="bitcoin-dispute-preparation" || payload.kind==="bitcoin-dispute-review" || payload.kind==="bitcoin-dispute-signature" ? { background: 1 as const } : {}),
+    output:recoveryOutput(payload),
+    ...(background || terminalRecoveryRecord(record) || payload.protocol==="arket.market.v1" || payload.kind === "exit" || payload.kind === "escrow" || payload.kind==="trade" || payload.kind==="bitcoin-outcome" || payload.kind==="bitcoin-dispute-preparation" || payload.kind==="bitcoin-dispute-signature" ? { background: 1 as const } : {}),
   };
   // Ciphertext and pending flag commit together; a crash never needs a fresh
   // signature/nonce for retry. History is never uploaded as one account blob.
   await saveRecovery(actor, saved,current,existing?.event.id??null,refusedSubmit);current();
   return saved;
 }
-// Commit a complete prepared bundle in one transaction: partial preparation
-// cannot enter the outbox. Every record commits or none does.
-export async function saveRecoveryBundle(actor: string, records: SavedRecord[]): Promise<void> {
-  if (!records.length) return;
-  const db = await dbFor(actor);
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("records", "readwrite", { durability: "strict" });
-      const store = tx.objectStore("records");
-      // Any failing write aborts the whole transaction: a partially prepared
-      // bundle can never commit or enter the outbox.
-      let failed = false;
-      tx.oncomplete = () => failed ? reject(new Error("Could not retain the prepared delivery.")) : resolve();
-      tx.onabort = tx.onerror = () => reject(new Error("Could not retain the prepared delivery."));
-      for (const record of records) {
-        try { store.put(record).onerror = () => { failed = true; }; }
-        catch (error) { failed = true; try { tx.abort(); } catch { /* already aborting */ } reject(error instanceof Error ? error : new Error("Could not retain the prepared delivery.")); return; }
-      }
-    });
-  } finally { db.close(); }
-  for (const record of records) for (const changed of listeners.get(actor) ?? []) changed(record);
-}
-// Atomic one-per-prefix admission: within a single transaction, either this
-// exact record commits, an identical record is already canonical, or another
-// package owns the prefix and the attempt conflicts. Competing concurrent
-// imports cannot both win; identical work coalesces upstream of this store.
-export type Admission<T extends SavedRecord> =
-  | { state: "committed"; record: T }
-  | { state: "duplicate"; existing: SavedRecord }
-  | { state: "conflict"; existing: SavedRecord };
-export async function admitRecoveryRecord<T extends SavedRecord>(
-  actor: string, prefix: string, entity: string, prepared: T,
-  identical: (existing: SavedRecord) => boolean, current: () => void,
-): Promise<Admission<T>> {
-  const db = await dbFor(actor);
-  let outcome: Admission<T> | undefined;
-  let committed: T | undefined;
-  try {
-    current();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("records", "readwrite", { durability: "strict" });
-      const store = tx.objectStore("records");
-      const all = store.getAll(IDBKeyRange.bound(prefix, prefix + "\uffff"));
-      all.onsuccess = () => {
-        try { current(); }
-        catch (error) { reject(error); tx.abort(); return; }
-        const rows = all.result as SavedRecord[];
-        const own = rows.find(row => row.entity === entity);
-        if (own) { outcome = identical(own) ? { state: "duplicate", existing: own } : { state: "conflict", existing: own }; return; }
-        if (rows.length) { outcome = { state: "conflict", existing: rows[0]! }; return; }
-        committed = prepared;
-        store.put(committed);
-        outcome = { state: "committed", record: committed };
-      };
-      tx.oncomplete = () => resolve();
-      tx.onabort = tx.onerror = () => reject(new Error("Could not retain the recovery record."));
-    });
-  } finally { db.close(); }
-  if (committed) for (const changed of listeners.get(actor) ?? []) changed(committed);
-  return outcome!;
-}
-
 export async function recoveryByOutput(actor:string,point:string):Promise<SavedRecord|undefined> {
   const db=await dbFor(actor);
   try {return await new Promise((resolve,reject)=>{
-    const request=db.transaction("records").objectStore("records").index("outputs").get(point);
+    const request=db.transaction("records").objectStore("records").index("output").get(point);
     request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(new Error("Could not read recovery output index."));
   });}finally{db.close();}
 }

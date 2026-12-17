@@ -2,12 +2,11 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {Wallet,RestArkProvider,RestIndexerProvider,EsploraProvider,MnemonicIdentity,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,VtxoManager,ArkAddress,
-  SingleKey,Transaction,Intent,collectIntents,contractHandlers,verifyTapscriptSignatures,SettlementEventType,type ContractHandler,type Contract,type VtxoScript,type ExtendedCoin} from "@arkade-os/sdk";
+import {Wallet,RestOperatorProvider,RestIndexerProvider,EsploraProvider,MnemonicIdentity,InMemoryWalletRepository,InMemoryContractRepository,InMemoryBatchRegistrationRepository,VtxoManager,ArkAddress,
+  SingleKey,Transaction,Proof,collectBatchRegistrations,contractHandlers,verifyTapscriptSignatures,SettlementEventType,type ContractHandler,type Contract,type VtxoScript,type ExtendedCoin} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {newPhrase,escrowKey} from "../src/wallet/keys";
 import {hex} from "../src/protocol";
-import type {BatchRequest} from "../src/wallet/boarding";
 import {disputeCryptoFixture} from "./trade-fixture";
 import {binding, participant, tradeInputs} from "../src/trade/model";
 import {escrowContract} from "../src/wallet/contracts";
@@ -24,28 +23,19 @@ void go.run((await WebAssembly.instantiate(await readFile(new URL("../public/exi
 // disclosure. Keep this negative guarantee counterexample beside the current
 // SDK maintenance tests; do not preserve a second positive recovery implementation.
 test("strict graph-before-disclosure policy blocks public SDK swept recovery",async()=>{
-  const f=await boardingFixture({autonomousSweptRecovery:true});
+  const f=await boardingFixture();
   let wallet:Wallet|undefined,graphSeen=false,blocked=false;
-  const send=async(request:BatchRequest)=>{
-    const response=await fetch(f.bitcoinURL.replace(/\/api$/,"")+"/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(request)});
-    if(!response.ok)throw new Error("fixture batch unavailable");return response.json();
-  };
   const overrides={
-    registerIntent:async(intent:BatchRequest["intent"])=>(await send({kind:"boarding-register",renewal:true,intent})).intentId,
     deleteIntent:async()=>{throw new Error("fixture direct cleanup disabled");},
-    confirmRegistration:async(intentId:string)=>{await send({kind:"boarding-confirm",intentId});},
-    submitTreeNonces:async(batchId:string,pubkey:string,values:Map<string,{pubNonce:Uint8Array}>)=>{
-      await send({kind:"boarding-nonces",batchId,pubkey,values:Object.fromEntries([...values].map(([id,value])=>[id,hex(value.pubNonce)]))});
-    },
     submitTreeSignatures:async()=>{assert.equal(graphSeen,false);blocked=true;throw new Error("complete graph unavailable before disclosure");},
   };
   try{
     wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:MnemonicIdentity.fromMnemonic(newPhrase(),{isMainnet:false}),walletMode:"hd",settlementConfig:false,
-      arkProvider:new Proxy(new RestArkProvider(f.bitcoinURL.replace(/\/api$/,"")),{get(target,name){
+      operatorProvider:new Proxy(new RestOperatorProvider(f.bitcoinURL.replace(/\/api$/,"")),{get(target,name){
         if(name in overrides)return overrides[name as keyof typeof overrides];
         const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
       }}),indexerProvider:new RestIndexerProvider(f.bitcoinURL.replace(/\/api$/,"")),onchainProvider:new EsploraProvider(f.bitcoinURL),
-      storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryIntentRepository()}});
+      storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryBatchRegistrationRepository()}});
     await f.fundVirtual(ArkAddress.decode(await wallet.getAddress()).pkScript,42000);
     f.coins[0].isSwept=true;f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)-60);
     const original=wallet.createBatchHandler.bind(wallet);
@@ -76,14 +66,14 @@ for(const role of ["buyer","seller"] as const)
 for(const failure of ["storage","lost registration reply"] as const)
 test(`actual ${role}+arbiter escrow settlement preserves exact inputs after ${failure}`,async()=>{
  const escrow=await disputeCryptoFixture(role,role),f=await boardingFixture({operator:escrow.operator}),endpoint=f.bitcoinURL.replace(/\/api$/,"");
- const stored=new InMemoryIntentRepository(),repository=durableSdkIntents(stored),native=new RestArkProvider(endpoint);
+ const stored=new InMemoryBatchRegistrationRepository(),repository=durableSdkIntents(stored),native=new RestOperatorProvider(endpoint);
  const raw=escrowKey(escrow[role],escrow.trade.id,escrow.data.generation),peer=SingleKey.fromPrivateKey(raw);
  let disclosures=0,confirmations=0,signatures=0;
  const providerID=crypto.randomUUID();
  const provider=new Proxy(native,{get(target,name){
   if(name==="registerIntent")return async(intent:Parameters<typeof native.registerIntent>[0])=>{
-   const proof=Transaction.fromPSBT(Buffer.from(intent.proof,"base64")),[row]=await collectIntents(repository,{proofTxIds:[proof.id]});
-   if(!row||row.registerProof!==intent.proof||row.registerProofMessage!==Intent.encodeMessage(intent.message))throw new Error("Exact intent was not saved; no submission");
+   const proof=Transaction.fromPSBT(Buffer.from(intent.proof,"base64")),[row]=await collectBatchRegistrations(repository,{proofTxIds:[proof.id]});
+   if(!row||row.registerProof!==intent.proof||row.registerProofMessage!==Proof.encodeMessage(intent.message))throw new Error("Exact intent was not saved; no submission");
    for(let i=0;i<proof.inputsLength;i++)verifyTapscriptSignatures(proof,i,[hex(await peer.xOnlyPublicKey()),escrow.data.arbiter],[],[1]);
    assert.equal(proof.outputsLength,1);assert.equal(proof.getOutput(0).amount,110000n);
    assert.equal(hex(proof.getOutput(0).script!),hex(ArkAddress.decode(participant(escrow.trade,role).address).pkScript));
@@ -106,9 +96,9 @@ test(`actual ${role}+arbiter escrow settlement preserves exact inputs after ${fa
   }
   escrow.trade.details=JSON.stringify(escrow.data);
   const inputs=tradeInputs(escrow.trade).map(input=>({...input,createdAt:new Date(),expiresAt:new Date(Date.now()+86400000),
-   isSwept:true,isSpent:false,isUnrolled:false,status:{confirmed:true},virtualStatus:{state:"settled" as const},
+   isSwept:true,isSpent:false,isUnrolled:false,status:{confirmed:true},
    proofTapLeafScript:input.tapLeafScript,forfeitTapLeafScript:input.tapLeafScript}));
-  const options={walletMode:"static" as const,settlementConfig:false as const,arkProvider:provider,indexerProvider:new RestIndexerProvider(endpoint),onchainProvider:new EsploraProvider(f.bitcoinURL)};
+  const options={walletMode:"static" as const,settlementConfig:false as const,operatorProvider:provider,indexerProvider:new RestIndexerProvider(endpoint),onchainProvider:new EsploraProvider(f.bitcoinURL)};
   wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,...options,identity,storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:repository}});
   const manager=await wallet.getContractManager();
   for(const [i,input] of inputs.entries())await manager.createContract({type:escrowType,script:input.script,
@@ -119,16 +109,16 @@ test(`actual ${role}+arbiter escrow settlement preserves exact inputs after ${fa
    failure==="storage"?/Disk unavailable/:/Accepted registration reply lost/);
   assert.equal(disclosures,failure==="storage"?0:1);assert.equal(confirmations,0);
   if(failure==="storage")return;
-  const [row]=await collectIntents(repository);assert.equal(row.registrationId,undefined);assert.equal(row.batchId,undefined);assert.equal(row.state,"waiting_for_batch");
+  const [row]=await collectBatchRegistrations(repository);assert.equal(row.registrationId,undefined);assert.equal(row.batchId,undefined);assert.equal(row.state,"waiting_for_batch");
   // Restore authenticated retained material, rather than claiming a phrase
   // recreates a missing intent or a MuSig signing session.
   const bundle=recoveryBundle(escrow[role].recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity:`probe:${row.proofTxId}`,revision:1,parent:null,payload:{intent:row}});
-  const backup=decodeRecovery(escrow[role].recovery,bundle.event,bundle.parts),fresh=durableSdkIntents(new InMemoryIntentRepository());
+  const backup=decodeRecovery(escrow[role].recovery,bundle.event,bundle.parts),fresh=durableSdkIntents(new InMemoryBatchRegistrationRepository());
   await fresh.saveBatchRegistration(backup.payload.intent as typeof row);
   await wallet.dispose();wallet=undefined;
   const priorSignatures=signatures;
   restored=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,...options,identity:SingleKey.fromPrivateKey(new Uint8Array(raw)),storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:fresh}});
-  const [saved]=await collectIntents(fresh);assert.equal(saved.registerProof,row.registerProof);assert.equal(saved.deleteProof,row.deleteProof);
+  const [saved]=await collectBatchRegistrations(fresh);assert.equal(saved.registerProof,row.registerProof);assert.equal(saved.deleteProof,row.deleteProof);
   assert.notEqual(hex(await restored.identity.signerSession().getPublicKey()),JSON.parse(saved.registerProofMessage).cosigners_public_keys[0],
    "A fresh signer cannot reconstruct the original SDK-created tree-signing session from this record");
   assert.deepEqual(await fresh.getLockedVtxoOutpoints(),inputs.map(({txid,vout})=>({txid,vout})));

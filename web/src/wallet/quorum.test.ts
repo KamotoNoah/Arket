@@ -6,7 +6,7 @@ import {tradeCryptoFixture,disputeCryptoFixture} from "../../test/trade-fixture"
 import {
   bondPairingTrade,
   details,
-  ownedPayouts,
+  payouts,
   rulingSigner,
   checkpointTrade,
   tradeCommandBytes,
@@ -14,15 +14,15 @@ import {
   type TradeCommand,
   payoutTemplate,
   validatePayoutBundle,
+  verifyTradePayment,
 } from "../trade/model";
 import {NETWORK,COORDINATOR,hex} from "../protocol";
 import {signTrade} from "./keys";
-import {financialPSBT, selectedInputs, psbtString, withholdCheckpoints} from "./psbt";
+import {financialPSBT, parseSubmit, psbtString, withholdCheckpoints} from "./psbt";
 import {localFinancialReservations} from "./financial";
 import {queueRecovery} from "./recovery-store";
 import {signPayout} from "./trade";
 import {escrowContract} from "./contracts";
-import {validatePayment} from "./payment";
 
 test("buyer publication bond pairs at its exact value before fiat, with original maker authority",async()=>{
  const maker="buyer";
@@ -41,7 +41,7 @@ test("buyer publication bond pairs at its exact value before fiat, with original
   assert.equal(hex(template.arkTx.getOutput(0).script!),hex(escrowContract(binding(next,"maker_bond")).pkScript));
   assert.equal(template.arkTx.getOutput(0).amount,5000n);
   assert.equal(template.arkTx.inputsLength,1);
-  validatePayment(withholdCheckpoints(signed),{destination:"owned independent recovery",owned:[],trade:{member:f[maker==="buyer"?"buyerMember":"sellerMember"],snapshot:checkpointTrade(plan),pendingProof:signed.pendingProof,checkpointTxs:signed.checkpointTxs}});
+  verifyTradePayment(withholdCheckpoints(signed),{destination:"owned independent recovery",member:f[maker==="buyer"?"buyerMember":"sellerMember"],snapshot:checkpointTrade(plan),pendingProof:signed.pendingProof,checkpointTxs:signed.checkpointTxs});
   const changed=financialPSBT(signed.signedArkTx);changed.updateOutput(0,{amount:4999n},true);
   assert.throws(()=>validatePayoutBundle(plan,{...signed,signedArkTx:psbtString(changed)},template,[]),/template/);
  }finally{f.close();}
@@ -61,22 +61,22 @@ test(`paired ${maker} maker dispute settles with ${winner} + arbiter; zero-award
   for(const encoded of f.approved.checkpointTxs)assert.throws(()=>verifyTapscriptSignatures(financialPSBT(encoded),0,[key]));
   const losingKey=loser===maker?f.data.maker.key:f.data.taker!.key;
   for(const encoded of signed.checkpointTxs)assert.equal(financialPSBT(encoded).getInput(0).tapScriptSig?.some(([entry])=>hex(entry.pubKey)===losingKey),false);
-  assert.deepEqual(ownedPayouts(f.trade,loser),[]);
-  validatePayment(withholdCheckpoints(signed),{destination:"owned independent recovery",owned:ownedPayouts(f.trade,winner),trade:{member,snapshot:checkpointTrade(f.trade),pendingProof:signed.pendingProof,checkpointTxs:signed.checkpointTxs}});
+  assert.equal(payouts(f.trade).some(out=>out.owner===loser),false);
+  verifyTradePayment(withholdCheckpoints(signed),{destination:"owned independent recovery",member,snapshot:checkpointTrade(f.trade),pendingProof:signed.pendingProof,checkpointTxs:signed.checkpointTxs});
  }finally{f.close();}
 });
 
 test("unsupported saved market consent retains exact reservations but cannot enter current execution",async()=>{
  const f=await disputeCryptoFixture();try{
   const payout=await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade,f.approved),request=withholdCheckpoints(payout);
-  const payment={destination:"owned independent recovery",owned:ownedPayouts(f.trade,"buyer"),trade:{member:f.buyerMember,snapshot:{...checkpointTrade(f.trade),policy_id:"unsupported"},pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs}};
+  const payment={destination:"owned independent recovery",member:f.buyerMember,snapshot:{...checkpointTrade(f.trade),policy_id:"unsupported"},pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs};
   const entity=`financial:${financialPSBT(request.signedArkTx).id}:submit`;
   await queueRecovery(f.buyer.accountID,f.buyer.recovery,entity,{stage:"submit",protocol:"arket.market.v1",request,payment});
   const records=await localFinancialReservations(f.buyer.accountID,f.buyer.recovery);
   assert.equal(records.length,1);assert.equal(records[0].status,"uncertain");
   const saved=records[0].stages.get("submit");assert.equal(saved?.stage,"submit");
   if(saved?.stage!=="submit")throw new Error("missing exact reservation");
-  assert.deepEqual(selectedInputs(saved.request).map(input=>`${input.txid}:${input.vout}`),selectedInputs(request).map(input=>`${input.txid}:${input.vout}`));
-  assert.throws(()=>validatePayment(request,payment),/policy|terms/);
+  assert.deepEqual(parseSubmit(saved.request).inputs.map(input=>`${input.txid}:${input.vout}`),parseSubmit(request).inputs.map(input=>`${input.txid}:${input.vout}`));
+  assert.throws(()=>verifyTradePayment(request,payment),/policy|terms/);
  }finally{f.close();}
 });

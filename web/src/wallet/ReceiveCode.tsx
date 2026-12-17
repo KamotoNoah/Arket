@@ -1,3 +1,4 @@
+import {installed,mobileShell} from "../installed";
 import {watchReceipts} from "./receive-observations";
 import type {WalletActivity} from "./activity";
 import {useEffect,useRef,useState} from "react";
@@ -49,13 +50,11 @@ export function ReceiveCode({
   const [copied, setCopied] = useState(""),
     [failed, setFailed] = useState(false);
   const [shareError,setShareError]=useState(false);
-  const shell=(globalThis as {arketAndroidShell?:boolean;arketMobileShell?:boolean;__TAURI__?:{core:{invoke:(command:string,args:object)=>Promise<void>}}});
-  const nativeShare=shell.arketAndroidShell||shell.arketMobileShell?shell.__TAURI__?.core:undefined;
-  const canShare=!!nativeShare||typeof navigator.share==="function"&&(!navigator.canShare||navigator.canShare({text:value}));
+  const canShare=mobileShell||typeof navigator.share==="function"&&(!navigator.canShare||navigator.canShare({text:value}));
   async function share(){
     setShareError(false);
     try{
-      if(nativeShare)await nativeShare.invoke("share_payment_request",{text:value});
+      if(mobileShell)await installed!.invoke("share_payment_request",{text:value});
       else await navigator.share({text:value});
     }catch(error){if(!(error instanceof DOMException&&error.name==="AbortError"))setShareError(true);}
   }

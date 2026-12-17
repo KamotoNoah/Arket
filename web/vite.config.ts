@@ -1,4 +1,4 @@
-import {parseWebProxyPreview,parseWebRelease} from "./src/release";
+import {parseWebProxyPreview,parseWebRelease} from "./src/release.ts";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";

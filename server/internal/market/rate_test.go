@@ -1,6 +1,7 @@
 package market
 
 import (
+	"arket/server/internal/wire"
 	"encoding/json"
 	"os"
 	"testing"
@@ -20,13 +21,13 @@ func TestPremiumConversion(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range cases {
-		got, err := SatsForFiat(tc.Fiat, RateQuote{Currency: tc.Currency, Rate: tc.Rate}, tc.Premium)
+		got, err := SatsForFiat(tc.Fiat, wire.ExchangeRate{Currency: tc.Currency, Rate: tc.Rate}, tc.Premium)
 		if (err != nil) != (tc.Sats == "") || tc.Sats != "" && got != tc.Sats {
 			t.Errorf("%+v: got %s, %v", tc, got, err)
 		}
 	}
 	for _, premium := range []int64{-10001, 1 << 62} {
-		if _, err := SatsForFiat("15000", RateQuote{Currency: "USD", Rate: "100000"}, premium); err == nil {
+		if _, err := SatsForFiat("15000", wire.ExchangeRate{Currency: "USD", Rate: "100000"}, premium); err == nil {
 			t.Fatalf("accepted premium %d", premium)
 		}
 	}

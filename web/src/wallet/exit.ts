@@ -1,19 +1,18 @@
 import {RecoveryFailure} from "./types";
-import {ownedContractHandler} from "./owned-contract";
 import {ripemd160} from "@noble/hashes/legacy.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
+  isWalletContract,
   arkade, ArkadeContractHandler, contractHandlers, collectContracts, UnifiedHTLC,
   OnchainWallet, UnilateralExit, Transaction, EsploraProvider, serializeExitPackage, deserializeExitPackage,
   type Wallet, type NormalizedExtendedVirtualCoin, type OnchainProvider, type VirtualCoin, type Identity,
 } from "@arkade-os/sdk";
 import { hex, unhex } from "../protocol";
 import {CHAIN,NETWORK} from "../deployment";
-import { decodeRecovery, type RecoveryRecord } from "./recovery";
-import { recoveryRecord, recoveryDigest, queueRecovery,recoveryByOutput } from "./recovery-store";
+import { recoveryDigest, decodeRecovery, type RecoveryRecord } from "./recovery";
+import { recoveryRecord, queueRecovery,recoveryByOutput } from "./recovery-store";
 import type { RecoveryOutbox } from "./recovery-outbox";
-import {financialPSBT,selectedInputs, type Submit} from "./psbt";
-import {type FinancialRecord} from "./financial";
+import {rawTx,financialPSBT,parseSubmit, type Submit} from "./psbt";
 import {validateEscrowExit, prepareEscrowExit, signedExitAncestors, captureExitAncestors} from "./escrow-exit";
 import {escrowContract, type EscrowBinding, type EscrowExitRequest} from "./contracts";
 
@@ -39,10 +38,10 @@ export function mergeExitRoots(roots:Record<string,string>,incoming:Record<strin
   for(const [id,raw] of Object.entries(incoming)){
     const previous=roots[id];
     if(previous===raw)continue; // Already checked in this exact local merge.
-    const tx=Transaction.fromRaw(fromHex(raw));
+    const tx=rawTx(raw);
     if(tx.id!==id)throw new Error("Recovery exit Bitcoin root identity differs.");
     if(previous){
-      const saved=Transaction.fromRaw(fromHex(previous));
+      const saved=rawTx(previous);
       if(saved.id!==id||hex(saved.unsignedTx)!==hex(tx.unsignedTx)||saved.hasWitnesses&&tx.hasWitnesses)
         throw new Error("Recovery exit has conflicting saved Bitcoin roots.");
       if(saved.hasWitnesses)continue;
@@ -52,8 +51,6 @@ export function mergeExitRoots(roots:Record<string,string>,incoming:Record<strin
 }
 
 export const exitInputs=(value:ExitMaterial)=>value.inputs??[value];
-export type OwnedExitBuilder = (coin:Pick<VirtualCoin,"txid"|"vout"|"script"|"value">,
-  transactions:Map<string,Transaction>,roots:Record<string,string>,destination:string)=>Promise<ExitMaterial>;
 const point = (coin: { txid: string; vout: number }) => `${coin.txid}:${coin.vout}`;
 export const bitcoinExitProvider = new EsploraProvider(CHAIN.bitcoinURL);
 
@@ -70,7 +67,7 @@ export async function saveEscrowExit(getWallet:()=>Promise<Wallet>,account:strin
   if(existing) {
     const value=existing.value;
     if(value.kind!=="escrow" || recoveryDigest(value.escrow!)!==recoveryDigest(binding) ||
-      value.outpoint!==`${request.txid}:${request.vout}` || value.value!==request.value || value.script!==script ||
+      value.value!==request.value || value.script!==script ||
       readExitPackage(value).sweepAddress!==destination)
       throw new Error("Recovery exit packages are immutable; retry the exact saved contents.");
     record=existing.saved;
@@ -81,8 +78,6 @@ export async function saveEscrowExit(getWallet:()=>Promise<Wallet>,account:strin
     record=await queueRecovery(account,key,entity,value);
   }
   if(record.pending) {
-    if(record.entity.startsWith("financial:"))
-      throw new Error("Resume the exact financial operation to finish its finalize checkpoint.");
     outbox.wake(); // Retain this enqueue even if an older drain is finishing.
     await outbox.flush();
     const saved=await recoveryRecord(account,record.entity);
@@ -95,16 +90,14 @@ export async function saveEscrowExit(getWallet:()=>Promise<Wallet>,account:strin
 // graphs, repeats script verification or queries Bitcoin/archive history. Only
 // initial verified collection or a full validated audit installs these records.
 export async function requireExitCoverage(account:string,key:Uint8Array,request:Submit,destination:string) {
-  return requireExitInputs(account,key,selectedInputs(request),destination);
-}
-export async function requireExitInputs(account:string,key:Uint8Array,inputs:{txid:string;vout:number;script:string;value:bigint|number}[],destination:string){
+  const inputs=parseSubmit(request).inputs;
   const materials:ExitMaterial[]=[];
   for(const input of inputs) {
     const existing=await savedExit(account,key,input.txid,input.vout);
     if(!existing || existing.saved.pending)
       throw new Error("Recovery exit coverage is missing. Prepare Bitcoin recovery separately before dispatch.");
     const {value}=existing;
-    if(value.outpoint!==`${input.txid}:${input.vout}` || value.script!==input.script ||
+    if(value.script!==input.script ||
       !Number.isSafeInteger(value.value) || BigInt(value.value)!==BigInt(input.value) ||
       readExitPackage(value).sweepAddress!==destination)
       throw new Error("Recovery exit coverage differs from the exact selected input or wallet destination.");
@@ -122,29 +115,24 @@ export function fundingAncestors(materials:ExitMaterial[],finalCheckpointTxs:str
   for(const material of materials) {
     mergeExitRoots(roots,material.roots);
     for(const step of readExitPackage(material).steps) if(step.kind==="bump")
-      add(Transaction.fromRaw(unhex(step.parentHex)));
+      add(rawTx(step.parentHex));
   }
   for(const encoded of [...finalCheckpointTxs,finalArkTx]) add(financialPSBT(encoded));
   return {transactions,roots};
 }
 export async function savedExit(account:string,key:Uint8Array,txid:string,vout:number) {
-  const standalone=await recoveryRecord(account,`exit:${txid}:${vout}`);
-  const direct=material(standalone??await recoveryRecord(account,`financial:${txid}:finalize`));
-  if(direct)return direct;
-  // Current marketplace finalization deliberately has no exit graph. Its
-  // receipt must not hide a subsequently collected, content-addressed package.
-  return material(await recoveryByOutput(account,`${txid}:${vout}`));
-  function material(saved:Awaited<ReturnType<typeof recoveryRecord>>){
-    if(!saved)return;
-    const record=decodeRecovery(key,saved.event,saved.parts);
-    if(record.entity!==saved.entity || record.revision!==1 || record.parent!==null)
-      throw new Error("Recovery exit records must be immutable.");
-    const final=record.payload as FinancialRecord;
-    const value=record.payload.kind==="exit"||record.payload.kind==="escrow" ? record.payload as ExitMaterial : final.stage==="boarding-finalize" || final.stage==="finalize" && final.request.arkTxid===txid
-      ? final.exits?.find(exit=>exit.outpoint===`${txid}:${vout}`) : undefined;
-    if(!value) return undefined;
-    return {saved,value};
-  }
+  const point=`${txid}:${vout}`;
+  // Explicit captures use the outpoint as their ID. Independent background
+  // captures use the content digest so concurrent collections cannot fork.
+  const saved=await recoveryRecord(account,`exit:${point}`)??await recoveryByOutput(account,point);
+  if(!saved)return;
+  const record=decodeRecovery(key,saved.event,saved.parts);
+  if(record.entity!==saved.entity || record.revision!==1 || record.parent!==null)
+    throw new Error("Recovery exit records must be immutable.");
+  const value=record.payload as ExitMaterial;
+  if((value.kind!=="exit"&&value.kind!=="escrow")||value.outpoint!==point)
+    throw new Error("Recovery exit coverage differs from its saved outpoint.");
+  return {saved,value};
 }
 type ExitVerifier = (encoded: string, roots: string, preserveEscrow: boolean) => boolean;
 type VerifierRuntime = {
@@ -190,7 +178,7 @@ export function readExitPackage(value: ExitMaterial) {
     throw new Error("Recovery combined exit input binding differs.");
   const transactions = pkg.steps.flatMap(step => step.kind === "bump" ? [step.parentHex] : []);
   transactions.push(...Object.values(value.roots));
-  const parents=new Map(transactions.map(raw=>{const tx=Transaction.fromRaw(fromHex(raw));return [tx.id,tx];}));
+  const parents=new Map(transactions.map(raw=>{const tx=rawTx(raw);return [tx.id,tx];}));
   for(const [i,input]of inputs.entries()){
     const target=pkg.vtxos[i],output=parents.get(input.outpoint.split(":")[0])?.getOutput(Number(input.outpoint.split(":")[1]));
     if(!["exit","escrow"].includes(value.kind)||target?.outpoint!==input.outpoint||target.value!==input.value||
@@ -231,8 +219,7 @@ export function exitCollectionReader(provider:OnchainProvider,current:()=>boolea
 
 export async function verifyExitMaterial(value: ExitMaterial, anchors = new Map<string, Promise<unknown>>(),reader:Pick<OnchainProvider,"getTxStatus">=bitcoinExitProvider) {
   const pkg=await verifyExitGraph(value);
-  // Initial provider capture/audit establishes root existence. Finalize derives
-  // exclusively from these authenticated roots and verifies offline instead.
+  // Capture and audit establish Bitcoin root existence independently of local graph validation.
   for (const id of Object.keys(value.roots)) {
     if (!anchors.has(id)) anchors.set(id, reader.getTxStatus(id));
     const observation=anchors.get(id);
@@ -260,7 +247,7 @@ export async function verifyExitGraph(value: ExitMaterial) {
 // publishing it, verify its own witnesses too. The SDK has no full script VM;
 // reuse the same btcd graph verifier with one protected output and no sweep.
 export async function verifyBitcoinRoot(root:string,prevouts:Record<string,string>,destination:string){
-  const tx=Transaction.fromRaw(fromHex(root)),output=tx.getOutput(0);
+  const tx=rawTx(root),output=tx.getOutput(0);
   const point=`${tx.id}:0`;
   if(!output.amount||output.amount<=0n||!(await exitVerifier())(serializeExitPackage({
     version:1,mode:"graph",network:CHAIN.sdk,createdAt:0,feeRate:1,sweepAddress:destination,
@@ -302,10 +289,10 @@ export async function savedOwnedExit(account: string, key: Uint8Array, coin: Pic
 export async function prepareExitMaterial(wallet: Wallet, coin: NormalizedExtendedVirtualCoin, reader=wallet.onchainProvider,siblings?:Map<string,string[]>) {
   if (coin.assets?.length) throw new Error("Recovery of asset-bearing outputs is unsupported.");
   const [contract] = await collectContracts(wallet.contractRepository, { script: coin.script });
-  if (!contract || !ownedContractHandler(contract.type,contract.params)) throw new Error("Recovery of trade contracts requires their complete exit authorization.");
+  if (!contract || !isWalletContract(contract)) throw new Error("Recovery of trade contracts requires their complete exit authorization.");
   const view = exitWallet(wallet,reader);
   const onchain = await OnchainWallet.create(wallet.identity, CHAIN.sdk, view.onchainProvider);
-  // Reuse the same signed closure as finalize/Lightning collection. The SDK's
+  // Reuse the same signed closure as Lightning collection. The SDK's
   // full graph preparer omits ConditionWitness on old HTLC claim ancestors.
   const {transactions,roots}=await captureExitAncestors(wallet,coin,view.onchainProvider,siblings);
   const value=await prepareSavedOwnedExit(wallet,coin,transactions,roots,onchain.address);
@@ -371,10 +358,6 @@ export async function prepareSavedOwnedExit(wallet:Wallet,coin:Pick<VirtualCoin,
   return material;
 }
 
-const fromHex = (value: string) => {
-  if (!/^(?:[0-9a-f]{2})+$/.test(value)) throw new Error("Invalid recovery transaction encoding.");
-  return unhex(value);
-};
 function assertOwnedExit(value: ExitMaterial, coin: Pick<VirtualCoin,"txid"|"vout"|"script"|"value">, destination: string) {
   if (value.outpoint !== point(coin) || value.script !== coin.script || value.value !== coin.value)
     throw new Error("Recovery exit material does not match the owned output.");
@@ -386,10 +369,8 @@ export async function validateExitRecords(records: Map<string, { record: Recover
   escrowOwner:(binding:EscrowBinding)=>Promise<string>,reader:Pick<OnchainProvider,"getTxStatus">=bitcoinExitProvider) {
   const anchors = new Map<string, Promise<unknown>>();
   const exits = savedExitMaterials(records);
-  const candidates=new Set([...records.values()].flatMap(({record})=>record.payload.stage==="boarding-finalize"
-    ? (record.payload.exits as ExitMaterial[]).map(exit=>exit.outpoint):[]));
   for (let offset = 0; offset < exits.length; offset += 2) await Promise.all(exits.slice(offset,offset+2).map(async value => {
-    const pkg=candidates.has(value.outpoint) ? await verifyExitGraph(value) : await verifyExitMaterial(value, anchors,reader);
+    const pkg=await verifyExitMaterial(value, anchors,reader);
     if(pkg.sweepAddress!==destination || value.kind==="escrow" &&
       (!value.escrow || (value.holder??value.escrow.keys[value.escrow.owner])!==await escrowOwner(value.escrow)))
       throw new Error("Recovery exit is not bound to this wallet and funding generation.");
@@ -408,15 +389,6 @@ export function savedExitMaterials(records: Map<string, { record: RecoveryRecord
       if(entity!==identity&&!collected || record.revision!==1 || record.parent!==null)
         throw new Error("Recovery exit identity or immutable revision differs.");
       exits.push(value);
-    } else if(/^financial:[0-9a-f]{64}:(finalize|boarding-finalize)$/.test(entity)) {
-      const value=record.payload as FinancialRecord;
-      if(value.stage!=="finalize" && value.stage!=="boarding-finalize" || record.revision!==1 || record.parent!==null)
-        throw new Error("Recovery exit finalization identity differs.");
-      for(const exit of value.exits ?? []) {
-        if(!["exit","escrow"].includes(exit.kind) || value.stage==="finalize" && !exit.outpoint.startsWith(entity.split(":")[1]+":"))
-          throw new Error("Recovery exit finalization output differs.");
-        exits.push(exit);
-      }
     }
   }
   // A re-collected package must not replace an older one merely because a relay

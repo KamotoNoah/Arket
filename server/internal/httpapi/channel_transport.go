@@ -89,7 +89,7 @@ func replyToken(id string, index int) string {
 	return serviceDigest("arket.reply.v1:" + id + ":" + strconv.Itoa(index))
 }
 
-func openService(event nostr.Event, secret nostr.SecretKey, expectedType ...string) (nostr.PubKey, servicePart, error) {
+func openService(event nostr.Event, secret nostr.SecretKey, expectedType string) (nostr.PubKey, servicePart, error) {
 	var part servicePart
 	if len(event.String()) > serviceEventBytes || event.Kind != nostr.KindGiftWrap || !event.CheckID() || !event.VerifySignature() {
 		return nostr.PubKey{}, part, errors.New("invalid wrap")
@@ -119,11 +119,8 @@ func openService(event nostr.Event, secret nostr.SecretKey, expectedType ...stri
 		}
 		return text, e
 	})
-	if err != nil || rumor.Kind != serviceKind || len(rumor.Tags) != 1 || len(rumor.Tags[0]) != 2 || rumor.Tags[0][0] != "t" || !slices.Contains([]string{"arket.v1/request", "arket.v1/reply", "arket.v1/hint"}, rumor.Tags[0][1]) {
+	if err != nil || rumor.Kind != serviceKind || len(rumor.Tags) != 1 || len(rumor.Tags[0]) != 2 || rumor.Tags[0][0] != "t" || rumor.Tags[0][1] != "arket.v1/"+expectedType {
 		return nostr.PubKey{}, part, errors.New("invalid seal")
-	}
-	if len(expectedType) > 0 && rumor.Tags[0][1] != "arket.v1/"+expectedType[0] {
-		return nostr.PubKey{}, part, errors.New("unexpected service message type")
 	}
 	if json.Unmarshal([]byte(rumor.Content), &part) != nil || len(part.Group) != 64 || part.Count < 1 || part.Count > (serviceMessageChars+servicePartChars-1)/servicePartChars || part.Index < 0 || part.Index >= part.Count || len(part.Text) < 1 || len(part.Text) > servicePartChars || strings.IndexFunc(part.Text, func(r rune) bool {
 		return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '+' || r == '/' || r == '=')
@@ -256,8 +253,7 @@ func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []
 }
 func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, relays []string) *ServiceChannel {
 	channel := &ServiceChannel{secret: secret, api: a, pool: nostr.NewPool(), active: make(chan struct{}, 4), reads: make(chan struct{}, 4), requests: make(map[serviceRequestKey]*serviceRequestResult), publicationWake: make(chan struct{}), takeWake: make(chan struct{}, 1)}
-	coordinator := market.Coordinator
-	channel.Connection = wire.ServiceConnection{Coordinator: &coordinator, Network: market.Network, Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
+	channel.Connection = wire.ServiceConnection{Coordinator: market.Coordinator, Network: market.Network, Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
 	// Read relay metadata in parallel once at startup. Unavailable metadata
 	// leaves expiry disabled on that route; service traffic can still proceed.
 	infoCtx, cancel := context.WithTimeout(ctx, 2*time.Second)

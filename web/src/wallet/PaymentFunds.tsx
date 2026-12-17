@@ -12,7 +12,7 @@ export function PaymentFunds({state, amount, fee}: {
     return <p className="caption">Reconnect to check your available balance.</p>;
   if (state.marketRecoveryRequired || state.ordinaryCheckNeeded)
     return <p className="caption">Check the pending wallet activity on Home before paying.</p>;
-  if (state.availableSats === undefined || state.discoveryRequired || state.inputBindingsKnown === false)
+  if (state.availableSats === undefined || state.discoveryRequired)
     return <p className="caption">Your available balance is still being checked.</p>;
   const difference = amount && /^[1-9][0-9]{0,15}$/.test(amount)
     ? BigInt(amount) - BigInt(state.availableSats) : 0n;

@@ -6,7 +6,7 @@ import { escrowContract } from "./contracts";
 import { readExitPackage } from "./exit";
 import { escrowExitFixture } from "../../test/escrow-exit-fixture";
 import { arkOnly } from "./ark";
-import { hex } from "../protocol";
+import { hex, unhex } from "../protocol";
 
 test("a publication exit binds the exact maker timeout",async()=>{
  const {request,coin}=await escrowExitFixture(undefined,{role:"maker_bond"});
@@ -36,7 +36,7 @@ test("public SDK executor unrolls saved ancestors without participant cooperatio
   const provider={...arkOnly,
     async getTxStatus(id:string){if(!transactions.has(id)) throw new Error("not on-chain");return {confirmed:true as const,blockHeight:1,blockTime:1};},
     async broadcastTransaction(...raw:string[]){
-      const tx=Transaction.fromRaw(Uint8Array.from(raw[0].match(/../g)!,byte=>parseInt(byte,16)));
+      const tx=Transaction.fromRaw(unhex(raw[0]));
       transactions.set(tx.id,raw[0]);broadcasts.push(raw);return tx.id;
     },
   };
@@ -46,10 +46,10 @@ test("public SDK executor unrolls saved ancestors without participant cooperatio
     async onExitObserved(){observed++;}});
   const events=[];for await(const event of executor) events.push(event);
   assert.equal(broadcasts.length,2);assert.equal(observed,1);assert.ok(events.every(event=>event.kind!=="sweep"));
-  const escrow=Transaction.fromRaw(Uint8Array.from(transactions.get(fixture.request.txid)!.match(/../g)!,byte=>parseInt(byte,16)));
+  const escrow=Transaction.fromRaw(unhex(transactions.get(fixture.request.txid)!));
   assert.equal(escrow.getOutput(0).amount,BigInt(fixture.request.value));assert.equal(hex(escrow.getOutput(0).script!),material.script);
   assert.ok([...transactions].every(([,raw])=>{
-    const tx=Transaction.fromRaw(Uint8Array.from(raw.match(/../g)!,byte=>parseInt(byte,16)));
+    const tx=Transaction.fromRaw(unhex(raw));
     return Array.from({length:tx.inputsLength},(_,i)=>hex(tx.getInput(i).txid!)).every(id=>id!==fixture.request.txid);
   }));
   t.diagnostic(JSON.stringify({fixture:"SDK escrow-preserving unroll",ancestorTransactions:2,participantSigningRequests:0,
@@ -94,6 +94,44 @@ test("exit capture follows capped provider pages and deduplicates shared ancestr
  assert.deepEqual(virtualCalls,[0,2]);
  const bad=exitIndexer({async getVtxoChain(){return {chain:[chain[0]],page:{current:1,next:1,total:2}};}} as unknown as IndexerProvider);
  await assert.rejects(bad.getVtxoChain({txid:chain[0].txid,vout:0}),/bounded page/);
+});
+
+test("exit capture rejects conflicting ancestry, stalled transaction pages and an unbounded provider",async()=>{
+ const point={txid:"01".repeat(32),vout:0};
+ let reads=0;
+ const view=exitIndexer({
+   async getVtxoChain(_point:unknown,{pageIndex}:{pageIndex:number}){
+     const entry={txid:point.txid,spends:[pageIndex?"other":"parent"],type:"INDEXER_CHAINED_TX_TYPE_ARK",expiresAt:"0"};
+     return {chain:[entry],page:{current:pageIndex+1,next:pageIndex+2,total:2}};
+   },
+   async getVirtualTxs([id]:string[],{pageIndex}:{pageIndex:number}){
+     reads++;
+     if(id==="stalled")return {txs:[id],page:{current:1,next:2,total:3}};
+     if(id==="empty")return {txs:[],page:{current:1,next:2,total:3}};
+     return {txs:[id],page:{current:pageIndex+1,next:pageIndex+2,total:1000}};
+   },
+ } as unknown as IndexerProvider);
+ await assert.rejects(view.getVtxoChain(point),/ancestry changed/);
+ await assert.rejects(view.getVirtualTxs(["stalled"]),/bounded page/);
+ assert.equal(reads,2);
+ reads=0;
+ await assert.rejects(view.getVirtualTxs(["empty"]),/bounded page/);
+ assert.equal(reads,1);
+ reads=0;
+ await assert.rejects(view.getVirtualTxs(["endless"]),/bounded page/);
+ assert.equal(reads,32);
+});
+
+test("exit capture splits transaction requests into batches of at most 100 IDs",async()=>{
+ const ids=Array.from({length:201},(_,i)=>String(i).padStart(64,"0"));
+ const batches:number[]=[];
+ const view=exitIndexer({async getVirtualTxs(batch:string[],opts:{pageIndex:number;pageSize:number}){
+   assert.deepEqual(opts,{pageIndex:0,pageSize:100});
+   batches.push(batch.length);
+   return {txs:batch};
+ }} as unknown as IndexerProvider);
+ assert.deepEqual((await view.getVirtualTxs(ids)).txs,ids);
+ assert.deepEqual(batches,[100,100,1]);
 });
 
 test("exit collection closes an older signed parent omitted by the provider's ancestry list",async()=>{

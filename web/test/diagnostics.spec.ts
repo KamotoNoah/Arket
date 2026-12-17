@@ -10,7 +10,7 @@ async function fixture() {
   const server=createServer(async(req,res)=>{
     const path=new URL(req.url!,origin).pathname;
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' ws://127.0.0.1:*; worker-src 'self'; img-src 'self' data:; font-src 'self'");
-    if(path==='/service.json'){res.setHeader('content-type','application/json');res.end(JSON.stringify({network:'mutinynet',service:'79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',relays:[origin.replace('http:','ws:')+'/relay']}));return;}
+    if(path==='/service.json'){res.setHeader('content-type','application/json');res.end(JSON.stringify({network:'mutinynet',coordinator:'arket-local-v1',service:'79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',relays:[origin.replace('http:','ws:')+'/relay']}));return;}
     if(path==='/probe'){res.statusCode=503;res.end('secret-response-canary');return;}
     if(path==='/hold'){setTimeout(()=>res.end('original response'),400);return;}
     try {

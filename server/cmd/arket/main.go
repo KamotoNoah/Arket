@@ -231,7 +231,7 @@ func main() {
 		}
 		return
 	}
-	if err = db.Migrate(ctx); err != nil {
+	if err = db.InitializeSchema(ctx); err != nil {
 		slog.Error("schema initialization failed", "error", err)
 		os.Exit(1)
 	}

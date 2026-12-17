@@ -7,6 +7,7 @@ import {fiat,sats} from "../protocol";
 import {activeSignerAfter} from "../deployment";
 import {Button,Dialog,Empty,HelpTip,Notice} from "../ui/controls";
 import {Persona} from "../ui/Persona";
+import {freshRate} from "./rates";
 import {quotedOfferRange,type ExchangeRate,currencies,paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
 import type {TradeDetails} from "./model";
 import {ListingClock} from "./TradeNavigation";
@@ -18,7 +19,7 @@ import type {Attention} from "./attention";
 import type {WalletReply} from "../wallet/types";
 
 export type OfferAction="pause"|"resume"|"discard";
-export type AvailabilityState={action:OfferAction;pending:boolean;unknown?:boolean;error?:string};
+type AvailabilityState={action:OfferAction;pending:boolean;unknown?:boolean;error?:string};
 type AvailabilityActions={tradeAction:(request:{trade:Trade;action:OfferAction})=>Promise<WalletReply>};
 export function useOfferAvailability(actions:AvailabilityActions,onTrade:(trade:Trade)=>void,scope?:string,
   retained:NonNullable<WalletReply["pendingAvailability"]>=[]){
@@ -50,8 +51,8 @@ export type OfferAvailability=ReturnType<typeof useOfferAvailability>;
 export const isOffer=(trade:Trade)=>["draft","listed","paused","withdrawing"].includes(trade.state);
 export const ownOffer=(trade:Trade,actor?:string)=>trade.maker===actor&&isOffer(trade);
 export const wasPublished=(trade:Trade)=>trade.state==="listed"||!!offerDisplay(trade).publicUntil;
-export type ListPage={next?:string;loading:boolean;loaded:boolean;error:string};
-export function ListContinuation({page,onMore,label="trades"}:{page:ListPage;onMore:()=>void;label?:string}){
+type ListPage={next?:string;loading:boolean;loaded:boolean;error:string};
+function ListContinuation({page,onMore,label="trades"}:{page:ListPage;onMore:()=>void;label?:string}){
   return <>{page.error&&<Notice tone="danger">{page.error}</Notice>}
     {(page.next||page.error)&&<Button className="load-more" disabled={page.loading} onClick={onMore}>
       {page.loading?`Loading ${label}...`:page.error?`Retry ${label}`:`More ${label}`}</Button>}
@@ -85,7 +86,7 @@ function offerDisplay(trade:Trade){
     const d:Partial<TradeDetails>=trade.details?JSON.parse(trade.details):{};
     view=trade.listing_display?{...trade.listing_display,reserved:true}:{minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,
       discardedAt:d.discardedAt,renewing:!!d.rollover,reserved:!!d.rollover||!!d.locks?.length||!!Object.keys(d.funding??{}).length,
-      methods:d.paymentMethods??[],appearance:d.maker?.appearance};
+      methods:d.paymentOptions?.map(o=>o.method)??[],appearance:d.maker?.appearance};
     if(d.operator&&activeSignerAfter(d.operator))view.retired=true;
     displays.set(trade,view);
   }
@@ -305,7 +306,7 @@ export function MarketOffers({
   const shown = offers.flatMap(offer => {
     const {trade,view}=offer;
     const rate=rates[trade.fiat_currency];
-    const priced=rate&&now-Date.parse(rate.as_of)<900000&&view.minimumFiat&&trade.maximum_fiat_minor;
+    const priced=rate&&freshRate(rate,now)&&view.minimumFiat&&trade.maximum_fiat_minor;
     const range=priced?quotedOfferRange(view.minimumFiat!,trade.maximum_fiat_minor!,rate,view.premiumBps??0,trade.maker_bond_sats,trade.maker_role==="seller",trade.economics):undefined;
     if(priced&&!range&&!offer.own)return [];
     return [{...offer,range}];

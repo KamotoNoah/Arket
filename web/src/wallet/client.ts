@@ -1,3 +1,4 @@
+import {fromBase64,toBase64} from "../protocol";
 import {DEPLOYMENT} from "../deployment";
 import {installed as shell,mobileShell,appVisible as visible} from "../installed";
 import {nativeOnionWebSocket} from "../relay-route";
@@ -195,7 +196,7 @@ function prepare(retryPaused=false): Promise<void> {
       if(!current())return;
       if(!state.connected)await rpc({method:"connect"});
       if(!current())return;
-      // Independent read-only work starts together. A held delegate scan must
+      // Independent read-only work starts together. A held SDK scan must
       // not prevent authenticated reservation admission or unrelated balances.
       const restoration=state.marketRecoveryRequired?(async()=>{
         try{await rpc({method:"restoreReservations"});}
@@ -243,7 +244,7 @@ function prepare(retryPaused=false): Promise<void> {
   return work;
 }
 function rpc(command: WalletCommand): Promise<WalletReply> {
-  if (!["inspect", "configure", "connect", "activity", "destination", "recovery", "discover", "restoreReservations", "prepareExits", "send", "resumePayment", "receiveLightning", "quoteLightning", "payLightning"].includes(command.method)) return send(command);
+  if (!["inspect", "configure", "connect", "activity", "destination", "recovery", "discover", "restoreReservations", "prepareExits", "send", "checkPayment", "receiveLightning", "quoteLightning", "payLightning"].includes(command.method)) return send(command);
   const key = JSON.stringify(command);
   const current = reads.get(key);
   if (current) return current;
@@ -384,7 +385,7 @@ async function deviceVault<T>(action:"status"|"enable"|"unlock"|"disable",passwo
     let key:string|undefined;
     if(action==="enable"){
       const raw=(await rpc({method:"deviceVaultKey",binding,password:password!})).deviceVaultKey!;
-      try{if(!current())throw new Error("Wallet changed.");key=btoa(String.fromCharCode(...raw));}finally{raw.fill(0);}
+      try{if(!current())throw new Error("Wallet changed.");key=toBase64(raw);}finally{raw.fill(0);}
     }
     const result=await deviceShell.invoke<T&{key?:string;hardwareUnavailable?:boolean}>("device_vault",{action,binding,...(key?{key}:{})})
       .catch(()=>{throw new Error("Biometric access was not completed. Use your wallet password.");});
@@ -394,7 +395,7 @@ async function deviceVault<T>(action:"status"|"enable"|"unlock"|"disable",passwo
       throw new Error("Wallet changed.");
     }
     if(action==="unlock"){
-      const raw=Uint8Array.from(atob(result.key??""),char=>char.charCodeAt(0));
+      const raw=fromBase64(result.key??"");
       if(raw.length!==32){raw.fill(0);throw new Error("Biometric access is unavailable. Use your wallet password.");}
       try{await send({method:"unlock",device:{binding,key:raw},...reloadOptions()},[raw.buffer]);}
       finally{if(raw.byteLength)raw.fill(0);}
@@ -499,7 +500,7 @@ export const wallet = {
   bitcoinRecovery:(action:"review"|"quote"|"prepare"|"sponsor"|"execute"|"stop",relays:string[],outpoint?:string,maxFee?:string,parent?:string,sponsorships?:string[])=>rpc({method:"bitcoinRecovery",action,relays,outpoint,maxFee,parent,sponsorships}),
   prepareExits: () => rpc({ method: "prepareExits" }),
   send: (address:string,amount:string) => rpc({method:"send",address,amount}),
-  resumePayment: (id:string) => rpc({method:"resumePayment",id}),
+  checkPayment: (id:string) => rpc({method:"checkPayment",id}),
   prepareTradeExit: (request: import("./contracts").EscrowExitRequest) => rpc({ method:"prepareTradeExit",request }),
   telegram:async(request:import("./telegram").TelegramRequest)=>{
     const {telegram}=await send({method:"telegram",request});
@@ -523,16 +524,13 @@ export const wallet = {
     return chatSaved;
   },
   tradeObserved:(trade:import("../protocol").Trade)=>send({method:"tradeObserved",trade}),
-  bitcoinDisputeDelivery:(trade:import("../protocol").Trade,delivery:import("./bitcoin-dispute").BitcoinDisputeDelivery)=>send({method:"bitcoinDisputeDelivery",trade,delivery}),
-  bitcoinDisputeState:(trade:string)=>rpc({method:"bitcoinDisputeState",trade}).then(reply=>reply.delivery),
-  bitcoinDispute:(trade:import("../protocol").Trade,action:"review"|"approve"|"handoff"|"export",id?:string)=>rpc({method:"bitcoinDispute",trade,action,id}),
+  bitcoinDispute:(trade:import("../protocol").Trade,action:"review"|"approve"|"handoff",id?:string)=>rpc({method:"bitcoinDispute",trade,action,id}),
   async exportExits(relays: string[]) {
     const { exitExport } = await rpc({ method: "exportExits", relays });
     if(!exitExport)throw new Error("Recovery download is unavailable.");
     download("arket-bitcoin-recovery.json.gz",new Blob([exitExport],{type:"application/gzip"}));
   },
-  writer: (action: "status" | "initialize" | "claim" | "release" | "reconcile" | "resume" | "cancel",expectedOperation?:string) =>
-    rpc({ method: "writer", action,...(expectedOperation?{expectedOperation}:{}) }),
+  writer: (action:Extract<WalletCommand,{method:"writer"}>["action"]) => rpc({method:"writer",action}),
   async tradeIdentity(tradeID: string) {
     return (await rpc({ method: "tradeIdentity", tradeID })).identity!;
   },

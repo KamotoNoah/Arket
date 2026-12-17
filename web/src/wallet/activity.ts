@@ -1,10 +1,8 @@
-import {collectIntents,collectScriptVtxos,getAllNormalizedVtxos,Transaction,TxType,isContractVtxoEvent,type IntentRepository,type ArkTransaction,type Wallet} from "@arkade-os/sdk";
+import {collectBatchRegistrations,collectScriptVtxos,getAllNormalizedVtxos,TxType,isContractVtxoEvent,type ArkTransaction,type Wallet} from "@arkade-os/sdk";
 import {type AssetSwapRepository,type SwapRecord} from "@arkade-os/swap";
-import {financialDisplay, type FinancialOperation} from "./financial";
-import {financialPSBT} from "./psbt";
-import {fromBase64} from "../protocol";
-import {paymentOutput} from "./payment";
-import type {LocalDispatch} from "./recovery-store";
+import type {FinancialOperation} from "./financial";
+import {maintenanceContracts,maintenanceReceipt} from "./sdk-maintenance";
+import {readPSBT} from "./psbt";
 import {recoveryRecord,watchRecoveryRecords,saveTradeObservation,type SavedRecord} from "./recovery-store";
 import {withdrawalDetails,intentBinding,type ObservedIntent} from "./withdrawal";
 import {arkSnapshot,arkOnlyHistory} from "./ark";
@@ -13,35 +11,33 @@ import {retryDelay} from "./recovery";
 
 export type WalletActivity={id:string;kind:"Trade"|"Trade lock"|"Ark transfer"|"Lightning receive"|"Lightning send"|"Bitcoin boarding"|"Bitcoin withdrawal"|"Ark renewal";
   direction:"in"|"out";amount:number;status:"prepared"|"submitted"|"observed"|"completed"|"waiting"|"expired"|"cancelled"|"refunded"|"broadcast"|"confirmed";
-  backupPending?:boolean;createdAt?:number;txid?:string;refundTxid?:string;entity?:string;lightningReceiptID?:string;fee?:number;refundedAmount?:number;address?:string;nativeIntent?:boolean;tradeID?:string;tradeStatus?:string;eventSequence?:string;net?:number;breakdown?:{
+  createdAt?:number;txid?:string;refundTxid?:string;lightningReceiptID?:string;fee?:number;refundedAmount?:number;address?:string;nativeIntent?:boolean;tradeID?:string;tradeStatus?:string;eventSequence?:string;net?:number;breakdown?:{
     tradeAmount:number;principal:number;deposit:number;returned:number;penalty:number;fee:number;payout:number;
     compensation?:{amount:number;received:boolean};
   }};
 import type {TradeSpend} from "../trade/activity";
 
-export type {TradeSpend} from "../trade/activity";
 export type ActivityRequest={account:string;before?:string;refresh?:boolean;local?:boolean;ids:string[];tradeTxids?:string[];tradeSpends?:TradeSpend[]};
 export type WalletActivityPage={items:WalletActivity[];updates:WalletActivity[];removed:string[];next?:string;observedTransactions?:{id:string;createdAt?:number}[]};
 export type ActivityList={items:WalletActivity[];next?:string};
-export type ActivityRecords={operations:Iterable<FinancialOperation>};
+type ActivityRecords={operations:Iterable<Pick<FinancialOperation,"id"|"status">>};
 
-// SDK 0.5.0 has neither an Ark-only history option nor a history cursor. Keep
-// its public history projection and freshness options on a read-only view.
-// Boarding facts come from our exact journal; navigation cannot unlock Bitcoin
-// reads on the financial wallet. Cache one SDK snapshot, page the result.
+// Wallet.getTransactionHistory always includes boarding reads and has no
+// cursor. Use an Ark-only view, read batch details from local SDK intents
+// and page one cached snapshot without enabling Bitcoin reads on the wallet.
 export function arkHistory(wallet:Wallet,swaps?:AssetSwapRepository){
   let needsArk:"fresh"|"observed"|undefined="fresh",rows:ArkTransaction[]=[],reading:Promise<ArkTransaction[]>|undefined;
   let lightningRequest:"all"|Set<string>|undefined=swaps?"all":undefined;
   let lightning:LightningHistory|undefined;
-  let withdrawals:WalletActivity[]=[],withdrawalRequest:"all"|Set<string>|undefined=wallet.intentRepository?"all":undefined;
-  let withdrawalEntries=new Map<string,WithdrawalEntry>();
+  let intents:WalletActivity[]=[],intentRequest:"all"|Set<string>|undefined=wallet.intentRepository?"all":undefined;
+  let intentEntries=new Map<string,IntentEntry>();
 
   return {
     get lightning(){return lightning;},
-    get withdrawals(){return withdrawals;},
+    get intents(){return intents;},
     // Contract observations and RFQ progress have different sources. Keep one
     // lazy snapshot, without rebuilding the unrelated SDK projection on a hint.
-    invalidate(source?:"ark"|"lightning"|"withdrawal",id?:string){
+    invalidate(source?:"ark"|"lightning"|"intent",id?:string){
       let changed=false;
       if(source===undefined||source==="ark"){
         changed=!needsArk;
@@ -57,26 +53,26 @@ export function arkHistory(wallet:Wallet,swaps?:AssetSwapRepository){
           lightningRequest.add(id);
         }
       }
-      if((source===undefined||source==="withdrawal")&&wallet.intentRepository){
-        if(!id){changed ||= withdrawalRequest!=="all";withdrawalRequest="all";}
-        else if(withdrawalRequest!=="all"){
-          withdrawalRequest??=new Set();changed ||= !withdrawalRequest.has(id);withdrawalRequest.add(id);
+      if((source===undefined||source==="intent")&&wallet.intentRepository){
+        if(!id){changed ||= intentRequest!=="all";intentRequest="all";}
+        else if(intentRequest!=="all"){
+          intentRequest??=new Set();changed ||= !intentRequest.has(id);intentRequest.add(id);
         }
       }
       return changed;
     },
     read(){
       if(reading)return reading;
-      if(!needsArk&&!lightningRequest&&!withdrawalRequest)return Promise.resolve(rows);
+      if(!needsArk&&!lightningRequest&&!intentRequest)return Promise.resolve(rows);
       return reading=Promise.resolve().then(async()=>{
-        const readArk=needsArk,readLightning=lightningRequest,readWithdrawals=withdrawalRequest;
-        needsArk=undefined;lightningRequest=undefined;withdrawalRequest=undefined;
+        const readArk=needsArk,readLightning=lightningRequest,readIntents=intentRequest;
+        needsArk=undefined;lightningRequest=undefined;intentRequest=undefined;
         // Join source reads even on failure, so a retry cannot race an older
         // projection. Successful work stays valid; only the failed source retries.
         const [transactions,receipts,settlements]=await Promise.allSettled([
           Promise.resolve().then(()=>readArk?arkOnlyHistory(wallet,readArk==="observed"):rows),
           Promise.resolve().then(()=>readLightning&&swaps?sdkLightningHistory(swaps,lightning,readLightning):lightning),
-          Promise.resolve().then(()=>readWithdrawals&&wallet.intentRepository?withdrawalHistory(wallet.intentRepository,withdrawalEntries,readWithdrawals):withdrawalEntries),
+          Promise.resolve().then(()=>readIntents&&wallet.intentRepository?intentHistory(wallet,intentEntries,readIntents):intentEntries),
         ]);
         if(transactions.status==="fulfilled")rows=transactions.value;
         else if(readArk==="fresh"||!needsArk)needsArk=readArk;
@@ -84,10 +80,10 @@ export function arkHistory(wallet:Wallet,swaps?:AssetSwapRepository){
         else if(readLightning==="all")lightningRequest="all";
         else if(readLightning)for(const id of readLightning)this.invalidate("lightning",id);
         if(settlements.status==="fulfilled"){
-          if(readWithdrawals){withdrawalEntries=settlements.value;withdrawals=[...withdrawalEntries.values()].map(entry=>entry.row);}
+          if(readIntents){intentEntries=settlements.value;intents=[...intentEntries.values()].map(entry=>entry.row);}
         }else {
-          if(readWithdrawals==="all")withdrawalRequest="all";
-          else if(readWithdrawals)for(const id of readWithdrawals)this.invalidate("withdrawal",id);
+          if(readIntents==="all")intentRequest="all";
+          else if(readIntents)for(const id of readIntents)this.invalidate("intent",id);
           throw settlements.reason;
         }
         if(transactions.status==="rejected")throw transactions.reason;
@@ -132,7 +128,7 @@ function sdkLightningRow(record:SwapRecord):WalletActivity|undefined{
   if(record.family!=="rfq"||!["lightning_receive","lightning_send"].includes(record.kind))return;
   const incoming=record.kind==="lightning_receive",give=Number(record.give.amount),take=Number(record.take.amount);
   const attemptStatus=lightningAttemptStatus(record);
-  return {id:`${incoming?"lightning":"lightning-send"}:${record.id}`,entity:`rfq:${record.id}`,lightningReceiptID:record.id,
+  return {id:`${incoming?"lightning":"lightning-send"}:${record.id}`,lightningReceiptID:record.id,
     kind:incoming?"Lightning receive":"Lightning send",direction:incoming?"in":"out",amount:take,
     fee:give-take,createdAt:record.createdAt*1000,
     txid:incoming?record.attempts?.find(a=>a.kind==="claim")?.transaction.id:record.fundingTxid,
@@ -142,32 +138,49 @@ function sdkLightningRow(record:SwapRecord):WalletActivity|undefined{
 }
 
 // Lazy display over the SDK's durable intents; no Bitcoin calls or new operation store.
-type WithdrawalEntry={binding:string;row:WalletActivity};
-async function withdrawalHistory(repository:IntentRepository,previous:Map<string,WithdrawalEntry>,changed:"all"|Set<string>){
+type IntentEntry={binding:string;row:WalletActivity};
+async function intentHistory(wallet:Wallet,previous:Map<string,IntentEntry>,changed:"all"|Set<string>){
   const entries=new Map(changed==="all"?undefined:previous);
-  // Only repository failures retry the read. A malformed retained row cannot
-  // suppress unrelated receipts or manufacture terminal evidence.
-  const saved=await collectIntents(repository,changed==="all"?undefined:{proofTxIds:[...changed]});
+  const saved=await collectBatchRegistrations(wallet.intentRepository!,changed==="all"?undefined:{proofTxIds:[...changed]});
   if(changed!=="all")for(const id of changed)entries.delete(id);
+  let contracts;
   for(const intent of saved){
+    const {proofTxId:id,commitmentTransactionId:txid,createdAt}=intent;
+    let binding,proof;
     try{
-      const binding=intentBinding(intent),prior=previous.get(intent.proofTxId);
-      const row=withdrawalRow(intent as ObservedIntent,binding,prior?.binding===binding?prior.row:undefined);
-      if(row)entries.set(intent.proofTxId,{binding,row});
+      binding=intentBinding(intent);
+      const prior=previous.get(id);
+      if(prior?.binding===binding){
+        if(prior.row.kind==="Bitcoin withdrawal"){
+          entries.set(id,{binding,row:withdrawalRow(intent,binding,prior.row)});
+          continue;
+        }
+        if(intent.state==="batch_succeeded"&&txid===prior.row.txid){entries.set(id,prior);continue;}
+      }
+      const message=JSON.parse(intent.registerProofMessage);
+      if(message.type!=="register"||!Array.isArray(message.onchain_output_indexes))continue;
+      const native=message.onchain_output_indexes.length;
+      if(native>1||!native&&(!txid||intent.state!=="batch_succeeded"))continue;
+      proof=readPSBT(intent.registerProof);
+      if(proof.id!==id)continue;
+      if(native){
+        const terms=withdrawalDetails(proof,message.onchain_output_indexes[0]);
+        entries.set(id,{binding,row:withdrawalRow(intent,binding,terms)});
+        continue;
+      }
+    }catch{continue;}
+    // Load local ownership once, only for new completed self-settlements.
+    // Repository failures retry the read. A bad proof affects only its row.
+    contracts??=await maintenanceContracts(wallet);
+    try{
+      const receipt=maintenanceReceipt(proof,contracts);
+      if(receipt)entries.set(id,{binding,row:{id,txid,createdAt,direction:"in",status:"observed",
+        kind:receipt.boarding?"Bitcoin boarding":"Ark renewal",amount:Number(receipt.amount)}});
     }catch{}
   }
   return entries;
 }
-function withdrawalRow(saved:ObservedIntent,binding:string,previous?:WalletActivity):WalletActivity|undefined{
-  let terms=previous&&{amount:String(previous.amount),fee:String(previous.fee),address:previous.address};
-  if(!terms){
-  const message=JSON.parse(saved.registerProofMessage);
-  if(message.type!=="register"||!message.onchain_output_indexes?.length)return;
-  if(message.onchain_output_indexes.length!==1)throw new Error("Saved withdrawal has an unsupported recipient scope.");
-  const proof=Transaction.fromPSBT(fromBase64(saved.registerProof));
-  if(proof.id!==saved.proofTxId)throw new Error("Saved withdrawal proof differs from its SDK identity.");
-  terms=withdrawalDetails({proof:saved.registerProof,message},proof);
-  }
+function withdrawalRow(saved:ObservedIntent,binding:string,terms:{amount:number|string;fee?:number|string;address?:string}):WalletActivity{
   const observed=saved.withdrawalObservation;
   const verified=observed?.binding===binding&&observed.txid===saved.commitmentTransactionId;
   return {id:saved.proofTxId,kind:"Bitcoin withdrawal",direction:"out",amount:Number(terms.amount),fee:Number(terms.fee),address:terms.address,
@@ -176,32 +189,8 @@ function withdrawalRow(saved:ObservedIntent,binding:string,previous?:WalletActiv
 }
 
 const activityID=(tx:ArkTransaction)=>tx.key.arkTxid||tx.key.commitmentTxid||tx.key.boardingTxid;
-export function walletActivity(history:ArkTransaction[],records:ActivityRecords):WalletActivity[]{
-  const rows:WalletActivity[]=[],covered=new Set<string>(),times=new Map(history.map(tx=>[activityID(tx),tx.createdAt]));
-  const operations=[...records.operations];
-  for(const op of operations){
-    const display=financialDisplay(op);
-    covered.add(op.id);
-    // Escrow and Lightning are rendered by their own receipt paths.
-    if(display.payment){
-      const payment=paymentOutput(display.payment);
-      rows.push({id:op.id,kind:"Ark transfer",direction:"out",amount:Number(payment.amount),status:display.status,
-        backupPending:op.backupPending,txid:op.id,createdAt:times.get(op.id),entity:`financial:${op.id}:submit`});
-    }else if(display.batch){
-      let txid:string|undefined;
-      const final=display.batchFinal;
-      if(final){
-        txid=financialPSBT(final.request.signedCommitmentTx??final.request.commitmentTx!).id;covered.add(txid);
-        for(const exit of final.exits)covered.add(exit.outpoint.split(":")[0]);
-      }
-      const proof=financialPSBT(display.batch.intent.proof);
-      const amount=Array.from({length:proof.outputsLength},(_,i)=>Number(proof.getOutput(i).amount??0n)).reduce((a,b)=>a+b,0);
-      const native=display.batch.withdrawal?withdrawalDetails(display.batch.intent):undefined;
-      rows.push({id:op.id,kind:native?"Bitcoin withdrawal":display.batch.renewal?"Ark renewal":"Bitcoin boarding",direction:native?"out":"in",
-        amount:native?Number(native.amount):amount,...(native?{fee:Number(native.fee)}:{}),status:native&&display.observed?"broadcast":display.status,
-        backupPending:op.backupPending,txid,createdAt:txid?times.get(txid):undefined,entity:`financial:${op.id}:boarding`});
-    }
-  }
+export function walletActivity(history:ArkTransaction[],covered:ReadonlySet<string>=new Set()):WalletActivity[]{
+  const rows:WalletActivity[]=[];
   for(const tx of history){
     const txid=activityID(tx);if(!txid||covered.has(txid))continue;
     const withdrawal=tx.tag==="exit"&&tx.type===TxType.TxSent;
@@ -236,17 +225,10 @@ export function activityPage(rows:WalletActivity[],before?:string,ids:string[]=[
     removed:ids.filter(id=>!present.has(id)),
     next:missing<0?undefined:missing===0?"~":cursor(sorted[missing-1])};
 }
-export function dispatchActivity(row:WalletActivity,dispatch?:LocalDispatch):WalletActivity{
-  if(row.status!=="prepared"||!dispatch)return row;
-  if(dispatch.state==="refused")return {...row,status:"cancelled"};
-  return dispatch.state==="prepared"?row:{...row,status:"submitted"};
-}
-
 export function walletActivityReader(account:string,history:ReturnType<typeof arkHistory>,records:()=>ActivityRecords,wallet?:Pick<Wallet,"walletRepository">&Partial<Pick<Wallet,"indexerProvider">>,changed=()=>{}){
-  type Metadata={eventID:string;observed?:string[];createdAt:number;dispatch?:LocalDispatch["state"];bitcoinStatus?:SavedRecord["bitcoinStatus"]}|undefined;
-  const summary=(saved:SavedRecord|undefined):Metadata=>saved&&({eventID:saved.event.id,observed:saved.tradeObserved,createdAt:saved.event.created_at*1000,dispatch:saved.dispatch?.state,bitcoinStatus:saved.bitcoinStatus});
-  // Display-only metadata, not ciphertext or financial authority. The sole local
-  // writer notifies after commits, including dispatch-only changes and audits.
+  type Metadata={eventID:string;observed?:string[]}|undefined;
+  const summary=(saved:SavedRecord|undefined):Metadata=>saved&&({eventID:saved.event.id,observed:saved.tradeObserved});
+  // Only cache trade display observations. Never retain transaction payloads.
   const metadata=new Map<string,Metadata|Promise<Metadata>>();
   const stop=watchRecoveryRecords(account,saved=>{if(metadata.has(saved.entity))metadata.set(saved.entity,summary(saved));});
   function readMetadata(entity:string):Metadata|Promise<Metadata>{
@@ -331,33 +313,22 @@ export function walletActivityReader(account:string,history:ReturnType<typeof ar
     if(refresh)history.invalidate();
     const transactions=await history.read();
     if(closed)throw new Error("Wallet session changed.");
-    const current=records(),lightning=history.lightning;
-    const values={operations:[...current.operations]};
-    // Compare mutable financial observations; SDK receipts are projected once
-    // by the same lazy history owner, with changed-ID invalidation.
-    const next:unknown[]=[transactions,lightning,history.withdrawals];
-    for(const op of values.operations)next.push(op.id,op.status,op.backupPending,op.stages.get("submit"),op.stages.get("boarding"),
-      op.stages.get("boarding-finalize"),op.stages.has("boarding-aborted"));
+    const operations=[...records().operations],lightning=history.lightning,intents=history.intents;
+    // Other receipts already represent these SDK transactions. An observation
+    // can advance a trade without changing the underlying history rows.
+    const next:unknown[]=[transactions,lightning,intents,...operations.map(op=>op.id)];
     if(inputs.length!==next.length||next.some((value,i)=>value!==inputs[i])){
-      const native=history.withdrawals;
-      const covered=new Set([...lightning?.covered??[],...native.flatMap(row=>row.txid?[row.txid]:[])]);
-      const nativeIDs=new Set(native.map(row=>row.id));
-      projection=[...walletActivity(transactions.filter(tx=>!covered.has(activityID(tx))),values).filter(row=>!nativeIDs.has(row.id)),...lightning?.rows??[],...native];inputs=next;
+      const covered=new Set(lightning?.covered);
+      for(const op of operations)covered.add(op.id);
+      for(const row of intents)if(row.txid)covered.add(row.txid);
+      const intentIDs=new Set(intents.map(row=>row.id));
+      projection=[...walletActivity(transactions,covered).filter(row=>!intentIDs.has(row.id)),...lightning?.rows??[],...intents];
+      inputs=next;
     }
     const page=activityPage(projection,before,ids);
-    const rows=[...page.items,...page.updates],resolved=new Map(rows.map(row=>[row.id,row]));
-    for(let i=0;i<rows.length;i+=4)await Promise.all(rows.slice(i,i+4).map(async row=>{
-      if(!row.entity||row.lightningReceiptID)return;
-      const saved=await readMetadata(row.entity);
-      const bitcoin=saved?.bitcoinStatus;
-      const native=row.kind==="Bitcoin withdrawal"&&row.status==="broadcast"&&!!row.txid&&bitcoin?.txid===row.txid;
-      resolved.set(row.id,{...dispatchActivity(row,saved?.dispatch?{state:saved.dispatch}:undefined),
-        ...(native&&bitcoin?{status:bitcoin.confirmed?"confirmed" as const:"broadcast" as const}:{}),createdAt:row.createdAt??saved?.createdAt});
-    }));
-    if(closed)throw new Error("Wallet session changed.");
     const wanted=new Set(tradeTxids);
     const observedTransactions:{id:string;createdAt?:number}[]=transactions.filter(tx=>wanted.has(activityID(tx))).map(tx=>({id:activityID(tx),createdAt:tx.createdAt}));
-    for(const operation of values.operations)if(wanted.has(operation.id)&&operation.status==="observed"&&!observedTransactions.some(row=>row.id===operation.id))observedTransactions.push({id:operation.id});
+    for(const operation of operations)if(wanted.has(operation.id)&&operation.status==="observed"&&!observedTransactions.some(row=>row.id===operation.id))observedTransactions.push({id:operation.id});
     const nextSpends=tradeSpends.filter(spend=>!observedTransactions.some(row=>row.id===spend.id));
     let newer=false;
     for(const id of tradeReads.keys())if(!nextSpends.some(spend=>spend.id===id)){tradeReads.delete(id);newer=true;}
@@ -371,7 +342,7 @@ export function walletActivityReader(account:string,history:ReturnType<typeof ar
     if(newer||refresh)reconcile();
     for(const value of tradeReads.values())if(value.observed)observedTransactions.push({id:value.spend.id});
     if(closed)throw new Error("Wallet session changed.");
-    return {...page,observedTransactions,items:page.items.map(row=>resolved.get(row.id)!),updates:page.updates.map(row=>resolved.get(row.id)!)};
+    return {...page,observedTransactions};
   },tradeHint(script?:string){
     for(const value of tradeReads.values())if(!script||value.spend.inputs.some(input=>input.script===script)){value.after=0;value.attempt=0;value.dirty=true;}
     reconcile();
@@ -383,7 +354,7 @@ export function walletActivityReader(account:string,history:ReturnType<typeof ar
 // the SDK; late reads can neither publish nor invalidate a replacement session.
 export function observeWallet(wallet:Wallet,account:string,records:()=>ActivityRecords,
   publish:(snapshot:Awaited<ReturnType<typeof arkSnapshot>>)=>void,
-  failed:()=>void,hint:(owned:boolean)=>void,swaps?:AssetSwapRepository,inputBindingsKnown=true,activityChanged=()=>{}){
+  failed:()=>void,hint:(owned:boolean)=>void,swaps?:AssetSwapRepository,activityChanged=()=>{}){
   const history=arkHistory(wallet,swaps);
   let closed=false,requested=false,work:Promise<void>|undefined;
   const reader=walletActivityReader(account,history,records,wallet,()=>{if(!closed)activityChanged();});
@@ -401,7 +372,7 @@ export function observeWallet(wallet:Wallet,account:string,records:()=>ActivityR
       // The SDK synchronizes before emitting owned events, including reset
       // reconciliation. Its per-contract freshness check owns any required retry.
       history.invalidate("ark");
-      if(event.type==="connection_reset")history.invalidate("withdrawal");
+      if(event.type==="connection_reset")history.invalidate("intent");
       void refresh().catch(()=>{});
     });
   }
@@ -419,7 +390,7 @@ export function observeWallet(wallet:Wallet,account:string,records:()=>ActivityR
         }
         do{
           requested=false;
-          const snapshot=await arkSnapshot(wallet,inputBindingsKnown);
+          const snapshot=await arkSnapshot(wallet);
           if(closed)return;
           // Publish each completed valid read. Sustained hints must not starve
           // balance feedback; requested still coalesces the next fresh pass.
@@ -431,7 +402,7 @@ export function observeWallet(wallet:Wallet,account:string,records:()=>ActivityR
     });
   }
   return {
-    invalidateHistory(source?:"ark"|"lightning"|"withdrawal",id?:string){return history.invalidate(source,id);},
+    invalidateHistory(source?:"ark"|"lightning"|"intent",id?:string){return history.invalidate(source,id);},
     refresh,
     get coins(){return coins;},
     async read(request:ActivityRequest){

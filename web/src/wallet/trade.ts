@@ -1,11 +1,13 @@
 import {signRenewalQueue} from "../trade/renewal-queue";
-import {ownedContractHandler,ownedContractKey,type OwnedContractType} from "./owned-contract";
 import {
+  walletContractScript, walletContractKey, type WalletContractType,
   ArkAddress,
   SingleKey,
   classifyContractSigner,
   type OperatorInfo,
   collectContracts,
+  isWalletContract,
+  type ExtendedVirtualCoin,
   contractSigner,
   parseHDDescriptor,
   type Contract,
@@ -21,10 +23,14 @@ import {
   receivingAddress,
   details,
   disputeRefreshTemplate,
-  ownedPayouts,
+  payouts,
   participant,
   payoutExecutor,
   payoutTemplate,
+  payoutTransactions,
+  sellerPairingOutputs,
+  tradeInputs,
+  type SettlementPlan,
   roleOf,
   rulingBundle,
   rulingConsent,
@@ -44,12 +50,13 @@ import {
   type LockedOutput,
   type TradeInput,
   type TradeMember,
+  verifyTradePayment,
 } from "../trade/model";
-import {psbtString, withholdCheckpoints, financialPSBT, verifySubmissionResponse} from "./psbt";
+import {walletContractSigner} from "./contract-signing";
+import {MAX_ARK_INPUTS, MAX_ARK_PSBT_CHARS, psbtString, withholdCheckpoints, financialPSBT} from "./psbt";
 import {escrowKey,tradeKeys,tradeActor,type WalletKeys} from "./keys";
-import {escrowSigner as escrowOperator,rotationTarget,hasPayoutPreparation,sameEscrowLocks} from "../trade/lifecycle";
-import {type FinancialJournal} from "./financial";
-import {validatePayment} from "./payment";
+import {rotationTarget,hasPayoutPreparation,sameEscrowLocks} from "../trade/lifecycle";
+import {finalRecord,type FinancialJournal} from "./financial";
 import {MAX_RECOVERY_BYTES} from "./recovery";
 import {timings} from "./timings";
 
@@ -66,29 +73,28 @@ export async function newTradeMember(wallet:Wallet,keys:WalletKeys,id:string,gen
   if(!/^[0-9a-f]{64}$/.test(authority))throw new Error("The original trade platform is unavailable.");
   timings.tradeMemberAllocations++;
   const [allocated]=await wallet.getNewAddresses({forceNew:true}),contract=allocated?.contract;
-  if(!allocated||!contract||!["default","delegate"].includes(contract.type)||typeof allocated.signingDescriptor!=="string"||contract.metadata?.signingDescriptor!==allocated.signingDescriptor)throw new Error("Financial trade payout needs an allocated HD descriptor.");
+  if(!allocated||!contract||contract.type!=="default"||typeof allocated.signingDescriptor!=="string"||contract.metadata?.signingDescriptor!==allocated.signingDescriptor)throw new Error("Financial trade payout needs an allocated HD descriptor.");
   rememberInstalledContract(wallet,`${contract.type}:${contract.script}:${allocated.address}:${allocated.signingDescriptor}`);
-  return {protocol:"arket.market.v1",coordinator:{network:NETWORK,authority},id,generation,actor:tradeActor(keys,id),address:allocated.address,type:contract.type as "default"|"delegate",descriptor:allocated.signingDescriptor,params:contract.params};
+  return {protocol:"arket.market.v1",coordinator:{network:NETWORK,authority},id,generation,actor:tradeActor(keys,id),address:allocated.address,descriptor:allocated.signingDescriptor,params:contract.params};
 }
 export async function installTradeMember(wallet:Wallet,keys:WalletKeys,member:TradeMember){
   if(member.protocol!=="arket.market.v1"||member.coordinator.network!==NETWORK||member.actor!==tradeActor(keys,member.id))
     throw new Error("Financial trade identity or protocol differs. Saved records and reservations are retained.");
   const previous=member.params.serverPubKey?.slice(-64),active=hex(wallet.operatorPubkey);
   if(active===CHAIN.signer.slice(2)&&signerSuccessor(previous,active)){
-    const delegate=member.type==="delegate"?member.params.delegatePubKey:undefined;
-    if(member.address!==receivingAddress(member.params.pubKey,previous,delegate))
+    if(member.address!==receivingAddress(member.params.pubKey,previous))
       throw new Error("The original trade receiving contract differs from this wallet.");
     // The signed trade and its HD locator remain unchanged. Watch the exact
     // successor contract so the SDK can find and spend a migrated payout.
-    await installOwnedContract(wallet,{...member,address:receivingAddress(member.params.pubKey,active,delegate),
+    await installOwnedContract(wallet,{...member,type:"default",address:receivingAddress(member.params.pubKey,active),
       params:{...member.params,serverPubKey:active}});
     return;
   }
-  await installOwnedContract(wallet,member);
+  await installOwnedContract(wallet,{...member,type:"default"});
 }
 // Update only the verified signing metadata through the wallet's manager. The
 // pinned SDK replaces the metadata object, so start from the current row.
-export async function restoreSigningDescriptor(wallet:Wallet,script:string,descriptor:string,
+async function restoreSigningDescriptor(wallet:Wallet,script:string,descriptor:string,
   matches:(contract:Contract)=>boolean,guard:()=>void=()=>{}){
   const manager=await wallet.getContractManager();
   const [current]=await collectContracts(wallet.contractRepository,{script});
@@ -97,12 +103,13 @@ export async function restoreSigningDescriptor(wallet:Wallet,script:string,descr
   if(current.metadata?.signingDescriptor!==descriptor)
     await manager.updateContract(script,{metadata:{...current.metadata,signingDescriptor:descriptor}});
 }
-export async function installOwnedContract(wallet:Wallet,contract:Pick<TradeMember,"descriptor"|"params"|"address">&{type?:OwnedContractType},force=false){
-  const handler=ownedContractHandler(contract.type??"default",contract.params);
-  if(!handler)throw new Error("Financial saved output contract is unsupported.");
-  const signer=await contractSigner(wallet,contract.descriptor),script=handler.createScript(contract.params);
-  const scriptHex=hex(script.pkScript),type=contract.type??"default",cacheKey=`${type}:${scriptHex}:${contract.address}:${contract.descriptor}`;
-  if(hex(await signer.xOnlyPublicKey())!==ownedContractKey(contract.type??"default",contract.params)||contract.params.serverPubKey?.slice(-64)!==hex(wallet.operatorPubkey)||
+export async function installOwnedContract(wallet:Wallet,contract:Pick<TradeMember,"descriptor"|"params"|"address">&{type:WalletContractType},force=false){
+  const {type}=contract;
+  const script=walletContractScript(contract);
+  if(!script)throw new Error("Financial saved output contract is unsupported.");
+  const signer=await contractSigner(wallet,contract.descriptor);
+  const scriptHex=hex(script.pkScript),cacheKey=`${type}:${scriptHex}:${contract.address}:${contract.descriptor}`;
+  if(hex(await signer.xOnlyPublicKey())!==walletContractKey(contract)||contract.params.serverPubKey?.slice(-64)!==hex(wallet.operatorPubkey)||
     scriptHex!==hex(ArkAddress.decode(contract.address).pkScript))throw new Error("Financial saved HD output is not owned by this wallet.");
   if(!force&&installedContracts.get(wallet)?.has(cacheKey)){
     const [existing]=await collectContracts(wallet.contractRepository,{script:scriptHex});
@@ -144,6 +151,45 @@ export function decryptTradeMessage(cipher:string,conversation:Uint8Array){
   }
   return JSON.parse(packed);
 }
+
+export async function signSellerPairing(wallet:Wallet,plan:SettlementPlan,maker:Identity,coins:ExtendedVirtualCoin[]):Promise<Payout>{
+  if(!coins.length||coins.length>=MAX_ARK_INPUTS)throw new Error("Too many inputs to fund this sale. Renew your wallet funds first.");
+  const scripts=[...new Set(coins.map(c=>c.script))];
+  const contracts=await collectContracts(wallet.contractRepository,{script:scripts});
+  const byScript=new Map(await Promise.all(contracts.map(async contract=>
+    [contract.script,isWalletContract(contract)?await walletContractSigner(wallet,contract):undefined] as const)));
+  const funding=coins.map(coin=>{
+    const signer=byScript.get(coin.script);
+    if(!signer||coin.assets?.length)
+      throw new Error("The selected sale input does not belong to an available wallet contract.");
+    return {coin,signer};
+  });
+  return buildSellerPairing(wallet,plan,maker,funding);
+}
+
+export async function buildSellerPairing(wallet:Pick<Wallet,"serverUnrollScript">,plan:SettlementPlan,maker:Identity,funding:{coin:ExtendedVirtualCoin;signer:Identity}[]){
+  const inputs=tradeInputs(plan),keys=[maker];
+  let total=0n;
+  for(const {coin,signer} of funding){
+    inputs.push({txid:coin.txid,vout:coin.vout,value:coin.value,script:coin.script,
+      tapTree:coin.tapTree,tapLeafScript:coin.forfeitTapLeafScript,...(coin.operatorKeyTweaks?{operatorKeyTweaks:coin.operatorKeyTweaks}:{})});
+    keys.push(signer);
+    total+=BigInt(coin.value);
+  }
+  const template=payoutTransactions(wallet,inputs,sellerPairingOutputs(plan,total));
+  let tx=template.arkTx,proof=template.proof;
+  // The SDK intent proof also signs the synthetic message with input zero.
+  for(const [i,key] of keys.entries()){
+    tx=await key.sign(tx,[i]);
+    proof=await key.sign(proof,i===0?[0,1]:[i+1]);
+  }
+  const bundle={signedArkTx:psbtString(tx),pendingProof:psbtString(proof),
+    checkpointTxs:await Promise.all(template.checkpoints.map(async(cp,i)=>psbtString(await keys[i].sign(cp,[0]))))};
+  if(bundle.signedArkTx.length+(keys.length+1)*176>MAX_ARK_PSBT_CHARS||bundle.pendingProof.length+352>MAX_ARK_PSBT_CHARS)
+    throw new Error("The selected inputs exceed the provider transaction limit. Renew your wallet funds first.");
+  return bundle;
+}
+
 export async function signPayout(wallet:Wallet,keys:WalletKeys,member:TradeMember,value:TradeInput,previous?:Payout):Promise<Payout>{
   const plan=settlementPlan(value),d=plan.details,withdrawal=d.outcome==="withdrawal",role=roleOf(plan,member.actor);
   if(d.renewedRelease&&(d.outcome||plan.state!=="releasing"||role!=="seller"||!previous))
@@ -180,28 +226,28 @@ export async function prepareBuyerApproval(wallet:Wallet,keys:WalletKeys,member:
     throw new Error("Financial payout needs the current buyer's approval.");
   const template=d.readinessProof?payoutTemplate(wallet,plan):undefined;
   const id=template?.arkTx.id??[...journal.operations.values()].find(op=>{
-    const saved=op.stages.get("submit"),payment=saved?.stage==="submit"?saved.payment?.trade:undefined;
+    const saved=op.stages.get("submit"),payment=saved?.stage==="submit"?saved.payment:undefined;
     return payment?.purpose==="recipient-approval"&&payment.member.id===member.id&&payment.member.generation===d.generation;
   })?.id;
   const saved=id?await journal.saved(id,"submit"):undefined;
   current();
   if(saved){
-    if(saved.stage!=="submit"||saved.protocol!=="arket.market.v1"||saved.payment?.trade?.purpose!=="recipient-approval")
+    if(saved.stage!=="submit"||saved.protocol!=="arket.market.v1"||saved.payment?.purpose!=="recipient-approval")
       throw new Error("Financial trade buyer authorization is missing.");
-    const retained=saved.payment.trade;
+    const retained=saved.payment;
     if(retained.member.actor!==member.actor||retained.member.id!==member.id||retained.member.generation!==d.generation||
       retained.member.address!==member.address||!sameEscrowLocks(details(retained.snapshot).locks,d.locks))
       throw new Error("Financial saved buyer approval differs from the exact secured contributions.");
-    if(!retained.checkpointTxs)throw new Error("Financial trade exact buyer checkpoint shares are missing.");
     const payout={...saved.request,checkpointTxs:retained.checkpointTxs,pendingProof:retained.pendingProof};
     validatePayoutBundle(plan,payout,template??payoutTemplate(wallet,plan),[participant(plan,"buyer",d).key]);
-    return {payout,record:await journal.preparePayment(saved.request,saved.payment,current)};
+    await journal.preparePayment(saved.request,saved.payment,current);
+    return payout;
   }
   if(id&&journal.operations.has(id))throw new Error("Financial trade buyer authorization is missing.");
   const payout=preSigned??await signPayout(wallet,keys,member,plan);
-  const record=await journal.preparePayment(withholdCheckpoints({signedArkTx:payout.signedArkTx,checkpointTxs:payout.checkpointTxs}),
-    {destination:await destination(),owned:ownedPayouts(plan,"buyer",d),trade:{member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval"}},current);
-  return {payout,record};
+  await journal.preparePayment(withholdCheckpoints(payout),
+    {destination:await destination(),member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval"},current);
+  return payout;
 }
 
 export async function signTakeReturn(wallet:Wallet,keys:WalletKeys,member:TradeMember,candidate:Trade,locks:LockedOutput[]):Promise<Payout>{
@@ -256,25 +302,25 @@ export async function preparePeerPayout(wallet:Wallet,member:TradeMember,value:T
   const role=roleOf(plan,member.actor);
   if(!role||role===payoutExecutor(plan,d)||member.id!==trade.id||member.generation!==d.generation||member.address!==participant(plan,role,d).address||member.coordinator.authority!==d.arbiter||member.coordinator.network!==NETWORK)
     throw new Error("Financial payout recovery belongs to another recipient or generation.");
-  verifyPayoutPreparation(wallet,plan,d.preparation);current();
-  const id=financialPSBT(d.released.signedArkTx).id;
+  const template=verifyPayoutPreparation(wallet,plan,d.preparation);current();
+  const id=template.arkTx.id;
   let submit=await journal.saved(id,"submit");current();
   if(!submit){
     // After renewal the buyer approved the distribution, not these new inputs.
     // Import only after the complete signed preparation was verified above.
     if(!d.renewedRelease&&!["refund","dispute","early_refund"].includes(d.outcome??""))throw new Error("Financial trade needs the exact saved buyer authorization.");
-    await journal.preparePayment(withholdCheckpoints({signedArkTx:d.released.signedArkTx,checkpointTxs:d.released.checkpointTxs}),{destination,owned:ownedPayouts(plan,role,d),trade:{member,snapshot:checkpointTrade(plan),pendingProof:d.released.pendingProof,checkpointTxs:d.released.checkpointTxs,purpose:"recipient-approval"}},current);
+    await journal.preparePayment(withholdCheckpoints(d.released),{destination,member,snapshot:checkpointTrade(plan),pendingProof:d.released.pendingProof,checkpointTxs:d.released.checkpointTxs,purpose:"recipient-approval"},current);
     submit=await journal.saved(id,"submit");current();
   }
-  if(submit?.stage!=="submit"||submit.protocol!=="arket.market.v1"||!submit.payment?.trade||submit.payment.trade.purpose!=="recipient-approval"||
-    submit.payment.trade.member.id!==member.id||submit.payment.trade.member.actor!==member.actor||submit.payment.trade.member.generation!==d.generation||
-    submit.payment.trade.snapshot.id!==trade.id||details(submit.payment.trade.snapshot).generation!==d.generation)
+  if(submit?.stage!=="submit"||submit.protocol!=="arket.market.v1"||!submit.payment||submit.payment.purpose!=="recipient-approval"||
+    submit.payment.member.id!==member.id||submit.payment.member.actor!==member.actor||submit.payment.member.generation!==d.generation||
+    submit.payment.snapshot.id!==trade.id||details(submit.payment.snapshot).generation!==d.generation)
     throw new Error("Financial trade needs its exact saved recipient authorization.");
-  validatePayment(submit.request,submit.payment);
-  validatePayoutBundle(plan,{...submit.request,checkpointTxs:submit.payment.trade.checkpointTxs??submit.request.checkpointTxs,pendingProof:submit.payment.trade.pendingProof},payoutTemplate(wallet,plan),[]);
-  verifySubmissionResponse(submit.request,d.preparation.response,escrowOperator(d));
-  const final=await journal.finalRecord(submit,{arkTxid:id,finalCheckpointTxs:d.preparation.checkpoints},d.preparation.response);current();
-  const record=await journal.prepare(id,final,current);await journal.checkpoint(record);current();return id;
+  const {bundle:approved}=verifyTradePayment(submit.request,submit.payment);
+  // Verify the saved approval against the same template as the signed reply.
+  validatePayoutBundle(plan,approved,template,[]);
+  const final=finalRecord({arkTxid:id,finalCheckpointTxs:d.preparation.checkpoints},d.preparation.response);
+  await journal.prepare(id,final,current);current();return id;
 }
 // A summary discovers exact missing material; it never acknowledges a save or
 // authorizes an effect. Only authenticated canonical journal phases satisfy it.
@@ -293,7 +339,7 @@ async function retainsRecipientPayout(journal:FinancialJournal,member:TradeMembe
   const [submit,final]=await Promise.all([journal.saved(id,"submit"),journal.saved(id,"finalize")]);
   current();
   if(!submit||!final)return false;
-  const terms=submit.stage==="submit"?submit.payment?.trade:undefined;
+  const terms=submit.stage==="submit"?submit.payment:undefined;
   if(submit.stage!=="submit"||submit.protocol!=="arket.market.v1"||!terms||terms.purpose!=="recipient-approval"||
     terms.member.id!==member.id||terms.member.actor!==member.actor||terms.member.generation!==member.generation||terms.member.address!==member.address||
     financialPSBT(submit.request.signedArkTx).id!==id||final.stage!=="finalize"||final.protocol!=="arket.market.v1"||final.request.arkTxid!==id||final.response.arkTxid!==id)
@@ -316,7 +362,7 @@ export async function recoverRecipientPayouts(wallet:Wallet,trade:Trade,actor:st
     : [settlementPlan(trade,{parsed:d})];
   const recipientPlans=plans.filter(plan=>{
     const terms=plan.details,role=roleOf(plan,actor);
-    return !!terms.released&&!!terms.preparation&&!!role&&role!==payoutExecutor(plan,terms)&&ownedPayouts(plan,role,terms).length>0;
+    return !!terms.released&&!!terms.preparation&&!!role&&role!==payoutExecutor(plan,terms)&&payouts(plan,terms).some(out=>out.owner===role);
   });
   if(!recipientPlans.length)return;
   const member=await options.member();
@@ -339,6 +385,6 @@ export function tradeMembers(journal:FinancialJournal){
   const found=new Map<string,TradeMember>();
   for(const operation of journal.operations.values()){
     const submit=operation.stages.get("submit");if(submit?.stage!=="submit")continue;
-    const member=submit.funding?.trade?.member??submit.payment?.trade?.member;if(member)found.set(member.id,member);
+    const member=submit.funding?.member??submit.payment?.member;if(member)found.set(member.id,member);
   }return found;
 }

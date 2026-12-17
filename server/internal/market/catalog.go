@@ -62,7 +62,15 @@ func MethodClass(method string) string {
 	return ""
 }
 
-// Offered methods are bounded signed terms. The scalar method is the selected rail.
+// The display order is the order both parties signed.
+func PaymentMethods(options []PaymentOption) []string {
+	methods := make([]string, len(options))
+	for i, option := range options {
+		methods[i] = option.Method
+	}
+	return methods
+}
+
 func ValidPaymentMethods(methods []string) bool {
 	if len(methods) < 1 || len(methods) > 4 {
 		return false
@@ -80,21 +88,13 @@ func DraftInactive(t wire.Trade, d TradeDetails, now int64) bool {
 func OfferExpired(d TradeDetails, now int64) bool { return d.PublicUntil > 0 && now >= d.PublicUntil }
 
 func PublicationDeadline(d TradeDetails, now, bondExpiry int64) int64 {
-	deadline := now + d.PublicDuration
-	if d.LatestMatchAt > 0 {
-		deadline = min(deadline, d.LatestMatchAt)
-		if deadline <= now {
-			return 0
-		}
+	if !d.ValidFundingTerms() || d.LatestMatchAt <= now || d.SelectedPayment().Seconds < MinWindow {
+		return 0
 	}
-	coverage := OfferCoverageWindow(d)
-	if d.DirectFunding != nil {
-		// A long draft can put the signed maker timeout past the last
-		// possible payment deadline. Keep the reserve after both.
-		coverage = max(coverage, d.LatestMatchAt-deadline+d.ReserveSeconds())
-		coverage += d.DirectFunding.FundingWindow
-	}
-	if bondExpiry < deadline+coverage {
+	deadline := min(now+d.PublicDuration, d.LatestMatchAt)
+	// Preserve the reserve after both the last possible payment and the maker timeout.
+	until := max(deadline+OfferCoverageWindow(d), d.LatestMatchAt+d.Reserve) + d.DirectFunding.FundingWindow
+	if bondExpiry < until {
 		return 0
 	}
 	return deadline

@@ -1,20 +1,12 @@
-import {expect,test,type Page} from "@playwright/test";
-import {createServer,type ViteDevServer} from "vite";
-let server:ViteDevServer,origin:string;
-test.beforeAll(async()=>{
-  server=await createServer({configFile:"web/vite.config.ts",mode:"native",
-    cacheDir:"../node_modules/.vite-installed-tools",server:{host:"127.0.0.1",port:0,hmr:false,strictPort:false},
-    optimizeDeps:{entries:["test/installed-tools-fixture.tsx","trade-lab.html"]}});
-  await server.listen();
-  const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("Missing native tools test server");
-  origin="http://127.0.0.1:"+address.port;
-});
-test.afterAll(async()=>{await server?.close();});
+import type {ConnectionStatus} from "../src/ConnectionChoice";
+import {expect,type Page} from "@playwright/test";
+import {test} from "./module-test";
+
+test.use({native:true});
 
 async function mount(page:Page,host="desktop"){
-  await page.goto(origin+"/wasm_exec.js");
-  await page.addStyleTag({url:origin+"/src/ui/screens.css"});
+  await page.goto("/wasm_exec.js");
+  await page.addStyleTag({url:"/src/ui/screens.css"});
   const api=await page.evaluateHandle(async host=>{
     let locks=0,takes=0,message:string|undefined,available=true,failRead=false;
     const tray:{enabled:boolean;attention:boolean}[]=[];
@@ -121,14 +113,53 @@ test("browser windows retain their shortcuts without native commands",async({pag
   expect(await api.evaluate(v=>v.stats().takes)).toBe(0);
 });
 
-for(const prior of ["direct","tor"])test("after Android logout the previous "+prior+" route stays unselected and changes warn of restart",async({page})=>{
-  await page.addInitScript(route=>{
-    Object.assign(window,{arketAndroidShell:true,__TAURI__:{core:{invoke:async(command:string)=>{
-      if(command==="connection_choice")return ["","first",true,true,route];
+async function showConnection(page:Page,state:ConnectionStatus,android=false){
+  await page.addInitScript(({state,android})=>{
+    Object.assign(window,{arketAndroidShell:android,__TAURI__:{core:{invoke:async(command:string,args?:{choice:string})=>{
+      if(command==="connection_choice")return state;
+      if(command==="set_connection"&&args?.choice==="tor"){
+        state={...state,saved:"tor",status:"offline",processRoute:android?"tor":null};
+        throw "Could not start Tor.";
+      }
       throw Error("Unexpected route command");
     }}}});
-  },prior);
-  await page.goto(origin+"/connection.html");
+  },{state,android});
+  await page.goto("/connection.html");
+}
+
+test("a running route needs a restart only when it changes",async({page})=>{
+  await showConnection(page,{saved:"direct",status:"running",torAvailable:true,directAvailable:true,processRoute:"direct"});
+  await expect(page.getByRole("radio",{name:/Direct connection/i})).toBeChecked();
+  await expect(page.getByRole("button",{name:"Done"})).toBeEnabled();
+  await page.getByRole("radio",{name:/Use Tor/i}).check();
+  await expect(page.getByRole("button",{name:"Save and restart"})).toBeEnabled();
+});
+
+test("an unavailable Tor-only installation cannot select Direct",async({page})=>{
+  await showConnection(page,{saved:"tor",status:"offline",torAvailable:false,directAvailable:false,processRoute:"tor"},true);
+  await expect(page.getByRole("button",{name:"Retry Tor"})).toBeDisabled();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(page.getByText("Tor is unavailable right now.")).toBeVisible();
+});
+
+test("a failed saved Tor startup leaves Tor selected for retry",async({page})=>{
+  await showConnection(page,{saved:"tor",status:"starting",torAvailable:true,directAvailable:true,processRoute:null});
+  await expect(page.getByText("Could not start Tor.")).toBeVisible();
+  await expect(page.getByRole("radio",{name:/Use Tor/i})).toBeChecked();
+  await expect(page.getByRole("button",{name:"Retry Tor"})).toBeEnabled();
+});
+
+test("after a failed Android Tor attempt a change to Direct requires reopening",async({page})=>{
+  await showConnection(page,{saved:null,status:"first",torAvailable:true,directAvailable:true,processRoute:null},true);
+  await page.getByRole("radio",{name:/Use Tor/i}).check();
+  await page.getByRole("button",{name:"Continue"}).click();
+  await expect(page.getByRole("button",{name:"Retry Tor"})).toBeEnabled();
+  await page.getByRole("radio",{name:/Direct connection/i}).check();
+  await expect(page.getByRole("button",{name:"Save and close"})).toBeEnabled();
+});
+
+for(const prior of ["direct","tor"] as const)test("after Android logout the previous "+prior+" route stays unselected and changes warn of restart",async({page})=>{
+  await showConnection(page,{saved:null,status:"first",torAvailable:true,directAvailable:true,processRoute:prior},true);
   const direct=page.getByRole("radio",{name:/Direct connection/i});
   const tor=page.getByRole("radio",{name:/Tor/i});
   await expect(page.getByRole("button",{name:"Continue"})).toBeDisabled();
@@ -143,7 +174,7 @@ for(const prior of ["direct","tor"])test("after Android logout the previous "+pr
 });
 
 async function mobileSession(page:Page){
-  await page.goto(origin+"/wasm_exec.js");
+  await page.goto("/wasm_exec.js");
   return page.evaluateHandle(async()=>{
     const calls:string[]=[];
     let finish!:()=>void;
@@ -209,8 +240,8 @@ test("an active trade can reconnect in the background while a foreground wake is
 });
 
 async function walletPanel(page:Page,mode:"phrase"|"lock"|"pay"|"unlock"|"settling",host:string,enrolled=true,holdStatus=false){
-  await page.goto(origin+"/wasm_exec.js");
-  await page.addStyleTag({url:origin+"/src/ui/screens.css"});
+  await page.goto("/wasm_exec.js");
+  await page.addStyleTag({url:"/src/ui/screens.css"});
   return page.evaluateHandle(async({host,mode,enrolled,holdStatus})=>{
     const copies:string[]=[],screens:boolean[]=[];
     Object.assign(window,{
@@ -402,7 +433,7 @@ test("switching to a bank app copies only the agreed values and never marks a pa
       copies,
     });
   });
-  const room=origin+"/__dev/trade-lab?frame=1&state=funded&maker=seller&viewer=";
+  const room="/__dev/trade-lab?frame=1&state=funded&maker=seller&viewer=";
   const amount=page.getByRole("button",{name:"Copy payment amount"});
   const message=page.getByRole("button",{name:"Copy payment details from message"});
   const copies=()=>page.evaluate(()=>(window as unknown as {copies:string[]}).copies);
@@ -448,3 +479,50 @@ test("switching to a bank app copies only the agreed values and never marks a pa
     await expect(message).toHaveCount(0);
   }
 });
+
+for(const shell of ["arketAndroidShell","arketMobileShell"]){
+  test(`the installed ${shell} shares the exact payment request`,async({page})=>{
+    await page.goto("/wasm_exec.js");
+    const request=await page.evaluate(async shell=>{
+      Object.assign(window,{
+        [shell]:true,
+        __ARKET_NATIVE_IDENTITY__:{network:"mutinynet",coordinator:"native-test",service:"a".repeat(64)},
+        __TAURI__:{core:{invoke:async(command:string,args:object)=>{
+          document.body.dataset.nativeShare=JSON.stringify({command,args});
+        }}},
+      });
+      const fixture=await import(/* @vite-ignore */ "/test/"+"receive-tools-fixture.tsx");
+      fixture.mount();
+      return fixture.request;
+    },shell);
+    await page.getByRole("button",{name:"Share address",exact:true}).click();
+    await expect(page.locator("body")).toHaveAttribute("data-native-share",JSON.stringify({command:"share_payment_request",args:{text:request}}));
+    await expect(page.getByText("Share address",{exact:true})).toHaveCount(0);
+  });
+}
+
+for(const shell of ["arketAndroidShell","arketMobileShell","browser"]){
+  test(`trade feedback uses one haptic path and reserves confirmation for completion on ${shell}`,async({page})=>{
+    await page.addInitScript(shell=>{
+      const pulses:unknown[]=[];
+      Object.assign(window,{pulses,__ARKET_NATIVE_IDENTITY__:{network:"mutinynet",coordinator:"native-test",service:"a".repeat(64)}});
+      if(shell!=="browser")Object.assign(window,{
+        [shell]:true,
+        __TAURI__:{core:{invoke:async(command:string,args:{kind:string})=>pulses.push([command,args.kind])}},
+      });
+      Object.defineProperty(navigator,"vibrate",{value:(pattern:unknown)=>pulses.push(pattern)});
+    },shell);
+    const pulses=()=>page.evaluate(()=>(window as typeof window & {pulses:unknown[]}).pulses);
+    await page.goto("/__dev/trade-lab?frame=1&state=payment_sent&maker=buyer&viewer=seller");
+    await page.getByRole("button",{name:"Release Bitcoin",exact:true}).click();
+    const native=shell!=="browser";
+    expect(await pulses()).toEqual(native?[["trade_haptic","tick"]]:[6]);
+    // Model the time spent reviewing the confirmation.
+    await page.waitForTimeout(120);
+    await page.getByRole("button",{name:"Confirm payment and release",exact:true}).click();
+    await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","completed");
+    await expect.poll(pulses).toEqual(native
+      ? ["tick","press","confirm"].map(kind=>["trade_haptic",kind])
+      : [6,12,[9,52,16]]);
+  });
+}

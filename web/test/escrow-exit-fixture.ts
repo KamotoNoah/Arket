@@ -1,8 +1,8 @@
+import {psbtString} from "../src/wallet/psbt";
 import { OnchainWallet, P2A, SingleKey, Transaction, type IndexerProvider, type OnchainProvider, type Wallet } from "@arkade-os/sdk";
 import {escrowContract, type EscrowBinding, type EscrowExitRequest} from "../src/wallet/contracts";
 import { arkOnly, walletNetwork } from "../src/wallet/ark";
 import { hex } from "../src/protocol";
-import { encodePSBT } from "./offchain-fixture";
 import type { BrowserContext } from "@playwright/test";
 
 // Existing signed ancestors only; principal participant identities never sign
@@ -19,7 +19,6 @@ export async function escrowExitFixture(owner=SingleKey.fromRandomBytes(), overr
   root.addOutput({script:onchain.onchainP2TR.script!,amount:152000n});
   if(anchorRoot)root.addOutput(P2A);
   if(signedRoot)root=await funding.sign(root,[0]);
-  const rootSource=encodePSBT(root);
   if(signedRoot)root.finalize();
   const ancestor=new Transaction({version:3});
   ancestor.addInput({txid:root.id,index:0,witnessUtxo:{script:onchain.onchainP2TR.script!,amount:152000n},tapInternalKey:await funding.xOnlyPublicKey()});
@@ -39,7 +38,7 @@ export async function escrowExitFixture(owner=SingleKey.fromRandomBytes(), overr
   const chain=[{txid:signedTarget.id,type:"INDEXER_CHAINED_TX_TYPE_ARK" as const,spends:[signedAncestor.id],expiresAt:"0"},
     {txid:signedAncestor.id,type:"INDEXER_CHAINED_TX_TYPE_TREE" as const,spends:[root.id],expiresAt:"0"},
     {txid:root.id,type:"INDEXER_CHAINED_TX_TYPE_COMMITMENT" as const,spends:[],expiresAt:"0"}];
-  const transactions=new Map([[signedTarget.id,encodePSBT(signedTarget)],[signedAncestor.id,encodePSBT(sparseTree)]]);
+  const transactions=new Map([[signedTarget.id,psbtString(signedTarget)],[signedAncestor.id,psbtString(sparseTree)]]);
   const calls={vtxos:0,chains:0,virtual:0,roots:0};
   const indexer={
     async getVtxos(filter:{outpoints?:{txid:string;vout:number}[]}){calls.vtxos++;return {vtxos:filter?.outpoints?.map(point=>({...coin,...point}))??[coin]};},
@@ -48,7 +47,7 @@ export async function escrowExitFixture(owner=SingleKey.fromRandomBytes(), overr
   } as unknown as IndexerProvider;
   const reader={...arkOnly,async getRawTransaction(id:string){calls.roots++;if(id!==root.id) throw new Error("missing root");return Uint8Array.from(Buffer.from(root.hex,"hex"));}} satisfies OnchainProvider;
   const wallet={indexerProvider:indexer} as unknown as Wallet;
-  return {request,coin,chain,transactions,root,rootSource,rootParent,reader,wallet,calls,signedTarget,signedAncestor,setMissing(value:boolean){missing=value;}};
+  return {request,coin,chain,transactions,root,rootParent,reader,wallet,calls,signedTarget,signedAncestor,setMissing(value:boolean){missing=value;}};
 }
 
 export async function escrowExitRoutes(context:BrowserContext,fixture:Awaited<ReturnType<typeof escrowExitFixture>>) {

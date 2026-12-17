@@ -27,7 +27,7 @@ func TestTelegramOfferFanout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	must(db.Migrate(ctx))
+	must(db.InitializeSchema(ctx))
 	tx, err := db.Pool.Begin(ctx)
 	must(err)
 	defer tx.Rollback(ctx)
@@ -108,7 +108,19 @@ func telegramListing() wire.Trade {
 }
 
 func TestTelegramOfferMatching(t *testing.T) {
-	trade := telegramListing()
+	listed := telegramListing()
+	listed.ListingDisplay = nil
+	market.PutDetails(&listed, market.TradeDetails{
+		MinimumFiat: "1000", PublicUntil: 100, PremiumBps: -125,
+		PaymentOptions: []market.PaymentOption{
+			{Method: "wise", Class: market.SpeedInstant, Seconds: 21600},
+			{Method: "sepa", Class: market.SpeedStandard, Seconds: 172800},
+		},
+	})
+	trade, err := listingSummary(listed)
+	if err != nil || trade.Details != nil {
+		t.Fatal("invalid public listing", err)
+	}
 	o, ok := readTelegramOffer(trade, 99)
 	if !ok {
 		t.Fatal("rejected a current offer")

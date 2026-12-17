@@ -14,11 +14,11 @@ func TestFundedTakeEligibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1772816400, 123456789)
-	rate, err := authority.SignRate(t.Context(), RateQuote{Currency: "USD", Rate: "100000", AsOf: now.UTC().Format(time.RFC3339Nano), Source: MarketRateSource})
+	rate, err := authority.SignRate(t.Context(), wire.ExchangeRate{Currency: "USD", Rate: "100000", AsOf: now.UTC().Format(time.RFC3339Nano), Source: wire.MarketRateSource})
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldRate, err := authority.SignRate(t.Context(), RateQuote{Currency: "USD", Rate: "100000", AsOf: now.Add(-RateQuoteLifetime - time.Nanosecond).UTC().Format(time.RFC3339Nano), Source: MarketRateSource})
+	oldRate, err := authority.SignRate(t.Context(), wire.ExchangeRate{Currency: "USD", Rate: "100000", AsOf: now.Add(-RateQuoteLifetime - time.Nanosecond).UTC().Format(time.RFC3339Nano), Source: wire.MarketRateSource})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,9 +26,9 @@ func TestFundedTakeEligibility(t *testing.T) {
 	listed := wire.Trade{Id: "offer", Revision: "2", State: "listed", PrincipalSats: "100000", MaximumSats: &maximum, MakerRole: "buyer"}
 	signed := wire.SignedTradeCommand{Command: wire.TradeCommand{ExpectedRevision: listed.Revision}}
 	d := TradeDetails{
-		Generation: "original", Operator: deployment.RetiredSignerKeys()[0], Arbiter: authority.PublicKey,
-		DirectFunding: &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow},
-		PublicUntil:   now.Unix() + 100, LatestMatchAt: now.Unix() + 200, Window: MinWindow,
+		Reserve: EscrowReserve, Generation: "original", Operator: deployment.RetiredSignerKeys()[0], Arbiter: authority.PublicKey,
+		DirectFunding: wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow},
+		PublicUntil:   now.Unix() + 100, LatestMatchAt: now.Unix() + 200, PaymentMethod: "wise", PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: MinWindow}},
 	}
 	review := TakeReview{Candidate: listed, Terms: d, ActiveSigner: d.Operator}
 	review.Terms.AcceptedRate = &rate

@@ -2,8 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { sessionActorBytes, fiat } from "../protocol";
+import { sessionActorBytes, fiat, hex, unhex } from "../protocol";
 import {tradeCommandBytes} from "./model";
+test("wire hex decodes whole bytes and rejects partial or malformed pairs", () => {
+  assert.equal(hex(unhex("00ffA1")), "00ffa1");
+  for (const value of ["0", "123", "fZ", " 0", "-1", "xx"]) assert.throws(() => unhex(value));
+});
 const vector = JSON.parse(
   readFileSync(new URL("../../../api/vectors.json", import.meta.url), "utf8"),
 );

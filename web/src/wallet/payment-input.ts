@@ -1,3 +1,5 @@
+import {fromBase64} from "../protocol";
+
 export type PaymentInput={text?:string; image?:string; invalid?:boolean};
 
 const MAX=4*1024*1024;
@@ -34,9 +36,9 @@ export function rasterType(bytes:Uint8Array){
   return reject();
 }
 
-export async function readPaymentImage(encoded:string){
+async function readPaymentImage(encoded:string){
   if(!encoded||encoded.length>4*Math.ceil(MAX/3))reject();
-  const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+  const bytes=fromBase64(encoded);
   const type=rasterType(bytes);
   const bitmap=await createImageBitmap(new Blob([bytes],{type}));
   try{

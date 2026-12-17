@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import {serviceUnit} from '../../test/service-unit';
 import {CoordinatorChannel} from '../service';
 import {tradeCommands} from './trade-runtime';
-import {deriveKeys,newPhrase,tradeIdentity} from './keys';
+import {deriveKeys,newPhrase,tradeIdentity,signTrade} from "./keys";
 import {sessionActorBytes} from '../protocol';
-import {signTrade} from './keys';
 const observer='01'.repeat(32),nonce='02'.repeat(32);
 test('observer authentication and concurrent display/financial grants share one channel owner',async()=>{
  const calls:string[]=[],keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),actor=tradeIdentity(keys,id).actor;

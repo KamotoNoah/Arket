@@ -96,7 +96,3 @@ export function tradeRoomStatus(trade:Trade,d:TradeDetails,actor:string,visible:
   stage:sellerSecured&&chatReady?3:tradeStage(trade,chatReady),
   securing:!!role&&(trade.state==="matched"&&!sellerSecured||(trade.state==="funded"||sellerSecured)&&!chatReady)};
 }
-
-export function contributionProgress(roles:readonly LockedOutput["role"][],maker:Trade["maker_role"]){
- return maker==="buyer"&&roles.includes("taker_bond")?"Locking your Bitcoin and deposit":"Locking your deposit";
-}

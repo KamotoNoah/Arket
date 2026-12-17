@@ -27,20 +27,16 @@ test("an unknown balance stays pending rather than zero, and a failed preparatio
   }
 });
 
-// Render the actual component, including a fresh journal operation that is still
-// unresolved while execution is healthy. A reconciliation hint is not execution.
-test("Home separates active renewal from retained uncertainty and the eligible ordinary balance",()=>{
+test("Home separates active SDK renewal from a paused provider check and the eligible balance",()=>{
   Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
-  for(const phase of ["running","paused","checking"] as const){
+  for(const phase of ["running","paused"] as const){
     const state:WalletState={status:"unlocked",connected:true,recoveryVerified:true,availableSats:"42000",
-      financialRecovery:{unresolved:1,exitTargets:0,backupPending:0,observed:0,pending:{id:"test",kind:"renewal"}},
-      writer:{owned:true,fence:"1",expiresAt:"",activeOperation:true,operationID:"test",leaseExpired:false},
-      renewal:{phase,stage:phase==="running"?"Backing up renewal":"Checking exact saved receipt"}};
+      renewal:{phase,stage:phase==="running"?"Renewing your wallet funds":"Waiting for renewal confirmation",reason:phase==="paused"?"outcome":undefined}};
     const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,view:"wallet",onSettings(){},onMarket(){}}));
     assert.match(html,phase==="running"?/Renewing your wallet funds/:/Waiting for renewal confirmation/);
     if(phase==="running")assert.doesNotMatch(html,/outcome unknown|Renewal paused|cancellation result/);
-    else {assert.match(html,/has not confirmed whether this action completed or was cancelled/);assert.doesNotMatch(html,/Checking exact saved receipt/);}
-    assert.match(html,/Check progress/);assert.doesNotMatch(html,/Check saved payment|Wallet ready/);
+    else assert.match(html,/View details/);
+    assert.doesNotMatch(html,/Check progress|Resume saved action|Check saved payment|Wallet ready/);
     const send=[...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
       .find(button=>button[2].replace(/<[^>]*>/g,"").trim()==="Send");
     assert.ok(send);
@@ -60,7 +56,7 @@ test("Home does not call an unresolved SDK payment's balance spendable",()=>{
 test("Settings offers trade navigation alongside the wallet confirmation notice",()=>{
   Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
   const state:WalletState={status:"unlocked",connected:true,ordinaryCheckNeeded:true,ordinaryOutcomeUnknown:true,
-    financialRecovery:{unresolved:1,exitTargets:0,backupPending:0,observed:0,pending:{id:"operation",kind:"trade"}}};
+    financialRecovery:{unresolved:1,exitTargets:0,backupPending:0,observed:0,pending:{id:"operation",tradeID:"trade"}}};
   const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,view:"settings",settingsSection:"advanced",onSettings(){},onMarket(){},onAllTrades(){}}));
   const recovery=html.split('aria-label="Payment recovery"')[1].split("</section>")[0];
   assert.equal(recovery.match(/feedback-caution/g)?.length,1);
@@ -97,7 +93,7 @@ test(`account ${phase} stays contextual while Home shows funds and opens Send`,(
 test("ordinary renewal retry does not require recovery replicas or an account writer",()=>{
   Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
   const state:WalletState={status:"unlocked",connected:true,recoveryVerified:false,
-    availableSats:"42000",writer:{owned:false,fence:"0",expiresAt:"",activeOperation:false,leaseExpired:true}};
+    availableSats:"42000",writer:{owned:false,fence:"0",expiresAt:"",leaseExpired:true}};
   const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,view:"settings",settingsSection:"advanced",onSettings(){},onMarket(){}}));
   const renew=[...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
     .find(button=>button[2].replace(/<[^>]*>/g,"").trim()==="Renew expiring Ark funds");
@@ -108,7 +104,7 @@ test("ordinary renewal retry does not require recovery replicas or an account wr
 test("reserved funds do not make Home call a retained wallet empty",()=>{
   Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
   const state:WalletState={status:"unlocked",connected:true,availableSats:"0",financialRecovery:{
-    unresolved:1,exitTargets:0,backupPending:0,observed:0,pending:{id:"saved",kind:"withdrawal"}}};
+    unresolved:1,exitTargets:0,backupPending:0,observed:0,pending:{id:"saved",tradeID:"trade"}}};
   const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,view:"wallet",onSettings(){},onMarket(){}}));
   assert.match(html,/All funds are reserved for unfinished payments or trades/);
   assert.doesNotMatch(html,/Your wallet is empty|Checking your trades/);
@@ -127,14 +123,18 @@ test("Home distinguishes a proven unsent conversion from an unknown provider out
   }
 });
 
-test("retained batches retain inspection and completion checks without obsolete resume or cancellation",()=>{
+test("an SDK withdrawal leaves the saved trade and exit access available",()=>{
  Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
- for(const kind of ["boarding","renewal","withdrawal"] as const){
-  const state:WalletState={status:"unlocked",connected:true,recoveryVerified:true,financialRecovery:{unresolved:1,exitTargets:1,backupPending:0,observed:0,pending:{id:"retained",kind}},
-   writer:{owned:true,fence:"1",expiresAt:"",activeOperation:true,operationID:"retained",leaseExpired:false}};
-  const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,view:"settings",settingsSection:"advanced",onSettings(){},onMarket(){}}));
-  assert.match(html,/Check completion/);assert.match(html,/Waiting for (conversion|renewal|withdrawal) confirmation/);assert.match(html,/Check progress/);assert.match(html,/Device and saved-operation details/);assert.doesNotMatch(html,/Resume on this browser|Cancel unused authorization/);
- }
+ const state:WalletState={status:"unlocked",connected:true,recoveryVerified:true,
+  withdrawal:{phase:"paused",stage:"Waiting for provider confirmation",id:"withdrawal"},
+  financialRecovery:{unresolved:1,exitTargets:1,backupPending:0,observed:0,pending:{id:"outgoing",tradeID:"trade"}},
+  writer:{owned:true,fence:"1",expiresAt:"",leaseExpired:false}};
+ const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,view:"settings",settingsSection:"advanced",onSettings(){},onMarket(){},onAllTrades(){}}));
+ assert.match(html,/A saved trade still has reserved funds/);
+ assert.match(html,/>View trades<\/button>/);
+ assert.match(html,/Saved operation outgoing/);
+ assert.match(html,/Disable exit access/);
+ assert.doesNotMatch(html,/Review saved withdrawal/);
 });
 
 test("web Settings opens on a short menu and keeps recovery and lock actions on their own pages",()=>{

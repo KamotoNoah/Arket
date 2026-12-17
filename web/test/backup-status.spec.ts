@@ -1,9 +1,9 @@
-import {receiveArkAddress, takeOffer} from "./helpers";
+import {receiveArkAddress,createWallet,connectWallet,unlockWallet,restoreWallet} from "./helpers";
+import {takeOffer,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,openSavedTrade} from "../../scripts/live-browser";
 import {test,expect,type Page} from '@playwright/test';
 import {ArkAddress} from '@arkade-os/sdk';
 import {boardingFixture} from './boarding-fixture';
 import {relayFixture} from './relay-fixture';
-import {createWallet,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,connectWallet,unlockWallet,openSavedTrade,restoreWallet} from './helpers';
 import {details} from '../src/trade/model';
 import {uiCapture} from './ui-review';
 import {observeWallet,walletState} from '../../scripts/live-lightning';
@@ -124,31 +124,28 @@ test('publish and accept traced through existing owners with one optional backup
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe('funded');
   expect(details(await f.trade(id)).locks).toHaveLength(2);
   const compact=(report:any)=>({spans:report.workers.flatMap((w:any)=>w.spans??[]),timings:report.workers.map((w:any)=>w.timings),storage:report.workers.map((w:any)=>Object.fromEntries(Object.entries(w.report?.rows??{}).filter(([k])=>k.startsWith('idb.'))))});
-  console.info(JSON.stringify({fixture:'publish/accept required-path spans',baseline:!!process.env.ARKET_BACKUP_BASELINE,publishMs:Math.round(publishMs),acceptMs:Math.round(acceptMs),epoch,acceptAt,trace,publish:compact(publish),accept:compact(accept),makerAccept:compact(makerAccept),submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
-  if(!process.env.ARKET_BACKUP_BASELINE){
-   await expect(maker.getByRole('button',{name:/Backup sync pending|Syncing backups/})).toBeVisible();
-   const before={service:f.serviceCalls.length,submit:f.calls.submitArk,finalize:f.calls.finalizeArk,reads:relays.map(r=>r.reads.length)};
-   await maker.getByRole('button',{name:/Backup sync pending|Syncing backups/}).click();await expect(maker.getByRole('dialog',{name:'Backup sync details'})).toBeVisible();
-   await uiCapture(maker,'backup-status','details');await maker.keyboard.press('Escape');
-   expect(f.calls.submitArk).toBe(before.submit);expect(f.calls.finalizeArk).toBe(before.finalize);
-   // Opening is presentation only; background work may independently continue.
-   console.info(JSON.stringify({fixture:'backup details presentation',extraServiceCalls:f.serviceCalls.slice(before.service).filter(c=>c.operation==='writer'&&c.action==='archive').length,extraFinancialEffects:f.calls.submitArk-before.submit}));
-   const retained=()=>maker.evaluate(async()=>{
-    const name=(await indexedDB.databases()).find(db=>db.name?.startsWith('arket.v3.mutinynet:arket-local-v1.recovery:'))!.name!,open=indexedDB.open(name),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
-    try{return await new Promise<{id:string;entity:string}|undefined>((resolve,reject)=>{const q=db.transaction('records').objectStore('records').index('outbox').getAll(IDBKeyRange.only([1,1]),4);q.onsuccess=()=>{const row=q.result.find((r:any)=>r.replicated?.length===2);resolve(row?{id:row.event.id,entity:row.entity}:undefined);};q.onerror=()=>reject(q.error);});}finally{db.close();}
-   });
-   await expect.poll(retained).toBeTruthy();const saved=(await retained())!,healthy=relays.slice(0,2).map(r=>r.writes.filter(id=>id===saved.id).length),effects={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
-   await maker.reload();await unlockWallet(maker);await openSavedTrade(maker,id);
-   await expect(maker.getByRole('button',{name:/Backup sync pending|Syncing backups/})).toBeVisible();
-   expect(f.calls.submitArk).toBe(effects.submit);expect(f.calls.finalizeArk).toBe(effects.finalize);
-   relays[2].rejectWrites=false;await maker.getByRole('button',{name:/Backup sync pending|Syncing backups/}).click();
-   await maker.getByRole('dialog',{name:'Backup sync details'}).getByRole('button',{name:'Retry pending copies'}).click();
-   await expect.poll(()=>relays[2].records.has(saved.id),{timeout:15000}).toBe(true);
-   expect(relays.slice(0,2).map(r=>r.writes.filter(id=>id===saved.id).length)).toEqual(healthy);
-   expect(f.calls.submitArk).toBe(effects.submit);expect(f.calls.finalizeArk).toBe(effects.finalize);
-   console.info(JSON.stringify({fixture:'partial backups survive browser reload',healthyRecordRepeatWrites:0,additionalSubmissions:0,additionalFinalizations:0}));
-
-  }
+  console.info(JSON.stringify({fixture:'publish/accept required-path spans',publishMs:Math.round(publishMs),acceptMs:Math.round(acceptMs),epoch,acceptAt,trace,publish:compact(publish),accept:compact(accept),makerAccept:compact(makerAccept),submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
+  await expect(maker.getByRole('button',{name:/Backup sync pending|Syncing backups/})).toBeVisible();
+  const before={service:f.serviceCalls.length,submit:f.calls.submitArk,finalize:f.calls.finalizeArk,reads:relays.map(r=>r.reads.length)};
+  await maker.getByRole('button',{name:/Backup sync pending|Syncing backups/}).click();await expect(maker.getByRole('dialog',{name:'Backup sync details'})).toBeVisible();
+  await uiCapture(maker,'backup-status','details');await maker.keyboard.press('Escape');
+  expect(f.calls.submitArk).toBe(before.submit);expect(f.calls.finalizeArk).toBe(before.finalize);
+  // Opening is presentation only; background work may independently continue.
+  console.info(JSON.stringify({fixture:'backup details presentation',extraServiceCalls:f.serviceCalls.slice(before.service).filter(c=>c.operation==='writer'&&c.action==='archive').length,extraFinancialEffects:f.calls.submitArk-before.submit}));
+  const retained=()=>maker.evaluate(async()=>{
+   const name=(await indexedDB.databases()).find(db=>db.name?.startsWith('arket.v3.mutinynet:arket-local-v1.recovery:'))!.name!,open=indexedDB.open(name),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+   try{return await new Promise<{id:string;entity:string}|undefined>((resolve,reject)=>{const q=db.transaction('records').objectStore('records').index('outbox').getAll(IDBKeyRange.only([1,1]),4);q.onsuccess=()=>{const row=q.result.find((r:any)=>r.replicated?.length===2);resolve(row?{id:row.event.id,entity:row.entity}:undefined);};q.onerror=()=>reject(q.error);});}finally{db.close();}
+  });
+  await expect.poll(retained).toBeTruthy();const saved=(await retained())!,healthy=relays.slice(0,2).map(r=>r.writes.filter(id=>id===saved.id).length),effects={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
+  await maker.reload();await unlockWallet(maker);await openSavedTrade(maker,id);
+  await expect(maker.getByRole('button',{name:/Backup sync pending|Syncing backups/})).toBeVisible();
+  expect(f.calls.submitArk).toBe(effects.submit);expect(f.calls.finalizeArk).toBe(effects.finalize);
+  relays[2].rejectWrites=false;await maker.getByRole('button',{name:/Backup sync pending|Syncing backups/}).click();
+  await maker.getByRole('dialog',{name:'Backup sync details'}).getByRole('button',{name:'Retry pending copies'}).click();
+  await expect.poll(()=>relays[2].records.has(saved.id),{timeout:15000}).toBe(true);
+  expect(relays.slice(0,2).map(r=>r.writes.filter(id=>id===saved.id).length)).toEqual(healthy);
+  expect(f.calls.submitArk).toBe(effects.submit);expect(f.calls.finalizeArk).toBe(effects.finalize);
+  console.info(JSON.stringify({fixture:'partial backups survive browser reload',healthyRecordRepeatWrites:0,additionalSubmissions:0,additionalFinalizations:0}));
  }finally{await Promise.all(contexts.map(c=>c.close()));await f.close();await Promise.all(relays.map(r=>r.close()));}
 });
 
@@ -172,4 +169,70 @@ test('quiet indicator keeps focus and details across completion, supports keyboa
  await uiCapture(page,'backup-status','pending-phone',true);
  expect(await page.evaluate(()=>(window as any).labIO)).toEqual({workers:0,opens:0});
  for(const scenario of ['empty','unknown','stale']){await page.goto(`/__dev/trade-lab?frame=1&surface=backups&scenario=${scenario}`);await expect(page.locator('.backup-indicator')).toHaveAttribute('data-visible','false');}
+});
+
+test("ordinary payments and trades work when every backup relay refuses writes", async ({ browser }) => {
+  test.setTimeout(300000);
+  const a = await relayFixture(), b = await relayFixture();
+  const network = await boardingFixture({ recoveryRelays: [a.url, b.url] });
+  a.rejectWrites = b.rejectWrites = true;
+  a.disconnect(); b.disconnect();
+  const makerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const takerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const errors: string[] = [];
+  try {
+    const maker = await makerContext.newPage(), taker = await takerContext.newPage();
+    for (const page of [maker, taker]) page.on("pageerror", error => errors.push(error.name));
+    for (const page of [maker, taker]) {
+      await page.goto(network.url);
+      await createWallet(page);
+      await connectWallet(page);
+      await page.getByRole("button", { name: "Receive", exact: true }).click();
+      const address = receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
+      await page.keyboard.press("Escape");
+      await network.fundVirtual(ArkAddress.decode(address).pkScript, 400000, 1200);
+      await expect(page.locator("[data-wallet-balance]")).toContainText("400,000", { timeout: 30000 });
+    }
+    await navigate(maker, "Market");
+    await maker.locator("header.page-title").getByRole("button", { name: "Create offer", exact: true }).click();
+    await prepareOfferReview(maker, { role: "seller" });
+    await confirmOffer(maker);
+    const room = maker.locator("[data-trade-id]");
+    await expect(room).toHaveAttribute("data-trade-state", "draft");
+    const id = (await room.getAttribute("data-trade-id"))!;
+    await maker.getByRole("button", { name: /^Lock 5,000 sats (and|&) publish offer$/ }).click();
+    await maker.getByRole("dialog").getByRole("button", { name: /^Lock [\d,]+ sats to escrow$/ }).click();
+    await expect(room).toHaveAttribute("data-trade-state", "listed", { timeout: 30000 });
+    await navigate(taker, "Market");
+    await taker.locator(`[data-offer-id="${id}"]`).click();
+    await confirmTradeAction(taker, /^Lock [\d,]+ sats (and|&) (accept offer|take trade)$/);
+    await expect(room).toHaveAttribute("data-locked-outputs", "2", { timeout: 30000 });
+    await confirmTradeAction(maker, "Lock 100,000 sats");
+    await expect(maker.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(taker.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
+    await taker.getByRole("button", { name: /^I've sent / }).click();
+    await taker.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
+    await expect(room).toHaveAttribute("data-trade-state", "payment_sent", { timeout: 30000 });
+    await confirmTradeAction(maker, "Release Bitcoin");
+    await expect(room).toHaveAttribute("data-trade-state", "completed", { timeout: 60000 });
+    // The same unlocked session also makes an ordinary Ark payment.
+    await navigate(maker, "Home");
+    await navigate(taker, "Home");
+    await taker.getByRole("button", { name: "Receive", exact: true }).click();
+    const takerAddress = receiveArkAddress((await taker.locator("[data-receive-panel] [data-receive-code]").textContent())!);
+    await taker.keyboard.press("Escape");
+    await maker.getByRole("button", { name: "Send", exact: false }).click();
+    await maker.getByLabel("Recipient").fill(takerAddress);
+    await maker.getByLabel("Amount in sats").fill("1000");
+    await maker.getByRole("button", { name: "Review payment", exact: true }).click();
+    await maker.getByRole("button", { name: "Send 1000 sats", exact: true }).click();
+    await expect(maker.getByRole("heading", { name: "Bitcoin sent", exact: true })).toBeVisible({ timeout: 30000 });
+    // Both relays rejected every write for the whole session; nothing was
+    // stored on them, and neither payments nor trades waited on backup acknowledgements.
+    expect(a.records.size + b.records.size).toBe(0);
+    expect(a.writes.length + b.writes.length).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await makerContext.close(); await takerContext.close(); await network.close(); await a.close(); await b.close();
+  }
 });

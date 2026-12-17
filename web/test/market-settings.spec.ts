@@ -3,10 +3,8 @@ import {ArkAddress} from "@arkade-os/sdk";
 import {expect,test} from "@playwright/test";
 import {checkpointTrade,details,verifyTradeConsent} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
-import {
-  confirmFundedTake, confirmOffer, confirmTradeAction, createConnectedWallet,
-  navigate, receiveArkAddress, reviewFundedTake, setupParticipants,
-} from "./helpers";
+import {createConnectedWallet,receiveArkAddress,setupParticipants} from "./helpers";
+import {confirmFundedTake,confirmOffer,confirmTradeAction,navigate,reviewFundedTake} from "../../scripts/live-browser";
 
 for(const outcome of ["settlement","partial deposit penalty"] as const)
 test(`configured offer limits, timing and fees survive acceptance and ${outcome}`,async({browser},info)=>{

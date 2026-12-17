@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -205,22 +204,17 @@ func base64url(value *big.Int) string {
 	return base64.RawURLEncoding.EncodeToString(value.Bytes())
 }
 
-// StandingPresentation is the mandatory admission declaration every
-// marketplace participant signs into a publish or match command. Either the
-// participant presents their rolling pass — whose serial is spent
-// permanently by the redemption, even if the trade later dies — or a first
-// participant declares the explicit New state under the same protocol. There
-// is no third possibility: a missing declaration is refused admission.
+// StandingPresentation is the private credential inside an opening proof.
 type StandingPresentation struct {
-	New       bool                    `json:"new,omitempty"`
-	Count     int                     `json:"count,omitempty"`
-	Serial    string                  `json:"serial,omitempty"`
-	Signature string                  `json:"signature,omitempty"`
-	Window    *StandingWindowEnvelope `json:"window,omitempty"`
+	New       bool   `json:"new,omitempty"`
+	Count     int    `json:"count,omitempty"`
+	Serial    string `json:"serial,omitempty"`
+	Signature string `json:"signature,omitempty"`
 }
 
-func (p *StandingPresentation) Valid() bool {
-	return p != nil && p.Count >= 1 && p.Count <= StandingKeyCount &&
+// PresentsPass is the only declaration that spends a serial.
+func (p *StandingPresentation) PresentsPass() bool {
+	return p != nil && !p.New && p.Count >= 1 && p.Count <= StandingKeyCount &&
 		len(p.Serial) >= 2 && len(p.Serial) <= 256 &&
 		strings.Trim(p.Serial, "0123456789abcdef") == "" &&
 		strings.Trim(p.Signature, "0123456789abcdef") == "" && len(p.Signature) > 0 && len(p.Signature) <= 2048
@@ -230,24 +224,6 @@ func (p *StandingPresentation) Valid() bool {
 // fields and is admitted under the same rules as a pass presentation.
 func (p *StandingPresentation) DeclaresNew() bool {
 	return p != nil && p.New && p.Count == 0 && p.Serial == "" && p.Signature == ""
-}
-
-// PresentsPass is the only declaration that spends a serial.
-func (p *StandingPresentation) PresentsPass() bool {
-	return p != nil && !p.New && p.Valid()
-}
-
-// ReadStanding extracts the admission declaration from a signed command
-// payload. The persona signature over the whole payload binds the
-// declaration to this exact join.
-func ReadStanding(payload string) *StandingPresentation {
-	var p struct {
-		Standing *StandingPresentation `json:"standing"`
-	}
-	if json.Unmarshal([]byte(payload), &p) != nil {
-		return nil
-	}
-	return p.Standing
 }
 
 // StandingDisputeLoss reports whether a dispute ruling ended this persona's

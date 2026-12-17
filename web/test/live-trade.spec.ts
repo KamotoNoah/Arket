@@ -1,14 +1,14 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {loginFixtureAdmin} from "./amber-fixture";
-import {runTradeJourney,tradeOptions} from "../../scripts/live-trade";
+import {runTradeJourney,tradeOptions,waitForTradeAccess} from "../../scripts/live-trade";
 import {observeWallet,serviceRead,walletState} from "../../scripts/live-lightning";
-import {confirmTradeAction} from "../../scripts/live-browser";
+import {confirmTradeAction,openSavedTrade,navigate} from "../../scripts/live-browser";
 import {details} from "../src/trade/model";
 import type {Trade} from "../src/protocol";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {receiveArkAddress,navigate,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
+import {receiveArkAddress,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
 
 test("dispute preparation requires dedicated runtime and profiles",()=>{
  const base=["--mutinynet-owner-authorized","--outcome=dispute-buyer","--stop-after-ruling"];
@@ -98,7 +98,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
     if(command.trade_id===trade.id&&["funding","pair_bond"].includes(command.action))additionalAdmissions.push(command.action);
    });
    holdCompletion=false;stop();
-   const {openSavedTrade}=await import("../../scripts/live-browser");await openSavedTrade(pages[1],trade.id);
+   await openSavedTrade(pages[1],trade.id);
    await expect.poll(async()=>details(await f.trade(trade.id)).makerBondPaired,{timeout:30000}).toBe(true);
    await expect.poll(async()=>(await walletState(pages[1])).availableSats,{timeout:30000}).toBe(String(250000-Number(trade.maker_bond_sats)-Number(trade.principal_sats)));
    for(const page of pages)await page.evaluate(()=>(window as any).releaseTradeHistory());
@@ -126,7 +126,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    // observed receipt is deliberately absent from reservation-only startup.
    await reopenWithoutDisplayHistory();
    stop();
-   const {openSavedTrade}=await import("../../scripts/live-browser");await openSavedTrade(pages[1],trade.id);
+   await openSavedTrade(pages[1],trade.id);
    await expect.poll(async()=>details(await f.trade(trade.id)).makerBondPaired,{timeout:30000}).toBe(true);
    expect(details(await f.trade(trade.id)).locks.find(lock=>lock.role==="maker_bond")?.txid).toBe(operation);
    expect(f.calls.submitArk).toBe(3);expect(f.calls.finalizeArk).toBe(3);
@@ -150,10 +150,11 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    expect(operation).toBeTruthy();
    expect(f.calls.submitArk).toBe(2);stop();
    for(const page of pages){await page.reload();await unlockWallet(page);await navigate(page,"Market");}
+   await waitForTradeAccess(pages[1]);
    await expect.poll(async()=>!!(await walletState(pages[1])).ordinaryCheckNeeded).toBe(false);
    const saved=await serviceRead<{trades:Trade[]}>(pages[1],"snapshot",{listed:false}),trade=saved.trades.find(trade=>!["completed","resolved","refunded","withdrawn"].includes(trade.state))!;
    expect(trade).toBeTruthy();
-   const {openSavedTrade}=await import("../../scripts/live-browser");await openSavedTrade(pages[1],trade.id);
+   await openSavedTrade(pages[1],trade.id);
    const retry=pages[1].getByRole("button",{name:"Continue saved action",exact:true});if(await retry.isVisible())await retry.click();
    await expect.poll(async()=>details(await f.trade(trade.id)).makerBondPaired,{timeout:30000}).toBe(true);
    expect(details(await f.trade(trade.id)).locks.find(lock=>lock.role==="maker_bond")?.txid).toBe(operation);

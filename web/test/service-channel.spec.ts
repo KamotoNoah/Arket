@@ -1,9 +1,10 @@
-import {receiveArkAddress} from "./helpers";
+import {receiveArkAddress,createWallet,unlockWallet} from "./helpers";
+import {navigate,prepareOfferReview,confirmOffer,confirmTradeAction} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
 import {paymentCommandFixture,tradeCryptoFixture} from "./trade-fixture";
-import {CoordinatorChannel,channelSessionBytes,serviceAttemptEvents} from "../src/service";
-import {SingleKey} from "@arkade-os/sdk";
+import {CoordinatorChannel,channelSessionBytes,serviceAttemptEvents,openService,ServiceAssembly,digest,replyToken} from "../src/service";
+import {ArkAddress,SingleKey} from "@arkade-os/sdk";
 import {signTrade} from "../src/wallet/keys";
 import type {TradeUpdate,TradeUpdatePage} from "../src/trade/update-view";
 
@@ -52,7 +53,6 @@ test("service channel: commit, lost reply, restart, fresh session, original rece
 for(const interruption of ["silent cursor reply loss","expired session on reconnect","stalled secondary route"] as const)
 test(`service channel UI recovers from ${interruption} without reload`,async({browser})=>{
  test.setTimeout(60000);
- const {createWallet,navigate}=await import("./helpers");
  const {relayFixture}=await import("./relay-fixture"),secondary=await relayFixture({stallHandshake:interruption==="stalled secondary route"});
  const f=await boardingFixture(interruption==="stalled secondary route"?{extraServiceRelays:[secondary.url]}:{}),context=await browser.newContext(),page=await context.newPage();
  await context.addInitScript(()=>{
@@ -107,7 +107,7 @@ test(`service channel UI recovers from ${interruption} without reload`,async({br
 
 test("service channel UI resumes a silent established route without reload or financial replay",async({browser})=>{
  test.setTimeout(30000);
- const {createWallet,navigate}=await import("./helpers"),f=await boardingFixture(),context=await browser.newContext(),page=await context.newPage();
+ const f=await boardingFixture(),context=await browser.newContext(),page=await context.newPage();
  try{
   await page.goto(f.url);await createWallet(page);await navigate(page,"Market");
   await expect(page.locator("[data-application]")).toHaveAttribute("data-coordinator-connected","true");
@@ -134,9 +134,6 @@ test("service channel UI resumes a silent established route without reload or fi
 test("stock relay: browser reopen reconciles an accepted command after lost reply and service restart",async({browser})=>{
  test.skip(!process.env.ARKET_SERVICE_RELAYS,"stock relay required");test.setTimeout(180000);
  const native=process.env.ARKET_SERVICE_RELAYS!.split(",")[0]!;
- const {ArkAddress}=await import("@arkade-os/sdk");
- const {createWallet,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,unlockWallet}=await import("./helpers");
- const {openService,ServiceAssembly,digest,replyToken}=await import("../src/service");
  const {WebSocket,WebSocketServer}=await import("ws"),{once}=await import("node:events");
  const f=await boardingFixture({extraServiceRelays:[native]}),context=await browser.newContext();let page=await context.newPage();
  const assembly=new ServiceAssembly(),sockets=new Set<InstanceType<typeof WebSocket>>(),commands:{id:string;digest:string;reply:string}[]=[],receipts:typeof commands=[];

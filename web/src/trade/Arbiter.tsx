@@ -3,7 +3,7 @@ import { NetworkLabel } from "../ui/NetworkLabel";
 import {lazy,Suspense,useEffect,useLayoutEffect,useRef,useState} from "react";
 import {POLICY,type Trade,type Receipt} from "../protocol";
 import {allocateContributions,returnContributions,type Allocation} from "./terms";
-import {details,roleOf,rulingConsent,requiredRulingExecutor,verifyDispute,verifyRuling,type RulingApprovers} from "./model";
+import {details,roleOf,rulingConsent,requiredRulingExecutor,verifyCase,verifyRuling,type RulingApprovers} from "./model";
 import type {SelectedEvidence} from "../wallet/dispute";
 import {AdminRequestError,post,query} from "./admin-api";
 import { Button, Disclosure, Field, Notice } from "../ui/controls";
@@ -18,7 +18,7 @@ import {useNow} from "../ui/time";
 import {StatementDeadline} from "./StatementDeadline";
 
 
-const BitcoinDisputeInspection = lazy(() => import("../wallet/BitcoinDispute").then(module => ({default: module.BitcoinDisputeInspection})));
+const ExitStatus = lazy(() => import("../wallet/BitcoinDispute").then(module => ({default: module.ExitStatus})));
 
 export function Arbiter() {
   return (
@@ -41,13 +41,6 @@ export function Arbiter() {
       </main>
     </div>
   );
-}
-
-function verifyCase(trade:Trade){
-  const d=details(trade);
-  if(d.ruling)verifyRuling(trade,undefined,d);
-  else verifyDispute(trade,d);
-  return d;
 }
 
 type Heads=Record<string,string>;
@@ -110,14 +103,12 @@ function OperatorWorkspace() {
   const submitting=useRef(false);
   const resultHeading = useRef<HTMLHeadingElement>(null),
     focusResult = useRef(false);
-  const rulingID = trade
-    ? details(trade).ruling?.command.command_id
-    : undefined;
   const tradeDetails = trade ? details(trade) : undefined;
+  const rulingID = tradeDetails?.ruling?.command.command_id;
   const cutoff=tradeDetails?.statementDeadline;
   const now=useNow(cutoff&&!rulingID?30_000:0,cutoff?cutoff*1000:undefined);
   const expired=!!cutoff&&now>=cutoff*1000;
-  const waiting=cutoff?!expired&&evidence.length<2:!evidence.length;
+  const waiting=!expired&&evidence.length<2;
   const requiredExecutor=trade&&requiredRulingExecutor(trade,tradeDetails);
   const executorActor=tradeDetails&&["buyer","seller"].includes(tradeDetails.executor??"")
     ?trade!.maker_role===tradeDetails.executor?tradeDetails.maker.actor:tradeDetails.taker?.actor:undefined;
@@ -404,7 +395,7 @@ function OperatorWorkspace() {
                       Review ruling
                     </Button>
                   </form>
-                ) : awards ? <><DisputeAllocation trade={trade} allocation={tradeDetails!.allocation}/>{tradeDetails!.bitcoinRecoveryRuling===tradeDetails!.ruling?.command.command_id ? <Suspense fallback={null}><BitcoinDisputeInspection key={rulingID} trade={trade}/></Suspense> : trade.state==="disputed" && !tradeDetails!.rulingSelection && <Button disabled={busy||!!renewalStatus} onClick={async()=>{
+                ) : awards ? <><DisputeAllocation trade={trade} allocation={tradeDetails!.allocation}/>{tradeDetails!.bitcoinRecoveryRuling===tradeDetails!.ruling?.command.command_id ? <Suspense fallback={null}><ExitStatus operator trade={trade}/></Suspense> : trade.state==="disputed" && !tradeDetails!.rulingSelection && <Button disabled={busy||!!renewalStatus} onClick={async()=>{
                   setBusy(true);setError("");
                   try{const receipt:Receipt=await (await post("open-bitcoin",{trade:trade.id,revision:trade.revision,generation:tradeDetails!.generation,ruling:rulingID})).json();if(live.current)setTrade(receipt.trade);}
                   catch(error){if(live.current)setError(error instanceof Error?error.message:"Could not open the unilateral exit.");}

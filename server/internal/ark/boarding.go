@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"math"
 	"slices"
@@ -25,26 +24,6 @@ import (
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 )
-
-type BatchIntent struct {
-	Proof   string          `json:"proof"`
-	Message json.RawMessage `json:"message"`
-}
-
-type BatchRequest struct {
-	Kind               string            `json:"kind"`
-	Intent             *BatchIntent      `json:"intent,omitempty"`
-	IntentID           string            `json:"intentId,omitempty"`
-	BatchID            string            `json:"batchId,omitempty"`
-	Pubkey             string            `json:"pubkey,omitempty"`
-	Values             map[string]string `json:"values,omitempty"`
-	CommitmentTx       string            `json:"commitmentTx,omitempty"`
-	SignedCommitmentTx string            `json:"signedCommitmentTx,omitempty"`
-	Forfeits           []string          `json:"forfeits,omitempty"`
-	Renewal            bool              `json:"renewal,omitempty"`
-	Withdrawal         bool              `json:"withdrawal,omitempty"`
-	SweptRecovery      bool              `json:"sweptRecovery,omitempty"`
-}
 
 type BatchClient interface {
 	GetInfo(ctx context.Context) (*client.Info, error)
@@ -190,6 +169,32 @@ func checkEscrowBatch(proof *psbt.Packet, coins []types.Vtxo, fee int64, rotatio
 		}
 	}
 	return nil
+}
+
+// The SDK signs every supplied node that names our key. One registration
+// authorizes only the path to its own leaf. Shared parents can still fund
+// sibling outputs, but their other spends belong to separate registrations.
+func escrowBatchLeaf(node *tree.TxTree, outputs []*wire.TxOut) (string, error) {
+	tx := node.Root.UnsignedTx
+	if len(node.Children) > 1 || len(tx.TxIn) != 1 || tx.LockTime != 0 || tx.TxIn[0].Sequence != wire.MaxTxInSequenceNum || len(tx.TxOut) < 2 {
+		return "", errors.New("invalid escrow signing path")
+	}
+	last := len(tx.TxOut) - 1
+	if anchor := tx.TxOut[last]; anchor.Value != 0 || !bytes.Equal(anchor.PkScript, txutils.ANCHOR_PKSCRIPT) {
+		return "", errors.New("escrow tree anchor differs")
+	}
+	for index, child := range node.Children {
+		if index >= uint32(last) || !txscript.IsPayToTaproot(tx.TxOut[index].PkScript) {
+			return "", errors.New("invalid escrow tree output")
+		}
+		return escrowBatchLeaf(child, outputs)
+	}
+	if !slices.EqualFunc(tx.TxOut[:last], outputs, func(got, want *wire.TxOut) bool {
+		return got.Value == want.Value && bytes.Equal(got.PkScript, want.PkScript)
+	}) {
+		return "", errors.New("refreshed escrow outputs missing from batch tree")
+	}
+	return tx.TxID(), nil
 }
 
 func RefreshEscrowBatch(
@@ -372,32 +377,11 @@ func RefreshEscrowBatch(
 				if err != nil || !bytes.Equal(commitmentPtx.UnsignedTx.TxOut[0].PkScript, rootScript) {
 					return "", "", errors.New("commitment does not fund the escrow tree")
 				}
-				if err := tree.ValidateVtxoTree(vtxoTree, commitmentPtx, forfeitPubKey, batchExpiry); err != nil {
+				leafTxid, err = escrowBatchLeaf(vtxoTree, outputs)
+				if err != nil {
 					return "", "", err
 				}
-				for _, leaf := range vtxoTree.Leaves() {
-					if len(leaf.UnsignedTx.TxOut) != len(outputs)+1 || leaf.UnsignedTx.TxOut[len(outputs)].Value != 0 || !bytes.Equal(leaf.UnsignedTx.TxOut[len(outputs)].PkScript, txutils.ANCHOR_PKSCRIPT) {
-						continue
-					}
-					matched := true
-					for i, want := range outputs {
-						got := leaf.UnsignedTx.TxOut[i]
-						if got.Value != want.Value || !bytes.Equal(got.PkScript, want.PkScript) {
-							matched = false
-							break
-						}
-					}
-					if matched {
-						if leafTxid != "" {
-							return "", "", errors.New("ambiguous escrow outputs")
-						}
-						leafTxid = leaf.UnsignedTx.TxHash().String()
-					}
-				}
-				if leafTxid == "" {
-					return "", "", errors.New("refreshed escrow outputs missing from batch tree")
-				}
-				if err := checkpoints.BeforeSigning(ctx, commitmentPtx.UnsignedTx.TxID(), leafTxid); err != nil {
+				if err := tree.ValidateVtxoTree(vtxoTree, commitmentPtx, forfeitPubKey, batchExpiry); err != nil {
 					return "", "", err
 				}
 				treeRoot = root.CloneBytes()
@@ -406,6 +390,12 @@ func RefreshEscrowBatch(
 				}
 				nonces, err := signer.GetNonces()
 				if err != nil {
+					return "", "", err
+				}
+				if len(nonces) != len(flatVtxoTree) {
+					return "", "", errors.New("escrow cosigner missing from signing path")
+				}
+				if err := checkpoints.BeforeSigning(ctx, commitmentPtx.UnsignedTx.TxID(), leafTxid); err != nil {
 					return "", "", err
 				}
 				if err := c.SubmitTreeNonces(ctx, e.Id, pubkey, nonces); err != nil {

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {
-  ArkAddress, collectContracts, deriveDescriptorLeafCompressedPubKey, ExecutorContractHandler, HDDescriptorProvider,
-  InMemoryContractRepository, InMemoryIntentRepository, InMemoryWalletRepository, MnemonicIdentity,
-  RestArkProvider, RestIndexerProvider, Transaction, Wallet,
+  ArkAddress, collectBatchRegistrations, collectContracts, DelegateVtxo, deriveDescriptorLeafCompressedPubKey, ExecutorContractHandler, HDDescriptorProvider,
+  InMemoryContractRepository, InMemoryBatchRegistrationRepository, InMemoryWalletRepository, MnemonicIdentity,
+  RestOperatorProvider, RestExecutorProvider, RestIndexerProvider, Transaction, Wallet,
 } from "@arkade-os/sdk";
 import {arkFixtureInfo} from "../../test/ark-fixture";
 import {arkOnly, arkSnapshot, restoreExecutorFunds} from "./ark";
@@ -16,14 +16,17 @@ function fundOutput(script: Uint8Array, index: number) {
   funding.addInput({txid: "12".repeat(32), index});
   funding.addOutput({amount: 25000n, script});
   return {txid: funding.id, vout: 0, value: 25000, script: hex(script),
-    createdAt: new Date(), isSpent: false, isUnrolled: false, virtualStatus: {state: "settled" as const}, status: {confirmed: true}};
+    createdAt: new Date(), isSpent: false, isUnrolled: false, status: {confirmed: true}};
 }
 
 for (const network of ["bitcoin", "mutinynet"] as const) {
-  test(`seed restore discovers and signs Arket and Arkade Money executor outputs on ${network}`, async t => {
+  test(`seed restore finds trade payouts and signs delegated and executor outputs on ${network}`, async t => {
     const mainnet = network === "bitcoin";
     const operator = {...arkFixtureInfo(), network};
-    if (mainnet) operator.forfeitAddress = "bc1qzzdzp5c443vsetzatf2ra6hku322y7e5aq50rs";
+    if (mainnet) {
+      operator.forfeitAddress = "bc1qzzdzp5c443vsetzatf2ra6hku322y7e5aq50rs";
+      operator.signerPubkey = "038202bebddeb1f7442803897a85eaf3ce9254d07df0172fc3725ab5f0d097779c";
+    }
     const service = {
       version: "fixture", network, operatorPubkey: operator.signerPubkey, batchCosignerPubkey: operator.forfeitPubkey,
       emulatorPubkey: "0239c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e",
@@ -48,7 +51,18 @@ for (const network of ["bitcoin", "mutinynet"] as const) {
       const script = ExecutorContractHandler.createScript(params);
       return {descriptor, script, coin: fundOutput(script.pkScript, index)};
     });
-    const coins = outputs.map(output => output.coin);
+    // The current executor-enabled SDK can also import funds sent to a
+    // delegated address in another wallet. No authorization or service is needed.
+    const descriptor = descriptors.materializeDescriptorAt(5);
+    const script = new DelegateVtxo.Script({
+      pubKey: deriveDescriptorLeafCompressedPubKey(descriptor).subarray(1),
+      serverPubKey: Buffer.from(operator.signerPubkey.slice(2), "hex"),
+      delegatePubKey: Buffer.from(mainnet ? "6d7d45360014bce9a8ad30a10c28dd1571a22a2e90c9682268404d37b5b114a6" :
+        "2903b15efe236d9609da10e536fb32cdf1d144778797bbf32a9b94e86601be6a", "hex"),
+      csvTimelock: {type: "seconds", value: BigInt(operator.unilateralExitDelay)},
+    });
+    const delegated = {descriptor, script, coin: fundOutput(script.pkScript, 5)};
+    const coins = [...outputs, delegated].map(output => output.coin);
     const indexer = new class extends RestIndexerProvider {
       override async getVtxos(filter: Parameters<RestIndexerProvider["getVtxos"]>[0]) {
         return {vtxos: coins.filter(c => filter?.scripts?.includes(c.script))};
@@ -57,12 +71,17 @@ for (const network of ["bitcoin", "mutinynet"] as const) {
       override async unsubscribeForScripts() {}
       override async *getSubscription() {}
     }("https://indexer.invalid");
+    const executorProvider = new RestExecutorProvider("https://executor.invalid");
+    const registration = t.mock.method(executorProvider, "registerDelegation", async () => {
+      throw new Error("Phrase recovery cannot register a renewal");
+    });
     const openWallet = () => Wallet.create({
       identity: identity(), walletMode: "hd", settlementConfig: false, manualOnchainSync: true,
-      arkProvider: new RestArkProvider("https://operator.invalid"), indexerProvider: indexer,
+      operatorProvider: new RestOperatorProvider("https://operator.invalid"), indexerProvider: indexer,
+      executorProvider,
       onchainProvider: {...arkOnly, async getCoins() { return []; }, async getTransactions() { return []; }},
       storage: {walletRepository: new InMemoryWalletRepository(), contractRepository: new InMemoryContractRepository(),
-        intentRepository: new InMemoryIntentRepository()},
+        intentRepository: new InMemoryBatchRegistrationRepository()},
     });
     const original = await openWallet();
     let payout: ReturnType<typeof fundOutput>;
@@ -75,15 +94,17 @@ for (const network of ["bitcoin", "mutinynet"] as const) {
     try {
       // Arkade Money's HD restore can discover a settled payout without Arket's trade records.
       await wallet.restore();
-      assert.deepEqual((await wallet.getSpendableVtxos()).map(coin => coin.txid), [payout.txid]);
+      assert.deepEqual(await collectBatchRegistrations(wallet.intentRepository!), []);
+      assert.deepEqual((await wallet.getSpendableVtxos()).map(coin => coin.txid).sort(), [payout.txid, delegated.coin.txid].sort());
       await assert.rejects(restoreExecutorFunds(wallet, {getInfo: async () => ({...service, network: "wrong"})}, () => true), /network/);
       await restoreExecutorFunds(wallet, {getInfo: async () => service}, () => true);
       await restoreExecutorFunds(wallet, {getInfo: async () => service}, () => true);
       const snapshot = await arkSnapshot(wallet);
-      assert.equal(snapshot.availableSats, "75000");
-      assert.equal(snapshot.coins.length, 3);
+      assert.equal(registration.mock.calls.length, 0);
+      assert.equal(snapshot.availableSats, "100000");
+      assert.equal(snapshot.coins.length, 4);
       assert.deepEqual(ArkAddress.decode(await wallet.getAddress()).pkScript, wallet.offchainTapscript.pkScript);
-      for (const {script, coin, descriptor} of outputs) {
+      for (const {script, coin, descriptor} of [...outputs, delegated]) {
         const [row] = await collectContracts(wallet.contractRepository, {script: coin.script});
         const signer = row.metadata?.signingDescriptor ? await wallet.signerForDescriptor(String(row.metadata.signingDescriptor)) : wallet.identity;
         assert.deepEqual(await signer.xOnlyPublicKey(), deriveDescriptorLeafCompressedPubKey(descriptor).subarray(1));

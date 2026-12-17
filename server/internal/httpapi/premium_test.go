@@ -24,7 +24,7 @@ func TestPremiumSignedAdmissionAndExactRetry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				cmd := walletfixture.Command(t.Context(), `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
+				cmd := walletfixture.Command(t.Context(), `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2],undefined,undefined,false);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
 				raw, err := cmd.Output()
 				if err != nil {
 					t.Fatal("SDK fixture", err)
@@ -39,7 +39,7 @@ func TestPremiumSignedAdmissionAndExactRetry(t *testing.T) {
 				d, _ := market.ReadDetails(fixture.Trade)
 				authority.CheckpointScript = fixture.Checkpoint
 				reader := &tradeIndexer{}
-				api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+				api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 				server := httptest.NewServer(api.testHandler(nil))
 				defer server.Close()
 				maker, taker := newBrowser(t, server), newBrowser(t, server)
@@ -50,14 +50,13 @@ func TestPremiumSignedAdmissionAndExactRetry(t *testing.T) {
 					t.Fatal(failure)
 				}
 				fiat := fmt.Sprint(10000 + premium)
-				payload := map[string]any{"person": d.Maker, "makerRole": role, "principal": "100000", "minimum": "100000", "fiat": fiat, "minimumFiat": fiat, "currency": "USD", "paymentMethods": []string{"ach"}, "publicDuration": int64(86400), "paymentMethod": "ach", "rate": quote, "premiumBps": premium, "policy": market.PolicyID, "generation": d.Generation, "window": 86400, "latestMatchAt": d.LatestMatchAt, "paymentOptions": d.PaymentOptions}
+				payload := map[string]any{"person": d.Maker, "makerRole": role, "principal": "100000", "minimum": "100000", "fiat": fiat, "minimumFiat": fiat, "currency": "USD", "publicDuration": int64(86400), "rate": quote, "premiumBps": premium, "policy": market.PolicyID, "generation": d.Generation, "latestMatchAt": d.LatestMatchAt, "paymentOptions": d.PaymentOptions, "reserve": d.Reserve, "directFunding": wire.DirectFundingTerms{FundingWindow: market.DefaultFundingWindow}}
 				initial := wire.Trade{Id: fixture.Trade.Id, Revision: "0"}
 				for _, invalid := range []any{-10000, 99901, 0.5} {
 					payload["premiumBps"] = invalid
 					maker.call(t, "command", tradeSigned(maker, initial, "draft", payload), 400, nil)
 				}
 				payload["premiumBps"] = premium
-				payload["directFunding"] = wire.DirectFundingTerms{FundingWindow: market.DefaultFundingWindow}
 				var receipt wire.Receipt
 				maker.call(t, "command", tradeSigned(maker, initial, "draft", payload), 200, &receipt)
 				lock := d.Locks[0]

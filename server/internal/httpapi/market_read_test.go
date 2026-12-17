@@ -58,7 +58,10 @@ func TestRolloverWakesOnlyTheAudienceOfItsChanges(t *testing.T) {
 		draft := book.Trades[i]
 		draft.State, draft.Maker = "draft", maker.actor
 		d := market.TradeDetails{Arbiter: "arbiter", PublicDuration: 3600, LatestMatchAt: now + 7200,
-			Rollover: &market.MakerPenalty{Operation: "rollover"}}
+			DirectFunding: wire.DirectFundingTerms{FundingWindow: market.DefaultFundingWindow},
+			Reserve:       market.EscrowReserve, PaymentMethod: "wise",
+			PaymentOptions: []market.PaymentOption{{Method: "wise", Class: market.SpeedInstant, Seconds: market.MinWindow}},
+			Rollover:       &market.MakerPenalty{Operation: "rollover"}}
 		market.PutDetails(&draft, d)
 		if _, err := db.Pool.Exec(ctx, `UPDATE arket_v1.trades SET state='draft',maker=$2,details=$3 WHERE id=$1`,
 			draft.Id, maker.actor, draft.Details); err != nil {

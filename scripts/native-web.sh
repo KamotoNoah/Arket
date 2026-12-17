@@ -32,7 +32,7 @@ prepare_native_web() {
   local backup_auth_relays
   backup_auth_relays=$(node -p 'JSON.stringify(require("./.local/native-service.json").backupAuthRelays ?? {})')
   local identity
-  identity=$(node -p 'const {network, coordinator="arket-local-v1", service,treasuryDescriptor}=require("./.local/native-service.json"); JSON.stringify({network,coordinator,service,treasuryDescriptor})')
+  identity=$(node -p 'const {network, coordinator, service,treasuryDescriptor}=require("./.local/native-service.json"); JSON.stringify({network,coordinator,service,treasuryDescriptor})')
   ARKET_NATIVE_IDENTITY="$identity" ARKET_NATIVE_BACKUP_AUTH_RELAYS="$backup_auth_relays" ./node_modules/.bin/vite build --mode native --config web/vite.config.ts --outDir "$source_dir/.local/native-web"
   install -m 644 .local/native-service.json .local/native-web/service.json
   test -s .local/native-web/exit-verify.wasm

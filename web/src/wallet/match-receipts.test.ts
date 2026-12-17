@@ -62,7 +62,7 @@ test("later trade follow-up requires an exact Match receipt even with a valid re
   });
   channel.grant=async()=>{};
   const session=tradeSession({keys,connection:{wallet},standing:{},access:async()=>channel,capture(){},
-    journal:new FinancialJournal(keys.accountID,keys.recovery,undefined)} as unknown as Parameters<typeof tradeSession>[0]);
+    journal:new FinancialJournal(keys.accountID,keys.recovery)} as unknown as Parameters<typeof tradeSession>[0]);
   t.after(()=>session.close());
   await assert.rejects(session.followTrade(f.cancelled),RecoveryFailure);
   assert.deepEqual(await load(),saved);

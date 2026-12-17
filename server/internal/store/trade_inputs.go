@@ -48,10 +48,7 @@ type inputClaims struct {
 // may have committed during the wait. A trade or renewal must see all exact
 // overlaps. Dispatch checks its account's writers, except this same operation,
 // and can use its own trade reservation only in the exact generation.
-// An older dispatch with unknown inputs blocks only its own account.
-func readInputClaims(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, points []string, account string, dispatch *wire.WriterCommand) (inputClaims, error) {
+func readInputClaims(ctx context.Context, q rowQuerier, points []string, dispatch *wire.WriterCommand) (inputClaims, error) {
 	sponsors, retired := make([]string, len(points)), make([]string, len(points))
 	for index, point := range points {
 		sponsors[index], retired[index] = renewalSponsorInput(point), retiredRulingInput(point)
@@ -60,23 +57,18 @@ func readInputClaims(ctx context.Context, q interface {
 		"points": points, "owner": escrowReservationOwner, "sponsors": sponsors, "retired": retired,
 		"account": nil, "writer": nil, "operation": nil, "trade": nil, "generation": nil,
 	}
-	if account != "" {
-		args["account"] = account
-	}
 	if dispatch != nil {
 		args["account"] = dispatch.Key
 		args["writer"], args["operation"] = market.WriterKey(*dispatch), dispatch.OperationId
-		if dispatch.Scope != nil {
-			args["trade"], args["generation"] = dispatch.Scope.TradeId, dispatch.Scope.Generation
-		}
+		args["trade"], args["generation"] = dispatch.Scope.TradeId, dispatch.Scope.Generation
 	}
 	var claims inputClaims
 	err := q.QueryRow(ctx, `SELECT
         EXISTS(SELECT 1 FROM arket_v1.trade_bitcoin_inputs WHERE point=ANY(@points::text[])
             AND (@trade::text IS NULL OR (trade_id,generation,operation_id)<>(@trade,@generation,@operation))),
         EXISTS(SELECT 1 FROM arket_v1.writer_operations WHERE NOT completed
-            AND (input_points && @points::text[] OR dispatched AND cardinality(input_points)=0 AND (account_key=@account OR key=@account))
-            AND (@writer::text IS NULL OR (account_key=@account OR key=@account) AND (key,operation_id)<>(@writer,@operation))),
+            AND input_points && @points::text[]
+            AND (@writer::text IS NULL OR account_key=@account AND (key,operation_id)<>(@writer,@operation))),
         EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=@owner AND command_id=ANY(@sponsors::text[])),
         EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=@owner AND command_id=ANY(@retired::text[]))`,
 		args).Scan(&claims.trade, &claims.writer, &claims.sponsor, &claims.retired)
@@ -105,7 +97,7 @@ func reserveSellerPairing(ctx context.Context, tx pgx.Tx, trade string, next wir
 	if err != nil {
 		return false, err
 	}
-	return reserveTradeInputs(ctx, tx, trade, d.Generation, op.UnsignedTx.TxID(), "", points)
+	return reserveTradeInputs(ctx, tx, trade, d.Generation, op.UnsignedTx.TxID(), points)
 }
 
 func reserveBitcoin(ctx context.Context, tx pgx.Tx, trade string, next wire.Trade) (bool, error) {
@@ -135,12 +127,12 @@ func reserveBitcoin(ctx context.Context, tx pgx.Tx, trade string, next wire.Trad
 	for _, input := range child.TxIn[1:] {
 		points = append(points, input.PreviousOutPoint.String())
 	}
-	return reserveTradeInputs(ctx, tx, trade, d.Generation, d.Bitcoin.Operation, d.Bitcoin.Wallet, points)
+	return reserveTradeInputs(ctx, tx, trade, d.Generation, d.Bitcoin.Operation, points)
 }
 
 // Only a confirmed overlap returns false without an error. Use the writer's
 // lock order, then read a fresh snapshot after any competing commit.
-func reserveTradeInputs(ctx context.Context, tx pgx.Tx, trade, generation, operation, account string, points []string) (bool, error) {
+func reserveTradeInputs(ctx context.Context, tx pgx.Tx, trade, generation, operation string, points []string) (bool, error) {
 	if len(points) == 0 {
 		return false, errors.New("missing trade inputs")
 	}
@@ -148,7 +140,7 @@ func reserveTradeInputs(ctx context.Context, tx pgx.Tx, trade, generation, opera
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(point,2))`+inputLockOrder, points); err != nil {
 		return false, err
 	}
-	claims, err := readInputClaims(ctx, tx, points, account, nil)
+	claims, err := readInputClaims(ctx, tx, points, nil)
 	if err != nil {
 		return false, err
 	}
@@ -220,7 +212,7 @@ func retireUndispatchedRuling(ctx context.Context, tx pgx.Tx, trade wire.Trade, 
 	if acquired, err = tryLockInputs(ctx, tx, points); err != nil || !acquired {
 		return false, err
 	}
-	claims, err := readInputClaims(ctx, tx, points, "", nil)
+	claims, err := readInputClaims(ctx, tx, points, nil)
 	if err != nil || claims.trade || claims.writer {
 		return false, err
 	}
@@ -270,7 +262,7 @@ func reserveRenewalSponsor(ctx context.Context, tx pgx.Tx, signed market.Dispute
 		// Contention alone cannot permanently retire a signed approval.
 		return errors.New("renewal sponsor is in use")
 	}
-	claims, err := readInputClaims(ctx, tx, points, "", nil)
+	claims, err := readInputClaims(ctx, tx, points, nil)
 	if err != nil {
 		return err
 	}
@@ -310,19 +302,9 @@ type writerInputGuard struct {
 }
 
 func (guard *writerInputGuard) admit(ctx context.Context, c wire.WriterCommand, inputs []string) (*wire.Failure, error) {
-	if c.Action == "receipt" {
-		return nil, nil
-	}
-	// Intermediate batch phases inherit the exact original intent's inputs.
-	if len(inputs) == 0 && c.Phase != "submit" {
-		err := guard.conn.QueryRow(ctx, `SELECT input_points FROM arket_v1.writer_operations WHERE key=$1 AND operation_id=$2 AND phase='submit'`, market.WriterKey(c), c.OperationId).Scan(&inputs)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-	}
 	inputs = orderedInputs(slices.Clone(inputs))
-	if len(inputs) > 100 {
-		return nil, errors.New("financial input set exceeds its bound")
+	if len(inputs) == 0 || len(inputs) > 100 {
+		return nil, errors.New("expected one to 100 signed transaction inputs")
 	}
 	for _, point := range inputs {
 		pos := strings.IndexByte(point, ':')
@@ -334,16 +316,13 @@ func (guard *writerInputGuard) admit(ctx context.Context, c wire.WriterCommand, 
 			return nil, errors.New("invalid financial input index")
 		}
 	}
-	if len(inputs) == 0 {
-		return nil, nil
-	}
 	if _, err := guard.conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended(point,2))`+inputLockOrder, inputs); err != nil {
 		// A cancelled statement may have acquired a subset of the locks.
 		_ = guard.conn.Conn().Close(context.Background())
 		return nil, err
 	}
 	guard.points = inputs
-	claims, err := readInputClaims(ctx, guard.conn, inputs, "", &c)
+	claims, err := readInputClaims(ctx, guard.conn, inputs, &c)
 	if err != nil {
 		return nil, err
 	}
@@ -367,9 +346,4 @@ func (guard *writerInputGuard) release() {
 	if _, err := guard.conn.Exec(cleanup, `SELECT pg_advisory_unlock(hashtextextended(point,2)) FROM unnest($1::text[]) point`, guard.points); err != nil {
 		_ = guard.conn.Conn().Close(cleanup)
 	}
-}
-
-func recordWriterInputs(ctx context.Context, tx pgx.Tx, c wire.WriterCommand, inputs []string) error {
-	_, err := tx.Exec(ctx, `UPDATE arket_v1.writer_operations SET input_points=$4,account_key=$5 WHERE key=$1 AND operation_id=$2 AND phase=$3`, market.WriterKey(c), c.OperationId, c.Phase, inputs, c.Key)
-	return err
 }

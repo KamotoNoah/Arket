@@ -65,7 +65,7 @@ export function BitcoinRecovery({
     running = recovery?.phase === "running" || recovery?.phase === "waiting";
   const packages = recovery?.packages ?? [];
   const balanceKnown = state.connected && !state.discoveryRequired && !state.marketRecoveryRequired &&
-    state.inputBindingsKnown !== false && !state.ordinaryCheckNeeded && state.availableSats !== undefined;
+    !state.ordinaryCheckNeeded && state.availableSats !== undefined;
   const groups = groupOrder.filter((group) =>
     packages.some((item) => groupFor(item) === group),
   );
@@ -172,7 +172,7 @@ export function BitcoinRecovery({
     <Section
       title="Unilateral exit"
       label="Unilateral exit"
-      description={recovery ? undefined : "Move your Ark funds to a Bitcoin address controlled by your wallet recovery phrase. You can do this even if the Ark provider is offline."}
+      description={recovery ? undefined : "Move your Ark funds to a Bitcoin address controlled by your recovery phrase."}
     >
       {(!recovery || (ordinary && !running && !completed)) && <p className="caption">
         Allow time for several Bitcoin transactions to confirm, then a required waiting period.

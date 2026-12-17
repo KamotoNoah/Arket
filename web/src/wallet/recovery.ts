@@ -14,7 +14,6 @@ import {
 } from "nostr-tools/pure";
 import { decrypt, encrypt, getConversationKey } from "nostr-tools/nip44";
 import {gzipSync,gunzipSync} from "fflate";
-import {deserializeExitPackage} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR,NETWORK,hex,toBase64,fromBase64} from "../protocol";
 import {backupAuthTags} from "../release";
@@ -30,17 +29,6 @@ export const MAX_RECOVERY_EVENT_BYTES = 48 * 1024;
 export const MAX_RECOVERY_BYTES = 2 * 1024 * 1024;
 // Stay within the advertised 100-event cap of supported public replicas.
 const PAGE_SIZE = 100;
-// One delivery is bounded to at most 96 wraps by its own chunking, and a
-// recipient realistically holds a few deliveries: one wider stored-delivery
-// page covers complete deliveries even when every wrap shares a timestamp
-// (NIP-01 cannot paginate a saturated second). Follow-up pages still walk the
-// until cursor on new work only, bounded by the page budget.
-const DELIVERY_PAGE = 512;
-// Bounded catch-up work: a delivery wallet's reachable history is walked in
-// pages, and the emitted-ID set that suppresses duplicates across the live
-// stream and every relay stays bounded.
-const MAX_DELIVERY_PAGES = 20;
-const MAX_DELIVERY_SEEN = 20000;
 const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUED = 64;
 export type RecoveryRecord = {
@@ -75,8 +63,7 @@ export function noteServiceRelayActivity(relays: readonly string[], until: numbe
 type RelayJob = { critical: boolean; relay:string; waitForRetry:boolean; start(): void; cancel(error?: Error): void };
 type AuthSigner=(event:EventTemplate)=>Promise<VerifiedEvent>;
 type HintRetry={after:(relay:string)=>number;failed:(relay:string)=>void;ready:(relay:string)=>void;
-  authenticate?:(relay:string,connection:Awaited<ReturnType<SimplePool["ensureRelay"]>>)=>Promise<unknown>;
-  authRequired?:(relay:string)=>void};
+  authenticate?:(relay:string,connection:Awaited<ReturnType<SimplePool["ensureRelay"]>>)=>Promise<unknown>};
 const authenticationRequired=(reason:string)=>/^(?:ERROR:\s*)?auth-required:/.test(reason);
 export function verifyRelayDeployment(url:URL) {
   if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname.replace(/\.$/,"")))return;
@@ -142,55 +129,26 @@ function validateRecord(record: RecoveryRecord) {
     typeof record.payload !== "object"
   )
     throw new Error("Invalid recovery record.");
-  if (new TextEncoder().encode(JSON.stringify(record)).length > MAX_RECOVERY_BYTES)
-    throw new Error("Recovery record is too large.");
+}
+function checkRecordSize(bytes:number) {
+  if(bytes>MAX_RECOVERY_BYTES)throw new Error("Recovery record is too large.");
 }
 function encodeRecord(record: RecoveryRecord) {
   validateRecord(record);
-  let plaintext=JSON.stringify(record);
-  // Large signed graphs contain repeated hex/JSON. Compress before NIP-44,
-  // not after encryption; exact ciphertext is still saved once for all retries.
-  if(new TextEncoder().encode(plaintext).length>16*1024) {
-    let compressed=gzipSync(new TextEncoder().encode(plaintext),{mtime:0}),prefix="gzip:";
-    const exits=record.payload.exits as {package:string;roots:Record<string,string>}[]|undefined;
-    // Several outputs repeat a graph longer than gzip's 32 KiB window. Store
-    // repeated immutable transactions once INSIDE this authenticated bundle.
-    // No external dependency, extra relay fetch or changed signed bytes result.
-    if(Array.isArray(exits)&&exits.length>1&&!plaintext.includes("~arket.tx.")){
-      const counts=new Map<string,number>();
-      for(const exit of exits)for(const raw of [...Object.values(exit.roots),...deserializeExitPackage(exit.package).steps.flatMap(step=>step.kind==="bump"?[step.parentHex]:[])])
-        counts.set(raw,(counts.get(raw)??0)+1);
-      const candidates=[...counts].filter(([raw,count])=>count>1&&raw.length>=512).map(([raw])=>raw).sort((a,b)=>b.length-a.length);
-      if(candidates.length&&candidates.length<=512){
-        let text=plaintext;const transactions:string[]=[];
-        for(const raw of candidates)if(text.split(raw).length>2){text=text.replaceAll(raw,`~arket.tx.${transactions.length}~`);transactions.push(raw);}
-        const packed=new TextEncoder().encode(JSON.stringify({text,transactions}));
-        if(packed.length<=MAX_RECOVERY_BYTES){
-          const candidate=gzipSync(packed,{mtime:0});
-          if(candidate.length<compressed.length){compressed.fill(0);compressed=candidate;prefix="gzip-refs:";}else candidate.fill(0);
-        }packed.fill(0);
-      }
-    }
-    try{plaintext=prefix+toBase64(compressed);}
+  const plaintext=JSON.stringify(record);
+  const bytes=new TextEncoder().encode(plaintext);
+  try {
+    checkRecordSize(bytes.length);
+    if(bytes.length<=16*1024)return plaintext;
+    const compressed=gzipSync(bytes,{mtime:0});
+    try{return "gzip:"+toBase64(compressed);}
     finally{compressed.fill(0);}
-  }
-  return plaintext;
+  } finally {bytes.fill(0);}
 }
 function signedEvent(key:Uint8Array,conversation:Uint8Array,plaintext:string,tags:string[][]) {
   return finalizeEvent({kind:KIND,created_at:Math.floor(Date.now()/1000),tags,content:encrypt(plaintext,conversation)},key);
 }
-export function recoveryEvent(key: Uint8Array, record: RecoveryRecord): Event {
-  const plaintext=encodeRecord(record),pubkey = getPublicKey(key);
-  const conversation = getConversationKey(key, pubkey);
-  try {
-    return signedEvent(key,conversation,plaintext,[["d",RECOVERY_TAG]]);
-  } finally {
-    conversation.fill(0);
-  }
-}
-// Only NEW records use bounded storage parts. queueRecovery returns an existing
-// record before this encoder: changing transport never rewrites pending bytes.
-// Root and parts commit in one IndexedDB row, retaining every nonce/signature.
+// Root and parts commit together. A pending retry reuses every nonce and signature.
 export function recoveryBundle(key:Uint8Array,record:RecoveryRecord):RecoveryBundle {
   const plaintext=encodeRecord(record),conversation=getConversationKey(key,getPublicKey(key));
   try {
@@ -212,12 +170,17 @@ function partIDs(event:Event) {
     throw new Error("Recovery storage manifest is invalid.");
   return ids;
 }
+function serializeRecoveryEvent(event:Event){
+  const json=JSON.stringify(event);
+  if(new TextEncoder().encode(json).length>MAX_RECOVERY_EVENT_BYTES)
+    throw new Error("Recovery event is too large.");
+  return json;
+}
 function authenticate(author:string,value:Event,domain:string=RECOVERY_TAG) {
   // Reparse to avoid trusting an in-memory signature-verification cache after
   // mutation. Authentication always precedes decryption and schema validation.
-  const event: Event = JSON.parse(JSON.stringify(value));
+  const event: Event = JSON.parse(serializeRecoveryEvent(value));
   if (
-    JSON.stringify(event).length > MAX_RECOVERY_BYTES * 2 ||
     event.kind !== KIND ||
     event.pubkey !== author ||
     event.tags.filter(tag=>tag[0]==="d").length !== 1 ||
@@ -240,8 +203,6 @@ function decodeRecord(author:string,conversation:Uint8Array,value:Event,parts:Ma
     plaintext=ids.map(id=>{
       const saved=parts.get(id);if(!saved)throw new RecoveryFailure("incomplete","Recovery storage parts are incomplete.");
       const part=authenticate(author,saved,PART_DOMAIN);
-      if(new TextEncoder().encode(JSON.stringify(part)).length>MAX_RECOVERY_EVENT_BYTES)
-        throw new Error("Recovery storage part is too large.");
       const text=decrypt(part.content,conversation);
       if(!text.startsWith("part:")||text.length>PART_SIZE+5)
         throw new Error("Recovery storage part is invalid.");
@@ -249,36 +210,19 @@ function decodeRecord(author:string,conversation:Uint8Array,value:Event,parts:Ma
     }).join("");
     if(plaintext.length!==manifest.length)throw new Error("Recovery storage length differs.");
   }
-  const references=plaintext.startsWith("gzip-refs:");
-  if(plaintext.startsWith("gzip:")||references) {
-    const data=fromBase64(plaintext.slice(plaintext.indexOf(":")+1));
+  if(plaintext.startsWith("gzip:")) {
+    const data=fromBase64(plaintext.slice(5));
     // Check the gzip length before allocation, then cap the actual inflater's
     // output too. A forged trailer cannot turn an audit into an unbounded unzip.
     if(data.length<18)throw new Error("Invalid compressed recovery record.");
     const size=new DataView(data.buffer).getUint32(data.length-4,true);
-    if(size>MAX_RECOVERY_BYTES)throw new Error("Recovery record is too large.");
+    checkRecordSize(size);
     const output=new Uint8Array(size+1); // One overflow byte detects a forged short trailer without allocating the full cap.
     try{const decoded=gunzipSync(data,{out:output});
       if(decoded.length!==size)throw new Error("Invalid compressed recovery size.");
       plaintext=new TextDecoder("utf-8",{fatal:true}).decode(decoded);}
     finally{data.fill(0);output.fill(0);}
-  }
-  if(references){
-    const packed=JSON.parse(plaintext) as {text:string;transactions:string[]};
-    if(typeof packed.text!=="string"||!Array.isArray(packed.transactions)||!packed.transactions.length||packed.transactions.length>512)
-      throw new Error("Invalid recovery transaction references.");
-    plaintext=packed.text;
-    for(const [i,raw]of packed.transactions.entries()){
-      if(typeof raw!=="string"||raw.length<512||!/^([0-9a-f]{2})+$/.test(raw))throw new Error("Invalid recovery transaction reference.");
-      const marker=`~arket.tx.${i}~`,count=plaintext.split(marker).length-1;
-      // Bound expansion BEFORE allocating it; compressed size is no authority
-      // to expand an archive past the existing decoded-record/audit budgets.
-      if(count<2||plaintext.length+count*(raw.length-marker.length)>MAX_RECOVERY_BYTES)
-        throw new Error("Recovery record is too large or has invalid references.");
-      plaintext=plaintext.replaceAll(marker,raw);
-    }
-    if(plaintext.includes("~arket.tx."))throw new Error("Invalid recovery transaction references.");
-  }
+  } else checkRecordSize(new TextEncoder().encode(plaintext).length);
   const record: RecoveryRecord = JSON.parse(plaintext);
   validateRecord(record);
   return record;
@@ -293,20 +237,19 @@ export function decodeRecovery(key: Uint8Array, value: Event, parts:Event[]=[]):
     conversation.fill(0);
   }
 }
+export const financialEntity=/^financial:([0-9a-f]{64}):(submit|finalize|observed|superseded|admission-refused|sale-retired)$/;
+
 // Classification after authentication/schema validation, never spending authority.
 // Share it with outbox admission so terminal observations cannot be stranded.
 export function terminalRecoveryRecord(record:RecoveryRecord) {
   if(record.revision!==1||record.parent!==null)return false;
   const {entity,payload}=record;
-  const financial=/^financial:([0-9a-f]{64}):(observed|boarding-aborted|superseded|admission-refused|sale-retired)$/.exec(entity);
-  if(financial)return payload.stage===financial[2]&&(financial[2]==="superseded"
+  const financial=/^financial:([0-9a-f]{64}):(observed|superseded|admission-refused|sale-retired)$/.exec(entity);
+  return !!financial&&payload.stage===financial[2]&&(financial[2]==="superseded"
     ? typeof payload.replacement==="string"&&/^[0-9a-f]{64}$/.test(payload.replacement)
     : payload.arkTxid===financial[1]&&(financial[2]!=="admission-refused"||typeof payload.submitDigest==="string"&&/^[0-9a-f]{64}$/.test(payload.submitDigest)));
-  const lightning=/^lightning-result:([0-9a-f]{64})$/.exec(entity);
-  return !!lightning&&payload.id===lightning[1]&&typeof payload.funding==="string"&&/^[0-9a-f]{64}$/.test(payload.funding)&&
-    (payload.outcome==="paid"||payload.outcome==="refunded");
 }
-// Equal imported packages are immutable documents, not terminal receipts. Their
+// Identical outcome and exit packages are immutable documents, not terminal receipts. Their
 // content-addressed namespace cannot retire an operation or release inputs.
 export const recoveryDigest = (payload: Record<string, unknown>) =>
   hex(sha256(new TextEncoder().encode(JSON.stringify(payload))));
@@ -314,14 +257,34 @@ function immutableRecoveryDocument(record:RecoveryRecord){
  if(record.revision!==1||record.parent!==null)return false;
  if(record.entity.startsWith("exit:")&&(record.payload.kind==="exit"||record.payload.kind==="escrow"))
    return record.entity===`exit:${recoveryDigest(record.payload)}`;
+ return bitcoinOutcomeID(record)!==undefined;
+}
+
+export function bitcoinOutcomeID(record:RecoveryRecord) {
  const pkg=record.payload.package as Record<string,unknown>|undefined;
- return record.payload.kind==="bitcoin-dispute-delivery"&&pkg?.format==="arket.bitcoin-dispute.v1"&&
-  record.entity===`bitcoin-outcome:${pkg.trade}:${hex(sha256(new TextEncoder().encode(JSON.stringify(pkg))))}`;
+ if(record.payload.kind!=="bitcoin-outcome"||record.revision!==1||record.parent!==null||
+    pkg?.format!=="arket.bitcoin-dispute.v1"||typeof pkg.trade!=="string")return;
+ const id=recoveryDigest(pkg);
+ if(record.entity===`bitcoin-outcome:${pkg.trade}:${id}`)return id;
+}
+
+// SDK swaps carry the terms for unilateral claims and refunds. Unlike signed
+// exit documents, swap state can advance through several revisions.
+function exitEvidence(record:RecoveryRecord) {
+  const {entity,payload,revision,parent}=record;
+  if(entity.startsWith("rfq:"))return true;
+  if(revision!==1||parent!==null)return false;
+  const financial=financialEntity.exec(entity);
+  return entity.startsWith("exit:") || entity.startsWith("exit-combined:") ||
+    entity.startsWith("bitcoin:") || entity.startsWith("bitcoin-preparation:") ||
+    reservesWalletInputs(entity) || !!financial&&financial[2]===payload.stage ||
+    bitcoinOutcomeID(record)!==undefined;
 }
 
 export function recoveryHeads(
   key: Uint8Array,
   events: Iterable<Event>,
+  scope: "archive" | "exit" = "archive",
 ): Map<string, RecoveryHead> {
   const seen = new Map<string, RecoveryHead>();
   const children = new Map<string, string>();
@@ -334,14 +297,20 @@ export function recoveryHeads(
     for (const event of all.values()) {
       if(event.tags.some(tag=>tag[0]==="d"&&tag[1]===PART_DOMAIN))continue;
       if (seen.has(event.id)) continue;
-      const record = decodeRecord(author, conversation, event,all);
+      let record:RecoveryRecord;
+      try { record=decodeRecord(author,conversation,event,all); }
+      catch(error) {
+        if(scope==="exit")continue;
+        throw error;
+      }
+      if(scope==="exit"&&!exitEvidence(record))continue;
       decodedBytes+=new TextEncoder().encode(JSON.stringify(record)).length;
       if(decodedBytes>MAX_ARCHIVE_BYTES)throw new Error("Recovery archive exceeds the local audit budget.");
       const parent = `${record.entity}:${record.parent ?? "root"}`;
       const other=children.get(parent);
       if (other && other !== event.id){
-        // Old and handed-over browsers can independently observe the same
-        // completion, Lightning outcome or retirement by the same refund/ruling. These
+        // Two browsers can independently observe the same completion or
+        // retirement by the same refund or ruling. These
         // immutable facts carry no new spending authorization;
         // retain both ciphertexts but select one head. Effect-bearing records,
         // changed facts and mutable histories still reject competing events.
@@ -353,10 +322,17 @@ export function recoveryHeads(
       const parts=partIDs(event).map(id=>all.get(id)!);
       seen.set(event.id, { event, record,...(parts.length?{parts}:{}) });
     }
+    const incomplete=new Set<string>();
     for (const head of seen.values()) {
       const {event,record}=head;
       if (record.parent) {
         const previous = seen.get(record.parent)?.record;
+        // A missing swap ancestor withholds that swap's terms without
+        // blocking unrelated exits. Full restore always needs every parent.
+        if (!previous && scope==="exit") {
+          incomplete.add(record.entity);
+          continue;
+        }
         if (
           !previous ||
           previous.entity !== record.entity ||
@@ -368,6 +344,7 @@ export function recoveryHeads(
       if (!current || current.record.revision < record.revision || current.record.revision===record.revision&&event.id<current.event.id)
         heads.set(record.entity, head);
     }
+    for(const entity of incomplete)heads.delete(entity);
     return heads;
   } finally {
     conversation.fill(0);
@@ -386,7 +363,6 @@ class RecoveryWriteTimeout extends RecoveryFailure {
 export class RecoveryReplicas {
   readonly relays: string[];
   readonly pool:SimplePool;
-  private readonly ownsPool:boolean;
   private closed = false;
   private jobs: RelayJob[] = [];
   private running = new Set<{relay:string;background:boolean}>();
@@ -418,17 +394,18 @@ export class RecoveryReplicas {
     this.known.add(event.id);
     if (this.known.size > 512) this.known.delete(this.known.values().next().value!);
   }
-  private readonly backupPool: SimplePool;
-  private readonly signBackup?: AuthSigner;
-  constructor(relays: string[],pool?:SimplePool, backupKey?: Uint8Array) {
+  readonly #key:Uint8Array;
+  private readonly author:string;
+  private readonly signBackup:AuthSigner;
+  constructor(relays: string[], backupKey: Uint8Array) {
+    this.#key = backupKey;
+    this.author = getPublicKey(backupKey);
     this.relays = validateReplicas(relays);
-    this.pool=pool??new WalletRelayPool({enablePing:false,enableReconnect:false});this.ownsPool=!pool;
-    // A NIP-42 identity belongs to its socket. Keep the backup author off
-    // service and trade-recipient connections, including live subscriptions.
-    this.backupPool = backupKey ? new WalletRelayPool({enablePing:false,enableReconnect:false}) : this.pool;
-    if (backupKey) this.signBackup = async event => {
+    // NIP-42 authenticates the socket. Coordinator traffic has its own pool.
+    this.pool = new WalletRelayPool({enablePing:false,enableReconnect:false});
+    this.signBackup = async event => {
       if (this.closed || event.kind !== 22242) throw new Error("Invalid recovery authentication request.");
-      return finalizeEvent({...event,tags:backupAuthTags(event.tags)}, backupKey);
+      return finalizeEvent({...event,tags:backupAuthTags(event.tags)}, this.#key);
     };
     activeReplicas.add(this);
   }
@@ -457,8 +434,7 @@ export class RecoveryReplicas {
     clearTimeout(this.retryTimer);
     for (const stop of this.stops) stop();
     for (const job of this.jobs.splice(0)) job.cancel();
-    if(this.backupPool!==this.pool)this.backupPool.destroy();
-    if(this.ownsPool)this.pool.destroy();
+    this.pool.destroy();
   }
   private drain() {
     clearTimeout(this.retryTimer);
@@ -530,241 +506,33 @@ export class RecoveryReplicas {
     return { job: job!, result };
   }
   // One reconnect owner for live hints; bounded history uses the read owner.
-  private hints(filter:(state:{since:number})=>Filter|Filter[],onEvent:(event:Event)=>void,onGap:((relay:string)=>void)|undefined,onDisconnect:((relay:string)=>void)|undefined,seen?:Set<string>,onReady?:(relay:string)=>void,
-    route?:{pool:SimplePool;relay?:string;authenticate?:HintRetry["authenticate"];authRequired?:HintRetry["authRequired"]}){
-    const close=relayHints(route?.pool??this.pool,route?.relay?[route.relay]:this.relays,()=>this.closed,filter,event=>{
-      if(seen){if(seen.has(event.id))return;this.remember(event);}onEvent(event);
-    },onGap,onDisconnect,onReady,undefined,{after:this.retryAfter,failed:this.failed,ready:this.communicated,...route});
-    const stop=Object.assign(()=>{close();this.stops.delete(stop);},{resume:close.resume,wake:close.wake});this.stops.add(stop);return stop;
-  }
-  watch(author: string, onEvent: (event: Event) => void, onGap: () => void = () => {},onDisconnect:()=>void=()=>{}) {
-    // The recovery hint stream keeps its own bounded dedup: own publication
-    // echoes and reconnects never look like remote changes.
-    return this.hints(
-      state => ({ authors: [author], kinds: [KIND], "#d": [RECOVERY_TAG], since: state.since, limit: PAGE_SIZE }),
-      onEvent, onGap, onDisconnect, this.known, undefined, {pool:this.backupPool, authenticate:this.signBackup ? (_url, connection)=>connection.auth(this.signBackup!) : undefined});
-  }
-  // Bounded delivery receiving for every known trade recipient: one stable
-  // live hint stream plus one bounded historical traversal per relay through
-  // the existing read owner. Recipients are never silently omitted; the key
-  // budget bounds active work with an explicit failure instead. A relay
-  // acknowledgement or empty result is never recipient receipt or settlement.
-  // `onEvent` returns false when the receiver could not take the event
-  // (assembly backpressure): the event is not remembered as seen and one
-  // bounded follow-up catch-up is scheduled in this subscription's own owner.
-  watchDeliveries(recipients: string[], onEvent: (event: Event) => boolean | void, onIncomplete: (recipients: string[]) => void = () => {},
-    signAuth?:(recipient:string,event:EventTemplate)=>Promise<VerifiedEvent>, onChecked?: (recipients: string[]) => void) {
-    const keys = [...new Set(recipients)];
-    if (keys.some(key => !/^[0-9a-f]{64}$/.test(key)))
-      throw new Error("Delivery subscriptions need known recipient chat keys.");
-    if (!keys.length || keys.length > 256)
-      throw new Error("Delivery subscriptions support up to two hundred fifty-six known recipients.");
-    // Filters carry every recipient in bounded groups; relays match any.
-    const groups: string[][] = [];
-    for (let offset = 0; offset < keys.length; offset += 64) groups.push(keys.slice(offset, offset + 64));
-    // Every subscriber owns its callbacks, its abort closure and its walks: a
-    // replacement subscription never inherits the previous one's reads.
-    let aborted = false;
-    const stopped = () => aborted || this.closed;
-    // Delivery dedup is owned here alone: NIP-59 gift wraps randomize their
-    // timestamps, so the live stream cannot use a since cursor, and stored
-    // history walks reach many of the same events. One bounded set per
-    // subscription suppresses duplicates across its live stream and walks.
-    // One dedup owner for this subscription's live stream and walks. A
-    // backpressured event is forgotten so the next read can deliver it, and
-    // retries back off: each consecutive refusal delays the next history pass
-    // longer, while any accepted delivery resets the cadence. There is no
-    // fixed-period scan.
-    const seen = new Set<string>();
-    const refusedRoutes=new Set<string>();
-    let retry: ReturnType<typeof setTimeout> | undefined, refusals = 0;
-    const emit = (event: Event,relay:string) => {
-      if (stopped() || seen.has(event.id)) return;
-      seen.add(event.id);
-      if (seen.size > MAX_DELIVERY_SEEN) seen.delete(seen.values().next().value!);
-      if (onEvent(event) !== false) { refusals = 0; return; }
-      seen.delete(event.id);
-      refusedRoutes.add(relay);
-      for(const route of routes)if(route.relay===relay)for(const group of route.groups)
-        if(event.tags.some(tag=>tag[0]==="p"&&group.includes(tag[1])))route.pending.set(group,true);
-      if (!retry && !stopped())
-        retry = setTimeout(() => { retry = undefined;const routes=[...refusedRoutes];refusedRoutes.clear();for(const relay of routes)catchUp(relay); }, retryDelay(Math.min(++refusals, 6)));
-    };
-    // One walk per relay and recipient group, with a retained follow-up: a
-    // reconnect that asks again while a walk is reading is remembered and
-    // served as soon as that walk finishes, never dropped.
-    const walks = new Map<string, { running: Promise<void>; again: boolean }>();
-    type Route={id:number;relay:string;groups:string[][];pending:Map<string[],boolean>;pool:SimplePool;recipient?:string;sign?:AuthSigner;stop?:()=>void;closed:boolean;live:boolean};
-    let routeSerial=0;
-    const routes=new Set<Route>(),protectedRelays=new Set<string>();
-    // A recipient needs both live coverage and a finished history walk on
-    // every relay. A protected relay has a separate route per recipient.
-    const checked = (group: string[]) => {
-      if (!onChecked || stopped()) return;
-      const ready = group.filter(key => {
-        let covered = 0;
-        for (const route of routes) {
-          if (route.recipient && route.recipient !== key) continue;
-          if (!route.live || [...route.pending.keys()].some(pending => pending.includes(key))) return false;
-          covered++;
-        }
-        return covered === this.relays.length;
+  watch(onEvent: (event: Event) => void, onGap: () => void = () => {}, onDisconnect: () => void = () => {}) {
+    const close = relayHints(this.pool, this.relays, () => this.closed,
+      state => ({ authors: [this.author], kinds: [KIND], "#d": [RECOVERY_TAG], since: state.since, limit: PAGE_SIZE }),
+      event => {
+        // Ignore our own publications and repeats after reconnecting.
+        if (this.known.has(event.id)) return;
+        this.remember(event);
+        onEvent(event);
+      }, onGap, onDisconnect, undefined, undefined, {
+        after: this.retryAfter, failed: this.failed, ready: this.communicated,
+        authenticate: (_url, connection) => connection.auth(this.signBackup),
       });
-      if (ready.length) onChecked(ready);
-    };
-    const begin = (route:Route, group: string[]) => {
-      if(route.closed||retry&&route.pending.get(group))return;
-      const {relay}=route,id = `${route.id}\u0000${group.join(",")}`;
-      const existing = walks.get(id);
-      if (existing) { existing.again = true; return; } // One retained follow-up.
-      route.pending.set(group,false);let complete=true;
-      let entry: { running: Promise<void>; again: boolean };
-      const incomplete=()=>{complete=false;if(!stopped()&&!route.closed)onIncomplete(group);};
-      const running = this.walkRelay(relay, group, event=>emit(event,relay), incomplete, ()=>stopped()||route.closed,
-        {pool:route.pool,sign:route.sign,authRequired:()=>protect(relay)})
-        .then(()=>{
-          // A pass started before a reconnect cannot clear the new gap.
-          if(complete&&!route.closed&&!entry.again&&!route.pending.get(group)){
-            route.pending.delete(group);
-            checked(group);
-          }
-        })
-        .catch(incomplete)
-        .finally(() => {
-          if (walks.get(id) !== entry) return;
-          walks.delete(id); // Release the slot first so the follow-up can start.
-          if (entry.again && !stopped()&&!route.closed) begin(route, group);
-        });
-      entry = { running, again: false };
-      walks.set(id, entry);
-    };
-    const catchUp = (route?:string) => {
-      if (stopped()) return;
-      for(const current of routes)if(!route||current.relay===route)for(const group of current.pending.keys())begin(current,group);
-    };
-    const install=(relay:string,recipient?:string)=>{
-      const ownGroups=recipient?[[recipient]]:groups;
-      const route:Route={id:++routeSerial,relay,recipient,groups:ownGroups,pending:new Map(ownGroups.map(group=>[group,false])),
-        pool:recipient?new WalletRelayPool({enablePing:false,enableReconnect:false}):this.pool,closed:false,live:false};
-      if(recipient&&signAuth)route.sign=async event=>{
-        if(stopped()||route.closed)throw new Error("Delivery subscription closed.");
-        const signed=await signAuth(recipient,event);
-        if(stopped()||route.closed)throw new Error("Delivery subscription closed.");
-        return signed;
-      };
-      routes.add(route);let reconnect=false;
-      route.stop=this.hints(()=>route.groups.map(group=>({kinds:[1059],"#p":group,limit:DELIVERY_PAGE})),
-        event=>emit(event,relay),undefined,()=>{
-          reconnect=true;
-          route.live=false;
-          for(const group of route.groups)route.pending.set(group,route.pending.get(group)??false);
-          if(!stopped()&&!route.closed)onIncomplete(route.groups.flat());
-        },undefined,()=>{
-          route.live=true;
-          if(reconnect){
-            // An older walk may have completed after live coverage was lost.
-            // Readiness reasserts that gap before joining its one follow-up.
-            for(const group of route.groups)route.pending.set(group,route.pending.get(group)??false);
-            catchUp(relay);
-          }else{
-            reconnect=true;
-            checked(route.groups.flat());
-          }
-        },{pool:route.pool,relay,authRequired:recipient?undefined:()=>protect(relay),
-          authenticate:route.sign?async(_relay,connection)=>connection.auth(route.sign!):undefined});
-      for(const group of route.groups)begin(route,group);
-    };
-    const protect=(relay:string)=>{
-      if(stopped()||protectedRelays.has(relay))return;
-      protectedRelays.add(relay);
-      for(const route of routes)if(route.relay===relay){route.closed=true;route.stop?.();routes.delete(route);}
-      // NIP-42 authentication is connection scoped. Never authenticate several
-      // trade recipients (or a wallet key) on one connection or mixed filter.
-      if(signAuth)for(const recipient of keys)install(relay,recipient);
-      else onIncomplete(keys);
-    };
-    for(const relay of this.relays)install(relay);
-    const stop=Object.assign(() => {
-      aborted = true;
-      clearTimeout(retry);
-      walks.clear();
-      for(const route of routes){route.closed=true;route.stop?.();if(route.pool!==this.pool)route.pool.destroy();}routes.clear();
-      this.stops.delete(stop);
-    }, { resume:()=>catchUp(),wake: () => { clearTimeout(retry); retry = undefined; catchUp(); } });
-    this.stops.add(stop);return stop;
-  }
-  private async walkRelay(relay: string, keys: string[], emit: (event: Event) => void, onIncomplete: () => void, aborted: () => boolean,
-    route?:{pool:SimplePool;sign?:AuthSigner;authRequired:()=>void}) {
-    const MAX_ATTEMPTS = 3;
-    let until: number | undefined, pages = 0, widest = 0;
-    const walked = new Set<string>();
-    let attempts = 0;
-    for (;;) {
-      if (aborted()) return;
-      let events: Event[];
-      try {
-        events = await this.schedule(relay, () => this.query(relay, {
-          kinds: [1059], "#p": keys, limit: DELIVERY_PAGE, ...(until !== undefined ? { until } : {}),
-        },route?{...route,closed:aborted}:undefined),false,aborted).result;
-        attempts = 0;
-      } catch {
-        // Ownership is rechecked in rejection paths too: a stopped or replaced
-        // subscriber reports nothing from a late failure.
-        if (aborted()) return;
-        // This relay's history is unavailable, not absent, and not complete.
-        if (++attempts >= MAX_ATTEMPTS) { onIncomplete(); return; }
-        await new Promise(resolve => setTimeout(resolve, retryDelay(attempts)));
-        continue;
-      }
-      // Ownership is rechecked after the awaited read: a stopped or replaced
-      // subscriber must not receive this page.
-      if (aborted()) return;
-      // Traversal progress counts events new to THIS relay's walk; overlap
-      // with another relay is deduplication, never exhaustion.
-      let fresh = 0;
-      for (const event of events) {
-        if (walked.has(event.id)) continue;
-        walked.add(event.id);
-        fresh++;
-        emit(event);
-      }
-      if (!events.length) return; // This relay stores nothing more here.
-      widest = Math.max(widest, events.length);
-      const oldest = [...events].reduce((low, event) => Math.min(low, event.created_at), Infinity);
-      if (!fresh) {
-        // Nothing new from this page. Two very different cases end here: the
-        // relay had nothing older (a narrower page than this walk has already
-        // served), or the inclusive cursor cannot descend because the boundary
-        // second is saturated. Only the second is unproven history — and it is
-        // identified by the timestamp boundary, never by inferring a relay's
-        // advertised capacity from one short result.
-        if (events.length >= widest && until !== undefined && oldest === until) onIncomplete();
-        return;
-      }
-      if (++pages >= MAX_DELIVERY_PAGES) { onIncomplete(); return; } // Resumable boundary, not history.
-      // The cursor walks down the relay's newest-first order. The single
-      // oldest event is excluded from it: a live arrival interleaved mid-page
-      // can carry a randomized timestamp far below the page, and the excluded
-      // slot keeps such an event from dragging the window past uncached
-      // history (at most one repeated event per page).
-      const ordered = [...events].sort((left, right) => right.created_at - left.created_at);
-      until = (ordered[ordered.length - 2] ?? ordered[0])!.created_at;
-    }
+    const stop = Object.assign(() => { close(); this.stops.delete(stop); }, { resume: close.resume, wake: close.wake });
+    this.stops.add(stop);
+    return stop;
   }
   private async query(
     relay: string,
     filter: Filter & { limit: number },
-    route?:{pool:SimplePool;sign?:AuthSigner;authRequired:()=>void;closed?:()=>boolean},
   ): Promise<Event[]> {
     // A cold connection has its own bounded wait. Starting the read deadline
     // before TLS/websocket setup gave a six-second handshake only five seconds
     // to finish, leaving healthy replicas with no actual readback window.
     let connection;
-    const backup = !route && filter.kinds?.length === 1 && filter.kinds[0] === KIND;
-    const sign = route?.sign ?? (backup ? this.signBackup : undefined);
-    try{connection=await (route?.pool??(backup ? this.backupPool : this.pool)).ensureRelay(relay,{connectionTimeout:6000});}
+    try{connection=await this.pool.ensureRelay(relay,{connectionTimeout:6000});}
     catch{throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);}
-    if(this.closed||route?.closed?.())throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);
+    if(this.closed)throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);
     const started=performance.now();timings.relayReads++;
     const readTime = onionHost(new URL(relay).hostname) ? onionRelayRoundTrip : 5000;
     const deadline = Date.now() + readTime;
@@ -789,7 +557,7 @@ export class RecoveryReplicas {
       // past our deadline so an unavailable replica cannot look conclusively empty.
       let authenticated=false;
       const subscribe=()=>{if(finished)return;try {
-          subscription = connection.subscribe([filter], {
+          subscription = connection.subscribe([{...filter,kinds:[KIND],authors:[this.author]}], {
             eoseTimeout: readTime + 1000, // The read deadline wins over synthetic EOSE.
             onevent: (event) => {
               if (finished) return;
@@ -816,10 +584,9 @@ export class RecoveryReplicas {
             onclose: reason => {
               if(finished)return;
               if(authenticationRequired(reason)){
-                if(sign&&!authenticated){authenticated=true;void connection.auth(sign).then(subscribe,()=>{
+                if(!authenticated){authenticated=true;void connection.auth(this.signBackup).then(subscribe,()=>{
                   finish(new RecoveryFailure("unavailable","Recovery relay authentication failed.",relay));connection.close();
                 });return;}
-                route?.authRequired();
               }
               finish(new RecoveryFailure("unavailable","Recovery relay disconnected before readback completed.",relay));
             },
@@ -832,8 +599,7 @@ export class RecoveryReplicas {
   private async acknowledgeAt(relay: string, event: Event): Promise<void> {
     const started=performance.now();timings.relayPublications++;
     timings.backupBytes+=new TextEncoder().encode(JSON.stringify(event)).length;
-    const backup = event.kind === KIND;
-    const [accepted] = (backup ? this.backupPool : this.pool).publish([relay], event, { maxWait: 5000, onauth:backup ? this.signBackup : undefined });
+    const [accepted] = this.pool.publish([relay], event, { maxWait: 5000, onauth:this.signBackup });
     try{
       const reason = await accepted;
       if (reason.startsWith("connection failure:")) throw new Error(reason);
@@ -852,7 +618,7 @@ export class RecoveryReplicas {
     const missing:Event[]=[];
     for(let offset=0;offset<events.length;offset+=PAGE_SIZE){
       const batch=events.slice(offset,offset+PAGE_SIZE);
-      const matches=await this.query(relay,{ids:batch.map(event=>event.id),...(batch.every(event=>event.kind===KIND)?{kinds:[KIND],authors:[batch[0]!.pubkey]}:{}),limit:batch.length}).catch(error=>{
+      const matches=await this.query(relay,{ids:batch.map(event=>event.id),limit:batch.length}).catch(error=>{
         recordRecoveryCheck?.(relay,{outcome:"read-failed",expected:batch.length});
         throw error;
       });
@@ -890,14 +656,12 @@ export class RecoveryReplicas {
     return result;
   }
   private storageParts(event:Event,parts:Event[]) {
+    if(event.kind!==KIND||event.pubkey!==this.author)throw new RecoveryFailure("invalid","Expected a backup for this wallet.");
     const ids=partIDs(event),known=new Map(parts.map(part=>[part.id,part]));
     if(ids.length!==parts.length||known.size!==parts.length)throw new RecoveryFailure("incomplete","Recovery storage parts are incomplete.");
-    if(parts.length&&new TextEncoder().encode(JSON.stringify(event)).length>MAX_RECOVERY_EVENT_BYTES)
-      throw new Error("Recovery storage manifest is too large.");
+    serializeRecoveryEvent(event);
     return ids.map(id=>{
       const part=known.get(id);if(!part)throw new RecoveryFailure("incomplete","Recovery storage parts are incomplete.");
-      if(new TextEncoder().encode(JSON.stringify(part)).length>MAX_RECOVERY_EVENT_BYTES)
-        throw new Error("Recovery storage part is too large.");
       authenticate(event.pubkey,part,PART_DOMAIN);
       return part;
     });
@@ -961,14 +725,6 @@ export class RecoveryReplicas {
     this.barriers.set(key,result);
     return result;
   }
-  // Explicit, trade-scoped readers reuse this pool/scheduler. No subscription,
-  // archive fetch or implicit repair; callers must treat a saturated page as
-  // incomplete and still checkpoint exact events before any financial effect.
-  readEvents(relay:string,filter:Filter):Promise<Event[]> {
-    if(!this.relays.includes(relay)||!Number.isSafeInteger(filter.limit)||!filter.limit||filter.limit<1||filter.limit>100)
-      return Promise.reject(new Error("Recovery query exceeds its configured replica/page bounds."));
-    return this.schedule(relay,()=>this.query(relay,{...filter,limit:filter.limit!})).result;
-  }
   async replicate(event: Event, retained: string[], parts:Event[]=[], verified:(relay:string)=>Promise<void>=async()=>{}): Promise<string[]> {
     parts=this.storageParts(event,parts);
     const accepted = new Set(retained.filter(relay => this.relays.includes(relay)));
@@ -980,17 +736,12 @@ export class RecoveryReplicas {
     }));
     return [...accepted];
   }
-  private async archive(
-    relay: string,
-    author: string,
-  ): Promise<Map<string, Event>> {
+  private async archive(relay: string): Promise<Map<string, Event>> {
     const events = new Map<string, Event>();
     let until: number | undefined;
     let bytes = 0;
     for (;;) {
       const page = await this.schedule(relay,() => this.query(relay, {
-        authors: [author],
-        kinds: [KIND],
         "#d": [RECOVERY_TAG],
         limit: PAGE_SIZE,
         ...(until === undefined ? {} : { until }),
@@ -1016,10 +767,10 @@ export class RecoveryReplicas {
     }
     // Parts have their own d tag: many chunks created in one second must not
     // saturate the archive's timestamp cursor. Fetch only signed root references.
-    const ids=[...new Set([...events.values()].flatMap(event=>partIDs(authenticate(author,event))))];
+    const ids=[...new Set([...events.values()].flatMap(event=>partIDs(authenticate(this.author,event))))];
     for(let offset=0;offset<ids.length;offset+=PAGE_SIZE){
       const batch=ids.slice(offset,offset+PAGE_SIZE);
-      const parts=await this.schedule(relay,()=>this.query(relay,{ids:batch,kinds:[KIND],authors:[author],limit:batch.length})).result;
+      const parts=await this.schedule(relay,()=>this.query(relay,{ids:batch,limit:batch.length})).result;
       for(const part of parts)if(!events.has(part.id)){
         bytes+=new TextEncoder().encode(JSON.stringify(part)).length;
         if(bytes>MAX_ARCHIVE_BYTES)throw new Error("Recovery archive exceeds the local audit budget.");
@@ -1029,14 +780,13 @@ export class RecoveryReplicas {
     return events;
   }
   private async history(
-    key: Uint8Array,
     local: Event[] = [],
     original: string[] = [],
   ) {
     const urls=[...new Set([...this.relays,...original])];
     const results = await Promise.allSettled(
       urls.map(async relay=>{
-        try{return await this.archive(relay,getPublicKey(key));}
+        try{return await this.archive(relay);}
         catch(error){throw error instanceof RecoveryFailure?error:new RecoveryFailure("invalid");}
       }),
     );
@@ -1047,36 +797,19 @@ export class RecoveryReplicas {
   }
   // A mutable context may start at revision one only after every configured
   // source has answered. A read used for offline exits cannot establish absence.
-  async readContext(key:Uint8Array,entity:string){
-    const {events,results}=await this.history(key);
+  async readHead(entity:string){
+    const {events,results}=await this.history();
     for(const result of results)if(result.status==="rejected")throw result.reason;
-    return recoveryHeads(key,events.values()).get(entity);
+    return recoveryHeads(this.#key,events.values()).get(entity);
   }
   // Independent Bitcoin recovery reads authenticated material without repair,
   // spending authority, a coordinator call or an Ark provider. Either replica
   // or locally retained material can suffice; this never certifies completeness.
-  async read(key: Uint8Array, local: Event[] = []) {
-    const { events } = await this.history(key, local);
-    // An unrelated incomplete trade history must not withhold an independent
-    // exit. Keep self-contained exit/Bitcoin retry records and immutable phase
-    // facts as conflict evidence, without requiring a complete trade history.
-    const author=getPublicKey(key),conversation=getConversationKey(key,author);
-    let exits:Event[];
-    try{exits = [...events.values()].filter(event => {
-      try {
-        const record = decodeRecord(author,conversation,event,events);
-        const financial=/^financial:[0-9a-f]{64}:(submit|finalize|observed|superseded|admission-refused|sale-retired|boarding|boarding-recovery|boarding-finalize|boarding-aborted)$/.exec(record.entity);
-        return record.revision === 1 && record.parent === null && (record.entity.startsWith("exit:") ||
-          record.entity.startsWith("exit-combined:") || record.entity.startsWith("bitcoin:") || record.entity.startsWith("bitcoin-preparation:") || record.entity.startsWith("lightning:") ||
-          reservesWalletInputs(record.entity) || record.entity.startsWith("lightning-send:") || !!financial&&financial[1]===record.payload.stage ||
-          record.entity.startsWith("bitcoin-outcome:")&&record.payload.kind==="bitcoin-dispute-delivery");
-      } catch { return false; }
-    });}finally{conversation.fill(0);}
-    const parts=[...events.values()].filter(event=>event.tags.some(tag=>tag[0]==="d"&&tag[1]===PART_DOMAIN));
-    return recoveryHeads(key,[...exits,...parts]);
+  async read(local: Event[] = []) {
+    const { events } = await this.history(local);
+    return recoveryHeads(this.#key,events.values(),"exit");
   }
   async restore(
-    key: Uint8Array,
     local: Event[] = [],
     validate?: (heads: Map<string, RecoveryHead>) => unknown,
     original: string[] = [],
@@ -1086,7 +819,7 @@ export class RecoveryReplicas {
     // connectivity alone cannot establish that an empty archive is complete.
     // Read each distinct location once; unavailable retired services are not
     // mandatory, but all available original records participate in validation.
-    const { events, results: settled, urls } = await this.history(key, local, original);
+    const { events, results: settled, urls } = await this.history(local, original);
     for (let index=0;index<settled.length;index++){
       const result=settled[index];
       if(result.status==="rejected"&&(index<this.relays.length||!(result.reason instanceof RecoveryFailure)||result.reason.issue.kind!=="unavailable"))
@@ -1098,7 +831,7 @@ export class RecoveryReplicas {
     // Validate the entire union BEFORE repairing either replica. This includes
     // local heads and pending events, so stale devices cannot overwrite a fork.
     let heads:Map<string,RecoveryHead>;
-    try{heads=recoveryHeads(key,events.values());}
+    try{heads=recoveryHeads(this.#key,events.values());}
     catch(error){throw error instanceof RecoveryFailure?error:new RecoveryFailure("invalid");}
     await validate?.(heads);
     for (const event of [...events.values()].sort((a, b) => a.created_at - b.created_at))
@@ -1138,23 +871,12 @@ export class RecoveryReplicas {
     );
     return heads;
   }
-  // Phrase admission reads the original archives, without repair/publication,
-  // writer authority or a financial readback barrier. Existing encrypted records
-  // cannot be filtered by entity before decryption. Only restore pays this cost.
-  async reservations(key:Uint8Array,local:Event[]=[]){
-    const {events,results}=await this.history(key,local);
-    for(const result of results)if(result.status==="rejected")throw result.reason;
-    const heads=recoveryHeads(key,events.values());
-    if(![...heads.keys()].some(entity=>entity.startsWith("financial:")))
-      throw new RecoveryFailure("incomplete","The selected services returned no authenticated financial history. An empty response cannot establish this wallet’s old reservations; use its original device or recovery locations.");
-    return heads;
-  }
 }
 
 // Shared connection/session hints for recovery and the fixed service channel.
 // Callers own bounded admission/dedup and SQL cursors; this owns reconnect only.
 export function relayHints(pool:SimplePool,relays:string[],closed:()=>boolean,
- filter:(state:{since:number})=>Filter|Filter[],onEvent:(event:Event)=>void,
+ filter:(state:{since:number})=>Filter,onEvent:(event:Event)=>void,
  onGap?:(relay:string)=>void,onDisconnect?:(relay:string)=>void,onReady?:(relay:string)=>void,
  onConnect?:(relay:string,connection:Awaited<ReturnType<SimplePool["ensureRelay"]>>)=>void,
  retry?:HintRetry, connectionTimeout=6000){
@@ -1200,7 +922,7 @@ export function relayHints(pool:SimplePool,relays:string[],closed:()=>boolean,
         state.connection=connection;
         const initial = filter(state);
         state.deadline=setTimeout(reconnect,6000);
-        state.subscription = connection.subscribe(Array.isArray(initial) ? initial : [initial], {
+        state.subscription = connection.subscribe([initial], {
           eoseTimeout: 7000, // Our six-second deadline invalidates synthetic EOSE.
           onevent: event => {
             if (!owned()) return;
@@ -1222,7 +944,6 @@ export function relayHints(pool:SimplePool,relays:string[],closed:()=>boolean,
                   if(owned()){state.subscription=undefined;open(state);}
                 },refused);return;
               }
-              if(retry?.authRequired){retry.authRequired(state.relay);return;}
             }
             reconnect();
           },
@@ -1257,7 +978,7 @@ export function relayHints(pool:SimplePool,relays:string[],closed:()=>boolean,
         const timer=setTimeout(()=>finish(true),6000);state.probe=()=>finish();
         try{
           const filters=filter(state);
-          subscription=connection.subscribe((Array.isArray(filters)?filters:[filters]).map(value=>({...value,ids:["0".repeat(64)],limit:1})),
+          subscription=connection.subscribe([{...filters,ids:["0".repeat(64)],limit:1}],
             {eoseTimeout:7000,oneose:()=>finish(),onevent:()=>finish(),onclose:()=>finish()});
           if(finished)subscription.close();
         }catch{finish(true);}

@@ -26,7 +26,9 @@ On Ark you can spend a payment before it settles on the Bitcoin blockchain. Unti
 
 During a trade, Arket checks the provider’s signature on the payout before sending the traders’ [checkpoint signatures](checkpoints.md#why-does-arket-use-two-steps).
 
-Each VTXO also has an expiry date. [Wallet renewal](../wallet/renewal.md) moves your sats into new VTXOs so you can keep spending them on Ark.
+### Inspect: What happens when a VTXO nears expiry?
+
+Ark outputs have a time limit. [Wallet renewal](../wallet/renewal.md) moves your sats into new outputs so you can keep spending them on Ark.
 
 ## What if the provider goes offline?
 

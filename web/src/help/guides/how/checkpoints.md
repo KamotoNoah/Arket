@@ -22,7 +22,7 @@ If a checkpoint confirms on Bitcoin and its output stays unspent, **the Ark prov
 
 ### Inspect: When does the delay start?
 
-The wait starts when Bitcoin confirms the checkpoint. It lasts about seven days on mainnet. The payment deadline and [escrow renewal](behind-a-trade.md#what-happens-when-escrow-renews) don’t start or reset that clock.
+The wait starts when Bitcoin confirms the checkpoint. It lasts about seven days on mainnet, regardless of the trade’s payment deadline.
 
 The original escrow has its own waiting period on Bitcoin. Even after that delay, spending a secured escrow output takes two of the three keys held by the buyer, seller and arbitrator.
 

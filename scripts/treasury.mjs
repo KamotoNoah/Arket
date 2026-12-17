@@ -2,9 +2,9 @@
 import { readFileSync, writeFileSync, statSync } from "node:fs";
 import { generateMnemonic, validateMnemonic, mnemonicToSeedSync } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
-import { ArkAddress, DefaultVtxo, deriveDescriptorLeafPubKey, SeedIdentity, RestArkProvider,
+import { ArkAddress, DefaultVtxo, deriveDescriptorLeafPubKey, SeedIdentity, RestOperatorProvider,
   RestIndexerProvider, EsploraProvider, Wallet, HDDescriptorProvider, resolveDescriptorSigner,
-  InMemoryContractRepository, InMemoryWalletRepository, InMemoryIntentRepository } from "@arkade-os/sdk";
+  InMemoryContractRepository, InMemoryWalletRepository, InMemoryBatchRegistrationRepository } from "@arkade-os/sdk";
 
 const [op, network, input, ...args] = process.argv.slice(2);
 if (!["mainnet","mutinynet"].includes(network) || !input)
@@ -54,12 +54,12 @@ if(op==="init" || op==="descriptor"){
     if(identity.descriptor!==record.descriptor)throw Error("Mnemonic differs from the recovery record.");
     const repo=new InMemoryWalletRepository();
     const signer=await resolveDescriptorSigner(leaf(index),identity,await HDDescriptorProvider.create(identity,repo));
-    const provider=new RestArkProvider(CHAIN.arkURL,{validateInfo(info){
+    const provider=new RestOperatorProvider(CHAIN.arkURL,{validateInfo(info){
       if(info.network!==CHAIN.sdk||info.signerPubkey!==CHAIN.signer||info.unilateralExitDelay!==BigInt(CHAIN.exitDelay))throw Error("Operator policy changed.");
     }});
     const wallet=await Wallet.create({identity:signer,walletMode:"static",settlementConfig:false,manualOnchainSync:true,
-      arkProvider:provider,indexerProvider:indexer,onchainProvider:new EsploraProvider(CHAIN.bitcoinURL),
-      storage:{walletRepository:repo,contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryIntentRepository()}});
+      operatorProvider:provider,indexerProvider:indexer,onchainProvider:new EsploraProvider(CHAIN.bitcoinURL),
+      storage:{walletRepository:repo,contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryBatchRegistrationRepository()}});
     try{
       if(await wallet.getAddress()!==script(index).address(CHAIN.hrp,serverPubKey).encode())throw Error("Recovered wallet address differs.");
       console.log(await wallet.send({address,amount}));

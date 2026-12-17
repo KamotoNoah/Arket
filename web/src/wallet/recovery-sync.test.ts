@@ -1,19 +1,15 @@
-import {RECOVERY_TAG} from "./recovery";
 import "fake-indexeddb/auto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import {randomBytes} from "node:crypto";
 import {setTimeout as latency} from "node:timers/promises";
-import {gzipSync} from "fflate";
-import {encrypt,getConversationKey} from "nostr-tools/nip44";
-import {finalizeEvent} from "nostr-tools/pure";
-import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { generateSecretKey } from "nostr-tools/pure";
 import { relayFixture } from "../../test/relay-fixture";
-import { RecoveryReplicas, recoveryEvent, recoveryBundle,decodeRecovery,recoveryHeads,MAX_RECOVERY_EVENT_BYTES,retryDelay, type RecoveryRecord } from "./recovery";
+import { recoveryDigest, RecoveryReplicas, recoveryBundle,decodeRecovery,recoveryHeads,MAX_RECOVERY_EVENT_BYTES,retryDelay, type RecoveryRecord } from "./recovery";
 import {observeRecoveryChecks,type RecoveryCheck} from "./timings";
 import { RecoveryOutbox } from "./recovery-outbox";
-import { queueRecovery, recoveryRecord,saveRecovery,recoveryDigest,saveBitcoinStatus,pendingReplication } from "./recovery-store";
+import { queueRecovery, recoveryRecord,saveRecovery,pendingReplication } from "./recovery-store";
 
 const base: RecoveryRecord = { domain: "arket.recovery.v2", network: "mutinynet",
   entity: "identity", revision: 1, parent: null, payload: { profile: "fixture" } };
@@ -39,17 +35,43 @@ test("bounded outbox admission reaches beyond four unresolved heads without disc
  }finally{outbox.close();key.fill(0);}
 });
 
-test("a route-specific outbox traverses foreign pages then stops without periodic scans",async()=>{
- const account=crypto.randomUUID(),key=generateSecretKey(),relays=["ws://127.0.0.1:1/","ws://127.0.0.1:2/"];
- await Promise.all(Array.from({length:9},(_,i)=>queueRecovery(account,key,`fixture:route-${i}`,{kind:"exit",fixture:i},true)));
- let preparations=0,publications=0,done!:()=>void;const completed=new Promise<void>(resolve=>{done=resolve;});
- const replicas={relays,retryReady:true,replicate:async()=>{publications++;return relays;}} as unknown as RecoveryReplicas;
- const outbox=new RecoveryOutbox(account,replicas,done,async()=>{preparations++;},row=>row.entity==="fixture:route-8");
- try{
-  outbox.wake();await Promise.race([completed,new Promise((_,reject)=>setTimeout(()=>reject(new Error("route traversal stalled")),1000))]);
-  assert.equal(publications,1);assert.equal((await recoveryRecord(account,"fixture:route-8"))?.pending,0);
-  await latency(50);const reads=preparations;await latency(50);assert.equal(preparations,reads,"completed foreign traversal has no poller");
- }finally{outbox.close();key.fill(0);}
+test("lost acknowledgements recover stored events and resend only the missing exact event", async () => {
+  const a = await relayFixture(), b = await relayFixture();
+  a.loseAcks = b.loseAcks = true; // Stored, but every OK reply is lost.
+  const account = crypto.randomUUID(), key = generateSecretKey();
+  const replicas = new RecoveryReplicas([a.url,b.url],key), outbox = new RecoveryOutbox(account, replicas);
+  try {
+    const records = await Promise.all([1,2,3].map(i=>queueRecovery(account,key,`exit:ack-${i}`,{kind:"exit",fixture:i},true)));
+    const persisted = records.map(record => record.event);
+    outbox.wake();
+    const started=performance.now();
+    for (let attempt = 0; attempt < 200 && !persisted.every(event => a.records.has(event.id) && b.records.has(event.id)); attempt++) await latency(120);
+    assert.ok(persisted.every(event => a.records.has(event.id) && b.records.has(event.id)));
+    const allStoredMs=performance.now()-started;
+    let pending = await pendingReplication(account);
+    assert.equal(pending.length, persisted.length, "lost acknowledgements stay pending");
+    // One stored event disappears before retry. Exact readback can acknowledge
+    // the other copies without publishing again.
+    const missing = persisted[0]!;
+    a.records.delete(missing.id);
+    const firstWrites = a.writes.length;
+    const secondWrites = b.writes.length;
+    a.loseAcks = b.loseAcks = false;
+    for (let attempt = 0; attempt < 600; attempt++) {
+      pending = await pendingReplication(account);
+      if (!pending.length) break;
+      await latency(120);
+    }
+    assert.equal((await pendingReplication(account)).length, 0);
+    assert.deepEqual(a.writes.slice(firstWrites), [missing.id]);
+    assert.equal(b.writes.length, secondWrites);
+    for (const event of persisted) {
+      const bytes = JSON.stringify(event);
+      assert.ok(JSON.stringify(a.records.get(event.id)) === bytes, "first relay retained the original wire event");
+      assert.ok(JSON.stringify(b.records.get(event.id)) === bytes, "second relay retained the original wire event");
+    }
+    console.info(JSON.stringify({fixture:"every ACK lost then recovered",records:persisted.length,allStoredMs:Math.round(allStoredMs),completionMs:Math.round(performance.now()-started),exactRetry:true}));
+  } finally { outbox.close(); replicas.close(); key.fill(0); await a.close(); await b.close(); }
 });
 
 test("SDK swap outbox admission preserves saved ciphertext and rejects stale preparation",async()=>{
@@ -69,7 +91,7 @@ test("SDK swap outbox admission preserves saved ciphertext and rejects stale pre
 });
 
 test("chunk publication profile keeps exact bundles and bounded work under asymmetric acknowledgements",async t=>{
-  const a=await relayFixture(),b=await relayFixture(),client=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey();
+  const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),client=new RecoveryReplicas([a.url,b.url],key);
   try{
     const bundle=recoveryBundle(key,{...base,entity:"exit:profile",payload:{graph:randomBytes(300000).toString("hex")}}),parts=bundle.parts!;
     assert.ok(parts.length>=12);
@@ -94,7 +116,7 @@ test("chunk publication profile keeps exact bundles and bounded work under asymm
 });
 
 test("backup diagnostics distinguish acknowledged parts from incomplete exact readback",async()=>{
-  const a=await relayFixture(),b=await relayFixture(),client=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey();
+  const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),client=new RecoveryReplicas([a.url,b.url],key);
   const checks=new Map<string,RecoveryCheck[]>();
   const stop=observeRecoveryChecks((relay,check)=>{
     const values=checks.get(relay)??[];values.push(check);checks.set(relay,values);
@@ -114,11 +136,11 @@ test("backup diagnostics distinguish acknowledged parts from incomplete exact re
 });
 
 test("a late write acknowledgement recovers a complete copy without retransmission",async()=>{
-  const a=await relayFixture(),b=await relayFixture(),client=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey();
+  const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),client=new RecoveryReplicas([a.url,b.url],key);
   const entered=deferred(),release=deferred(),checks:RecoveryCheck[]=[];
   const stop=observeRecoveryChecks((relay,check)=>{if(relay===client.relays[1])checks.push(check);});
   try{
-    const record=recoveryEvent(key,base);
+    const record=recoveryBundle(key,base).event;
     b.beforeMessage=async message=>{
       if(message[0]==="EVENT"&&(message[1] as {id:string}).id===record.id){entered.resolve();await release.promise;}
     };
@@ -144,8 +166,9 @@ test("a late write acknowledgement recovers a complete copy without retransmissi
 
 test("the outbox resends only absent parts after a write times out without storage",async()=>{
   const relays=await Promise.all([relayFixture(),relayFixture(),relayFixture()]);
-  const [a,b,c]=relays,client=new RecoveryReplicas(relays.map(relay=>relay.url));
-  const account=crypto.randomUUID(),key=generateSecretKey(),completed=deferred();
+  const key=generateSecretKey();
+  const [a,b,c]=relays,client=new RecoveryReplicas(relays.map(relay=>relay.url), key);
+  const account=crypto.randomUUID(),completed=deferred();
   const entity=`exit:${"ab".repeat(32)}:0`;
   const outbox=new RecoveryOutbox(account,client,records=>{if(records.length)completed.resolve();});
   try{
@@ -176,7 +199,7 @@ test("the outbox resends only absent parts after a write times out without stora
 });
 
 test("a held part acknowledgement does not idle the publication window or block the other replica",async t=>{
-  const a=await relayFixture(),b=await relayFixture(),client=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey(),hold=deferred();
+  const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),client=new RecoveryReplicas([a.url,b.url],key),hold=deferred();
   try{
     const bundle=recoveryBundle(key,{...base,payload:{graph:randomBytes(150000).toString("hex")}}),parts=bundle.parts!,publish=client.pool.publish.bind(client.pool);
     assert.ok(parts.length>4);let settled=false;
@@ -192,7 +215,7 @@ test("a held part acknowledgement does not idle the publication window or block 
 });
 
 test("one stalled relay cannot occupy every slot while the other completes its exact bundle",async t=>{
-  const a=await relayFixture(),b=await relayFixture(),client=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey(),hold=deferred();
+  const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),client=new RecoveryReplicas([a.url,b.url],key),hold=deferred();
   let checkpoint:Promise<void>|undefined;
   try{
     const bundle=recoveryBundle(key,{...base,payload:{graph:randomBytes(150000).toString("hex")}}),parts=bundle.parts!,publish=client.pool.publish.bind(client.pool);
@@ -215,7 +238,7 @@ test("one stalled relay cannot occupy every slot while the other completes its e
 });
 
 test("a sustained financial queue admits bounded background work without sacrificing financial capacity",async()=>{
-  const client=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"]),hold=deferred(),order:string[]=[];
+  const client=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"], generateSecretKey()),hold=deferred(),order:string[]=[];
   const scheduler=client as unknown as {schedule<T>(relay:string,action:()=>Promise<T>,critical?:boolean):{result:Promise<T>}};
   const pending:Promise<unknown>[]=[];let active=0,maxActive=0;
   try{
@@ -226,55 +249,6 @@ test("a sustained financial queue admits bounded background work without sacrifi
     assert.ok(order.indexOf("recovery")<=8,"foreground work permanently starved recovery");
     assert.ok(maxActive<=4);assert.equal(order.filter(value=>value==="financial").length,36);
   }finally{hold.resolve();client.close();}
-});
-
-test("local Bitcoin display observations survive an audit without changing dispatch or signed bytes",async()=>{
-  const account=crypto.randomUUID(),key=generateSecretKey(),entity="financial:"+"01".repeat(32)+":boarding";
-  const saved=await queueRecovery(account,key,entity,{stage:"boarding",fixture:true},true);
-  const status={txid:"02".repeat(32),confirmed:true,checkedAt:2};
-  await saveBitcoinStatus(account,entity,saved.event.id,status);
-  await saveRecovery(account,{...saved,pending:0,dispatch:undefined});
-  await saveBitcoinStatus(account,entity,saved.event.id,{...status,confirmed:false,checkedAt:1});
-  const restored=await recoveryRecord(account,entity);
-  assert.ok(JSON.stringify(restored?.event)===JSON.stringify(saved.event));assert.deepEqual(restored?.bitcoinStatus,status);assert.equal(restored?.dispatch?.state,"prepared");
-  assert.equal(decodeRecovery(key,restored!.event).payload.bitcoinStatus,undefined);
-  await assert.rejects(saveBitcoinStatus(account,entity,"wrong event",status));
-  key.fill(0);
-});
-
-test("new multi-output bundles store shared ancestors once and restore exact original packages; pending events remain immutable",async t=>{
-  const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey(),account=crypto.randomUUID();
-  try{
-    a.maxEventBytes=b.maxEventBytes=MAX_RECOVERY_EVENT_BYTES;
-    const raw=randomBytes(100000).toString("hex"),root=randomBytes(40000).toString("hex");
-    const pkg={version:1,network:"mutinynet",sweepAddress:"fixture",feeRate:1,createdAt:1,vtxos:[],
-      steps:[{kind:"bump",parentTxid:"fixture",parentHex:raw,forVtxos:[]}],totals:{txCount:1,totalFeeSats:0,fundingRequiredSats:0,recoveredSats:0}};
-    const record={...base,entity:"financial:fixture:finalize",payload:{stage:"finalize",exits:Array.from({length:3},(_,vout)=>({
-      outpoint:`fixture:${vout}`,package:JSON.stringify({...pkg,vtxos:[{outpoint:`fixture:${vout}`}]}),roots:{fixture:root}}))}};
-    const compressed=gzipSync(new TextEncoder().encode(JSON.stringify(record))),pubkey=getPublicKey(key);
-    const original=finalizeEvent({kind:78,created_at:1,tags:[["d",RECOVERY_TAG]],content:encrypt("gzip:"+Buffer.from(compressed).toString("base64"),getConversationKey(key,pubkey))},key);
-    // Synchronous fixture work only: process CPU and sampled heap are not
-    // browser/live latency or peak memory, and heap deltas can include GC.
-    const heapBefore=process.memoryUsage().heapUsed,cpuBefore=process.cpuUsage(),encodeStart=performance.now();
-    const bundle=recoveryBundle(key,record),encodeMs=performance.now()-encodeStart,encodeCPU=process.cpuUsage(cpuBefore);
-    const heapAfterEncode=process.memoryUsage().heapUsed,decodeCPUStart=process.cpuUsage(),decodeStart=performance.now();
-    assert.deepEqual(decodeRecovery(key,bundle.event,bundle.parts),record);
-    const decodeMs=performance.now()-decodeStart,decodeCPU=process.cpuUsage(decodeCPUStart),heapAfterDecode=process.memoryUsage().heapUsed;
-    const wire=[bundle.event,...bundle.parts??[]].reduce((n,event)=>n+Buffer.byteLength(JSON.stringify(event)),0);
-    assert.ok(wire<Buffer.byteLength(JSON.stringify(original))*0.65);
-    await replicas.checkpoint(bundle.event,bundle.parts);
-    assert.equal(a.reads.filter(read=>read.ids).length,1);assert.equal(b.reads.filter(read=>read.ids).length,1);
-    assert.deepEqual((await replicas.restore(key)).get(record.entity)?.record,record);
-    await saveRecovery(account,{entity:record.entity,event:original,digest:recoveryDigest(record.payload),pending:1,dispatch:{state:"prepared"}});
-    assert.equal((await queueRecovery(account,key,record.entity,record.payload,true)).event.id,original.id);
-    assert.deepEqual(decodeRecovery(key,original),record);
-    t.diagnostic(JSON.stringify({fixture:"self-contained shared ancestors",outputs:3,parts:bundle.parts?.length??0,
-      previousEventBytes:Buffer.byteLength(JSON.stringify(original)),newBundleBytes:wire,
-      encodeMs:+encodeMs.toFixed(2),encodeCPUMs:+((encodeCPU.user+encodeCPU.system)/1000).toFixed(2),
-      decodeMs:+decodeMs.toFixed(2),decodeCPUMs:+((decodeCPU.user+decodeCPU.system)/1000).toFixed(2),
-      heapBefore,heapAfterEncode,heapAfterDecode,peakMemoryMeasured:false,
-      extraDependencyFetches:0,exactOriginalPayload:true,liveNetwork:false}));
-  }finally{replicas.close();await a.close();await b.close();key.fill(0);}
 });
 
 test("bounded storage authenticates ordered parts, preserves existing pending events and exact retry bytes",async()=>{
@@ -293,17 +267,13 @@ test("bounded storage authenticates ordered parts, preserves existing pending ev
   const first=await queueRecovery(account,key,record.entity,record.payload,true);
   const exact=JSON.stringify(first);
   assert.equal(JSON.stringify(await queueRecovery(account,key,record.entity,record.payload,true)),exact);
-  // Installing a new encoder must NEVER replace an existing oversized event.
-  const original=recoveryEvent(key,{...record,entity:"exit:pending"});
-  await saveRecovery(account,{entity:"exit:pending",event:original,digest:recoveryDigest(record.payload),pending:1,dispatch:{state:"prepared"}});
-  const pending=await queueRecovery(account,key,"exit:pending",record.payload,true);
-  assert.equal(JSON.stringify(pending.event),JSON.stringify(original));assert.equal(pending.parts,undefined);
   key.fill(0);
 });
 
 test("chunk barriers require each complete replica, survive interruption/audit and publish nothing for unchanged records",async t=>{
-  const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
-  const key=generateSecretKey(),account=crypto.randomUUID();
+  const key=generateSecretKey();
+  const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url],key);
+  const account=crypto.randomUUID();
   a.maxEventBytes=b.maxEventBytes=MAX_RECOVERY_EVENT_BYTES;
   try{
     const saved=await queueRecovery(account,key,"exit:large",{kind:"exit",graph:randomBytes(300000).toString("hex")},true);
@@ -328,7 +298,7 @@ test("chunk barriers require each complete replica, survive interruption/audit a
     for(const relay of [a,b])for(const read of relay.reads)
       assert.deepEqual(new Set(read.ids),new Set(events.map(event=>event.id)));
     for(const relay of [a,b])for(const event of events)assert.equal(JSON.stringify(relay.records.get(event.id)),JSON.stringify(event));
-    const heads=await replicas.restore(key,events);
+    const heads=await replicas.restore(events);
     const restored=heads.get(saved.entity)!;
     await saveRecovery(account,{...saved,event:restored.event,parts:restored.parts,pending:0,dispatch:undefined});
     // Audit acknowledges storage only; a proven-unsent operation stays unsent.
@@ -336,10 +306,10 @@ test("chunk barriers require each complete replica, survive interruption/audit a
     const retry=await queueRecovery(account,key,saved.entity,decodeRecovery(key,saved.event,saved.parts).payload,true);
     assert.ok(JSON.stringify([retry.event,...retry.parts!])===JSON.stringify(events),"audit/retry must preserve every signed byte");
     assert.equal(retry.digest,saved.digest);assert.equal(retry.pending,0);
-    await replicas.restore(key);
+    await replicas.restore();
     assert.equal(a.writes.length+b.writes.length,publications);
     b.disconnectOnRead=true;
-    assert.equal((await replicas.read(key)).get(saved.entity)?.event.id,saved.event.id);
+    assert.equal((await replicas.read()).get(saved.entity)?.event.id,saved.event.id);
     t.diagnostic(JSON.stringify({fixture:"bounded authenticated recovery chunks",parts:saved.parts!.length,
       maxEventBytes:Math.max(...events.map(event=>Buffer.byteLength(JSON.stringify(event)))),publications,readRequests:reads,
       retryBarrierWaitMs:+wait.toFixed(2),unchangedPublications:0,connections:a.connections+b.connections}));
@@ -347,7 +317,7 @@ test("chunk barriers require each complete replica, survive interruption/audit a
 });
 
 test("root acknowledgement cannot hide an evicted part; interrupted history repair retains exact bundles",async()=>{
-  const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey();
+  const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),replicas=new RecoveryReplicas([a.url,b.url],key);
   try{
     const bundle=recoveryBundle(key,{...base,entity:"exit:large",payload:{kind:"exit",graph:randomBytes(100000).toString("hex")}});
     const events=[bundle.event,...bundle.parts!],lost=bundle.parts![0];
@@ -356,17 +326,17 @@ test("root acknowledgement cannot hide an evicted part; interrupted history repa
     assert.ok(a.records.has(bundle.event.id));assert.ok(!a.records.has(lost.id));
     a.beforeRead=undefined;b.records.delete(lost.id);
     const before=a.writes.length+b.writes.length;
-    await assert.rejects(replicas.restore(key),/parts are incomplete/);
+    await assert.rejects(replicas.restore(),/parts are incomplete/);
     assert.equal(a.writes.length+b.writes.length,before);
-    await replicas.restore(key,events);
+    await replicas.restore(events);
     for(const relay of [a,b])for(const event of events)assert.equal(JSON.stringify(relay.records.get(event.id)),JSON.stringify(event));
     const repaired=a.writes.length+b.writes.length;
-    await replicas.restore(key);assert.equal(a.writes.length+b.writes.length,repaired);
+    await replicas.restore();assert.equal(a.writes.length+b.writes.length,repaired);
   }finally{replicas.close();await a.close();await b.close();key.fill(0);}
 });
 
 test("readable saved chunks cannot replace acknowledgements from an unavailable replica",async()=>{
-  const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey();
+  const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),replicas=new RecoveryReplicas([a.url,b.url],key);
   try{
     const bundle=recoveryBundle(key,{...base,payload:{graph:randomBytes(100000).toString("hex")}});
     for(const relay of [a,b])for(const event of [bundle.event,...bundle.parts!])relay.records.set(event.id,event);
@@ -380,29 +350,29 @@ test("readable saved chunks cannot replace acknowledgements from an unavailable 
 
 test("independent exit reads need one available replica and never repair or certify the rest of history", async () => {
   const a=await relayFixture();const b=await relayFixture();
-  const replicas=new RecoveryReplicas([a.url,b.url]);const key=generateSecretKey();
+  const key=generateSecretKey(),replicas=new RecoveryReplicas([a.url,b.url],key);
   try {
-    const exit=recoveryEvent(key,{...base,entity:"exit:fixture",payload:{kind:"exit",fixture:true}});
-    const incomplete=recoveryEvent(key,{...base,entity:"operation:unrelated",revision:2,parent:"01".repeat(32)});
+    const exit=recoveryBundle(key,{...base,entity:"exit:fixture",payload:{kind:"exit",fixture:true}}).event;
+    const incomplete=recoveryBundle(key,{...base,entity:"operation:unrelated",revision:2,parent:"01".repeat(32)}).event;
     a.records.set(exit.id,exit);a.records.set(incomplete.id,incomplete);
     b.disconnectOnRead=true;
-    const records=await replicas.read(key);
+    const records=await replicas.read();
     assert.equal(records.get("exit:fixture")?.event.id,exit.id);
     assert.equal(records.size,1);
-    await assert.rejects(replicas.restore(key)); // Full authority still needs both complete replicas.
+    await assert.rejects(replicas.restore()); // Full authority still needs both complete replicas.
     assert.equal(a.writes.length+b.writes.length,0);
     b.disconnectOnRead=false;b.records.set(exit.id,exit);
-    await assert.rejects(replicas.restore(key),/incomplete/);
+    await assert.rejects(replicas.restore(),/incomplete/);
     assert.equal(a.writes.length+b.writes.length,0);
   } finally { replicas.close();await a.close();await b.close(); }
 });
 
 test("asynchronous exit validation finishes before any archive repair", async () => {
   const a=await relayFixture();const b=await relayFixture();
-  const replicas=new RecoveryReplicas([a.url,b.url]);const key=generateSecretKey();
+  const key=generateSecretKey(),replicas=new RecoveryReplicas([a.url,b.url],key);
   try {
-    const event=recoveryEvent(key,base);a.records.set(event.id,event);
-    await assert.rejects(replicas.restore(key,[],async () => {
+    const event=recoveryBundle(key,base).event;a.records.set(event.id,event);
+    await assert.rejects(replicas.restore([],async () => {
       await Promise.resolve();
       throw new Error("invalid exit graph fixture");
     }),/invalid exit graph/);
@@ -415,27 +385,27 @@ async function until(relay: Awaited<ReturnType<typeof relayFixture>>, predicate:
 
 test("live subscriptions, checkpoints and outbox reuse two sockets; reconnect only the failed relay incrementally", async t => {
   const a = await relayFixture(); const b = await relayFixture();
-  const replicas = new RecoveryReplicas([a.url, b.url]);
   const key = generateSecretKey();
+  const replicas = new RecoveryReplicas([a.url, b.url],key);
   const received = deferred();
   let changes = 0;
   try {
-    const stop = replicas.watch(getPublicKey(key), () => { changes++; received.resolve(); });
+    const stop = replicas.watch(() => { changes++; received.resolve(); });
     await Promise.all([until(a, () => a.reads.length === 1), until(b, () => b.reads.length === 1)]);
-    const event = recoveryEvent(key, base);
+    const event = recoveryBundle(key, base).event;
     const started = performance.now();
     await Promise.all(Array.from({ length: 20 }, () => replicas.checkpoint(event)));
     const checkpointMs = performance.now() - started;
     assert.equal(a.writes.length, 1); assert.equal(b.writes.length, 1);
     assert.equal(a.reads.length, 2); assert.equal(b.reads.length, 2);
     assert.equal(changes, 0); // Own publication echoes never invalidate recovery.
-    const remote = recoveryEvent(key, { ...base, entity: "remote:item" });
+    const remote = recoveryBundle(key, { ...base, entity: "remote:item" }).event;
     a.publish(remote); b.publish(remote);
     await received.promise;
     await replicas.checkpoint(event); // Flush preceding websocket messages without a timing sleep.
     assert.equal(changes, 1);
     a.disconnect();
-    const offline = recoveryEvent(key, { ...base, entity: "remote:offline" });
+    const offline = recoveryBundle(key, { ...base, entity: "remote:offline" }).event;
     a.records.set(offline.id, offline);
     await until(a, () => a.connections === 2 && a.reads.some((f, i) => i > 2 && !!f.since));
     await replicas.checkpoint(event);
@@ -443,8 +413,8 @@ test("live subscriptions, checkpoints and outbox reuse two sockets; reconnect on
     assert.ok(a.reads.filter(f => f.authors && !f.ids).every(f => f.since !== undefined));
     assert.equal(changes, 2);
     const writes = a.writes.length + b.writes.length;
-    await replicas.restore(key);
-    await replicas.restore(key);
+    await replicas.restore();
+    await replicas.restore();
     // Restore repairs only the offline record missing on b; unchanged audit publishes nothing.
     assert.equal(a.writes.length + b.writes.length, writes + 1);
     t.diagnostic(JSON.stringify({ fixture: "20 concurrent checkpoints", sockets: 2,
@@ -455,14 +425,14 @@ test("live subscriptions, checkpoints and outbox reuse two sockets; reconnect on
 
 test("a stalled audit yields reserved capacity to both strict checkpoint readbacks", async t => {
   const a = await relayFixture(); const b = await relayFixture();
-  const replicas = new RecoveryReplicas([a.url, b.url]);
-  const key = generateSecretKey(); const hold = deferred();
+  const key = generateSecretKey();
+  const replicas = new RecoveryReplicas([a.url, b.url],key); const hold = deferred();
   try {
     a.beforeRead = b.beforeRead = filter => filter.authors && !filter.ids ? hold.promise : Promise.resolve();
-    const audit = replicas.restore(key);
+    const audit = replicas.restore();
     await Promise.all([until(a, () => a.reads.length === 1), until(b, () => b.reads.length === 1)]);
     const started = performance.now();
-    await replicas.checkpoint(recoveryEvent(key, base));
+    await replicas.checkpoint(recoveryBundle(key, base).event);
     const checkpointWaitMs = performance.now() - started;
     assert.equal(a.reads.filter(f => f.ids).length, 1);
     assert.equal(b.reads.filter(f => f.ids).length, 1);
@@ -474,8 +444,8 @@ test("a stalled audit yields reserved capacity to both strict checkpoint readbac
 
 test("queue overload stays bounded, preserves financial capacity and retries exact rejected events", async t => {
   const a = await relayFixture(), b = await relayFixture();
-  const replicas = new RecoveryReplicas([a.url, b.url]), key = generateSecretKey(), hold = deferred();
-  const event = (entity: string) => recoveryEvent(key, { ...base, entity });
+  const key = generateSecretKey(), replicas = new RecoveryReplicas([a.url, b.url],key), hold = deferred();
+  const event = (entity: string) => recoveryBundle(key, { ...base, entity }).event;
   const first = event("exit:held");
   const backgroundIDs = new Set([first.id]);
   const promotedIDs = new Set<string>();
@@ -530,11 +500,11 @@ test("queue overload stays bounded, preserves financial capacity and retries exa
 
 test("first acknowledgement cannot release a checkpoint; interrupted retries reuse exact event bytes", async () => {
   const a = await relayFixture(); const b = await relayFixture();
-  const replicas = new RecoveryReplicas([a.url, b.url]);
-  const key = generateSecretKey(); const hold = deferred();
+  const key = generateSecretKey();
+  const replicas = new RecoveryReplicas([a.url, b.url],key); const hold = deferred();
   try {
     b.beforeRead = filter => filter.ids ? hold.promise : Promise.resolve();
-    const event = recoveryEvent(key, base);
+    const event = recoveryBundle(key, base).event;
     let done = false;
     const pending = replicas.checkpoint(event).then(() => { done = true; });
     await until(b, () => b.reads.length === 1);
@@ -551,15 +521,15 @@ test("first acknowledgement cannot release a checkpoint; interrupted retries reu
   } finally { hold.resolve(); replicas.close(); await a.close(); await b.close(); }
 });
 
-for (const kind of ["observed", "superseded", "lightning-result", "exit"] as const) test(`durable ${kind} outbox coalesces requests, retries only the missing replica and ignores unchanged records`, async t => {
+for (const kind of ["observed", "superseded", "rfq", "exit"] as const) test(`durable ${kind} outbox coalesces requests, retries only the missing replica and ignores unchanged records`, async t => {
   const a = await relayFixture(); const b = await relayFixture();
-  const replicas = new RecoveryReplicas([a.url, b.url]);
-  const account = crypto.randomUUID(); const key = generateSecretKey();
+  const account = crypto.randomUUID(), key = generateSecretKey();
+  const replicas = new RecoveryReplicas([a.url, b.url], key);
   let outbox = new RecoveryOutbox(account, replicas);
   try {
     const id = "01".repeat(32);
-    const entity = kind === "exit" ? `exit:${id}:0` : kind==="lightning-result"?`lightning-result:${id}`:`financial:${id}:${kind}`;
-    const payload = kind === "exit" ? { kind: "exit", fixture: true } : kind==="lightning-result"?{id,funding:"02".repeat(32),outcome:"paid"}:kind === "superseded" ? {stage:kind,replacement:"02".repeat(32)} : { stage: kind, arkTxid: id };
+    const entity = kind === "exit" ? `exit:${id}:0` : kind==="rfq"?`rfq:${id}`:`financial:${id}:${kind}`;
+    const payload = kind === "exit" ? { kind: "exit", fixture: true } : kind==="rfq"?{id,family:"rfq",kind:"lightning_send",state:"settled"}:kind === "superseded" ? {stage:kind,replacement:"02".repeat(32)} : { stage: kind, arkTxid: id };
     const record = await queueRecovery(account, key, entity, payload);
     b.rejectWrites = true;
     await Promise.all(Array.from({ length: 20 }, () => outbox.flush()));
@@ -589,15 +559,16 @@ for (const kind of ["observed", "superseded", "lightning-result", "exit"] as con
 
 test("financial checkpoints retain capacity while both background exit readbacks are held", async t => {
   const a=await relayFixture(),b=await relayFixture();
-  const replicas=new RecoveryReplicas([a.url,b.url]);
-  const account=crypto.randomUUID(),key=generateSecretKey(),hold=deferred();
+  const key=generateSecretKey();
+  const replicas=new RecoveryReplicas([a.url,b.url],key);
+  const account=crypto.randomUUID(),hold=deferred();
   const outbox=new RecoveryOutbox(account,replicas);
   try {
     const exit=await queueRecovery(account,key,`exit:${"04".repeat(32)}:0`,{kind:"exit",fixture:true});
     a.beforeRead=b.beforeRead=filter=>filter.ids?.includes(exit.event.id)?hold.promise:Promise.resolve();
     const background=outbox.flush();
     await Promise.all([until(a,()=>a.reads.some(f=>f.ids?.includes(exit.event.id))),until(b,()=>b.reads.some(f=>f.ids?.includes(exit.event.id)))]);
-    const financial=recoveryEvent(key,{...base,entity:"financial:fixture:submit"});
+    const financial=recoveryBundle(key,{...base,entity:"financial:fixture:submit"}).event;
     const start=performance.now();await replicas.checkpoint(financial);
     const waitMs=performance.now()-start;
     assert.equal((await recoveryRecord(account,exit.entity))?.pending,1);
@@ -610,7 +581,7 @@ test("financial checkpoints retain capacity while both background exit readbacks
 test("unavailable background replicas retry with backoff and cancel on stop", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const account = crypto.randomUUID(); const key = generateSecretKey();
-  const replicas = new RecoveryReplicas(["ws://127.0.0.1:1", "ws://127.0.0.1:2"]);
+  const replicas = new RecoveryReplicas(["ws://127.0.0.1:1", "ws://127.0.0.1:2"], key);
   let attempts = 0;
   t.mock.method(replicas, "replicate", async () => { attempts++; return []; });
   const outbox = new RecoveryOutbox(account, replicas);
@@ -628,27 +599,18 @@ test("unavailable background replicas retry with backoff and cancel on stop", as
 });
 
 test("checkpoint readback coalesces a live echo followed by the same historical event before EOSE",async()=>{
-  const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey();
+  const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),replicas=new RecoveryReplicas([a.url,b.url],key);
   try{
-    const event=recoveryEvent(key,base);let echoes=0;
+    const event=recoveryBundle(key,base).event;let echoes=0;
     a.beforeRead=async filter=>{if(filter.ids?.includes(event.id)){echoes++;a.publish(event);}};
     await replicas.checkpoint(event);
     assert.equal(echoes,1);assert.equal(a.records.get(event.id)?.sig,event.sig);assert.equal(b.records.get(event.id)?.sig,event.sig);
   }finally{replicas.close();await a.close();await b.close();key.fill(0);}
 });
 
-test("readback still rejects distinct records beyond its limit",async()=>{
-  const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey();
-  try{
-    const first=recoveryEvent(key,base),second=recoveryEvent(key,{...base,entity:"other"});
-    a.beforeRead=async()=>{a.publish(first);a.publish(second);};
-    await assert.rejects(replicas.readEvents(replicas.relays[0],{ids:[first.id,second.id],limit:1}),/exceeded the read limit/);
-  }finally{replicas.close();await a.close();await b.close();key.fill(0);}
-});
-
 test("three-replica outbox keeps the failed third copy pending and retries only that location",async()=>{
   const relays=await Promise.all([1,2,3].map(()=>relayFixture())),key=generateSecretKey(),account=crypto.randomUUID();
-  const replicas=new RecoveryReplicas(relays.map(relay=>relay.url));
+  const replicas=new RecoveryReplicas(relays.map(relay=>relay.url), key);
   let outbox=new RecoveryOutbox(account,replicas);
   try{
     const entity=`financial:${"aa".repeat(32)}:observed`;

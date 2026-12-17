@@ -4,13 +4,15 @@ If you already paid, check the original transfer. Don’t pay twice or agree to 
 
 ## I didn’t get a notification
 
-Tap the bell in the top bar to open **Trade updates**. On Android or iPhone, choose **Allow notifications** if it appears. Then choose **Send test** and look for **Arket test**. Use the notification settings beside it if nothing appears. On Android, check **Trade updates** and **Trade sync**. Turn on **Pop on screen** if you want banners and your device offers it.
+Tap the bell to open **Trade updates**.
 
-In a supported browser, choose **Allow browser notifications**.
+- On Android or iPhone, choose **Allow notifications** if prompted. Choose **Send test** and look for **Arket test**. If it doesn’t arrive, check your notification settings.
+- On Android, check **Trade updates** and **Trade sync**. For banners, enable **Pop on screen** if available.
+- In a supported browser, choose **Allow browser notifications**.
 
-For new messages or matches, leave Arket open, connected and unlocked. On Android, **Listening for trade updates** is a quiet notice while you’re away. On desktop, you can turn on **Keep Arket running in the background** in **Settings → Wallet settings**. Closing the window then leaves Arket in the system tray. Your wallet can still lock.
+For new messages or matches, leave Arket open, connected and unlocked. On Android, **Listening for trade updates** means Arket is checking in the background. On desktop, enable **Settings → Wallet settings → Keep Arket running in the background** to leave Arket in the system tray. Your wallet can still lock.
 
-The app can remind you of a deadline it already knows, even after wallet lock. Linux needs Arket open or in the tray. Your device may delay an alert or miss a change while offline. Check the current trade before acting.
+Arket can remind you of saved deadlines while your wallet is locked. On Linux, keep Arket open or in the tray. Alerts can arrive late or miss changes. Check the trade before acting.
 
 To hide portraits and the kind of update, enable **Discreet notifications** in **Settings → Wallet settings**.
 
@@ -32,7 +34,7 @@ Sent Bitcoin to an address or invoice? [Check your wallet payment](../wallet/bal
 
 Keep the Bitcoin locked until you see the full amount in your own account. If the transfer is missing or short, compare the destination, amount, currency and reference with the buyer in chat.
 
-If you’ve received the full payment but can’t see **Release Bitcoin**, check that the buyer chose **I’ve sent**. Their report still counts if [escrow renews](../how/behind-a-trade.md#what-happens-when-escrow-renews). If you can’t resolve the issue, you can [request a ruling](cancel-dispute.md).
+If you’ve received the full payment but can’t see **Release Bitcoin**, check that the buyer chose **I’ve sent**. If you can’t resolve the issue, you can [request a ruling](cancel-dispute.md).
 
 ## Chat closed. What can I do?
 
@@ -58,6 +60,10 @@ If both traders already secured their funds, [review your cancellation and dispu
 
 ## My offer expired without a match
 
-Expiry stops new matches. Arket can [return your deposit automatically](../how/behind-a-trade.md#what-am-i-signing) after a delay if it’s still spendable on Ark. If it remains locked, open **Your trades → Your public offers** and choose **Withdraw now** or **Renew offer**. An expired deposit may need your signature for an Ark batch.
+After expiry, no one can take your offer. Arket can [return your deposit automatically](../how/behind-a-trade.md#what-am-i-signing) after a delay if it’s still spendable on Ark. If it remains locked, open **Your trades → Your public offers** and choose **Withdraw now**. An expired deposit may need your signature for an Ark batch.
 
-If Ark changed its signing key, request the deposit back while Ark still accepts the old key. Once it returns, create a new offer. [Funded trades can move to the new key](../how/behind-a-trade.md#what-happens-when-escrow-renews) without changing the amounts or deadline.
+### Inspect: Can I list the offer again?
+
+Choose **Renew offer** to reuse a deposit that still covers the price and duration. If the deposit has returned, you’ll need to approve a new one. You must confirm funding when a relisted sale matches.
+
+If Ark changed its signing key, request the deposit back while Ark still accepts the old key. Once it returns, create a new offer.

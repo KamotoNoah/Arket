@@ -71,7 +71,7 @@ func methodSupportsCurrency(method, currency string) bool {
 	case "sepa", "sepa-instant":
 		return currency == "EUR"
 	case "swift":
-		return slices.ContainsFunc(swiftProfiles, func(profile SWIFTProfile) bool { return profile.Currency == currency })
+		return slices.ContainsFunc(swiftProfiles, func(profile wire.SWIFTProfile) bool { return profile.Currency == currency })
 	default:
 		return true
 	}
@@ -137,13 +137,17 @@ func OfferLimits() wire.OfferLimits {
 
 func withinOfferLimits(p TradePayload, fiat int64) bool {
 	l := offerLimits
+	if len(p.PaymentOptions) > l.MaxMethods || p.PaymentMethod != "" {
+		return false
+	}
+	methods := PaymentMethods(p.PaymentOptions)
 	if fiat < 1 || fiat > l.MaxFiatMinor || p.PremiumBps < l.MinPremiumBps || p.PremiumBps > l.MaxPremiumBps ||
 		p.PublicDuration < l.MinListing || p.PublicDuration > l.MaxListing || p.PublicDuration%60 != 0 ||
 		!allowedBy(l.Currencies, p.Currency) ||
-		!ValidPaymentMethods(p.PaymentMethods) || len(p.PaymentMethods) > l.MaxMethods || p.PaymentMethod != p.PaymentMethods[0] {
+		!ValidPaymentMethods(methods) {
 		return false
 	}
-	for _, m := range p.PaymentMethods {
+	for _, m := range methods {
 		if !allowedBy(l.Methods, m) {
 			return false
 		}

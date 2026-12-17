@@ -26,10 +26,10 @@ components:
       enum: [mutinynet, mainnet]
     ServiceConnection:
       type: object
-      required: [service, network, relays]
+      required: [coordinator, service, network, relays]
       additionalProperties: false
       properties:
-        coordinator: { type: string, description: Stable coordinator identity required for pinned browser deployments }
+        coordinator: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,63}$', description: Stable coordinator identity for this deployment }
         service: { type: string, pattern: '^[0-9a-f]{64}$' }
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
         relays: { type: array, minItems: 1, maxItems: 3, items: { type: string } }
@@ -82,8 +82,12 @@ components:
       properties:
         currency: { type: string }
         rate: { type: string, description: Currency units per BTC }
-        as_of: { type: string, format: date-time }
-        source: { type: string }
+        as_of:
+          type: string
+          format: date-time
+          description: Preserve the original signed timestamp, including fractional seconds and offset.
+          x-go-type: string
+        source: { type: string, enum: [market], x-enum-varnames: [MarketRateSource] }
         signature: { type: string }
     AdminEvent:
       type: object
@@ -216,19 +220,16 @@ components:
           items: { type: string }
     WalletNetwork:
       type: object
-      required: [signer, arkURL, bitcoinURL, boardingEnabled, lightningEnabled, fixture]
+      required: [network, coordinator, signer, arkURL, bitcoinURL, boardingEnabled, lightningEnabled, fixture, offerLimits, escrowReserve, fundingWindows, paymentWindows]
       properties:
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
-        coordinator: { type: string }
+        coordinator: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,63}$' }
         executorURL: { type: string }
         signer: { type: string }
         arkURL: { type: string }
         bitcoinURL: { type: string }
         bitcoinDisputesAcceptance: { type: boolean }
         boardingEnabled: { type: boolean }
-
-
-
         lightningEnabled: { type: boolean }
         fixture: { type: boolean }
         arbiter: { type: string }
@@ -245,7 +246,7 @@ components:
             additionalProperties: true
         economics: { $ref: "#/components/schemas/TradeEconomics" }
         offerLimits: { $ref: "#/components/schemas/OfferLimits" }
-        escrowReserve: { type: integer, minimum: 367200, multipleOf: 3600 }
+        escrowReserve: { type: integer, minimum: 367200, maximum: 2592000, multipleOf: 3600 }
         swiftProfiles:
           type: array
           items: { $ref: "#/components/schemas/SWIFTProfile" }
@@ -287,10 +288,10 @@ components:
         methods: { type: array, items: { type: string } }
     FundingWindows:
       type: object
-      required: [instant, other]
+      required: [instant, regular, slow]
       properties:
         instant: { $ref: "#/components/schemas/FundingWindowPolicy" }
-        other: { $ref: "#/components/schemas/FundingWindowPolicy" }
+        regular: { $ref: "#/components/schemas/FundingWindowPolicy" }
         slow: { $ref: "#/components/schemas/FundingWindowPolicy" }
     FundingWindowPolicy:
       type: object
@@ -320,7 +321,7 @@ components:
     WriterExecution:
       type: object
       additionalProperties: false
-      required: [authorization, payload]
+      required: [authorization, payload, recovery]
       properties:
         authorization: { $ref: "#/components/schemas/SignedWriterCommand" }
         payload: { type: string, description: Exact saved JSON request bytes bound by the authorization digest }
@@ -367,14 +368,6 @@ components:
         records: { type: array, maxItems: 32, items: { $ref: "#/components/schemas/StoredCoordinatorRecovery" } }
         cursor: { type: string, description: Last committed account recovery position, including the final page }
         next: { type: string }
-    ArkSubmission:
-      type: object
-      additionalProperties: false
-      properties:
-        intentId: { type: string }
-        arkTxid: { type: string }
-        finalArkTx: { type: string }
-        signedCheckpointTxs: { type: array, items: { type: string } }
     WriterCommand:
       type: object
       additionalProperties: false
@@ -383,10 +376,10 @@ components:
         key: { type: string }
         device: { type: string }
         command_id: { type: string }
-        action: { type: string, enum: [status, claim, release, authorize, dispatch, receipt, reconcile, resume, cancel, archive] }
+        action: { type: string, enum: [status, claim, release, dispatch, reconcile, resume, cancel, archive] }
         expected_fence: { $ref: "#/components/schemas/Decimal" }
         operation_id: { type: string }
-        phase: { type: string, enum: ["", submit, finalize, confirm, nonces, signatures, abort] }
+        phase: { type: string, enum: ["", submit, finalize] }
         digest: { type: string }
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
         coordinator: { type: string }
@@ -486,7 +479,7 @@ components:
         maximum_sats: { $ref: "#/components/schemas/Decimal" }
         maximum_fiat_minor: { $ref: "#/components/schemas/Decimal" }
         economics: { $ref: "#/components/schemas/TradeEconomics" }
-        trade_window: { type: integer, description: Maker-signed fixed window in seconds for methods using the class policy. SEPA and SWIFT use their signed method-specific rules. }
+        trade_window: { type: integer, description: Duration in seconds of the first maker-signed payment option. The payment clock uses the option selected by the taker. }
         fiat_currency: { type: string, pattern: "^[A-Z]{3}$" }
         fiat_minor: { $ref: "#/components/schemas/Decimal" }
         policy_id: { type: string }

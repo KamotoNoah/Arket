@@ -1,12 +1,10 @@
-import {openDisclosure} from "./helpers";
-import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {openSettingsSection,receiveArkAddress, reconnectWallet} from "./helpers";
+import {receiveArkAddress,createWallet,connectWallet,unlockWallet} from "./helpers";
+import {openDisclosure,chooseReceiveFormat,openSettingsSection,navigate} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,connectWallet,navigate,unlockWallet} from "./helpers";
-import {uiCapture} from "./ui-review";
+import {uiCapture,uiReflow} from "./ui-review";
 
 test("manual renewal explains when eligible funds cannot form a batch",async({browser})=>{
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
@@ -46,7 +44,7 @@ for(const mode of ["renewal","swept recovery","lost reply","fee"] as const)
 test(`SDK ordinary maintenance without coordinator permission or recovery relays: ${mode}`,async({browser})=>{
  test.setTimeout(60000);
  const a=await relayFixture(),b=await relayFixture();a.rejectWrites=b.rejectWrites=true;a.disconnectOnRead=b.disconnectOnRead=true;
- const f=await boardingFixture({recoveryRelays:[a.url,b.url],autonomousSweptRecovery:mode==="swept recovery"});
+ const f=await boardingFixture({recoveryRelays:[a.url,b.url]});
  const context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
  let writerRequests=0;
  let releaseNonces!:()=>void,enteredNonces!:()=>void;
@@ -99,7 +97,7 @@ test(`SDK ordinary maintenance without coordinator permission or recovery relays
    await page.reload();await unlockWallet(page);await navigate(page,"Home");
    await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
    await expect(page.locator("[data-wallet-balance]")).toContainText("5,000");
-   await expect(page.locator(".wallet-security-line")).toContainText("waiting for provider confirmation");
+   await expect(page.locator(".wallet-security-line")).toContainText("Waiting for the provider to confirm wallet maintenance. You can still spend unreserved funds.");
    await expect(page.locator(".wallet-security-line").getByRole("button",{name:"View details",exact:true})).toBeVisible();
    expect(coin.isSpent).toBe(false);expect(f.calls.register).toBe(1);
   }else{
@@ -145,7 +143,7 @@ test(`Bitcoin conversion after reload on Home preserves receiving ${receiving}`,
   if(receiving==="paused"){
    // Refresh/reconnect and hints are reads, never renewed conversion consent.
    f.hint();
-   await reconnectWallet(page);
+   await connectWallet(page);
    expect(f.calls.register).toBe(0);expect(f.calls.finalize).toBe(0);
    await navigate(page,"Settings");await openSettingsSection(page,"wallet");
    await page.getByRole("button",{name:"Resume automatic conversion",exact:true}).click();
@@ -248,7 +246,7 @@ for(const width of [1440,390])test(`Bitcoin conversion fee review, progress and 
 for(const mode of ["changed terms and cancellation","lost reply and reload","provider outage"] as const)
 test(`Bitcoin conversion review preserves ${mode}`,async({browser})=>{
  test.setTimeout(60000);
- const {observeWallet,walletState}=await import("../../scripts/live-lightning"),{uiReflow}=await import("./ui-review");
+ const {observeWallet,walletState}=await import("../../scripts/live-lightning");
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}});
  await observeWallet(context);await context.route("https://**",route=>route.abort());
  try{
@@ -373,7 +371,7 @@ test("pausing conversion during durable marker persistence permits a normal revi
    const fixture=globalThis as typeof globalThis&{markerCommitted?:boolean;releaseMarker?:()=>void};
    const put=IDBObjectStore.prototype.put,descriptor=Object.getOwnPropertyDescriptor(IDBTransaction.prototype,"oncomplete")!,held=new WeakSet<IDBTransaction>();let armed=true;
    IDBObjectStore.prototype.put=function(value,...args){
-    if(armed&&this.transaction.db.name.endsWith(".batches")&&value?.state==="waiting_for_batch"&&!value.intentId){armed=false;held.add(this.transaction);}
+    if(armed&&this.transaction.db.name.endsWith(".batches")&&value?.state==="waiting_for_batch"&&!value.registrationId){armed=false;held.add(this.transaction);}
     return Reflect.apply(put,this,[value,...args]);
    };
    Object.defineProperty(IDBTransaction.prototype,"oncomplete",{...descriptor,set(callback){
@@ -429,7 +427,7 @@ for(const width of [1440,390])test(`conversion approval accepts reordered equal 
 
 for(const width of [1440,390])test(`review new deposits while an older conversion stays uncertain: ${width}`,async({browser})=>{
  test.setTimeout(75000);
- const {observeWallet,walletState}=await import("../../scripts/live-lightning"),{uiReflow}=await import("./ui-review");
+ const {observeWallet,walletState}=await import("../../scripts/live-lightning");
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width,height:width===390?844:900}});await observeWallet(context);await context.route("https://**",route=>route.abort());
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");f.info.fees.intentFee.onchainInput="100.0";

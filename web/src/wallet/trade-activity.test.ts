@@ -8,7 +8,7 @@ import {returnContributions,contributionRoles} from "../trade/terms";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {queueRecovery,recoveryRecord,acknowledgeRecovery,watchRecoveryRecords,saveDispatch,saveTradeObservation,saveRecovery} from "./recovery-store";
 import {walletActivityReader,arkHistory} from "./activity";
-import {type Wallet} from "@arkade-os/sdk";
+import {TxType,type Wallet} from "@arkade-os/sdk";
 import {financialPSBT} from "./psbt";
 
 const turn=()=>new Promise<void>(resolve=>setImmediate(resolve));
@@ -24,7 +24,7 @@ test(`failed trade metadata isolates healthy ${stored?"saved":"provider"} eviden
  const get=IDBObjectStore.prototype.get;t.mock.method(IDBObjectStore.prototype,"get",function(this:IDBObjectStore,key:IDBValidKey){
   if(key==="trade:broken"&&fail){failedReads++;throw Error("One unreadable trade");}return get.call(this,key);
  });
- const history={read:async()=>[],invalidate(){},withdrawals:[],lightning:undefined} as any;
+ const history=arkHistory({getTransactionHistory:async()=>[]} as unknown as Wallet);
  const wallet={walletRepository:{async getVtxosForScriptPage(){storage++;return {items:[]};}},indexerProvider:{async getVtxos(){provider++;return {vtxos:[bad,good].map(spend=>({...spend.inputs[0],value:5000,isSpent:true,spentBy:spend.inputs[0].spender}))};}}} as any;
  const reader=walletActivityReader(account,history,()=>({operations:[]}),wallet),request={account,ids:[],tradeTxids:[bad.id,good.id],tradeSpends:reverse?[good,bad]:[bad,good]};
  try{
@@ -43,11 +43,39 @@ function pendingActivity(provider:()=>Promise<{vtxos:unknown[]}>,changed=()=>{})
  const input={txid:"b".repeat(64),vout:0,script:"51",spender:"c".repeat(64)},id="a".repeat(64);
  const account=crypto.randomUUID();
  let storageReads=0,providerReads=0;
- const history={read:async()=>[{key:{arkTxid:"d".repeat(64)},type:"RECEIVED",amount:1234,createdAt:1000,settled:false}],invalidate(){},withdrawals:[],lightning:undefined} as unknown as Parameters<typeof walletActivityReader>[1];
+ const history=arkHistory({getTransactionHistory:async()=>[{key:{boardingTxid:"",commitmentTxid:"",arkTxid:"d".repeat(64)},type:TxType.TxReceived,amount:1234,createdAt:1000,settled:false}]} as unknown as Wallet);
  const wallet={walletRepository:{async getVtxosForScriptPage(){storageReads++;return {items:[]};}},indexerProvider:{async getVtxos(){providerReads++;return provider();}}} as unknown as Wallet;
  const reader=walletActivityReader(account,history,()=>({operations:[]}),wallet,changed);
  return {reader,wallet,input,id,account,request:{account,ids:[],tradeTxids:[id],tradeSpends:[{id,trade:"fixture-trade",inputs:[input]}]},counts:()=>({storageReads,providerReads})};
 }
+test("a late metadata read cannot overwrite a committed trade observation or update another account",async t=>{
+ const entered=deferred(),ready=deferred();
+ const f=pendingActivity(async()=>({vtxos:[]}),ready.resolve),other=pendingActivity(async()=>({vtxos:[]}));
+ const entity="trade:fixture-trade",key=crypto.getRandomValues(new Uint8Array(32));
+ const saved=await queueRecovery(f.account,key,entity,{kind:"trade",fixture:true});
+ await queueRecovery(other.account,key,entity,{kind:"trade",fixture:true});
+ let release:(()=>void)|undefined,first=true;
+ const get=IDBObjectStore.prototype.get;
+ t.mock.method(IDBObjectStore.prototype,"get",function(this:IDBObjectStore,id:IDBValidKey){
+  const result=get.call(this,id);
+  if(first&&id===entity){
+   first=false;
+   Object.defineProperty(result,"onsuccess",{set(callback){
+    result.addEventListener("success",()=>{release=()=>callback.call(result,new Event("success"));entered.resolve();});
+   }});
+  }
+  return result;
+ });
+ try{
+  await f.reader.read(f.request);await entered.promise;
+  await saveTradeObservation(f.account,entity,saved.event.id,f.id);
+  release!();await ready.promise;
+  assert.deepEqual((await f.reader.read(f.request)).observedTransactions,[{id:f.id}]);
+  assert.equal(f.counts().providerReads,0);
+  await other.reader.read(other.request);await settle();
+  assert.deepEqual((await other.reader.read(other.request)).observedTransactions,[]);
+ }finally{f.reader.close();other.reader.close();key.fill(0);}
+});
 test("pending trade observation coalesces unchanged activity and never holds an ordinary row",async()=>{
  const entered=deferred(),gate=deferred(),f=pendingActivity(async()=>{entered.resolve();await gate.promise;return {vtxos:[]};});
  try{
@@ -266,7 +294,7 @@ test("offline zero-award observations batch through SDK and persist without repl
  const wallet={walletRepository:{async getVtxosForScriptPage(){storageReads++;return {items:[]};}},indexerProvider:{async getVtxos(options:{scripts:string[]}){
   providerReads++;assert.equal(options.scripts.length,2);return {vtxos:inputs.map(input=>({...input,value:5000,isSpent:true,spentBy:input.spender}))};
  }}} as unknown as Wallet;
- const history={read:async()=>[],invalidate(){},withdrawals:[],lightning:undefined} as unknown as Parameters<typeof walletActivityReader>[1];
+ const history=arkHistory({getTransactionHistory:async()=>[]} as unknown as Wallet);
  const request={account,ids:[],tradeTxids:spends.map(spend=>spend.id),tradeSpends:spends};
  const reader=walletActivityReader(account,history,()=>({operations:[]}),wallet);
  const committed=new Set<string>();let finish!:()=>void;const durable=new Promise<void>(resolve=>{finish=resolve;});

@@ -1,2 +1,0 @@
-export const PACK_SHA256 =
-  "12657fef5d49a376ab0aa2b25ca26f64228fdb0018274f8bcccf3184912f3968";

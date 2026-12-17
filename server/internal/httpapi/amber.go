@@ -113,7 +113,7 @@ func (a *API) mountAmber(mux *http.ServeMux) {
 		w.WriteHeader(204)
 	})
 	slots := make(chan struct{}, 2)
-	for _, operation := range []string{"review", "case-status", "case-chat", "ruling", "delivery", "open-bitcoin"} {
+	for _, operation := range []string{"review", "case-status", "case-chat", "ruling", "open-bitcoin"} {
 		mux.HandleFunc("POST "+base+operation, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			if r.Header.Get("Origin") != a.Origin || !valid(r, "amber_session", sessions, false) {

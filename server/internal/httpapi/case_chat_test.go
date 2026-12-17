@@ -88,8 +88,9 @@ func TestCaseChatScopedPrivateConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := market.TradeDetails{Arbiter: authority.PublicKey, Maker: market.Participant{Actor: buyer.actor, Chat: own.Public().Hex()},
-		Taker:   &market.Participant{Actor: seller.actor, Chat: other.Public().Hex()},
-		Dispute: &wire.SignedTradeCommand{Command: wire.TradeCommand{CommandId: disputeID, TradeId: tradeID, Actor: buyer.actor, Action: "dispute"}}}
+		Taker:             &market.Participant{Actor: seller.actor, Chat: other.Public().Hex()},
+		StatementDeadline: time.Now().Unix() + 86400,
+		Dispute:           &wire.SignedTradeCommand{Command: wire.TradeCommand{CommandId: disputeID, TradeId: tradeID, Actor: buyer.actor, Action: "dispute"}}}
 	data, err := json.Marshal(d)
 	if err != nil {
 		t.Fatal(err)
@@ -253,29 +254,5 @@ func TestCaseChatScopedPrivateConversation(t *testing.T) {
 		buyer.call(t, "case_chat", send(first, text), 200, nil)
 		admin(reply, 200)
 		admin(caseChatRequest[arbiterMessage]{CaseThread: thread, Message: &arbiterMessage{ID: later, Text: "Too late"}}, 409)
-	}
-}
-
-func TestCaseChatSchemaUpgrade(t *testing.T) {
-	db, _ := setup(t)
-	ctx := t.Context()
-	const existing = `SELECT jsonb_agg(to_jsonb(t) ORDER BY id)::text FROM arket_v1.trades t`
-	var before, after string
-	if err := db.Pool.QueryRow(ctx, existing).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	// Start from the previous schema. A read-only preflight must never
-	// change it. Normal startup adds only the new private table.
-	if _, err := db.Pool.Exec(ctx, `DROP TABLE arket_v1.case_chat`); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.CheckSchema(ctx); err == nil {
-		t.Fatal("preflight missed the absent table")
-	}
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Pool.QueryRow(ctx, existing).Scan(&after); err != nil || before != after {
-		t.Fatal("upgrade changed saved records", err)
 	}
 }

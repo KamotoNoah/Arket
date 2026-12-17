@@ -65,23 +65,20 @@ func DefaultWindowConfig() WindowConfig {
 
 var windows = DefaultWindowConfig()
 
-// Keep the original instant/other fields for clients predating the slow override.
-var MakerFundingWindows = windows.advertisedFunding()
-
-func (cfg WindowConfig) advertisedFunding() wire.FundingWindows {
-	slow := cfg.FundingWindows[SpeedSlow]
-	return wire.FundingWindows{Instant: cfg.FundingWindows[SpeedInstant], Other: cfg.FundingWindows[SpeedStandard], Slow: &slow}
+func MakerFundingWindows() wire.FundingWindows {
+	p := windows.FundingWindows
+	return wire.FundingWindows{Instant: p[SpeedInstant], Regular: p[SpeedStandard], Slow: p[SpeedSlow]}
 }
 
 // Mixed offers have one funding window. The fastest category sets the menu,
 // regardless of method order or which payment method the taker later chooses.
-func draftFundingWindowAllowed(methods []string, seconds int64) bool {
-	if len(methods) == 0 || !ValidFundingWindow(seconds) {
+func draftFundingWindowAllowed(options []PaymentOption, seconds int64) bool {
+	if len(options) == 0 || !ValidFundingWindow(seconds) {
 		return false
 	}
 	class := SpeedSlow
-	for _, method := range methods {
-		switch MethodSpeedClass(method) {
+	for _, option := range options {
+		switch option.Class {
 		case SpeedInstant:
 			return slices.Contains(windows.FundingWindows[SpeedInstant].Choices, int(seconds))
 		case SpeedStandard:
@@ -95,8 +92,14 @@ func ValidFundingWindow(seconds int64) bool {
 	return seconds >= MinFundingWindow && seconds <= MaxFundingWindow && seconds%FundingWindowStep == 0
 }
 
+// The maker timeout must be an absolute timestamp representable in the bond script.
+func (d *TradeDetails) ValidFundingTerms() bool {
+	seconds := d.DirectFunding.FundingWindow
+	return ValidFundingWindow(seconds) && d.LatestMatchAt >= 500000000 && d.LatestMatchAt <= 0xffffffff-seconds
+}
+
 func FundingAdmissionClosed(tradeID string, d TradeDetails, now int64) bool {
-	return d.DirectFunding == nil || !ValidFundingWindow(d.DirectFunding.FundingWindow) ||
+	return !d.ValidFundingTerms() ||
 		VerifyMatch(tradeID, d, d.Arbiter) != nil ||
 		d.FundingDeadline != d.MatchedAt+d.DirectFunding.FundingWindow ||
 		now >= d.FundingDeadline
@@ -140,7 +143,7 @@ func ConfigureOfferWindows(config WindowConfig, limits wire.OfferLimits) error {
 		}
 		next.FundingWindows[class] = p
 	}
-	windows, MakerFundingWindows = next, next.advertisedFunding()
+	windows = next
 	return nil
 }
 
@@ -192,7 +195,7 @@ func AdvertisedWindow(method string, requested int64) (int64, bool) {
 
 // Only draft admission checks current categories and timing menus. A taker
 // accepts the exact signed options, even if the menu has changed since.
-func draftOptionAllowed(opt PaymentOption, currency string, swift *SWIFTProfile) bool {
+func draftOptionAllowed(opt PaymentOption, currency string, swift *wire.SWIFTProfile) bool {
 	if opt.Class != MethodSpeedClass(opt.Method) || opt.ChatSeconds != windows.ChatHours[opt.Class]*3600 {
 		return false
 	}

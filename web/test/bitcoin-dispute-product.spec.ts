@@ -7,13 +7,15 @@ import {bitcoinCoreFixture} from "./bitcoin-core-fixture";
 import {bitcoinDisputeFixture} from "./bitcoin-dispute-fixture";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {decodeRecovery,RECOVERY_TAG,RecoveryReplicas} from "../src/wallet/recovery";
+import {decodeRecovery,RECOVERY_TAG,RecoveryReplicas,validateReplicas} from "../src/wallet/recovery";
 import {queueRecovery,localRecovery} from "../src/wallet/recovery-store";
-import {checkpointTrade, details, payoutTemplate,rulingUsesBitcoin} from "../src/trade/model";
+import {checkpointTrade, details, rulingUsesBitcoin} from "../src/trade/model";
 import {arkOnly} from "../src/wallet/ark";
 import {hex} from "../src/protocol";
-import {psbtString} from "../src/wallet/psbt";
-import {startExitVerifier,restoreWallet,configureRecovery,openSavedTrade} from "./helpers";
+import {FinancialJournal} from "../src/wallet/financial";
+import {prepareBuyerApproval} from "../src/wallet/trade";
+import {startExitVerifier,restoreWallet,configureRecovery} from "./helpers";
+import {openSavedTrade} from "../../scripts/live-browser";
 import {uiCapture} from "./ui-review";
 
 import {observeWallet,walletState} from "../../scripts/live-lightning";
@@ -43,7 +45,7 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
  test.setTimeout(360000);
  const capturePath=`bitcoin-dispute-product/${fundAtReview?"seller-funding":executor}`;
  const node=await bitcoinCoreFixture();test.skip(!node,"Pinned isolated Core is not configured.");if(!node)return;
- const relays=await Promise.all([relayFixture(),relayFixture(),relayFixture()]),replicas=new RecoveryReplicas(relays.map(relay=>relay.url)),operator=SingleKey.fromRandomBytes();
+ const relays=await Promise.all([relayFixture(),relayFixture(),relayFixture()]),routes=validateReplicas(relays.map(relay=>relay.url)),operator=SingleKey.fromRandomBytes();
  const known=new Map<string,Transaction>(),broadcasts:string[][]=[];let feeRate=1;
  const read=async(id:string)=>{try{return await node.rpc("getrawtransaction",id,true);}catch(error){if(/No such mempool/.test(String(error)))return;throw error;}};
  const block=async(hash:string)=>{const b=await node.rpc("getblockheader",hash);return {id:hash,height:b.height,previousblockhash:b.previousblockhash,mediantime:b.mediantime,timestamp:b.time};};
@@ -98,7 +100,7 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
  const open=async(current:Page,phrase:string)=>{
   await current.goto(network.url);await restoreWallet(current,phrase);
   // The optional third address comes from the coordinator's defaults.
-  await expect.poll(async()=>(await walletState(current))?.relays,{timeout:30000}).toEqual(replicas.relays);
+  await expect.poll(async()=>(await walletState(current))?.relays,{timeout:30000}).toEqual(routes);
   await configureRecovery(current,relays.map(relay=>relay.url));await openSavedTrade(current,f!.trade.id);
  };
  try{
@@ -132,12 +134,12 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
    // Real payment readiness already saved the buyer's non-executable release
    // shares. Preserve them during Bitcoin approval, execution and fresh restore.
    const snapshot={...f.trade,state:"funded" as const,details:JSON.stringify({...f.data,outcome:undefined,ruling:undefined,rulingConsents:undefined})};
-   const template=payoutTemplate(f.wallet,snapshot);
-   await queueRecovery(keys.accountID,keys.recovery,`financial:${template.arkTx.id}:submit`,{stage:"submit",protocol:"arket.market.v1",
-    request:{signedArkTx:psbtString(template.arkTx),checkpointTxs:template.checkpoints.map(psbtString)},
-    payment:{destination:wallet.address,owned:[],trade:{member,snapshot,purpose:"recipient-approval"}}});
+   await prepareBuyerApproval(f.wallet,keys,member,snapshot,new FinancialJournal(keys.accountID,keys.recovery),
+     async()=>wallet.address,()=>{});
   }
-  for(const saved of await localRecovery(keys.accountID))await replicas.checkpoint(saved.event,saved.parts);
+  const replicas=new RecoveryReplicas(routes,keys.recovery);
+  try{for(const saved of await localRecovery(keys.accountID))await replicas.checkpoint(saved.event,saved.parts);}
+  finally{replicas.close();}
   const routePublic=async()=>{await observeWallet(context);await context.route("https://mempool.mutinynet.arkade.sh/api/**",async route=>{
    const result=await route.fetch({url:route.request().url().replace("https://mempool.mutinynet.arkade.sh/api",network.bitcoinURL)});await route.fulfill({response:result});
   });};
@@ -352,5 +354,5 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
    expect(change.confirmations).toBeGreaterThan(0);
   }
   expect(network.calls.submitArk).toBe(0);expect(network.calls.finalizeArk).toBe(0);
- }finally{await context.close();await network.close();replicas.close();for(const relay of relays)await relay.close();f?.close();await node.close();}
+ }finally{await context.close();await network.close();for(const relay of relays)await relay.close();f?.close();await node.close();}
 });

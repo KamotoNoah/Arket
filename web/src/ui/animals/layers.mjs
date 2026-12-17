@@ -1,9 +1,9 @@
-import { PALETTES, EMBLEMS } from "./catalog.mjs";
+import { PALETTES, EMBLEM_COUNT } from "./catalog.mjs";
 import { check } from "./primitives.mjs";
 
 // Eight separate ridges keep the order of the eight key bytes. Each byte
 // controls ink, line weight and the breaks at both ends. The five emblem bits
-// set the slant and curl even on a preview without a key.
+// set the slant and curl.
 const ridges = [
   "M12 27C14 12 32 6 44 15",
   "M49 20C57 30 47 46 47 47",
@@ -15,20 +15,18 @@ const ridges = [
   "M36 32C36 38 31 46 26 52",
 ];
 
-export function hallmarkSvg(persona, size = 44) {
+export function hallmarkSvg(persona) {
   const { paletteIndex, emblemIndex, mark } = persona;
-  check(paletteIndex, PALETTES.length);
-  check(emblemIndex, EMBLEMS.length);
+  check(emblemIndex, EMBLEM_COUNT);
   if (
-    mark !== undefined &&
-    (!Array.isArray(mark) ||
-      mark.length !== 8 ||
-      mark.some((b) => !Number.isInteger(b) || b < 0 || b > 255))
+    !Array.isArray(mark) ||
+    mark.length !== ridges.length ||
+    mark.some((b) => !Number.isInteger(b) || b < 0 || b > 255)
   )
     throw new Error("Invalid visual fingerprint.");
   const p = PALETTES[paletteIndex];
   const lines = mark
-    ?.map((byte, i) => {
+    .map((byte, i) => {
       const start = byte >> 5;
       const end = (byte >> 2) & 7;
       return `<path d="${ridges[i]}" opacity="${byte & 1 ? 1 : 0.64}" stroke-width="${byte & 2 ? 3.7 : 2.6}" pathLength="32" stroke-dasharray="${32 - start - end} 32" stroke-dashoffset="-${start}"/>`;
@@ -36,9 +34,9 @@ export function hallmarkSvg(persona, size = 44) {
     .join("");
   const rotation = ((emblemIndex & 7) - 4) * 5;
   const curl = 4 + (emblemIndex >> 3);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 64 64" role="img" aria-label="${mark ? "Visual fingerprint" : "Artwork pattern"}">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 64 64" role="img" aria-label="Visual fingerprint">
     <g transform="rotate(${rotation} 32 32)" fill="none" stroke="${p.ink}" stroke-linecap="round">
-      ${mark ? `<g data-key-mark="true">${lines}</g>` : ""}
+      <g data-key-mark="true">${lines}</g>
       <path d="M31 35q0 ${curl} -3 ${curl + 1}" stroke-width="3"/>
     </g></svg>`;
 }

@@ -1,7 +1,7 @@
 import {test,type TestContext} from "node:test";
 import assert from "node:assert/strict";
-import {configureEventSource,RestArkProvider,type ArkProvider} from "@arkade-os/sdk";
-import {PinnedArkProvider} from "./ark";
+import {configureEventSource,RestOperatorProvider,type OperatorProvider} from "@arkade-os/sdk";
+import {PinnedArkProvider,walletNetwork} from "./ark";
 import {FinancialPending} from "./types";
 
 function fixture(t:TestContext){
@@ -13,21 +13,30 @@ function fixture(t:TestContext){
     return {addEventListener:(type,listener)=>source.target.addEventListener(type,listener as EventListener),
       removeEventListener:(type,listener)=>source.target.removeEventListener(type,listener as EventListener),close:()=>{source.closed=true;}};
   });
-  const provider=new PinnedArkProvider("https://fixture.invalid",()=>undefined,"fixture");
-  const raw=new RestArkProvider("https://fixture.invalid");
-  const board={get signal(){return controller.signal;},active:()=>true,interrupt:(signal?:AbortSignal)=>{if(!signal||signal===controller.signal)controller.abort();},provider:{
+  const provider=new PinnedArkProvider({url:"https://fixture.invalid",signer:walletNetwork.signer},()=>undefined,"fixture");
+  const raw=new RestOperatorProvider("https://fixture.invalid");
+  const board={active:()=>true,provider:{
     getEventStream:(signal:AbortSignal,topics:string[])=>raw.getEventStream(AbortSignal.any([signal,controller.signal]),topics),
     async registerIntent(){registrations++;return "exact-intent";}}};
   provider.maintenance=board as unknown as NonNullable<typeof provider.maintenance>;
   const signal=new AbortController();
   t.after(()=>{signal.abort();controller.abort();configureEventSource(undefined);});
   return {provider,board,sources,signal,
-    intent:{} as Parameters<ArkProvider["registerIntent"]>[0],
+    intent:{} as Parameters<OperatorProvider["registerIntent"]>[0],
     open:()=>provider.getEventStream(signal.signal,[]),
     event:(index:number,value:unknown)=>sources[index].target.dispatchEvent(new MessageEvent("message",{data:JSON.stringify(value)})),
     disconnect:(index:number)=>sources[index].target.dispatchEvent(new Event("error")),
     replace:()=>{controller=new AbortController();},get aborted(){return controller.signal.aborted;},get registrations(){return registrations;}};
 }
+
+test("inactive maintenance cannot open a batch stream or register an intent",async t=>{
+  const f=fixture(t);
+  f.board.active=()=>false;
+  assert.throws(f.open,/batch settlement is disabled/);
+  await assert.rejects(f.provider.registerIntent(f.intent),/batch settlement is disabled/);
+  assert.equal(f.sources.length,0);
+  assert.equal(f.registrations,0);
+});
 
 test("batch registration waits for the public SDK stream_started event on the same connection",async t=>{
   const f=fixture(t),stream=f.open(),first=stream.next();

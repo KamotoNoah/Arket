@@ -233,8 +233,13 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
             }
             replyHandler(nil, nil)
         case "connection_choice":
-            let status = wallet ? "running" : failed ? "offline" : choice == "tor" ? "starting" : "first"
-            replyHandler([choice ?? "", status], nil)
+            let saved = choice
+            let status = wallet ? "running" : failed ? "offline" : saved == "tor" ? "starting" : "first"
+            let route: Any = saved ?? NSNull()
+            replyHandler([
+                "saved": route, "status": status, "torAvailable": true, "directAvailable": true,
+                "processRoute": wallet ? route : NSNull()
+            ], nil)
         case "tor_progress":
             let progress = arti_mobile_bootstrap_progress()
             replyHandler([Int(progress), "Tor", progress == 100], nil)

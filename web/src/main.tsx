@@ -28,7 +28,7 @@ import {
   Plus,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { Button, Tabs, Empty, Notice } from "./ui/controls";
+import { Button, Tabs, Empty } from "./ui/controls";
 import {feedbackCue} from "./ui/feedback";
 import {tradeChats} from "./trade/trade-chat";
 import {type OfferTerms} from "./trade/catalog";
@@ -36,7 +36,7 @@ const OfferWizard=lazy(()=>import("./trade/OfferWizard").then(module=>({default:
 const Arbiter = lazy(() =>
   import("./trade/Arbiter").then((module) => ({ default: module.Arbiter })),
 );
-const BitcoinDisputeImport=lazy(()=>import("./wallet/BitcoinDispute").then(module=>({default:module.BitcoinDisputeImport})));
+const BitcoinDispute=lazy(()=>import("./wallet/BitcoinDispute").then(module=>({default:module.BitcoinDispute})));
 import {BackupIndicator} from "./wallet/BackupStatus";
 const loadTradeRoom=()=>import("./trade/TradeRoom");
 const TradeRoom=lazy(()=>loadTradeRoom().then(module=>({default:module.TradeRoom})));
@@ -113,7 +113,7 @@ function App() {
   const updatesConnected = online && market.connected;
   const quiet=unlocked&&market.ownReady&&market.connected&&!market.checking&&!market.pages.active.next&&
     !market.error&&!market.pendingAvailability.length&&!identity.tradeProgress?.pending&&
-    !identity.financialRecovery?.pending&&!identity.writer?.activeOperation&&
+    !identity.financialRecovery?.pending&&
     market.trades.every(trade=>trade.state==="draft"||trade.state==="paused");
   useEffect(()=>{wallet.restWhenHidden(quiet);},[quiet]);
   const scrolls = useRef({ Home: 0, Market: 0, Trades: 0, Activity: 0, Settings: 0 });
@@ -166,9 +166,9 @@ function App() {
     setOfferRevision({trade,review:!!changes,terms:{
       economics:trade.economics,role:trade.maker_role,principal:trade.maximum_sats!,minimum:trade.minimum_sats!,
       fiat:trade.maximum_fiat_minor!,minimumFiat:d.minimumFiat,currency:trade.fiat_currency,
-      paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,publicDuration:d.publicDuration,
-      appearance:d.maker.appearance??"",rate:d.rate,premiumBps:d.premiumBps,window:d.window,
-      swift:d.swift,reserve:d.reserve,fundingWindow:d.directFunding?.fundingWindow,autoPairSellerMaxSats:d.directFunding?.autoPairSellerMaxSats,
+      paymentOptions:d.paymentOptions,publicDuration:d.publicDuration,
+      appearance:d.maker.appearance??"",rate:d.rate,premiumBps:d.premiumBps,
+      swift:d.swift,reserve:d.reserve,fundingWindow:d.directFunding.fundingWindow,autoPairSellerMaxSats:d.directFunding.autoPairSellerMaxSats,
       contractDescription:d.contractDescription,...changes,
     }});
     setCreateError("");setOfferDraft(n=>n+1);setOfferOpened(true);setOfferDialog(true);
@@ -527,14 +527,6 @@ function App() {
               onChange={(next) => setActivityView(next)}
             />
           )}
-          {route === "Market" && identity.writer?.activeOperation && (
-            <Notice tone="caution">
-              Resolve your saved operation before starting another offer.{" "}
-              <Button variant="quiet" onClick={() => setPage("Home")}>
-                View details →
-              </Button>
-            </Notice>
-          )}
           {unlocked&&<Suspense fallback={null}><WalletActivity
             key={identity.accountID ?? "locked"}
             state={identity}
@@ -589,7 +581,7 @@ function App() {
                   available={!!market.ownActor(trade)&&trade.maker===market.ownActor(trade)||market.listingAvailable(trade.id)}
                   preferredMethod={preferredMethod}
                   closeReview={closeReview}
-                  renderBitcoinDispute={props=><Suspense fallback={null}><BitcoinDisputeImport key={readTradeDetails(trade).ruling?.command.command_id} {...props}/></Suspense>}
+                  renderBitcoinDispute={props=><Suspense fallback={null}><BitcoinDispute key={readTradeDetails(trade).ruling?.command.command_id} {...props}/></Suspense>}
                   readRate={readMarketRate}
                   trade={trade}
                   receivedAt={market.selectedReceivedAt}

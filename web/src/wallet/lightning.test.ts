@@ -2,24 +2,24 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {Wallet,SingleKey,MnemonicIdentity,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,
-  RestArkProvider,RestIndexerProvider,CSVMultisigTapscript,Transaction,OnchainWallet,serializeExitPackage,ChainTxType,
-  ArkAddress,ArkadeContractHandler,type OnchainProvider,type VirtualCoin,type ArkadeInfo} from "@arkade-os/sdk";
+import {Wallet,SingleKey,MnemonicIdentity,InMemoryWalletRepository,InMemoryContractRepository,InMemoryBatchRegistrationRepository,
+  RestOperatorProvider,RestIndexerProvider,CSVMultisigTapscript,Transaction,OnchainWallet,serializeExitPackage,ChainTxType,
+  ArkAddress,ArkadeContractHandler,type OnchainProvider,type VirtualCoin,type OperatorInfo} from "@arkade-os/sdk";
 import {createSwapClient,InMemoryAssetSwapRepository,restoreSwapRecord,type SwapClient,type CorridorSwapRecord} from "@arkade-os/swap";
-import {lightningInvoice} from "./invoice";
-import {lightningExitTerms} from "./lightning";
+import {
+  lightningExitTerms,ReceivingSession,receiveKeys,type ReceivingOptions,lightningExitPolicy,
+  prepareCombinedClaim,
+} from "./lightning";
 import {hex} from "../protocol";
 import {newPhrase,deriveKeys} from "./keys";
 import {arkOnly,arkBalanceView,walletNetwork} from "./ark";
-import {ReceivingSession,receiveKeys,type ReceivingOptions} from "./lightning";
 import {swapClientFixture} from "../../test/swap-client-fixture";
-import {lightningExitPolicy,prepareCombinedClaim} from "./lightning";
 import {executeSavedExit} from "./bitcoin-recovery";
-import {localRecovery,recoveryRecord,saveRecovery,recoveryDigest,queueRecovery,acknowledgeRecovery} from "./recovery-store";
-import {RecoveryReplicas,recoveryHeads,decodeRecovery} from "./recovery";
+import {localRecovery,recoveryRecord,saveRecovery,queueRecovery,acknowledgeRecovery} from "./recovery-store";
+import {recoveryDigest,RecoveryReplicas,recoveryHeads,decodeRecovery} from "./recovery";
 import {readExitPackage,verifyExitGraph,prepareSavedOwnedExit,type ExitMaterial} from "./exit";
 import {relayFixture} from "../../test/relay-fixture";
-import {lightningSolver,fixtureInvoice} from "../../test/lightning-fixture";
+import {lightningClientOptions,lightningSolver,fixtureInvoice} from "../../test/lightning-fixture";
 import {sha256} from "@noble/hashes/sha2.js";
 import {arkFixtureInfo} from "../../test/ark-fixture";
 
@@ -34,9 +34,10 @@ async function fixture(){
   const rawInfo={...arkFixtureInfo(),signerPubkey:walletNetwork.signer,forfeitPubkey:walletNetwork.signer,
     checkpointTapscript:hex(CSVMultisigTapscript.encode({pubkeys:[await operator.xOnlyPublicKey()],timelock:{type:"seconds",value:4096n}}).script)};
   globalThis.fetch=async()=>Response.json(rawInfo);
-  const info=await new RestArkProvider("https://fixture.invalid").getInfo();
-  const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
+  const info=await new RestOperatorProvider("https://fixture.invalid").getInfo();
+  const a=await relayFixture(),b=await relayFixture();
   const derived=deriveKeys(phrase),key=derived.recovery,account=crypto.randomUUID();
+  const replicas=new RecoveryReplicas([a.url,b.url],key);
   derived.coordination.fill(0);derived.lifecycles.fill(0);
   const coins:VirtualCoin[]=[],roots=new Map<string,Transaction>();
   const calls={submit:0,finalize:0,pending:0,bitcoin:0,maturity:0,graphs:0,observations:0,vtxos:0};
@@ -60,8 +61,8 @@ async function fixture(){
     }
     throw new Error("unexpected fixture fetch");
   };
-  const provider=new class extends RestArkProvider{
-    override async getInfo():Promise<ArkadeInfo>{return info;}
+  const provider=new class extends RestOperatorProvider{
+    override async getInfo():Promise<OperatorInfo>{return info;}
     override async submitTx():Promise<never>{calls.submit++;throw new Error("Bitcoin recovery must not submit an Ark transaction.");}
     override async finalizeTx():Promise<never>{calls.finalize++;throw new Error("Bitcoin recovery must not finalize an Ark transaction.");}
     override async getPendingTxs():Promise<never>{calls.pending++;throw new Error("Bitcoin recovery must not query Ark pending work.");}
@@ -69,19 +70,14 @@ async function fixture(){
   const wallets:Wallet[]=[],clients:SwapClient[]=[];
   let store=new InMemoryAssetSwapRepository();
   async function open(){const wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:MnemonicIdentity.fromMnemonic(phrase,{isMainnet:false}),walletMode:"hd",settlementConfig:false,
-    arkProvider:provider,indexerProvider:indexer,onchainProvider:arkOnly,storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryIntentRepository()}});
+    operatorProvider:provider,indexerProvider:indexer,onchainProvider:arkOnly,storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryBatchRegistrationRepository()}});
     wallets.push(wallet);return wallet;}
   try{
     let wallet=await open();
     const solver=await lightningSolver(operatorKey,Number(info.unilateralExitDelay));
     const clientFor=(wallet:Wallet)=>{
       const view=new Proxy(wallet,{get(target,name){if(name==="getBalance")return ()=>arkBalanceView(target).getBalance();const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;}});
-      const client=createSwapClient({wallet:view,repository:store,restoreFamilies:["rfq"],policy:{drive:"manual"},
-        discovery:{network:"mutinynet",snapshot:[{solver:"fixture-ln",source:"fixture",sourceType:"local",pair:"BTC/lightning:BTC",
-          base_asset:{id:"btc",name:"Bitcoin",ticker:"BTC",decimals:8},quote_asset:{id:"btc",name:"Bitcoin",ticker:"BTC",decimals:8},quote_corridor:"lightning",
-          fee_bps:100,min_base_amount:"330",max_base_amount:"100000",min_quote_amount:"330",max_quote_amount:"100000",
-          discovery_pubkey:solver.pubkey,transports:{nostr:{relays:["wss://fixture.invalid"]}}}]},
-        transportFor:()=>Object.assign(solver.transport,{attestedResponder:solver.pubkey}),corridors:{lightning:{decode:lightningInvoice}}});
+      const client=createSwapClient({wallet:view,repository:store,...lightningClientOptions(solver)});
       clients.push(client);return client;
     };
     const client=clientFor(wallet);
@@ -150,7 +146,7 @@ async function bitcoinSwap(f:Awaited<ReturnType<typeof fixture>>,material:ExitMa
  const pkg=readExitPackage(material),raws=new Map(Object.entries(material.roots).map(([id,raw])=>[id,Transaction.fromRaw(Uint8Array.from(Buffer.from(raw,"hex")))]));
  for(const step of pkg.steps)if(step.kind==="bump")raws.set(step.parentTxid,Transaction.fromRaw(Uint8Array.from(Buffer.from(step.parentHex,"hex"))));
  const broadcasts:string[]=[],spent=new Map<string,string>(),origins=new Map<string,number>();let tip=Math.floor(Date.now()/1000),unavailable=false,lose=false;
- const records=recoveryHeads(f.key,(await localRecovery(f.account)).flatMap(saved=>[saved.event,...saved.parts??[]]));
+ const records=await f.replicas.read((await localRecovery(f.account)).flatMap(saved=>[saved.event,...saved.parts??[]]));
  const provider:OnchainProvider={...arkOnly,
   async getFeeRate(){return 1;},async getChainTip(){if(unavailable)throw new Error("Bitcoin provider unavailable");return {height:10000,time:tip,hash:"11".repeat(32)};},
   async getTxStatus(id){if(unavailable)throw new Error("Bitcoin provider unavailable");if(!raws.has(id))throw Object.assign(new Error("missing"),{status:404});return {confirmed:true,blockHeight:100,blockTime:origins.get(id)??1};},
@@ -261,6 +257,18 @@ test("combined claim backup interruption and phrase restore retain exact bytes; 
   assert.equal(chain.broadcasts[0],readExitPackage(material).steps.find(step=>step.kind==="sweep")!.hex);
   t.mock.method(Date,"now",()=>Number(f.record.refundLocktime)*1000+1);
   await chain.run();assert.equal(chain.broadcasts.length,1);assert.equal(f.calls.submit,0);
+ }finally{await f.close();}
+});
+
+test("restored Lightning exits bind invoice amount and hash and require a finite claim window",async()=>{
+ const f=await fixture();try{
+  const {record}=f;
+  const incoming=(hash:string,amount:number)=>({...record,artifact:{kind:"invoice" as const,bolt11:fixtureInvoice(hash,amount)}});
+  assert.equal(lightningExitTerms(incoming(record.lock.hash,10000)).fundAmount,10000);
+  assert.throws(()=>lightningExitTerms(incoming(record.lock.hash,9900)),/invoice amount/);
+  assert.throws(()=>lightningExitTerms(incoming("01".repeat(32),10000)),/invoice hash/);
+  for(const expiresAt of [NaN,Infinity,record.refundLocktime])
+    assert.throws(()=>lightningExitTerms({...record,expiresAt}),/claim window/);
  }finally{await f.close();}
 });
 
@@ -390,4 +398,35 @@ test("saved outgoing Lightning refund uses its original unilateral CSV after phr
   const sweep=readExitPackage(material).steps.find(step=>step.kind==="sweep")!;
   assert.equal(sweep.delay.value,16384);assert.equal(chain.broadcasts[0],sweep.hex);
  }finally{await f.close();}
+});
+
+test("resuming a saved Lightning quote checks just the selected payment and honors the reviewed terms",async t=>{
+ const f=await swapClientFixture(t);
+ await f.fundWallet(50000);
+ await f.start();
+ const quote=await f.client.quote({to:fixtureInvoice("ef".repeat(32),1000)});
+ t.mock.method(f.store,"claimSwapFunding",async()=>{throw new Error("fixture storage");},{times:1});
+ await assert.rejects(f.client.accept(quote),/fixture storage/);
+ assert.equal(f.sdk.calls.submit.length,0);
+ const record=await f.record(quote.id);
+ assert.ok(!record.attempts?.length);assert.equal(record.fundingSend,"unsent");
+ await f.client[Symbol.asyncDispose]();
+ const connection={wallet:f.wallet,swaps:f.store,refundMaturity:f.wallet.onchainProvider} as unknown as ReturnType<ReceivingOptions["connection"]>;
+ let state:ReturnType<ReceivingOptions["view"]>={status:"unlocked",connected:true,lightningEnabled:true};
+ const session=new ReceivingSession({keys:deriveKeys(newPhrase()),connection:()=>connection,connect:async()=>{},view:()=>state,
+   publish:value=>{state=value;},busy:()=>false,refresh:()=>undefined,wakeOutbox:()=>{}});
+ t.after(()=>session.close());
+ session.receivingHint();await session.pending;
+ const {lightningSend:approved}=await session.details(quote.id);
+ assert.ok(approved);assert.equal(approved.fundAmount,1100);
+ const pages=t.mock.method(f.store,"getSwapRecordsPage");
+ const pay=()=>session.send({method:"payLightning",id:quote.id});
+ state.lightningSend={...approved,fundAmount:1099};
+ await assert.rejects(pay(),/payment terms changed/);
+ assert.equal(f.sdk.calls.submit.length,0);
+ state.lightningSend=approved;
+ await pay();
+ assert.equal(f.sdk.calls.submit.length,1);
+ assert.ok((await f.record(quote.id)).fundingTxid);
+ assert.equal(pages.mock.callCount(),0);
 });

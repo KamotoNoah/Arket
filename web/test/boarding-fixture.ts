@@ -1,6 +1,8 @@
 import {join,resolve} from "node:path";
-import {serviceRequestDigest} from "../src/service";
-import {openService,wrapService,ServiceAssembly,replyToken,type ServiceRequest,type ServiceResponse} from "../src/service";
+import {
+  CoordinatorChannel,openService,wrapService,ServiceAssembly,serviceRequestDigest,replyToken,
+  type ServiceRequest,type ServiceResponse,
+} from "../src/service";
 import {relayFixture} from "./relay-fixture";
 import {getPublicKey} from "nostr-tools/pure";
 import {rename} from "node:fs/promises";
@@ -9,14 +11,14 @@ import {promisify} from "node:util";
 import {createInterface} from "node:readline";
 import {createServer,type ServerResponse} from "node:http";
 import {once} from "node:events";
-import {SingleKey,Transaction,CSVMultisigTapscript,RestArkProvider,type Identity,type UnifiedHTLC,OnchainWallet,P2A,verifyTapscriptSignatures,deserializeExitPackage} from "@arkade-os/sdk";
+import {SingleKey,Transaction,CSVMultisigTapscript,RestOperatorProvider,type Identity,type UnifiedHTLC,OnchainWallet,P2A,verifyTapscriptSignatures,deserializeExitPackage} from "@arkade-os/sdk";
 import {withdrawalScript} from "../src/wallet/destination";
 import {arkOnly} from "../src/wallet/ark";
 import {finalizeExitTransaction} from "../src/wallet/escrow-exit";
 import {pushClaim} from "@arkade-os/swap/protocol";
 import {sha256} from "@noble/hashes/sha2.js";
 import {hex} from "../src/protocol";
-import type {BatchRequest} from "../src/wallet/boarding";
+import type {SignedProof,Proof} from "@arkade-os/sdk";
 import {arkFixtureInfo} from "./ark-fixture";
 
 const binary=process.env.ARKET_BOARDING_FIXTURE ?? new URL("../../.local/boarding-fixture",import.meta.url).pathname;
@@ -30,7 +32,7 @@ const encode=(tx:Transaction)=>Buffer.from(tx.toPSBT()).toString("base64");
 
 // Only the operator and Bitcoin provider are simulated. The test harness serves
 // the production application/API with real SQL writer locks and durable receipts.
-export async function boardingFixture(options:{fundingLifetime?:number;executor?:boolean;webRoot?:string;recoveryRelays?:string[];autonomousSweptRecovery?:boolean;operator?:SingleKey;
+export async function boardingFixture(options:{fundingLifetime?:number;executor?:boolean;webRoot?:string;recoveryRelays?:string[];operator?:SingleKey;
   marketConfigFile?:string;
   /** Fixture-only business-clock shift in seconds (isolated tests only). */
   clockOffset?:number;extraServiceRelays?:string[];bitcoinDisputes?:boolean;telegram?:boolean;
@@ -76,7 +78,6 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   // Ark still allocates a connector to an expired contract coin until it is
   // swept. The indexer can already list that same coin as recoverable.
   const requiresForfeit=(coin:typeof coins[number])=>!coin.isSwept&&!coin.isUnrolled;
-  const historical:typeof coins=[];
   const stream=new Set<ServerResponse>(),hints=new Set<ServerResponse>();
   const bitcoinRequests:string[]=[];
   const calls={register:0,confirm:0,nonces:0,signatures:0,finalize:0,abort:0,bitcoin:0,boardingProbes:0,maturity:0,vtxos:0,coordinatorVtxos:0,submitArk:0,finalizeArk:0,pendingArk:0,bitcoinBroadcast:0,unexpected:[] as string[],errors:[] as string[]};
@@ -111,12 +112,11 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       expiresAt:String(now+fundingLifetime),isPreconfirmed:false,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
     hint();return tx.id;
   }
-  const requests:BatchRequest[]=[];
-  let batch:{id:string;pubkey:string;serverPubkey:string;serverNonces:Record<string,string>;commitment:Transaction;tree:TreeNode[];connectors:TreeNode[];events:unknown[]}|undefined;
+  const forfeitCounts:number[]=[];
+  let batch:{id:string;intent:SignedProof<Proof.RegisterMessage>;swept:boolean;pubkey:string;serverPubkey:string;serverNonces:Record<string,string>;commitment:Transaction;tree:TreeNode[];connectors:TreeNode[];events:unknown[]}|undefined;
   const emit=(event:unknown)=>{batch?.events.push(event);for(const response of stream)response.write(`data: ${JSON.stringify(event)}\n\n`);};
-  let dropFinalize=false, dropRegister=false, dropPartials=false, dropAbort=false, omitSignatures=false, fundOnRead=0,vtxoUnavailable=false;
+  let dropFinalize=false, dropRegister=false, vtxoUnavailable=false;
   let loseBatchStream=false,nextBatchExpiry=604672;
-  let lostAbortReply=false,cancelled=false,strictCancellation=false;
   async function deposit(address:string,value=42000){
     address=address.replace(/^bitcoin:/,"");
     const built=await rpc({Kind:"deposit",Address:address,Amount:value});raw.set(built.txid!,built.raw!);
@@ -131,133 +131,54 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
     }
     return transaction.id;
   }
-  async function execute(request:BatchRequest,operatorCompletion=false){
-    if(!operatorCompletion)requests.push(request);
-    switch(request.kind){
-      case "boarding-register":{
-        cancelled=false;
-        calls.register++;
-        const intent=request.intent!,proof=decode(intent.proof),message=intent.message as {cosigners_public_keys:string[]};
-        const indices=request.withdrawal?intent.message.type==="register"?intent.message.onchain_output_indexes:[]:[];
-        const outputs=Array.from({length:proof.outputsLength},(_,i)=>({index:i,...proof.getOutput(i)}));
-        const offchainOutputs=outputs.filter(out=>out.amount && out.amount>0n&&!indices.includes(out.index)).map(out=>({Script:hex(out.script!),Amount:Number(out.amount!)}));
-        const native=outputs.find(out=>indices.includes(out.index));
-        const points=Array.from({length:proof.inputsLength-1},(_,i)=>proof.getInput(i+1));
-        const unsweptCount=points.filter(input=>coins.some(c=>c.outpoint.txid===hex(input.txid!)&&c.outpoint.vout===input.index&&requiresForfeit(c))).length;
-        const sweep=CSVMultisigTapscript.encode({pubkeys:[await forfeit.xOnlyPublicKey()],timelock:{type:"seconds",value:604672n}}).script;
-        const feeWallet=await OnchainWallet.create(operator,"mutinynet",arkOnly);
-        const built=await rpc({Renewal:request.renewal===true,Withdrawal:request.withdrawal===true,ConnectorCount:request.renewal||request.withdrawal?unsweptCount:0,Outputs:offchainOutputs,NativeScript:native?hex(native.script!):undefined,NativeAmount:Number(native?.amount??0n),Signer:signer,FundingScript:hex(feeWallet.onchainP2TR.script!),Kind:"build",Proof:intent.proof,Pubkey:message.cosigners_public_keys[0],SweepScript:hex(sweep)});
-        let commitment=decode(built.commitment!);
-        for(let i=0;i<commitment.inputsLength;i++)commitment=await operator.sign(commitment,[i]);
-        batch={id:proof.id,pubkey:message.cosigners_public_keys[0]??"",serverPubkey:built.pubkey!,serverNonces:built.nonces??{},commitment,tree:built.tree??[],connectors:built.connectors??[],events:[]};
-        emit({batchStarted:{id:batch.id,intentIdHashes:[hex(sha256(new TextEncoder().encode(batch.id)))],batchExpiry:"604672"}});
-        if(dropRegister)throw new Error("fixture lost registration reply");
-        return {intentId:batch.id};
+  async function finishBatch(forfeits:string[],signedCommitmentTx?:string){
+    if(!batch)throw new Error("fixture batch unavailable");
+    const commitment=signedCommitmentTx?decode(signedCommitmentTx):batch.commitment.clone();
+    if(commitment.id!==batch.commitment.id)throw new Error("fixture commitment differs");
+    for(const encoded of forfeits){
+      const forfeit=decode(encoded),input=forfeit.getInput(0),parent=hex(input.txid!);
+      const coin=coins.find(c=>c.outpoint.txid===parent&&c.outpoint.vout===input.index);
+      if(!coin)throw new Error("fixture settlement input differs");
+      verifyTapscriptSignatures(forfeit,0,[],[signer.slice(2)],[0,0x81]);
+      if(options.verifyArkScripts&&batch.intent.message.onchain_output_indexes.length){
+        const result=await operator.sign(forfeit,[0]);
+        verifyTapscriptSignatures(result,0,[signer.slice(2)],[],[0,0x81]);
+        const funding=raw.get(parent)??decode(virtual.get(parent)!).hex;
+        const connectorID=hex(result.getInput(1).txid!);
+        const node=batch.connectors.find(node=>node.Txid===connectorID);
+        if(!node)throw new Error("fixture settlement connector differs");
+        const connector=decode(node.Tx);
+        // The previous transaction commits its outputs independently of
+        // its witness. This check executes the forfeit, not its ancestors.
+        const connectorRaw=connector.unsignedTx;
+        result.updateInput(1,{tapInternalKey:await operator.xOnlyPublicKey()});
+        const witness=await operator.sign(result,[1]);witness.finalize();
+        await rpc({Kind:"verify-ark-script",Proof:witness.hex,Values:{[parent]:funding,[connectorID]:hex(connectorRaw)}});
       }
-      case "boarding-confirm":{
-        if(request.intentId!==batch?.id)throw new Error("fixture intent differs");
-        calls.confirm++;
-        if(loseBatchStream){
-          loseBatchStream=false;
-          for(const response of stream)response.destroy();
-          return {};
-        }
-        for(const node of batch!.tree)emit({treeTx:{id:batch!.id,topic:[],batchIndex:0,txid:node.Txid,tx:node.Tx,children:node.Children}});
-        for(const node of batch!.connectors)emit({treeTx:{id:batch!.id,topic:[],batchIndex:1,txid:node.Txid,tx:node.Tx,children:node.Children}});
-        if(batch!.tree.length)emit({treeSigningStarted:{id:batch!.id,cosignersPubkeys:[batch!.pubkey,batch!.serverPubkey],unsignedCommitmentTx:encode(batch!.commitment)}});
-        else emit({batchFinalization:{id:batch!.id,commitmentTx:encode(batch!.commitment)}});
-        return {};
-      }
-      case "boarding-nonces":{
-        if(request.batchId!==batch?.id)throw new Error("fixture batch differs");
-        calls.nonces++;await rpc({Kind:"nonces",Pubkey:request.pubkey,Values:request.values});
-        for(const [txid,nonce]of Object.entries(request.values!))emit({treeNonces:{id:batch!.id,topic:[],txid,nonces:{[batch!.pubkey.slice(2)]:nonce,[batch!.serverPubkey.slice(2)]:batch!.serverNonces[txid]}}});
-        return {};
-      }
-      case "boarding-signatures":{
-        if(request.batchId!==batch?.id)throw new Error("fixture batch differs");
-        calls.signatures++;const signed=await rpc({Kind:"signatures",Pubkey:request.pubkey,Values:request.values});
-        for(const [txid,signature]of Object.entries(signed.signatures!)){
-          const node=batch!.tree.find(node=>node.Txid===txid)!,tx=decode(node.Tx);
-          tx.updateInput(0,{tapKeySig:Uint8Array.from(Buffer.from(signature,"hex"))});node.Tx=encode(tx);
-          if(!omitSignatures)emit({treeSignature:{id:batch!.id,topic:[],batchIndex:0,txid,signature}});
-        }
-        emit({batchFinalization:{id:batch!.id,commitmentTx:encode(batch!.commitment)}});
-        // A swept-only recovery needs no user forfeits. After accepted MuSig
-        // partials the operator can finish without another client submission.
-        const latestRegister=requests.findLast(value=>value.kind==="boarding-register");
-        if(options.autonomousSweptRecovery||latestRegister?.sweptRecovery){
-          const initial=latestRegister!;
-          const proof=decode(initial.intent!.proof);
-          for(let i=1;i<proof.inputsLength;i++){
-            const input=proof.getInput(i),coin=coins.find(value=>value.outpoint.txid===hex(input.txid!)&&value.outpoint.vout===input.index);
-            if(!coin || requiresForfeit(coin))throw new Error("autonomous recovery requires swept ordinary fixture inputs");
-            coin.isSpent=true;coin.settledBy=batch!.commitment.id;
-          }
-          await execute({kind:"boarding-finalize",commitmentTx:encode(batch!.commitment),forfeits:[]},true);
-        }
-        // The operator has verified and accepted the partials, but the caller
-        // cannot tell that from a lost reply. Consume once for the next round.
-        if(dropPartials){dropPartials=false;throw new Error("fixture lost partial-signature reply");}return {};
-      }
-      case "boarding-finalize":{
-        const commitment=decode(request.signedCommitmentTx||request.commitmentTx!);
-        const latestRegister=requests.findLast(value=>value.kind==="boarding-register");
-        for(const encoded of request.forfeits??[]){
-          const forfeit=decode(encoded),input=forfeit.getInput(0),parent=hex(input.txid!);
-          const coin=coins.find(c=>c.outpoint.txid===parent&&c.outpoint.vout===input.index);
-          if(!coin)throw new Error("fixture settlement input differs");
-          verifyTapscriptSignatures(forfeit,0,[],[signer.slice(2)],[0,0x81]);
-          if(options.verifyArkScripts&&latestRegister?.withdrawal){
-            const result=await operator.sign(forfeit,[0]);
-            verifyTapscriptSignatures(result,0,[signer.slice(2)],[],[0,0x81]);
-            const funding=raw.get(parent)??decode(virtual.get(parent)!).hex;
-            const connectorID=hex(result.getInput(1).txid!);
-            const node=batch?.connectors.find(node=>node.Txid===connectorID);
-            if(!node)throw new Error("fixture settlement connector differs");
-            const connector=decode(node.Tx);
-            // The previous transaction commits its outputs independently of
-            // its witness. This check executes the forfeit, not its ancestors.
-            const connectorRaw=connector.unsignedTx;
-            result.updateInput(1,{tapInternalKey:await operator.xOnlyPublicKey()});
-            const witness=await operator.sign(result,[1]);witness.finalize();
-            await rpc({Kind:"verify-ark-script",Proof:witness.hex,Values:{[parent]:funding,[connectorID]:hex(connectorRaw)}});
-          }
-          coin.isSpent=true;coin.settledBy=commitment.id;
-        }
-        if(latestRegister?.intent){
-          const proof=decode(latestRegister.intent.proof);
-          for(let i=1;i<proof.inputsLength;i++){
-            const input=proof.getInput(i),coin=coins.find(c=>c.outpoint.txid===hex(input.txid!)&&c.outpoint.vout===input.index&&!requiresForfeit(c));
-            if(coin){coin.isSpent=true;coin.settledBy=commitment.id;}
-          }
-        }
-        if(commitment.id!==batch?.commitment.id)throw new Error("fixture commitment differs");
-        calls.finalize++;commitment.finalize();raw.set(commitment.id,commitment.hex);
-        for(const list of deposits.values())for(const coin of list)if(Array.from({length:commitment.inputsLength},(_,i)=>commitment.getInput(i)).some(input=>hex(input.txid!)===coin.txid && input.index===coin.vout))coin.spent=true;
-        for(const node of batch!.tree.filter(node=>!Object.keys(node.Children).length)){
-          const tx=decode(node.Tx);
-          for(let vout=0;vout<tx.outputsLength;vout++){
-            const output=tx.getOutput(vout);if(!output.amount)continue;
-            const now=Math.floor(Date.now()/1000);
-            coins.push({outpoint:{txid:tx.id,vout},amount:String(output.amount),script:hex(output.script!),commitmentTxids:[commitment.id],
-              createdAt:String(now),expiresAt:String(now+nextBatchExpiry),isPreconfirmed:false,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
-          }
-        }
-        nextBatchExpiry=604672;
-        for(const node of batch!.tree){virtual.set(node.Txid,node.Tx);treeTransactions.add(node.Txid);}
-        for(const response of hints)response.write(`data: ${JSON.stringify({event:{txid:commitment.id,scripts:coins.map(coin=>coin.script),newVtxos:coins,spentVtxos:[]}})}\n\n`);
-        emit({batchFinalized:{id:batch!.id,commitmentTxid:commitment.id}});
-        if(dropFinalize)throw new Error("fixture lost provider reply");return {};
-      }
-      case "boarding-abort":calls.abort++;
-        if(dropAbort)throw new Error("fixture cancellation unavailable");
-        if(cancelled&&strictCancellation)throw new Error("no matching intents found for intent proof");
-        cancelled=true;
-        if(lostAbortReply){lostAbortReply=false;throw new Error("fixture lost accepted cancellation reply");}
-        return {};
-      default:throw new Error("unknown fixture mutation");
+      coin.isSpent=true;coin.settledBy=commitment.id;
     }
+    const proof=decode(batch.intent.proof);
+    for(let i=1;i<proof.inputsLength;i++){
+      const input=proof.getInput(i),coin=coins.find(c=>c.outpoint.txid===hex(input.txid!)&&c.outpoint.vout===input.index&&!requiresForfeit(c));
+      if(coin){coin.isSpent=true;coin.settledBy=commitment.id;}
+      else if(batch.swept)throw new Error("autonomous recovery requires swept ordinary fixture inputs");
+    }
+    calls.finalize++;commitment.finalize();raw.set(commitment.id,commitment.hex);
+    for(const list of deposits.values())for(const coin of list)if(Array.from({length:commitment.inputsLength},(_,i)=>commitment.getInput(i)).some(input=>hex(input.txid!)===coin.txid && input.index===coin.vout))coin.spent=true;
+    for(const node of batch.tree.filter(node=>!Object.keys(node.Children).length)){
+      const tx=decode(node.Tx);
+      for(let vout=0;vout<tx.outputsLength;vout++){
+        const output=tx.getOutput(vout);if(!output.amount)continue;
+        const now=Math.floor(Date.now()/1000);
+        coins.push({outpoint:{txid:tx.id,vout},amount:String(output.amount),script:hex(output.script!),commitmentTxids:[commitment.id],
+          createdAt:String(now),expiresAt:String(now+nextBatchExpiry),isPreconfirmed:false,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
+      }
+    }
+    nextBatchExpiry=604672;
+    for(const node of batch.tree){virtual.set(node.Txid,node.Tx);treeTransactions.add(node.Txid);}
+    for(const response of hints)response.write(`data: ${JSON.stringify({event:{txid:commitment.id,scripts:coins.map(coin=>coin.script),newVtxos:coins,spentVtxos:[]}})}\n\n`);
+    emit({batchFinalized:{id:batch.id,commitmentTxid:commitment.id}});
+    if(dropFinalize)throw new Error("fixture lost provider reply");
   }
   const server=createServer(async(request,response)=>{
     response.setHeader("Access-Control-Allow-Origin","*");response.setHeader("Access-Control-Allow-Headers","Content-Type");response.setHeader("Access-Control-Allow-Methods","GET,POST,OPTIONS");
@@ -266,40 +187,86 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
     const body=async()=>{const chunks:Buffer[]=[];for await(const chunk of request)chunks.push(chunk);return JSON.parse(Buffer.concat(chunks).toString());};
     const json=(value:unknown)=>{response.setHeader("Content-Type","application/json");response.end(JSON.stringify(value));};
     try {
-      if(url.pathname==="/batch")return json(await execute(await body()));
-      // Public SDK batch endpoints exercise ordinary maintenance directly;
-      // guarded fixtures keep their existing exact /batch command transport.
       if(url.pathname==="/v1/batch/registerIntent"){
-        const data=await body(),intent={...data.intent,message:JSON.parse(data.intent.message)};
-        const proof=decode(intent.proof),points=Array.from({length:proof.inputsLength-1},(_,i)=>proof.getInput(i+1));
+        const data=await body(),intent:SignedProof<Proof.RegisterMessage>={...data.intent,message:JSON.parse(data.intent.message)};
+        const proof=decode(intent.proof),message=intent.message,indices=message.onchain_output_indexes;
+        if(message.type!=="register"||proof.inputsLength<2)throw new Error("fixture registration differs");
+        calls.register++;
+        const points=Array.from({length:proof.inputsLength-1},(_,i)=>proof.getInput(i+1));
         const virtual=points.every(input=>coins.some(c=>c.outpoint.txid===hex(input.txid!)&&c.outpoint.vout===input.index));
-        const swept=virtual&&points.every(input=>coins.some(c=>c.outpoint.txid===hex(input.txid!)&&c.outpoint.vout===input.index&&!requiresForfeit(c)));
-        const withdrawal=intent.message.type==="register"&&intent.message.onchain_output_indexes.length>0;
-        return json(await execute({kind:"boarding-register",intent,renewal:virtual&&!withdrawal,withdrawal,sweptRecovery:swept}));
+        const withdrawal=indices.length>0;
+        const outputs=Array.from({length:proof.outputsLength},(_,i)=>({index:i,...proof.getOutput(i)}));
+        const offchainOutputs=outputs.filter(out=>out.amount && out.amount>0n&&!indices.includes(out.index)).map(out=>({Script:hex(out.script!),Amount:Number(out.amount!)}));
+        const native=outputs.find(out=>indices.includes(out.index));
+        const unsweptCount=points.filter(input=>coins.some(c=>c.outpoint.txid===hex(input.txid!)&&c.outpoint.vout===input.index&&requiresForfeit(c))).length;
+        const sweep=CSVMultisigTapscript.encode({pubkeys:[await forfeit.xOnlyPublicKey()],timelock:{type:"seconds",value:604672n}}).script;
+        const feeWallet=await OnchainWallet.create(operator,"mutinynet",arkOnly);
+        const built=await rpc({Renewal:virtual&&!withdrawal,Withdrawal:withdrawal,ConnectorCount:virtual||withdrawal?unsweptCount:0,Outputs:offchainOutputs,NativeScript:native?hex(native.script!):undefined,NativeAmount:Number(native?.amount??0n),Signer:signer,FundingScript:hex(feeWallet.onchainP2TR.script!),Kind:"build",Proof:intent.proof,Pubkey:message.cosigners_public_keys[0],SweepScript:hex(sweep)});
+        let commitment=decode(built.commitment!);
+        for(let i=0;i<commitment.inputsLength;i++)commitment=await operator.sign(commitment,[i]);
+        batch={id:proof.id,intent,swept:virtual&&unsweptCount===0,pubkey:message.cosigners_public_keys[0]??"",serverPubkey:built.pubkey!,serverNonces:built.nonces??{},commitment,tree:built.tree??[],connectors:built.connectors??[],events:[]};
+        emit({batchStarted:{id:batch.id,intentIdHashes:[hex(sha256(new TextEncoder().encode(batch.id)))],batchExpiry:"604672"}});
+        if(dropRegister)throw new Error("fixture lost registration reply");
+        return json({intentId:batch.id});
       }
       if(url.pathname==="/v1/batch/deleteIntent"){
-        const data=await body();return json(await execute({kind:"boarding-abort",intent:{...data.intent,message:JSON.parse(data.intent.message)}}));
+        const data=await body();
+        if(JSON.parse(data.intent.message).type!=="delete")throw new Error("fixture cancellation differs");
+        calls.abort++;
+        return json({});
       }
-      if(url.pathname==="/v1/batch/ack")return json(await execute({kind:"boarding-confirm",...(await body())}));
+      if(url.pathname==="/v1/batch/ack"){
+        const {intentId}=await body();
+        if(!batch||intentId!==batch.id)throw new Error("fixture intent differs");
+        calls.confirm++;
+        if(loseBatchStream){
+          loseBatchStream=false;
+          for(const response of stream)response.destroy();
+          return json({});
+        }
+        for(const node of batch.tree)emit({treeTx:{id:batch.id,topic:[],batchIndex:0,txid:node.Txid,tx:node.Tx,children:node.Children}});
+        for(const node of batch.connectors)emit({treeTx:{id:batch.id,topic:[],batchIndex:1,txid:node.Txid,tx:node.Tx,children:node.Children}});
+        if(batch.tree.length)emit({treeSigningStarted:{id:batch.id,cosignersPubkeys:[batch.pubkey,batch.serverPubkey],unsignedCommitmentTx:encode(batch.commitment)}});
+        else emit({batchFinalization:{id:batch.id,commitmentTx:encode(batch.commitment)}});
+        return json({});
+      }
       if(url.pathname==="/v1/batch/tree/submitNonces"){
-        const data=await body();return json(await execute({kind:"boarding-nonces",batchId:data.batchId,pubkey:data.pubkey,values:data.treeNonces}));
+        const {batchId,pubkey,treeNonces}=await body();
+        if(!batch||batchId!==batch.id)throw new Error("fixture batch differs");
+        calls.nonces++;await rpc({Kind:"nonces",Pubkey:pubkey,Values:treeNonces});
+        for(const [txid,nonce]of Object.entries(treeNonces))emit({treeNonces:{id:batch.id,topic:[],txid,nonces:{[batch.pubkey.slice(2)]:nonce,[batch.serverPubkey.slice(2)]:batch.serverNonces[txid]}}});
+        return json({});
       }
       if(url.pathname==="/v1/batch/tree/submitSignatures"){
-        const data=await body();return json(await execute({kind:"boarding-signatures",batchId:data.batchId,pubkey:data.pubkey,values:data.treeSignatures}));
+        const {batchId,pubkey,treeSignatures}=await body();
+        if(!batch||batchId!==batch.id)throw new Error("fixture batch differs");
+        calls.signatures++;const signed=await rpc({Kind:"signatures",Pubkey:pubkey,Values:treeSignatures});
+        for(const [txid,signature]of Object.entries(signed.signatures!)){
+          const node=batch.tree.find(node=>node.Txid===txid)!,tx=decode(node.Tx);
+          tx.updateInput(0,{tapKeySig:Uint8Array.from(Buffer.from(signature,"hex"))});node.Tx=encode(tx);
+          emit({treeSignature:{id:batch.id,topic:[],batchIndex:0,txid,signature}});
+        }
+        emit({batchFinalization:{id:batch.id,commitmentTx:encode(batch.commitment)}});
+        // A swept-only recovery needs no user forfeits. After accepted MuSig
+        // partials the operator can finish without another client submission.
+        if(batch.swept)await finishBatch([]);
+        return json({});
       }
       if(url.pathname==="/v1/batch/submitForfeitTxs"){
-        const data=await body();return json(await execute({kind:"boarding-finalize",forfeits:data.signedForfeitTxs,signedCommitmentTx:data.signedCommitmentTx,commitmentTx:batch?encode(batch.commitment):undefined}));
+        const {signedForfeitTxs=[],signedCommitmentTx}=await body();
+        forfeitCounts.push(signedForfeitTxs.length);
+        await finishBatch(signedForfeitTxs,signedCommitmentTx);
+        return json({});
       }
       if(url.pathname==="/v1/intent"&&url.searchParams.has("txid")){
-        const txid=url.searchParams.get("txid"),register=requests.findLast(value=>value.kind==="boarding-register");
-        const intent=register?.intent;if(intent&&txid&&decode(intent.proof).id===txid)return json({intents:[{intentId:batch?.id,proof:intent.proof,message:JSON.stringify(intent.message)}]});
+        if(batch&&url.searchParams.get("txid")===batch.id)
+          return json({intents:[{intentId:batch.id,proof:batch.intent.proof,message:JSON.stringify(batch.intent.message)}]});
         response.statusCode=404;
         return json({code:5,message:"fixture: no matching intent"});
       }
-      if(url.pathname==="/offchain"||url.pathname==="/v1/tx/submit"||url.pathname==="/v1/tx/finalize"){
+      if(url.pathname==="/v1/tx/submit"||url.pathname==="/v1/tx/finalize"){
         const data=await body();
-        if(url.pathname!=="/offchain")data.phase=url.pathname.endsWith("submit")?"submit":"finalize";
-        if(data.phase==="submit"){
+        if(url.pathname==="/v1/tx/submit"){
           calls.submitArk++;
           if(arkSubmitGate&&(!arkSubmitAmount||Array.from({length:decode(data.signedArkTx).outputsLength},(_,i)=>decode(data.signedArkTx).getOutput(i).amount).includes(BigInt(arkSubmitAmount)))){arkSubmitEntered?.();await arkSubmitGate;}
           const checkpoints=data.checkpointTxs.map((value:string)=>{
@@ -400,7 +367,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
           }
         }
         calls.vtxos++;if(vtxoUnavailable){response.statusCode=503;return response.end("private fixture provider detail");}
-        return json({vtxos:[...coins,...historical].filter(coin=>{
+        return json({vtxos:coins.filter(coin=>{
           const matches=url.searchParams.getAll("scripts").includes(coin.script)||
             url.searchParams.getAll("outpoints").includes(`${coin.outpoint.txid}:${coin.outpoint.vout}`);
           if(!matches||!options.signedSwapCheckpoint?.(coin.script))return matches;
@@ -449,7 +416,6 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         const match=/^\/api\/address\/([^/]+)\/utxo$/.exec(url.pathname);
         if(match)calls.boardingProbes++;
         if(match&&boardingReadGate){boardingReadEntered?.();await boardingReadGate;}
-        if(match && fundOnRead && !deposits.has(match[1])){const amount=fundOnRead;fundOnRead=0;await deposit(match[1],amount);}
         if(match)return json((deposits.get(match[1])??[]).filter(coin=>!coin.spent&&!bitcoinSpends.has(`${coin.txid}:${coin.vout}`)).map(({spent,...coin})=>coin));
         if(url.pathname.endsWith("/txs"))return json([]);
         const tx=/^\/api\/tx\/([0-9a-f]{64})(\/hex|\/status)?$/.exec(url.pathname);
@@ -472,7 +438,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
     // Optional backups are offline loopback endpoints unless the case supplies
     // its own relays. Fresh fixture records must never reach public backups.
     const ready=await rpc({Kind:"serve",Endpoint:endpoint,Signer:signer,Script:info.checkpointTapscript,Key:hex(arbiterKey),WebRoot:webRoot,RecoveryRelays:options.recoveryRelays??["ws://127.0.0.1:1","ws://127.0.0.1:2"],ServiceRelays:[serviceRelay.url,...options.extraServiceRelays??[]],Executor:options.executor===true,BitcoinDisputes:options.bitcoinDisputes===true,Telegram:options.telegram===true});
-    let closed=false,dropReply=false,blockedReply:string|undefined;
+    let closed=false;
     const assembly=new ServiceAssembly(),activeRequests=new Map<string,ServiceRequest>();
     const serviceCalls:{operation:string;action?:string;trade?:string;command?:string;takePhase?:string}[]=[];
     const serviceHooks=new Set<(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>Promise<boolean|void>>();
@@ -493,20 +459,9 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       }
       const id=event.tags.find(tag=>tag[0]==="X")?.[1];
       const request=id?activeRequests.get(id):undefined;
-      if(dropReply&&id&&request?.operation==="arbiter"&&JSON.parse(request.payload).command?.action==="ruling"){dropReply=false;blockedReply=id;}if(id&&id===blockedReply)return false;
       if(request){for(const hook of serviceHooks)if(await hook(request,"reply")===false)return false;for(const hook of serviceHooks)await hook(request,"delivered");}
     };
-    return {webFile:(name:string)=>join(webRoot,name),serviceRelay,serviceCalls,loseServiceAcks(value=true){serviceRelay.loseAcks=value;},pauseService:()=>rpc({Kind:"pause-service"}),resumeService:()=>rpc({Kind:"resume-service"}),disconnectServiceRelay:()=>serviceRelay.disconnect(),commandResult:async(command:unknown)=>(await rpc({Kind:"inspect-command",Command:command})).result!,async fulfillService(request:ServiceRequest,status:number,payload:unknown){const response:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:request.service,id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status,payload:JSON.stringify(payload)};for(const event of wrapService(response,arbiterKey,request.reply))serviceRelay.publish(event);},waitCommand(action:string){return new Promise<ServiceRequest>(resolve=>{const hook=async(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.action===action){serviceHooks.delete(hook);resolve(request);}};serviceHooks.add(hook);});},serviceHook(hook:(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>Promise<boolean|void>){serviceHooks.add(hook);return ()=>serviceHooks.delete(hook);},configuration:async()=>{const channel=new (await import("../src/service")).CoordinatorChannel(await(await fetch(ready.url!+"/service.json")).json());try{const config=await channel.call<import("../src/api.gen").components["schemas"]["WalletNetwork"]>("configuration");if(!config.feeAddress||!config.arbiter)throw new Error("Fixture financial configuration unavailable");return {...config,feeAddress:config.feeAddress,arbiter:config.arbiter};}finally{channel.close();}},loseNextServiceReply(){dropReply=true;return ()=>{dropReply=false;blockedReply=undefined;};},trade:async(id:string)=>(await rpc({Kind:"inspect-trade",ID:id})).trade!,bitcoinURL:endpoint+"/api",arbiterKey,url:ready.url!,calls,bitcoinRequests,requests,coins,info,fundVirtual,hint,quietHints:(value:boolean)=>{quietHints=value;},
-      historyOutputs(script:string,count:number){
-        const original=coins.find(coin=>coin.script===script)!;
-        // Display-only spent outputs stay in indexer history, not live delta
-        // notifications or the operator's spendable fixture inputs.
-        for(let i=0;i<count;i++){
-          const txid=(i+100000).toString(16).padStart(64,"0");
-          historical.push({...original,outpoint:{txid,vout:0},commitmentTxids:[txid],
-            amount:"1",createdAt:"1700000000",isSpent:true,spentBy:original.outpoint.txid,arkTxid:""});
-        }
-      },
+    return {webFile:(name:string)=>join(webRoot,name),serviceRelay,serviceCalls,loseServiceAcks(value=true){serviceRelay.loseAcks=value;},pauseService:()=>rpc({Kind:"pause-service"}),resumeService:()=>rpc({Kind:"resume-service"}),disconnectServiceRelay:()=>serviceRelay.disconnect(),commandResult:async(command:unknown)=>(await rpc({Kind:"inspect-command",Command:command})).result!,async fulfillService(request:ServiceRequest,status:number,payload:unknown){const response:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:request.service,id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status,payload:JSON.stringify(payload)};for(const event of wrapService(response,arbiterKey,request.reply))serviceRelay.publish(event);},waitCommand(action:string){return new Promise<ServiceRequest>(resolve=>{const hook=async(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.action===action){serviceHooks.delete(hook);resolve(request);}};serviceHooks.add(hook);});},serviceHook(hook:(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>Promise<boolean|void>){serviceHooks.add(hook);return ()=>serviceHooks.delete(hook);},configuration:async()=>{const channel=new CoordinatorChannel(await(await fetch(ready.url!+"/service.json")).json());try{const config=await channel.call<import("../src/api.gen").components["schemas"]["WalletNetwork"]>("configuration");if(!config.feeAddress||!config.arbiter)throw new Error("Fixture financial configuration unavailable");return {...config,feeAddress:config.feeAddress,arbiter:config.arbiter};}finally{channel.close();}},trade:async(id:string)=>(await rpc({Kind:"inspect-trade",ID:id})).trade!,bitcoinURL:endpoint+"/api",arbiterKey,url:ready.url!,calls,bitcoinRequests,get registration(){return batch?.intent;},forfeitCounts,coins,info,fundVirtual,hint,quietHints:(value:boolean)=>{quietHints=value;},
       vtxoOutage(value:boolean){vtxoUnavailable=value;},
       holdArkSubmit(amount?:number){
         arkSubmitAmount=amount;
@@ -532,16 +487,11 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         return ()=>{if(saved)raw.set(id,saved);};
       },
       maturity(time:number,unavailable=false){medianTime=time;maturityUnavailable=unavailable;},
-      async extendWriter(key:string,seconds=14400){await rpc({Kind:"lease",Key:key,Amount:seconds});},
       async claimVirtual(script:ReturnType<typeof UnifiedHTLC.script>,receiver:Identity,preimage:Uint8Array,expectedAmount=10000){
-        const post=async(payload:unknown)=>{const response=await fetch(endpoint+"/offchain",{method:"POST",body:JSON.stringify(payload)});
-          if(!response.ok)throw new Error("fixture counterparty interrupted");return response.json();};
         const {receiverScript,minClaimSat}=script.args;
         if(!(receiverScript instanceof Uint8Array)||receiverScript.length!==32||minClaimSat!==BigInt(expectedAmount))
           throw Error("The fixture claim differs from the unified HTLC");
-        return pushClaim({getInfo:()=>new RestArkProvider(endpoint).getInfo(),
-          submitTx:(signedArkTx,checkpointTxs)=>post({phase:"submit",signedArkTx,checkpointTxs}),
-          finalizeTx:async(arkTxid,finalCheckpointTxs)=>{await post({phase:"finalize",arkTxid,finalCheckpointTxs});}},
+        return pushClaim(new RestOperatorProvider(endpoint),
           {oneShot:false,contract:script,receiver,preimage,expectedAmount,destinationPkScript:new Uint8Array([0x51,0x20,...receiverScript]),
             vtxos:coins.filter(c=>c.script===hex(script.pkScript)&&!c.isSpent).map(c=>({txid:c.outpoint.txid,vout:c.outpoint.vout,value:Number(c.amount),recoverable:false}))});
       },
@@ -559,8 +509,6 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         if(!list.length)throw new Error("No exact Bitcoin payout to this address");
         deposits.set(address,list);
       },
-      fundOnNextRead(value=42000){fundOnRead=value;},
-      boardingTime(value:number){status.block_time=value;},
       async startTelegram(token:string){return (await rpc({Kind:"telegram-start",Key:token})).result!.text as string;},
       async expireSessions(){return (await rpc({Kind:"expire-sessions"})).result?.expired as number;},
       async expireWriter(key:string,scope?:{trade_id:string;generation:string}){await rpc({Kind:"expire",Key:key,...(scope?{Writer:{key,scope}}:{})});},
@@ -584,10 +532,6 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       async expireOffer(id:string){await rpc({Kind:"expire-offer",ID:id});},
       async monitorEscrow(id?:string,expiresAt?:number){await rpc({Kind:"monitor-escrow",ID:id,Amount:expiresAt});},
       setNextBatchExpiry(seconds:number){nextBatchExpiry=seconds;},
-      losePartialReply(){dropPartials=true;},
-      failCancellation(value:boolean){dropAbort=value;},
-      loseCancellationReply(){lostAbortReply=true;strictCancellation=true;},
-      omitSignedTree(value:boolean){omitSignatures=value;},
       async close(){closed=true;await rpc({Kind:"close"});await serviceRelay.close();arbiterKey.fill(0);for(const response of [...stream,...hints])response.destroy();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));child.kill();lines.close();},
     };
   }catch(error){await serviceRelay.close();server.closeAllConnections();server.close();child.kill();lines.close();throw error;}

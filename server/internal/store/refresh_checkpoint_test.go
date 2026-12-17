@@ -21,7 +21,7 @@ func TestEscrowRefreshCheckpointOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Pool.Close()
-	if err := db.Migrate(ctx); err != nil {
+	if err := db.InitializeSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
 	trade := wire.Trade{Id: "renew-" + rand.Text(), State: "funded", Revision: "1"}

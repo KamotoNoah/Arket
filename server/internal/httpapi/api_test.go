@@ -5,6 +5,7 @@ import (
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -16,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +28,7 @@ func TestLiveWalletFeatures(t *testing.T) {
 	if !config.LightningEnabled || !config.BoardingEnabled || config.Fixture {
 		t.Fatal("live wallet must enable Lightning and Bitcoin receiving")
 	}
-	if config.Network == nil || string(*config.Network) != deployment.Network || config.Coordinator == nil || *config.Coordinator != deployment.Coordinator {
+	if string(config.Network) != deployment.Network || config.Coordinator != deployment.Coordinator {
 		t.Fatal("wallet configuration must identify the compiled deployment")
 	}
 }
@@ -140,10 +142,10 @@ func setup(t *testing.T) (*store.Store, *httptest.Server) {
 			t.Error(err)
 		}
 	})
-	if err = db.Migrate(ctx); err != nil {
+	if err = db.InitializeSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Migrate(ctx); err != nil {
+	if err = db.InitializeSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Seed(ctx); err != nil {
@@ -355,7 +357,7 @@ func TestLazyHistoryPaginationAndPublicListingBoundary(t *testing.T) {
 	db, server := setup(t)
 	a, stranger := newBrowser(t, server), newBrowser(t, server)
 	ctx := context.Background()
-	detail := `{"fixture":"` + strings.Repeat("signed-history-material", 1000) + `"}`
+	detail := `{"paymentOptions":[{"method":"wise","class":"instant","seconds":21600},{"method":"ach","class":"regular","seconds":86400}],"fixture":"` + strings.Repeat("signed-history-material", 1000) + `"}`
 	_, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades
  (id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details)
  SELECT '31000000-0000-4000-8000-'||lpad(i::text,12,'0'),
@@ -398,9 +400,15 @@ func TestLazyHistoryPaginationAndPublicListingBoundary(t *testing.T) {
 				if view.listed && (trade.Details != nil || trade.ListingDisplay == nil) {
 					t.Fatal("public snapshot must contain display fields only")
 				}
+				if view.listed && strings.HasPrefix(trade.Id, "33000000-") && !slices.Equal(trade.ListingDisplay.Methods, []string{"wise", "ach"}) {
+					t.Fatal("public snapshot lost the ordered payment methods", trade.ListingDisplay.Methods)
+				}
 				if view.want == 125 && trade.Details != nil {
 					t.Fatal("history eagerly returned signed material")
 				}
+			}
+			if view.listed && bytes.Contains(body, []byte("paymentOptions")) {
+				t.Fatal("private payment options escaped the listing summary")
 			}
 			if (view.listed || view.want == 125) && len(body) > 100000 {
 				t.Fatal("history summary response included large details")
@@ -490,7 +498,7 @@ func TestInitializedSchemaStartupDoesNotLockOrRewriteFinancialTables(t *testing.
 	}
 	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err = db.Migrate(bounded); err != nil {
+	if err = db.InitializeSchema(bounded); err != nil {
 		t.Fatal("startup attempted DDL over active wallet work", err)
 	}
 	var count int
@@ -518,13 +526,19 @@ func TestIncompleteSchemaIsRejectedWithoutRewritingSavedRecords(t *testing.T) {
 	for _, defect := range []struct {
 		name, remove, present string
 	}{
+		{"case_chat", `DROP TABLE arket_v1.case_chat`, `SELECT to_regclass('arket_v1.case_chat') IS NOT NULL`},
+		{"publication_key", `DROP INDEX arket_v1.commands_publication_key`, `SELECT to_regclass('arket_v1.commands_publication_key') IS NOT NULL`},
+		{"wrong_publication_key", `DROP INDEX arket_v1.commands_publication_key; CREATE UNIQUE INDEX commands_publication_key ON arket_v1.commands(command_id) WHERE publication_key IS NOT NULL`, `SELECT pg_get_indexdef('arket_v1.commands_publication_key'::regclass,1,true)='publication_key'`},
 		{"treasury", `DROP TABLE arket_v1.treasury`, `SELECT to_regclass('arket_v1.treasury') IS NOT NULL`},
 		{"policy", `ALTER TABLE arket_v1.trades DROP CONSTRAINT trades_policy_id_check`, `SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_policy_id_check')`},
 		{"trade_window", `ALTER TABLE arket_v1.trades DROP COLUMN trade_window`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='trades' AND column_name='trade_window')`},
 		{"economics", `ALTER TABLE arket_v1.trades DROP COLUMN economics`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='trades' AND column_name='economics')`},
 		{"listing", `ALTER TABLE arket_v1.events DROP COLUMN listing`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='events' AND column_name='listing')`},
+		{"writer_receipts", `DROP TABLE arket_v1.writer_commands`, `SELECT to_regclass('arket_v1.writer_commands') IS NOT NULL`},
+		{"writer_input", `ALTER TABLE arket_v1.writer_operations DROP COLUMN input_points`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='writer_operations' AND column_name='input_points')`},
+		{"writer_active", `DROP INDEX arket_v1.writer_active_submit`, `SELECT to_regclass('arket_v1.writer_active_submit') IS NOT NULL`},
+		{"wrong_writer_phase", `DROP INDEX arket_v1.writer_active_submit; CREATE UNIQUE INDEX writer_active_submit ON arket_v1.writer_operations(key) WHERE phase='finalize' AND NOT completed`, `SELECT pg_get_indexdef('arket_v1.writer_active_submit'::regclass) LIKE '%submit''%'`},
 		{"standing_spent", `DROP TABLE arket_v1.standing_spent`, `SELECT to_regclass('arket_v1.standing_spent') IS NOT NULL`},
-		{"standing_issued", `DROP TABLE arket_v1.standing_issued`, `SELECT to_regclass('arket_v1.standing_issued') IS NOT NULL`},
 		{"paused_state", `ALTER TABLE arket_v1.trades DROP CONSTRAINT trades_state_check; ALTER TABLE arket_v1.trades ADD CONSTRAINT trades_state_check CHECK (state IN ('draft','listed','matched','funded','payment_sent','releasing','completed','withdrawing','withdrawn','cancelling','refunding','refunded','disputed','adjudicating','resolved'))`, `SELECT pg_get_constraintdef(oid) LIKE '%''paused''%' FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_state_check'`},
 	} {
 		t.Run(defect.name, func(t *testing.T) {
@@ -541,7 +555,7 @@ func TestIncompleteSchemaIsRejectedWithoutRewritingSavedRecords(t *testing.T) {
 			if err := db.CheckSchema(ctx); err == nil {
 				t.Fatal("preflight admitted an incomplete database")
 			}
-			if err := db.Migrate(ctx); err == nil {
+			if err := db.InitializeSchema(ctx); err == nil {
 				t.Fatal("startup admitted an incomplete database")
 			}
 			var present bool

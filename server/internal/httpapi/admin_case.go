@@ -27,9 +27,6 @@ type caseRequest struct {
 	ChatHeads   map[string]string  `json:"chatHeads,omitempty"`
 	Allocation  *market.Allocation `json:"allocation,omitempty"`
 	Approvers   string             `json:"approvers,omitempty"`
-	Role        string             `json:"role,omitempty"`
-	Package     json.RawMessage    `json:"package,omitempty"`
-	Wrap        bool               `json:"wrap,omitempty"`
 }
 
 func matchesCaseRuling(req caseRequest, signed wire.SignedTradeCommand) bool {
@@ -44,11 +41,7 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 		return
 	}
 	var req caseRequest
-	limit := int64(8192)
-	if operation == "delivery" {
-		limit = 2 << 20
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || !market.ValidID(req.Trade) {
 		http.Error(w, "Invalid case request.", 400)
@@ -146,17 +139,13 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 			return
 		}
 	}
-	if operation == "delivery" && (req.Revision != reviewed.Trade.Revision || d.Ruling == nil || (req.Role != "buyer" && req.Role != "seller")) {
-		http.Error(w, "Review the current ruling before delivery.", 409)
-		return
-	}
 	dir, err := filepath.Abs(a.AdminWebDir)
 	if err != nil {
 		http.Error(w, "Case signer unavailable.", 503)
 		return
 	}
 	helper := filepath.Join(filepath.Dir(dir), "admin-case.cjs")
-	cmd := exec.CommandContext(ctx, "node", helper, dir)
+	cmd := exec.CommandContext(ctx, "node", helper)
 	if info, err := os.Stat(helper); err != nil || !info.Mode().IsRegular() || info.Size() == 0 || cmd.Err != nil {
 		http.Error(w, "The coordinator's case verification helper is unavailable.", 503)
 		return
@@ -182,8 +171,6 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 	switch operation {
 	case "review":
 		writeJSON(w, 200, map[string]any{"trade": reviewed.Trade, "evidence": json.RawMessage(output), "chatHeads": heads, "renewalStatus": reviewed.RenewalStatus, "renewalPending": reviewed.RenewalStatus == escrowAwaitingArk})
-	case "delivery":
-		writeJSON(w, 200, json.RawMessage(output))
 	case "ruling":
 		var signed wire.SignedTradeCommand
 		if json.Unmarshal(output, &signed) != nil || signed.Command.TradeId != req.Trade || signed.Command.Action != "ruling" || !matchesCaseRuling(req, signed) {

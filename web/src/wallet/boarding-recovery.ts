@@ -1,15 +1,11 @@
 import {CSVMultisigTapscript,DefaultVtxo,DefaultContractHandler,ExecutorContractHandler,identityDescriptor,deriveDescriptorLeafPubKey,resolveDescriptorSigner,HDDescriptorProvider,InMemoryWalletRepository,
  MultisigTapscript,Transaction,VtxoScript,timelockToSequence,type Contract,type MnemonicIdentity,type OnchainWallet,type OnchainProvider,type Wallet} from "@arkade-os/sdk";
-import {hex,unhex,fromBase64} from "../protocol";
-import {validateBoarding} from "./boarding";
-import {retainedEscrowInputs} from "./escrow-reservations";
-import type {FinancialRecord} from "./financial";
+import {hex,unhex} from "../protocol";
 import type {RecoveryRecord} from "./recovery";
 import {prepareSavedOwnedExit,verifyExitGraph} from "./exit";
 import {arkOnly} from "./ark";
 
 export type BoardingInput={txid:string;vout:number;script:string;value:number;tapTree:string;signingDescriptor?:string;blocked?:string;executorParams?:Record<string,string>};
-const bytes=unhex;
 
 // HD discovery remains Wallet.restore. For known SDK contracts, public provider
 // reads suffice without opening a Wallet (whose constructor needs Ark info).
@@ -38,52 +34,25 @@ export async function knownBoardingInputs(contracts:Contract[],identity:Mnemonic
  return inputs;
 }
 
-// Cancellation evidence, not expiry or an unspent provider response, releases
-// an input from its retained Ark batch. A future commitment can still compete
-// with an unspent input. Never discard that operation or guess its dispatch.
-export function boardingRecoveryInputs(records:Map<string,{record:RecoveryRecord}>,destination:string,known:BoardingInput[]=[],verifiedHistory=false){
- const inputs=new Map<string,BoardingInput>(),unreconciled=new Set<string>();
- for(const [entity,{record}]of records){
-  for(const point of retainedEscrowInputs(entity,record.payload))unreconciled.add(`${point.txid}:${point.vout}`);
-  const initial=record.payload as FinancialRecord;
-  if(initial.stage!=="boarding"||initial.request.renewal||initial.request.withdrawal)continue;
-  const id=entity.split(":")[1],stages=new Map<string,FinancialRecord>();
-  for(const stage of ["boarding","boarding-finalize","boarding-aborted","observed"]){
-   const value=records.get(`financial:${id}:${stage}`);if(value)stages.set(stage,value.record.payload as FinancialRecord);
-  }
-  validateBoarding(id,stages);
-  if(initial.destination!==destination)throw new Error("Boarding recovery destination differs from this wallet.");
-  const proof=Transaction.fromPSBT(fromBase64(initial.request.intent.proof));
-  for(let i=1;i<proof.inputsLength;i++){
-   const input=proof.getInput(i),point=`${hex(input.txid!)}:${input.index}`,locator=initial.deposits[i-1];
-   const value:BoardingInput={txid:hex(input.txid!),vout:input.index!,script:hex(input.witnessUtxo!.script),value:Number(input.witnessUtxo!.amount),
-    tapTree:locator.tapTree,signingDescriptor:locator.signingDescriptor};
-   if(!Number.isSafeInteger(value.value))throw new Error("Boarding input value exceeds safe recovery bounds.");
-   if(!stages.has("boarding-aborted"))unreconciled.add(point);
-   const previous=inputs.get(point);
-   if(previous){
-    if(previous.script!==value.script||previous.value!==value.value||previous.tapTree!==value.tapTree||
-      previous.signingDescriptor&&value.signingDescriptor&&previous.signingDescriptor!==value.signingDescriptor)
-     throw new Error("Retained boarding input bindings disagree.");
-    value.signingDescriptor??=previous.signingDescriptor;
-   }
-   inputs.set(point,value);
-  }
- }
+// Discovery supplies deposit bindings. A prepared sweep keeps its exact
+// backup after restore. Current escrow and SDK locks are checked at selection
+// and again by the worker before it signs or broadcasts.
+export function boardingRecoveryInputs(records:ReadonlyMap<string,{record:RecoveryRecord}>,known:BoardingInput[],verifiedHistory:boolean){
+ const inputs=new Map<string,BoardingInput>();
  for(const candidate of known){
   const point=`${candidate.txid}:${candidate.vout}`,previous=inputs.get(point);
   if(previous){
-   if(previous.script!==candidate.script||previous.value!==candidate.value||previous.tapTree!==candidate.tapTree)throw new Error("Bitcoin discovery differs from the retained boarding input.");
+   if(previous.script!==candidate.script||previous.value!==candidate.value||previous.tapTree!==candidate.tapTree||
+     previous.signingDescriptor&&candidate.signingDescriptor&&previous.signingDescriptor!==candidate.signingDescriptor)
+    throw new Error("Bitcoin deposit discovery returned conflicting bindings for the same input.");
    previous.signingDescriptor??=candidate.signingDescriptor;
-   previous.executorParams??=candidate.executorParams;
-  }else{
-   const saved=records.get(`exit:${point}`)?.record.payload;
-   inputs.set(point,{...candidate,...(!verifiedHistory&&saved?.source!=="boarding"?{blocked:"Verify both recovery backups before preparing an input with no saved boarding operation."}:{})});
-  }
+   if(candidate.executorParams)previous.executorParams??=candidate.executorParams;
+  }else inputs.set(point,{...candidate});
  }
  for(const [point,input]of inputs){
-  if(unreconciled.has(point))input.blocked="Reconcile or cancel the exact retained boarding operation before recovering its original input.";
-  else if(!input.signingDescriptor)input.blocked="This historical input has no saved HD signing locator. Keep its records; explicit SDK discovery is required.";
+  if(!input.signingDescriptor)input.blocked="The wallet could not find this deposit’s signing key. Run deposit discovery again.";
+  else if(!verifiedHistory&&records.get(`exit:${point}`)?.record.payload.source!=="boarding")
+   input.blocked="Verify both recovery backups before preparing a deposit recovery.";
  }
  return inputs;
 }
@@ -94,7 +63,7 @@ export async function prepareBoardingRecovery(input:BoardingInput,identity:Mnemo
  const descriptors=await HDDescriptorProvider.create(identity,new InMemoryWalletRepository());
  if(!descriptors.isOurs(input.signingDescriptor))throw new Error("Boarding signing locator is not owned by this phrase.");
  const signer=await resolveDescriptorSigner(input.signingDescriptor,identity,descriptors),pubkey=await signer.xOnlyPublicKey();
- const tree=VtxoScript.decode(bytes(input.tapTree));
+ const tree=VtxoScript.decode(unhex(input.tapTree));
  let params:Record<string,string>|undefined;
  if(input.executorParams){
   const script=ExecutorContractHandler.createScript(input.executorParams);

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"arket/server/internal/market"
+	"arket/server/internal/wire"
 )
 
 func TestOutlierFilter(t *testing.T) {
@@ -52,7 +52,7 @@ func TestOutlierFilter(t *testing.T) {
 }
 
 func TestOutlierCannotContaminateCurrencyOrRestampCache(t *testing.T) {
-	cache := &Cache{ready: make(chan struct{}), quotes: map[string]market.RateQuote{}}
+	cache := &Cache{ready: make(chan struct{}), quotes: map[string]wire.ExchangeRate{}}
 	close(cache.ready)
 	now := time.Now().UTC().Truncate(time.Second)
 	settings := Settings{Interval: time.Minute, OutlierBps: 500}

@@ -5,7 +5,7 @@ import {Transaction} from "@arkade-os/sdk";
 import {serviceUnit} from "../../test/service-unit";
 import {renewalConsent,tradeCryptoFixture} from "../../test/trade-fixture";
 import {hex} from "../protocol";
-import {fundingTargets,tradeCommandSlot,type Payout} from "../trade/model";
+import {fundingTarget,tradeCommandSlot,type Payout} from "../trade/model";
 import {read,writeCommand} from "../trade/storage";
 import {escrowContract} from "./contracts";
 import {financialPSBT,psbtString} from "./psbt";
@@ -19,7 +19,7 @@ async function losingTake(t:TestContext,route:"batch"|"payout"|"swept"){
   t.after(()=>f.close());
   const {buyer:keys,buyerMember:member}=f;
   const snapshot={...f.trade,state:"listed" as const,details:JSON.stringify({...f.data,locks:f.data.locks.slice(0,1)})};
-  const [target]=fundingTargets(snapshot,member.actor);
+  const target=fundingTarget(snapshot,member.actor);
   const tx=new Transaction(),script=escrowContract(target.binding).pkScript;
   tx.addInput({txid:"01".repeat(32),index:0});
   tx.addOutput({script,amount:BigInt(target.value)});
@@ -28,9 +28,7 @@ async function losingTake(t:TestContext,route:"batch"|"payout"|"swept"){
   const signed=renewalConsent(f,"buyer","match",{operation,payout,take:{role:"buyer",rail:"ark",returnAddress:member.address},locks:[lock]});
   const id=tradeCommandSlot(signed.command);
   await writeCommand({id,signed,status:"pending"},()=>{});
-  const submit={stage:"submit",request:{signedArkTx:psbtString(tx)},funding:{
-    targets:[{...target,vout:0}],trade:{action:"take",member,snapshot},
-  }};
+  const submit={stage:"submit",request:{signedArkTx:psbtString(tx)},funding:{member,snapshot}};
   const refund=financialPSBT(payout.signedArkTx),output=refund.getOutput(0);
   const batch={returned:"02".repeat(32),commitment:"03".repeat(32)};
   const returned={txid:batch.returned,vout:0,value:Number(output.amount),script:hex(output.script!),commitmentTxIds:[batch.commitment]};

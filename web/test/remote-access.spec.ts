@@ -8,7 +8,8 @@ import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {relayFixture} from "./relay-fixture";
 import {boardingFixture} from "./boarding-fixture";
-import {createWallet,navigate,unlockWallet,prepareOfferReview,openDisclosure} from "./helpers";
+import {createWallet,unlockWallet} from "./helpers";
+import {navigate,prepareOfferReview,openDisclosure} from "../../scripts/live-browser";
 
 test("HTTPS proxy supports wallet, secure sessions and payment-method offers",async()=>{
  test.setTimeout(60000);

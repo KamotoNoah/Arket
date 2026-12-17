@@ -7,7 +7,7 @@ import {Button} from '../ui/controls';
 import './diagnostics.css';
 
 const limitations=[
-  'No host name, address, URL or domain is recorded. Endpoints are the app origin, a path family (provider, chain, delegate, swap) or a session-local alias (relay-N, origin-N).',
+  'No host name, address, URL or domain is recorded. Endpoints are the app origin, a path family (provider, chain, executor, swap) or a session-local alias (relay-N, origin-N).',
   'Stage records carry a stage name, a start time, a duration and counts or closed outcome words. They never carry payloads, identifiers or error text.',
   'Network quality (type, round-trip estimate, downlink) is the browser\'s own estimate and is absent where unsupported.',
   'Slow samples keep a bounded set of the slowest operations. Stage and request lists keep the most recent entries; aggregate counters still include earlier entries.',
@@ -22,7 +22,7 @@ const limitations=[
   'Already-open sockets are observed after their next send. Work started before recording may be absent. Reload clears this memory-only report.',
 ];
 const operations=new Set(['configuration','challenge','authenticate','snapshot','changes','trade','chat','rates','command','writer','execute','admin','arbiter','saveRecovery']);
-const methods=new Set(['create','unlock','restore','configure','connect','inspect','discover','restoreReservations','activity','destination','send','resumePayment','receiveLightning','quoteLightning','payLightning','tradeAction','tradeObserved','tradeEvidence','tradeChat','service','serviceWatch','prepareExits','conversion','withdraw','recovery','networkChanged']);
+const methods=new Set(['create','unlock','restore','configure','connect','inspect','discover','restoreReservations','activity','destination','send','checkPayment','receiveLightning','quoteLightning','payLightning','tradeAction','tradeObserved','tradeEvidence','tradeChat','service','serviceWatch','prepareExits','conversion','withdraw','recovery','networkChanged']);
 const actions=new Set(['publish','match','fund','pair','approve','paid','release','complete','cancel','cancel_early','return_cancelled','pause','resume','withdraw','refund','dispute','statement','resolve']);
 type WorkerReport={spans?:{step:string;startedAt:number;elapsedMs?:number;outcome:string}[];generation:number;lastAtMs:number;ended:boolean;report?:ReturnType<Recording['snapshot']>;timings?:Record<string,number>};
 export function installDiagnostics() {

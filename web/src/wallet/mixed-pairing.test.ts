@@ -3,17 +3,16 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {serviceUnit} from "../../test/service-unit";
-import {checkpointTrade,settlementPlan,verifyTradePayment,tradeCommandBytes,tradeCommandSlot} from "../trade/model";
-import {DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,SingleKey,type Wallet,type ExtendedVirtualCoin} from "@arkade-os/sdk";
+import {checkpointTrade,settlementPlan,verifyMixedPayment,verifyTradePayment,tradeCommandBytes,tradeCommandSlot} from "../trade/model";
+import {DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,getArkPsbtFields,OperatorKeyTweak,SingleKey,type Wallet,type ExtendedVirtualCoin} from "@arkade-os/sdk";
 import {hex} from "../protocol";
-import {escrowSigner} from "./trade";
-import {signSellerPairing,verifyMixedPayment} from "./mixed-pairing";
+import {escrowSigner,signSellerPairing} from "./trade";
 import {financialPSBT,psbtString,withholdCheckpoints} from "./psbt";
 import {FinancialJournal,financialOperations,localFinancialReservations,resumeFinancial} from "./financial";
 import {reservedInputs} from "./input-exclusions";
 import {coordinatorRecovery} from "./coordinator-recovery";
-import {decodeRecovery,recoveryBundle} from "./recovery";
-import {localRecovery,saveRecovery,recoveryDigest} from "./recovery-store";
+import {recoveryDigest,decodeRecovery,recoveryBundle} from "./recovery";
+import {localRecovery,saveRecovery} from "./recovery-store";
 import {signTrade} from "./keys";
 import {tradeCommands,type SavedCommand} from "./trade-runtime";
 import {sha256} from "@noble/hashes/sha2.js";
@@ -25,10 +24,10 @@ test(`only a confirmed seller input conflict retires an unresolved pairing (${mo
   const {trade,operation:id,seller:keys,sellerMember:member,payout,plan,pairingConsent,released}=f;
   const key=keys.recovery;
   let account=keys.accountID;
-  let journal=new FinancialJournal(account,key,undefined);
+  let journal=new FinancialJournal(account,key);
   const snapshot=checkpointTrade(settlementPlan(trade,{outcome:"pairing",pairingConsent}));
-  const request=withholdCheckpoints({signedArkTx:released.signedArkTx,checkpointTxs:released.checkpointTxs});
-  const payment={destination:member.address,owned:[1],trade:{member,snapshot,pendingProof:released.pendingProof,checkpointTxs:released.checkpointTxs}};
+  const request=withholdCheckpoints(released);
+  const payment={destination:member.address,member,snapshot,pendingProof:released.pendingProof,checkpointTxs:released.checkpointTxs};
   const submit=await journal.preparePayment(request,payment);
   await journal.attempt(submit);
   const command={...pairingConsent.command,command_id:crypto.randomUUID(),
@@ -47,7 +46,7 @@ test(`only a confirmed seller input conflict retires an unresolved pairing (${mo
   if(mode==="restored"){
     account=crypto.randomUUID();
     await saveRecovery(account,{...submit,dispatch:undefined});
-    journal=new FinancialJournal(account,key,undefined);
+    journal=new FinancialJournal(account,key);
   }
   const {entity,payload}=decodeRecovery(key,record.event,record.parts);
   await journal.reservations.save({...record,entity,digest:recoveryDigest(payload),pending:0},saved.signed,()=>{});
@@ -79,15 +78,15 @@ test(`only a confirmed seller input conflict retires an unresolved pairing (${mo
   const other={txid:"ca".repeat(32),vout:1};
   assert.deepEqual(reservedInputs(operations,undefined,[other]),[other]);
   assert.equal(operations[0].status,"refused");
-  await assert.rejects(resumeFinancial(new FinancialJournal(account,key,undefined),{
+  await assert.rejects(resumeFinancial(await new FinancialJournal(account,key).phase(id,"submit"),{
     submitTx:async()=>assert.fail("retired submission"),finalizeTx:async()=>assert.fail("retired finalization")
-  },id,f.data.operator,async()=>assert.fail("retired signing")),/refused/);
+  },f.data.operator,async()=>assert.fail("retired signing")),/refused/);
   const heads=new Map((await localRecovery(account)).map(row=>[row.entity,{...row,record:decodeRecovery(key,row.event,row.parts)}]));
   heads.get(`financial:${id}:admission-refused`)!.record.payload.pairingConsent="cc".repeat(32);
   assert.throws(()=>financialOperations(heads),/signed approval/);
 });
 
-for(const [values,owned] of [[[100000],[]],[[60000,50000],[1]]] as [number[],number[]][]){
+for(const [values,change] of [[[100000],0n],[[60000,50000],10000n]] as [number[],bigint][]){
   test(`seller pairs the original deposit with ${values.length} wallet input(s) in a single spend`,async()=>{
     const f=await sellerPairingFixture(undefined,values);
     try{
@@ -95,22 +94,24 @@ for(const [values,owned] of [[[100000],[]],[[60000,50000],[1]]] as [number[],num
       const tx=financialPSBT(released.signedArkTx);
       assert.equal(tx.inputsLength,values.length+1);
       assert.equal(tx.getOutput(0).amount,105000n);
-      if(owned.length)assert.equal(tx.getOutput(1).amount,10000n);
-      verifyMixedPayment(plan,payout,member,owned,false);
-      assert.throws(()=>verifyMixedPayment(plan,payout,member,owned));
-      verifyMixedPayment(plan,released,member,owned);
+      assert.equal(tx.outputsLength,change?3:2);
+      if(change)assert.equal(tx.getOutput(1).amount,change);
+      verifyMixedPayment(plan,payout,member,false);
+      assert.throws(()=>verifyMixedPayment(plan,payout,member));
+      verifyMixedPayment(plan,released,member);
       const snapshot=checkpointTrade(settlementPlan(trade,{outcome:"pairing",pairingConsent}));
-      const request=withholdCheckpoints({signedArkTx:released.signedArkTx,checkpointTxs:released.checkpointTxs});
-      const payment={destination:member.address,owned,trade:{member,snapshot,pendingProof:released.pendingProof,checkpointTxs:released.checkpointTxs}};
+      const request=withholdCheckpoints(released);
+      const payment={destination:member.address,member,snapshot,pendingProof:released.pendingProof,checkpointTxs:released.checkpointTxs};
       verifyTradePayment(request,payment);
-      assert.throws(()=>verifyTradePayment(request,{...payment,owned:[0]}));
-      assert.throws(()=>verifyMixedPayment(plan,released,f.buyerMember,owned));
-      assert.throws(()=>verifyMixedPayment(plan,{...released,checkpointTxs:released.checkpointTxs.toReversed()},member,owned));
-      assert.throws(()=>verifyMixedPayment(plan,{...released,pendingProof:payout.pendingProof},member,owned));
+      const forged={...payment,owned:[0]};
+      assert.throws(()=>verifyTradePayment(request,forged),/unsupported instructions/);
+      assert.throws(()=>verifyMixedPayment(plan,released,f.buyerMember));
+      assert.throws(()=>verifyMixedPayment(plan,{...released,checkpointTxs:released.checkpointTxs.toReversed()},member));
+      assert.throws(()=>verifyMixedPayment(plan,{...released,pendingProof:payout.pendingProof},member));
       tx.updateOutput(0,{amount:104999n},true);
-      if(owned.length)tx.updateOutput(1,{amount:10001n},true);
+      if(change)tx.updateOutput(1,{amount:change+1n},true);
       const signedArkTx=psbtString(tx);
-      assert.throws(()=>verifyMixedPayment(plan,{...released,signedArkTx},member,owned),/amount|change/);
+      assert.throws(()=>verifyMixedPayment(plan,{...released,signedArkTx},member),/amount|change/);
       assert.throws(()=>verifyTradePayment({...request,signedArkTx},payment),/authorized transaction/);
     }finally{f.close();}
   });
@@ -128,25 +129,31 @@ test("the wallet signs a sale from default, delegated and renewable funds in one
       delegatePubKey:await batch.xOnlyPublicKey(),csvTimelock:{type:"seconds" as const,value:2048n}};
     const executor=ExecutorContractHandler.serializeParams({template:"renewal",owner:await identity.compressedPublicKey(),
       exitDelay:4194308,renewalWindow:1800,maxFee:1000,operatorPubKey:await f.operator.compressedPublicKey(),batchCosignerPubKey:await batch.compressedPublicKey()});
+    const renewal=ExecutorContractHandler.createScript(executor);
     const sources=[
       {type:"default",tree:new DefaultVtxo.Script(options),params:DefaultContractHandler.serializeParams(options)},
       {type:"delegate",tree:new DelegateVtxo.Script(options),params:DelegateContractHandler.serializeParams(options)},
-      {type:"executor",tree:ExecutorContractHandler.createScript(executor),params:executor},
+      {type:"executor",tree:renewal,params:executor},
     ];
     const coins=sources.map(({tree},vout)=>({txid:"cd".repeat(32),vout,value:35000,script:hex(tree.pkScript),
       tapTree:tree.encode(),forfeitTapLeafScript:tree.forfeit()} as ExtendedVirtualCoin));
-    let found=false;
+    coins[2].operatorKeyTweaks=renewal.operatorKeyTweaks;
+    coins[0].value=17500;
+    coins.push({...coins[0],vout:3});
+    let reads=0;
     const wallet={...f.wallet,identity,
+      async getCurrentSigningDescriptor(){},async getUsedSigningDescriptors(){return [];},
+      async signerForDescriptor(this:Wallet){reads++;return this.identity;},
       contractRepository:{async getContractsPage(){return {items:sources.map(({type,params},i)=>({type,params,script:coins[i].script}))};}},
-      async getContractManager(){return {async withOperatorKeyTweaks(inputs:ExtendedVirtualCoin[]){
-        found=true;
-        return inputs.map((coin,i)=>i===2?{...coin,operatorKeyTweaks:(sources[i].tree as {operatorKeyTweaks?:Uint8Array[]}).operatorKeyTweaks}:coin);
-      }};}
+      async getContractManager(){throw new Error("Sale inputs are already annotated by the wallet.");}
     } as unknown as Wallet;
     const signed=await signSellerPairing(wallet,f.plan,maker.signer,coins);
-    assert.equal(found,true);
-    verifyMixedPayment(f.plan,signed,f.sellerMember,[1],false);
-    assert.equal(financialPSBT(signed.signedArkTx).getOutput(1).amount,5000n);
+    assert.equal(reads,3);
+    verifyMixedPayment(f.plan,signed,f.sellerMember,false);
+    const tx=financialPSBT(signed.signedArkTx);
+    assert.equal(tx.inputsLength,5);
+    assert.deepEqual(getArkPsbtFields(tx,3,OperatorKeyTweak)[0],renewal.operatorKeyTweaks);
+    assert.equal(tx.getOutput(1).amount,5000n);
     await assert.rejects(signSellerPairing(Object.assign(wallet,{identity:batch}),f.plan,maker.signer,coins),/signer differs/);
   }finally{maker.raw.fill(0);f.close();}
 });

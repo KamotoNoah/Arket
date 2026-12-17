@@ -18,7 +18,7 @@
   "resolved": ["Dispute settled", "Your settlement details are ready in Arket."],
   "multiple": ["New trade updates", "Open your inbox to catch up on your trades."],
   "offer_due": ["Offer ending soon", "Check the listing time and review your offer."],
-  "escrow_due": ["Check your escrow", "Open Arket to check whether renewal needs your attention."],
+  "escrow_due": ["Check your escrow", "Open the trade before escrow expires."],
   "recover_due": ["Funding window ended", "Funds may be ready to recover. Check the trade in Arket."],
   "private": ["Arket", "Open the app to check your updates."]
 }

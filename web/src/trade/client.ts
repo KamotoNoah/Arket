@@ -1,7 +1,6 @@
 import {satsForFiat,type ExchangeRate} from "./catalog";
-import {validOfferLimits} from "./offer-limits";
-import {validEconomics} from "./terms";
-import {takeRateDeadline} from "./rates";
+import {offerPolicy,type OfferTimingPolicy} from "./offer-limits";
+import {freshRate,takeRateDeadline} from "./rates";
 import { wallet } from "../wallet/client";
 import {serviceTiming} from "../wallet/timings";
 import {type ServiceOperation} from "../service";
@@ -35,7 +34,7 @@ export async function request<T>(operation:ServiceOperation,payload:unknown={}):
 }
 export async function fetchRate(currency:string,signal:AbortSignal):Promise<ExchangeRate> {
  signal.throwIfAborted();const rate=await request<ExchangeRate>("rates",{currency}).catch(()=>{signal.throwIfAborted();throw new Error("Live rate unavailable for this currency. Try again or choose another currency.");});signal.throwIfAborted();
- if(rate.currency!==currency||!Number.isFinite(Date.parse(rate.as_of))||Date.now()-Date.parse(rate.as_of)>15*60_000||Date.parse(rate.as_of)>Date.now()+120_000)throw new Error("The exchange rate is stale. Try again.");
+ if(rate.currency!==currency||!freshRate(rate))throw new Error("The exchange rate is stale. Try again.");
  satsForFiat("1",rate);return rate;
 }
 
@@ -64,13 +63,8 @@ export function marketRates(read=fetchRate){
 
 // Per-speed-class trade window policy published by the coordinator. The
 // wizard uses the authenticated advertised policy; no local fallback.
-type WalletNetwork=import("../api.gen").components["schemas"]["WalletNetwork"];
-export type OfferTimingPolicy=Pick<WalletNetwork,"offerLimits"|"economics"|"escrowReserve"|"swiftProfiles"|"fundingWindows"> & {
- paymentWindows: NonNullable<WalletNetwork["paymentWindows"]>;
-};
 export async function fetchWindowPolicies():Promise<OfferTimingPolicy>{
- const config=await request<import("../api.gen").components["schemas"]["WalletNetwork"]>("configuration");
- if(!config.fundingWindows||!Array.isArray(config.paymentWindows))throw new Error("Trade window policy is unavailable.");
- if(!validOfferLimits(config.offerLimits)||!validEconomics(config.economics))throw new Error("Trade amounts and fees are unavailable.");
- return {offerLimits:config.offerLimits,economics:config.economics,fundingWindows:config.fundingWindows,paymentWindows:config.paymentWindows,escrowReserve:config.escrowReserve,swiftProfiles:config.swiftProfiles};
+ const policy=offerPolicy(await request<OfferTimingPolicy>("configuration"));
+ if(!policy)throw new Error("Trade policy is unavailable.");
+ return policy;
 }

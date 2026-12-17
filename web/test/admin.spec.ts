@@ -3,14 +3,13 @@ import {loginFixtureAdmin} from "./amber-fixture";
 import {reviewRuling} from "../../scripts/live-browser";
 import {CoordinatorChannel,channelSessionBytes,type ServiceConnection} from "../src/service";
 import { test, expect } from "@playwright/test";
-import { SingleKey } from "@arkade-os/sdk";
+import {SingleKey,Transaction} from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
 import { paymentCommandFixture, tradeCryptoFixture } from "./trade-fixture";
 import { signTrade } from "../src/wallet/keys";
 import { hex } from "../src/protocol";
 import { uiCapture } from "./ui-review";
 import {createPersona} from "../src/ui/animals/identity.mjs";
-import {Transaction} from "@arkade-os/sdk";
 
 for (const width of [1440, 768, 390]) test(`admin dashboard: private access, dispute review and exact interrupted ruling at ${width}px`, async ({ browser }) => {
   test.setTimeout(90000);
@@ -124,7 +123,7 @@ for(const makerRole of ["buyer","seller"] as const)for(const width of [1440,390]
   const opener=page.getByRole("button",{name:`Trade ${f.trade.id.slice(-6)}`,exact:false});await opener.click();
   const inspector=page.getByRole("region",{name:"Trade inspector",exact:true});await expect(inspector.getByRole("heading",{name:`Trade ${f.trade.id.slice(-6)}`,exact:true})).toBeFocused();
   await expect(inspector.getByText("110,000 sats",{exact:true})).toBeVisible();
-  const makerPersona=await createPersona(f.data.maker.appearance),takerPersona=await createPersona(f.data.taker!.appearance!);
+  const makerPersona=createPersona(f.data.maker.appearance),takerPersona=createPersona(f.data.taker!.appearance!);
   await expect(inspector.locator(".admin-inspector-people")).toContainText(makerPersona.name);await expect(inspector.locator(".admin-inspector-people")).toContainText(takerPersona.name);
   await uiCapture(page,`admin-inspector/${makerRole}-${width}`,"overview",true);
   await inspector.getByRole("button",{name:"About signed approvals",exact:true}).click();

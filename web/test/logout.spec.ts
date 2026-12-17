@@ -1,7 +1,8 @@
 import {test,expect,type Page} from '@playwright/test';
 import {ArkAddress} from '@arkade-os/sdk';
 import {boardingFixture} from './boarding-fixture';
-import {receiveArkAddress, createWallet,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,restoreWallet,openSavedTrade} from './helpers';
+import {receiveArkAddress,createWallet,restoreWallet} from "./helpers";
+import {navigate,prepareOfferReview,confirmOffer,confirmTradeAction,openSavedTrade} from "../../scripts/live-browser";
 import {uiCapture} from './ui-review';
 
 async function retained(page:Page){

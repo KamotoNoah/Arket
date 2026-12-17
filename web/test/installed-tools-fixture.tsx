@@ -7,6 +7,7 @@ import {DesktopActions} from "../src/ui/DesktopActions";
 import {Dialog} from "../src/ui/controls";
 import {usePaymentInput} from "../src/wallet/usePaymentInput";
 import {paymentInput} from "../src/wallet/payment-input";
+import {encryptPhrase,installVault,loadVault} from "../src/wallet/vault";
 
 function Screen(){
   const [page,setPage]=useState("Home");
@@ -66,9 +67,7 @@ export async function walletSession(){
   const {wallet,useWallet}=await import("../src/wallet/client");
   await wallet.inspect();
   async function prepareVault(){
-    const {installVault}=await import("../src/wallet/storage");
-    const {encryptPhrase}=await import("../src/wallet/vault");
-    await installVault(await encryptPhrase("fixture phrase","fixture password",accountID));
+    await installVault(await encryptPhrase("fixture phrase","fixture password",accountID),"new");
   }
   return {
     commands,prepareVault,lock:wallet.lock,biometric:wallet.unlockDeviceVault,access:wallet.deviceVaultStatus,
@@ -77,7 +76,6 @@ export async function walletSession(){
       document.dispatchEvent(new Event("visibilitychange"));
     },
     async signOut(){
-      const {loadVault}=await import("../src/wallet/storage");
       const {WalletPanel}=await import("../src/wallet/WalletPanel");
       await prepareVault();
       await wallet.logout().catch(()=>{});

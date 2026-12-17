@@ -1,6 +1,7 @@
 package market
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"testing"
 	"time"
@@ -16,7 +17,7 @@ func TestFundedTakeCommit(t *testing.T) {
 	}
 	ctx := t.Context()
 	at := time.Unix(1772816400, 123456789)
-	rate, err := authority.SignRate(ctx, RateQuote{Currency: "USD", Rate: "100000", AsOf: at.Add(-RateQuoteLifetime).UTC().Format(time.RFC3339Nano), Source: MarketRateSource})
+	rate, err := authority.SignRate(ctx, wire.ExchangeRate{Currency: "USD", Rate: "100000", AsOf: at.Add(-RateQuoteLifetime).UTC().Format(time.RFC3339Nano), Source: wire.MarketRateSource})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,9 +25,9 @@ func TestFundedTakeCommit(t *testing.T) {
 	current := wire.Trade{Id: "offer", Revision: "2", State: "listed", TradeWindow: &window,
 		PrincipalSats: "100000", MaximumSats: &maximum, MakerRole: "buyer"}
 	listed := TradeDetails{
-		Generation: "generation", Operator: "operator", Arbiter: authority.PublicKey,
-		PublicUntil: at.Unix() + 10, LatestMatchAt: at.Unix() + 200, Window: MinWindow,
-		DirectFunding: &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow},
+		Reserve: EscrowReserve, Generation: "generation", Operator: "operator", Arbiter: authority.PublicKey,
+		PublicUntil: at.Unix() + 10, LatestMatchAt: at.Unix() + 200, PaymentMethod: "wise", PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: MinWindow}},
+		DirectFunding: wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow},
 		Locks:         []Lock{{Role: "maker_bond"}},
 	}
 	review := TakeReview{Candidate: current, Terms: listed, ActiveSigner: listed.Operator}
@@ -80,7 +81,7 @@ func TestFundedTakeCommit(t *testing.T) {
 		if observation.ObservedAt != take.ObservedAt.Unix()+offset || observation.UsableUntil != take.TakerExpiry.Unix() {
 			t.Fatal("match timestamp or maker expiry replaced the original take observation")
 		}
-		digest := takeObservationDigest(take.Consent.Command, observation)
+		digest := sha256.Sum256(takeObservationBytes(take.Consent.Command, observation))
 		key, _ := Key(authority.PublicKey)
 		raw, _ := hex.DecodeString(observation.Signature)
 		signature, err := schnorr.ParseSignature(raw)

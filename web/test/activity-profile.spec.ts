@@ -1,30 +1,15 @@
 import {test,expect,type Page} from "@playwright/test";
-import {build} from "vite";
+import {buildProfileWorker} from "./build-profile-worker";
 import {arkFixture} from "./ark-fixture";
 import {createWallet,workerProfiler} from "./helpers";
 import {writeFile,rm} from "node:fs/promises";
 
-
 const byteAccounting=process.env.ARKET_PROFILE_BYTES==="1";
-let compiled:Promise<void>|undefined;
 const workerFile=new URL("../dist/activity-profile-worker.js",import.meta.url);
+// Chromium needs a worker served from the local app host to reach the test relay.
+test.beforeAll(async()=>writeFile(workerFile,await buildProfileWorker("activity")));
 test.afterAll(()=>rm(workerFile,{force:true}));
-async function profileReader(page:Page,phrase?:string,journal?:number){
-  await (compiled??=(async()=>{
-  // Test-only dependency comparison; normal application builds never read this.
-  const reference=process.env.ARKET_PROFILE_SDK_REFERENCE;
-  const nodeEnv=process.env.NODE_ENV;
-  // Vite's production build changes the worker process environment. Restore it
-  // before later development fixtures resolve React (which exposes act there).
-  const bundle=await build({configFile:false,logLevel:"silent",resolve:{alias:reference?[{find:/^@arkade-os\/sdk$/,replacement:reference}]:[]},build:{write:false,minify:false,target:"esnext",rollupOptions:{input:"web/test/activity-profile-worker.ts",output:{inlineDynamicImports:true}}}}).finally(()=>{if(nodeEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=nodeEnv;});
-  if(Array.isArray(bundle)||!("output" in bundle))throw new Error("fixture worker build failed");
-  const code=bundle.output.find(item=>item.type==="chunk")!;
-  if(code.type!=="chunk")throw new Error("fixture worker missing");
-    // A fulfilled synthetic worker response has an unknown IP address space
-    // in Chromium and cannot reach the isolated local relay. Serve the fixture
-    // through the real app host, retaining its normal local-network policy.
-    await writeFile(workerFile,code.code);
-  })());
+async function profileReader(page:Page,phrase?:string,tradeCount?:number){
     await page.evaluate(()=>{
       const worker=new Worker("/activity-profile-worker.js",{type:"module"}),calls=new Map<string,{resolve:(v:unknown)=>void;reject:(e:Error)=>void}>();
       worker.onmessage=({data})=>{const call=calls.get(data.id)!;calls.delete(data.id);if(data.error)call.reject(new Error(data.error));else call.resolve(data.result);};
@@ -32,7 +17,7 @@ async function profileReader(page:Page,phrase?:string,journal?:number){
     });
     const run=(command:Record<string,unknown>)=>page.evaluate(command=>(window as any).activityProfile(command),command);
     await run({kind:"profile mode",bytes:byteAccounting});
-    if(phrase)await run({kind:"setup",phrase,journal});
+    if(phrase)await run({kind:"setup",phrase,tradeCount});
     return run;
 }
 
@@ -89,7 +74,7 @@ test("retained Activity pages reuse one SDK history snapshot; fresh inputs inval
   }finally{await context.close();}
 });
 
-test("Activity profile: substantial public SDK history and displayed journal entries",async({browser})=>{
+test("Activity profile: substantial SDK history and trade observations",async({browser})=>{
   // Twelve full public SDK history projections with CPU/heap sampling can
   // exceed three minutes at 10,000 outputs. This bounds only profiling, not
   // foreground feedback, observations or any financial retry deadline.
@@ -105,21 +90,33 @@ test("Activity profile: substantial public SDK history and displayed journal ent
     const run=await profileReader(page,phrase,1000);
     profiler=await workerProfiler(browser,new URL("/activity-profile-worker.js",page.url()).href);
     const baseline={...sdk.calls},samples=[];
+    const ids:string[]=[];
     for(const [name,command]of [
-      ["cold",{kind:"read"}], ["displayed",{kind:"read",displayed:1000}],
-      ["unchanged hint",{kind:"read",displayed:1000}], ["unchanged hint repeat",{kind:"read",displayed:1000}],
-      ["explicit refresh",{kind:"read",displayed:1000,refresh:true}],
+      ["cold",{kind:"read"}], ["displayed",{kind:"read",ids}],
+      ["unchanged hint",{kind:"read",ids}], ["unchanged hint repeat",{kind:"read",ids}],
+      ["explicit refresh",{kind:"read",ids,refresh:true}],
 
     ]as const){
       const indexerBefore=sdk.calls.vtxos;
       await profiler.start();
       const activity=run(command);
       const rpcStarted=performance.now(),foreground=run({kind:"foreground"}).then(result=>({...result,roundTripMs:performance.now()-rpcStarted}));
-      const {rowIDs:_,...result}=await activity,foregroundRPC=await foreground,profile=await profiler.stop();samples.push({name,...result,...profile,indexerReads:sdk.calls.vtxos-indexerBefore,foregroundRPC});
+      const {rowIDs,...result}=await activity,foregroundRPC=await foreground,profile=await profiler.stop();samples.push({name,...result,...profile,indexerReads:sdk.calls.vtxos-indexerBefore,foregroundRPC});
+      if(name==="cold"){
+        // Profile a real displayed set from the SDK, outside the timed samples.
+        ids.push(...rowIDs);
+        let cursor=result.next;
+        while(ids.length<1000&&cursor){
+          const page=await run({kind:"read",before:cursor,ids});
+          ids.push(...page.rowIDs.filter((id:string)=>!ids.includes(id)));
+          cursor=page.next;
+        }
+        expect(new Set(ids).size).toBe(1000);
+      }
     }
     const receiptBefore=await run({kind:"stats"}),receiptIndexerBefore=sdk.calls.vtxos;
     const {rfqId}=await run({kind:"lightning receipt"});
-    const {rowIDs:_,...receipt}=await run({kind:"read",displayed:1000,rfqId});
+    const {rowIDs:_,...receipt}=await run({kind:"read",ids,rfqId});
     console.info(JSON.stringify({fixture:"Activity Lightning-only refresh",byteAccounting,...receipt,indexerReads:sdk.calls.vtxos-receiptIndexerBefore,liveNetwork:false}));
     expect(receipt.lightningStatus).toBe("completed");
     expect(receipt.sdkReads).toBe(0);
@@ -141,7 +138,7 @@ test("Activity profile: substantial public SDK history and displayed journal ent
       await expect.poll(async()=>(await run({kind:"stats"})).hints).toBeGreaterThan(before.hints);
       expect((await run({kind:"stats"})).sdkReads).toBe(before.sdkReads); // Activity closed: hints stay lazy.
       if(kind==="burst during read")await run({kind:"hold history"});
-      const pending=run({kind:"read",displayed:1000,txid:changed.outpoint.txid});
+      const pending=run({kind:"read",ids,txid:changed.outpoint.txid});
       void pending.catch(()=>{});
       if(kind==="burst during read"){
         await expect.poll(async()=>(await run({kind:"stats"})).historyEntered).toBe(true);
@@ -153,7 +150,7 @@ test("Activity profile: substantial public SDK history and displayed journal ent
       const first=await pending;
       const difference=kind==="incoming"?3210:kind==="spent"?-42000:kind==="status"?-3210:6666;
       await expect.poll(async()=>Number((await run({kind:"stats"})).availableSats)).toBe(Number(before.availableSats)+difference);
-      const fresh=await run({kind:"read",displayed:1000,txid:latestID});
+      const fresh=await run({kind:"read",ids,txid:latestID});
       const after=await run({kind:"stats"});
       expect(after.sdkReads-before.sdkReads).toBeLessThanOrEqual(kind==="burst during read"?3:2);
       // Exclusions use the SDK unresolved-record index. Ark updates must add
@@ -170,14 +167,16 @@ test("Activity profile: substantial public SDK history and displayed journal ent
     // A new session rejects the old pending Activity result. It owns its own
     // public SDK callback even when the underlying SDK instance is reused.
     await run({kind:"hold history"});
-    const stale=run({kind:"read",displayed:1000,refresh:true}).then(()=>"accepted",()=>"session changed");
+    const stale=run({kind:"read",ids,refresh:true}).then(()=>"accepted",()=>"session changed");
     await expect.poll(async()=>(await run({kind:"stats"})).historyEntered).toBe(true);
     await run({kind:"replace"});await run({kind:"release history"});
     expect(await stale).toBe("session changed");
-    await run({kind:"read",displayed:1000});
+    await run({kind:"read",ids});
     const retainedAfter=await profiler.collect(),workerTotals=await run({kind:"stats"});
-    await run({kind:"dispatch",index:0});const dispatched=await run({kind:"read",displayed:1000});expect(dispatched.firstStatus).toBe("submitted");
-    const completed=await run({kind:"complete",index:0,displayed:1000});expect(completed.firstStatus).toBe("completed");
+    expect((await run({kind:"read",ids})).observedTrade).toBe(false);
+    const completed=await run({kind:"complete",index:0,ids});
+    expect(completed.observedTrade).toBe(true);
+    expect(completed.sdkReads).toBe(0);
     expect(sdk.calls.bitcoin).toBe(baseline.bitcoin);expect(sdk.calls.effects).toBe(0);
     for(const sample of samples.filter(sample=>sample.name.startsWith("unchanged"))){
       expect(sample.localReads).toBe(0);expect(sample.recordBytes).toBe(0);expect(sample.sdkReads).toBe(0);

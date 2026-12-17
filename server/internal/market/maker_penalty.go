@@ -39,13 +39,13 @@ func signedBondTerms(t wire.Trade, d TradeDetails, signed wire.SignedTradeComman
 		Verify(c.Actor, signed.Signature, TradeCommandBytes(c)) && json.Unmarshal([]byte(c.Payload), &p) == nil &&
 		p.Generation == d.Generation && p.Policy == t.PolicyId && sameEconomics(p.Economics, t.Economics) &&
 		p.Person != nil && *p.Person == person && p.Principal == principal && p.Currency == t.FiatCurrency && p.Fiat == fiat &&
-		p.LatestMatchAt == d.LatestMatchAt && p.DirectFunding != nil && d.DirectFunding != nil && *p.DirectFunding == *d.DirectFunding &&
+		p.LatestMatchAt == d.LatestMatchAt && p.DirectFunding != nil && *p.DirectFunding == d.DirectFunding &&
 		(action != "draft" || p.MakerRole == string(t.MakerRole) && p.MinimumFiat == d.MinimumFiat)
 }
 
 func authorizedMakerBond(t wire.Trade, d TradeDetails) bool {
 	return t.PolicyId == PolicyID && d.Maker.Actor == t.Maker && t.MaximumSats != nil && t.MaximumFiatMinor != nil &&
-		d.DirectFunding != nil && ValidFundingWindow(d.DirectFunding.FundingWindow) && ValidID(d.Generation) &&
+		d.ValidFundingTerms() && ValidID(d.Generation) &&
 		signedBondTerms(t, d, d.MakerConsent, "draft", d.Maker, *t.MaximumSats, *t.MaximumFiatMinor)
 }
 
@@ -97,7 +97,7 @@ func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d Tra
 }
 
 func (a *Authority) PrepareExpiredReturn(ctx context.Context, t wire.Trade, d TradeDetails, now int64) (*MakerPenalty, error) {
-	if d.Arbiter != a.PublicKey || t.State != "listed" && t.State != "paused" || !OfferExpired(d, now) || d.DirectFunding == nil || d.LatestMatchAt <= 0 || now < d.LatestMatchAt+d.DirectFunding.FundingWindow || t.Taker != nil || d.Taker != nil || d.MakerBondPaired || d.Outcome != "" || len(d.Locks) != 1 || len(d.Funding) != 0 ||
+	if d.Arbiter != a.PublicKey || t.State != "listed" && t.State != "paused" || !OfferExpired(d, now) || now < d.LatestMatchAt+d.DirectFunding.FundingWindow || t.Taker != nil || d.Taker != nil || d.MakerBondPaired || d.Outcome != "" || len(d.Locks) != 1 || len(d.Funding) != 0 ||
 		!authorizedMakerBond(t, d) {
 		return nil, errors.New("expired offer return differs from authorized deposit")
 	}

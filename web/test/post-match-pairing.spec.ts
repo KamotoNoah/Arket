@@ -2,7 +2,11 @@ import {expect,test} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {details} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
-import {receiveArkAddress,spendRestoredBalance,confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet,createConnectedWallet,setupParticipants,setAutomaticSaleFunding} from "./helpers";
+import {
+  receiveArkAddress,spendRestoredBalance,restoreWallet,unlockWallet,createConnectedWallet,
+  setupParticipants,setAutomaticSaleFunding,
+} from "./helpers";
+import {confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview} from "../../scripts/live-browser";
 
 for(const makerRole of ["buyer","seller"] as const)
 for(const mode of makerRole==="seller"?["pair","prefunded","lost-pairing-reply","timeout","offline-before-submit","offline-before-finalize"] as const:["pair","timeout"] as const)

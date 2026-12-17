@@ -17,7 +17,7 @@ function warning(start:number,end:number,cap:number){
   return end-Math.min(cap,Math.ceil((end-start)/5));
 }
 const hour=new Intl.DateTimeFormat(undefined,{hour:"numeric",minute:"2-digit"});
-export function tradeAttention(trade:Trade,actor:string|undefined,now:number,d:TradeDetails):Attention|undefined{
+function tradeAttention(trade:Trade,actor:string|undefined,now:number,d:TradeDetails):Attention|undefined{
   const role=participantRole(trade,actor);
   if(!actor||!role)return;
   // Never prompt the buyer to send money while the room asks them to wait.

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"arket/server/internal/market"
 	"arket/server/internal/wire"
 	"bufio"
 	"context"
@@ -17,6 +18,21 @@ import (
 	"time"
 )
 
+func nativeConnectionFile(t *testing.T, service nostr.PubKey, relays []string) string {
+	t.Helper()
+	config, err := json.Marshal(wire.ServiceConnection{
+		Coordinator: market.Coordinator, Network: market.Network, Service: service.Hex(), Relays: relays,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir() + "/connection.json"
+	if err := os.WriteFile(path, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestNativeStoredMultipartRequestResumesAfterServiceReconnect(t *testing.T) {
 	relay := os.Getenv("ARKET_SERVICE_RELAYS")
 	if relay == "" {
@@ -28,10 +44,7 @@ func TestNativeStoredMultipartRequestResumesAfterServiceReconnect(t *testing.T) 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	script := `const input=JSON.parse((await import('node:fs')).readFileSync(process.argv[1],'utf8'));const {CoordinatorChannel,serviceAttemptEvents}=await import('./web/src/service.ts');const c=new CoordinatorChannel(input);try{const started=performance.now();const relay=await c.pool.ensureRelay(input.relays[0]);const attempt=c.prepare('configuration',{padding:'x'.repeat(7*1024*1024)});attempt.retry=true;const prepared=performance.now();await Promise.all(Array.from(serviceAttemptEvents(attempt,c.secret)).map(event=>c.pool.publish(input.relays,event,{maxWait:20000})[0]));console.log(JSON.stringify({stored:attempt.seals.length,prepareMs:prepared-started,wrapAndStoreMs:performance.now()-prepared}));await new Promise(resolve=>process.stdin.once('data',resolve));const resumed=performance.now();const result=await c.send(attempt);if(result.status!==200)throw Error('no admitted result');console.log(JSON.stringify({restored:result.status,resumeMs:performance.now()-resumed}));}finally{c.close();}`
-	config := []byte(`{}`)
-	config, _ = json.Marshal(map[string]any{"network": "mutinynet", "service": key.Public().Hex(), "relays": strings.Split(relay, ",")})
-	path := t.TempDir() + "/connection.json"
-	_ = os.WriteFile(path, config, 0600)
+	path := nativeConnectionFile(t, key.Public(), strings.Split(relay, ","))
 	cmd := exec.CommandContext(ctx, "node", "--import", "tsx", "--input-type=module", "-e", script, path)
 	cmd.Dir = "../../.."
 	in, _ := cmd.StdinPipe()
@@ -83,9 +96,7 @@ func TestNativeReplyGenerationsRecoverMissingPositions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	secret := nostr.Generate()
-	config, _ := json.Marshal(map[string]any{"network": "mutinynet", "service": secret.Public().Hex(), "relays": []string{url}})
-	path := t.TempDir() + "/connection.json"
-	_ = os.WriteFile(path, config, 0600)
+	path := nativeConnectionFile(t, secret.Public(), []string{url})
 	cmd := exec.CommandContext(ctx, "node", "web/test/native-reply-recovery.mjs", path)
 	cmd.Dir = "../../.."
 	in, _ := cmd.StdinPipe()
@@ -113,7 +124,7 @@ func TestNativeReplyGenerationsRecoverMissingPositions(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload, _ := json.Marshal(map[string]string{"text": strings.Repeat("x", 1<<20)})
-	message, err := newServiceMessage(wire.ServiceResponse{Protocol: "arket.service.v1", Network: "mutinynet", Service: secret.Public().Hex(), Id: request.Id, Operation: string(request.Operation), Digest: serviceRequestDigest(request), Status: 200, Payload: string(payload)}, request.Expires)
+	message, err := newServiceMessage(wire.ServiceResponse{Protocol: "arket.service.v1", Network: market.Network, Service: secret.Public().Hex(), Id: request.Id, Operation: string(request.Operation), Digest: serviceRequestDigest(request), Status: 200, Payload: string(payload)}, request.Expires)
 	if err != nil {
 		t.Fatal(err)
 	}

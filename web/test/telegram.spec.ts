@@ -1,6 +1,7 @@
 import {expect, test} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
-import {createWallet, openSettings, unlockWallet} from "./helpers";
+import {createWallet,unlockWallet} from "./helpers";
+import {navigate} from "../../scripts/live-browser";
 
 test("Telegram pairing and independent offer filters survive closing the wallet",async({browser})=>{
   test.setTimeout(120000);
@@ -37,7 +38,7 @@ test("Telegram pairing and independent offer filters survive closing the wallet"
     const wallet=await context.newPage();
     await wallet.goto(f.url);
     await unlockWallet(wallet,false);
-    await openSettings(wallet);
+    await navigate(wallet,"Settings");
     const click=(name:string)=>wallet.getByRole("button",{name,exact:true}).click({timeout:20000});
     await click("Telegram alerts");
     await expect(wallet.getByText("Buy · USD · Wise")).toBeVisible({timeout:20000});
@@ -48,7 +49,7 @@ test("Telegram pairing and independent offer filters survive closing the wallet"
     await wallet.getByRole("switch",{name:"Trade updates"}).click();
     await click("Save changes");
     await expect(wallet.getByText("Alert settings saved.")).toBeVisible();
-    await openSettings(wallet);
+    await navigate(wallet,"Settings");
     await f.expireSessions();
     await click("Telegram alerts");
     await expect(wallet.getByRole("switch",{name:"Trade updates"})).not.toBeChecked();

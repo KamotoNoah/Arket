@@ -1,9 +1,12 @@
-import {restoreWallet, spendRestoredBalance, receiveArkAddress, reviewFundedTake,confirmFundedTake,takeOffer} from "./helpers";
+import {restoreWallet,spendRestoredBalance,receiveArkAddress,createWallet,connectWallet,unlockWallet} from "./helpers";
+import {
+  reviewFundedTake,confirmFundedTake,takeOffer,navigate,prepareOfferReview,confirmOffer,
+  confirmTradeAction,openSavedTrade,
+} from "../../scripts/live-browser";
 import {test,expect,type Page} from '@playwright/test';
 import {ArkAddress} from '@arkade-os/sdk';
 import {boardingFixture} from './boarding-fixture';
 import {relayFixture} from './relay-fixture';
-import {createWallet,navigate,prepareOfferReview,confirmOffer,connectWallet,confirmTradeAction,unlockWallet,openSavedTrade} from './helpers';
 import {uiCapture} from "./ui-review";
 import {details} from '../src/trade/model';
 import {observeWallet,walletState} from '../../scripts/live-lightning';
@@ -39,7 +42,7 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');await page.locator('.splash-layer').waitFor({state:'hidden'});await navigate(page,'Market');}
   const [maker,taker]=pages;await maker.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(maker,{role});await confirmOffer(maker);
   const draft=await report(maker);
-  if(!process.env.ARKET_RESPONSIVE_BASELINE)expect(draft.timings.reduce((n:number,t:any)=>n+(t.tradeMemberAllocations??0),0)).toBe(1);
+  expect(draft.timings.reduce((n:number,t:any)=>n+(t.tradeMemberAllocations??0),0)).toBe(1);
   await recording(maker);phase='publish';const publishedAt=await approve(maker,'Lock 5,000 sats and publish offer');
   await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed',{timeout:30000});const publishMs=Date.now()-publishedAt,publish=await report(maker),id=(await maker.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
   await taker.locator(`[data-offer-id="${id}"]`).click();
@@ -47,7 +50,7 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   await recording(maker);await recording(taker);phase='accept';const acceptedAt=await lockApprovedTake(taker);
   await expect.poll(async()=>details(await f.trade(id)).locks.length,{timeout:30000}).toBe(2);
   const contributionMs=Date.now()-acceptedAt,accept=await report(taker),makerAccept=await report(maker);
-  if(!process.env.ARKET_RESPONSIVE_BASELINE)expect(accept.timings.reduce((n:number,t:any)=>n+(t.tradeMemberAllocations??0),0)).toBeLessThanOrEqual(1);
+  expect(accept.timings.reduce((n:number,t:any)=>n+(t.tradeMemberAllocations??0),0)).toBeLessThanOrEqual(1);
   let chatFrom=acceptedAt;
   if(role==='seller'){phase='secure trade';chatFrom=await approve(maker,/^Lock [\d,]+ sats$/);}
   await expect(taker.getByRole('region',{name:'Chat',exact:true})).toBeVisible({timeout:30000});
@@ -71,7 +74,7 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   const releaseToBuyerBalanceMs=Date.now()-releaseAt;
   expect(f.calls.submitArk).toBe(4);
   expect(f.calls.finalizeArk).toBe(f.calls.submitArk);
-  console.info(JSON.stringify({fixture:'publish responsiveness',role,baseline:!!process.env.ARKET_RESPONSIVE_BASELINE,paymentReadyMs,matchRequests,releaseToBuyerBalanceMs,publishMs,contributionMs,chatReadyMs,publishedAt,acceptedAt,chatFrom,trace:trace.filter(t=>t.phase!=='setup'),publish,accept,makerAccept,submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
+  console.info(JSON.stringify({fixture:'publish responsiveness',role,paymentReadyMs,matchRequests,releaseToBuyerBalanceMs,publishMs,contributionMs,chatReadyMs,publishedAt,acceptedAt,chatFrom,trace:trace.filter(t=>t.phase!=='setup'),publish,accept,makerAccept,submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
  }finally{await Promise.all(contexts.map(c=>c.close()));await f.close();await Promise.all(relays.map(r=>r.close()));}
 });
 

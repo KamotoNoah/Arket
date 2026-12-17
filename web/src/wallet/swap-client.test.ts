@@ -1,9 +1,12 @@
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {getSwapLockedOutpoints} from "@arkade-os/swap";
+import {
+  getSwapLockedOutpoints,restoreSwapRecord,IndexedDbAssetSwapRepository,
+  InMemoryAssetSwapRepository,toAtomicDecimal,createSwapClient,
+} from "@arkade-os/swap";
 import {swapClientFixture} from "../../test/swap-client-fixture";
-import {fixtureHtlcVersion} from "../../test/swap-record";
+import {fixtureHtlcVersion,fixtureSwap} from "../../test/swap-record";
 
 for(const phase of ["prepared","submit_attempted"])
 test(`public swap client persists ${phase} before disclosure`,async t=>{
@@ -20,6 +23,20 @@ test(`public swap client resumes the same claim after ${lost}`,async t=>{
  const current=(await f.record()).attempts![0].transaction;
  assert.equal(current.id,saved.id);assert.equal(current.signedArkTx,saved.signedArkTx);
 });
+test("a pending claim retains exact asset units through JSON and restart",async t=>{
+ const f=await swapClientFixture(t,"lost submit");
+ const assetId="a1".repeat(32)+"0000",amount=9007199254740993n;
+ f.setCoins(f.coins.map(coin=>({...coin,assets:[{assetId,amount}]})));
+ await f.start();
+ assert.equal(f.sdk.calls.submit.length,1);
+ const attempt=(await f.record()).attempts![0];
+ await f.reopen();await f.poll();
+ assert.deepEqual(attempt.inputs[0].assets,[{assetId,amount:amount.toString()}]);
+ const recovered=(await f.record()).attempts![0];
+ assert.deepEqual(recovered.inputs,attempt.inputs);
+ assert.equal(recovered.transaction.signedArkTx,attempt.transaction.signedArkTx);
+ assert.equal(f.sdk.calls.submit.length,1);
+});
 test("manual client restoration does not resume effects before admission",async t=>{
  const f=await swapClientFixture(t);assert.equal(f.sdk.calls.submit.length,0);await f.start();assert.equal(f.sdk.calls.submit.length,1);
 });
@@ -33,10 +50,7 @@ test("unresolved inputs stay excluded and malformed bindings fail closed",async 
 for(const interruption of ["lost submit","lost finalize","prepared","submit_attempted","submitted","finalize_prepared","finalize_attempted","finalized","empty pending"])
 test(`public client funding retains exact consent and exclusions after ${interruption}`,async t=>{
  const f=await swapClientFixture(t,interruption==="empty pending"?"lost submit":interruption);
- const {ArkAddress}=await import("@arkade-os/sdk");const {hex}=await import("../protocol");
- const address=await f.wallet.getAddress();
- f.setCoins([{...f.coins[0],txid:"dd".repeat(32),script:hex(ArkAddress.decode(address).pkScript),value:50000,contractScript:hex(ArkAddress.decode(address).pkScript)}]);
- await f.wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});
+ await f.fundWallet(50000);
  await f.start();
  const {fixtureInvoice}=await import("../../test/lightning-fixture");
  const quote=await f.client.quote({to:fixtureInvoice("ef".repeat(32),1000)});
@@ -86,9 +100,8 @@ test("uncertain claim observation leaves the wallet effect lock available",async
 });
 for(const lost of [undefined,"lost submit","lost finalize","finalized"])
 test(`current client refunds with Bitcoin maturity and exact recovery: ${lost??"normal"}`,async t=>{
- const f=await swapClientFixture(t);const {ArkAddress,ArkadeContractHandler}=await import("@arkade-os/sdk"),{hex}=await import("../protocol"),{fixtureInvoice}=await import("../../test/lightning-fixture");
- const address=await f.wallet.getAddress();f.setCoins([{...f.coins[0],txid:"dd".repeat(32),script:hex(ArkAddress.decode(address).pkScript),value:50000,contractScript:hex(ArkAddress.decode(address).pkScript)}]);
- await f.wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});await f.start();
+ const f=await swapClientFixture(t);const {ArkadeContractHandler}=await import("@arkade-os/sdk"),{hex}=await import("../protocol"),{fixtureInvoice}=await import("../../test/lightning-fixture");
+ await f.fundWallet(50000);await f.start();
  const quote=await f.client.quote({to:fixtureInvoice("ef".repeat(32),1000)});await f.client.accept(quote);
  assert.equal(f.maturityReads,0);assert.equal(f.sdk.calls.submit.length,1);
  let record=await f.record(quote.id);const contract=ArkadeContractHandler.createScript(record.lockupParams!);
@@ -176,7 +189,6 @@ test("partial claim coverage survives a new client and signer", async t => {
 });
 
 test("backup import never rewinds exact local work or clears a conflict", async t => {
- const {restoreSwapRecord} = await import("@arkade-os/swap");
  const f = await swapClientFixture(t, "lost submit");
  await f.start();
  const older = structuredClone(await f.record());
@@ -198,7 +210,6 @@ test("backup import never rewinds exact local work or clears a conflict", async 
 
 for(const source of ["local","incoming","fresh"] as const)
 test(`a ${source} conflict survives newer backup phases, fresh signers and reservation reload`,async t=>{
- const {restoreSwapRecord,IndexedDbAssetSwapRepository}=await import("@arkade-os/swap");
  const f=await swapClientFixture(t,"lost submit",true);await f.start();
  const original=structuredClone(await f.record()),backup={...structuredClone(original),state:"settled" as const,
   ...(source!=="local"?{recovery:"conflict" as const}:{})};
@@ -223,7 +234,6 @@ test(`a ${source} conflict survives newer backup phases, fresh signers and reser
 });
 
 test("conflicting signed variants and input bindings survive repeated merges exactly once",async t=>{
- const {restoreSwapRecord}=await import("@arkade-os/swap");
  const f=await swapClientFixture(t,"lost submit");await f.start();
  const original=structuredClone(await f.record()),backup=structuredClone(original);
  backup.attempts![0].binding="another-binding";
@@ -259,7 +269,6 @@ test("client disposal fences first disclosure after marker persistence", async t
 });
 
 test("a send backup missing original input bindings refuses conflicting selection", async t => {
- const {fixtureSwap} = await import("../../test/swap-record");
  const f = await swapClientFixture(t);
  await f.store.saveSwapRecord(fixtureSwap("lightning_send", "missing-inputs", "pending", {recovery:"backup"}));
  await assert.rejects(getSwapLockedOutpoints(f.store), /exact attempt/);
@@ -267,8 +276,6 @@ test("a send backup missing original input bindings refuses conflicting selectio
 
 for(const backend of ["memory","indexeddb"] as const)
 test(`completed ${backend} swaps retain conflicting and malformed attempt reservations across reopen`,async()=>{
- const {InMemoryAssetSwapRepository,IndexedDbAssetSwapRepository,restoreSwapRecord,toAtomicDecimal}=await import("@arkade-os/swap");
- const {fixtureSwap}=await import("../../test/swap-record");
  const name=`swap-conflicts-${crypto.randomUUID()}`;
  let store=backend==="memory"?new InMemoryAssetSwapRepository():new IndexedDbAssetSwapRepository(name);
  const point={txid:"ab".repeat(32),vout:0};
@@ -296,24 +303,15 @@ test(`completed ${backend} swaps retain conflicting and malformed attempt reserv
  await store[Symbol.asyncDispose]();
 });
 
-test("reservation index admits pre-existing completed rows with unresolved attempts without rescanning history",async t=>{
- const {IndexedDbAssetSwapRepository}=await import("@arkade-os/swap");
- const {fixtureSwap}=await import("../../test/swap-record");
+test("reservation index finds a completed row with an unresolved attempt after reopening without rescanning history",async t=>{
  const name=`swap-index-${crypto.randomUUID()}`,point={txid:"ab".repeat(32),vout:0};
- const db=await new Promise<IDBDatabase>((resolve,reject)=>{
-  const request=indexedDB.open(name,5);
-  request.onupgradeneeded=()=>request.result.createObjectStore("swapRecords",{keyPath:"id"});
-  request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
- });
  const record=fixtureSwap("lightning_receive","uncertain","settled",{attempts:[{kind:"claim",binding:"binding",inputs:[{...point,value:1000,recoverable:false}],checkpointTapscript:"script",
   transaction:{id:"cd".repeat(32),phase:"submit_attempted",signedArkTx:"retained",checkpointTxs:[]}}]});
- await new Promise<void>((resolve,reject)=>{
-  const tx=db.transaction("swapRecords","readwrite"),store=tx.objectStore("swapRecords");
-  for(let i=0;i<1000;i++)store.put(fixtureSwap("lightning_receive",String(i).padStart(5,"0"),"settled",{profile:{signedMaterial:"x".repeat(16384)}}));
-  store.put(record);tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);
- });db.close();
  let store=new IndexedDbAssetSwapRepository(name);
- assert.deepEqual(await getSwapLockedOutpoints(store),[point],"schema upgrade indexes existing exact work, even when labelled settled");
+ await Promise.all(Array.from({length:1000},(_,i)=>store.saveSwapRecord(
+  fixtureSwap("lightning_receive",String(i).padStart(5,"0"),"settled",{profile:{signedMaterial:"x".repeat(16384)}}))));
+ await store.saveSwapRecord(record);
+ assert.deepEqual(await getSwapLockedOutpoints(store),[point],"unresolved signed work remains reserved even when labelled settled");
  assert.deepEqual(await store.getSwapRecord(record.id),record,"schema metadata does not change backup/consent bytes");
  await store[Symbol.asyncDispose]();store=new IndexedDbAssetSwapRepository(name);
  let fullPages=0,reservationPages=0,records=0,bytes=0;
@@ -334,7 +332,6 @@ test("reservation index admits pre-existing completed rows with unresolved attem
 test("RFQ-only client starts without waiting for unrelated offer history; stored history remains queryable",async t=>{
  const f=await swapClientFixture(t);
  await f.client[Symbol.asyncDispose]();
- const {createSwapClient}=await import("@arkade-os/swap");
  let historyReads=0;
  t.mock.method(f.wallet,"getTransactionHistory",async()=>{historyReads++;throw new Error("unrelated offer history held/unavailable");});
  const client=createSwapClient({wallet:f.wallet,repository:f.store,restoreFamilies:["rfq"],policy:{drive:"manual"}});
@@ -350,7 +347,6 @@ test("RFQ-only client starts without waiting for unrelated offer history; stored
 
 test("a terminal conflict excludes its exact ordinary inputs while disjoint funds remain usable",async t=>{
  const f=await swapClientFixture(t),{ArkAddress}=await import("@arkade-os/sdk"),{hex}=await import("../protocol");
- const {fixtureSwap}=await import("../../test/swap-record"),{restoreSwapRecord,toAtomicDecimal}=await import("@arkade-os/swap");
  const address=await f.wallet.getAddress(),script=hex(ArkAddress.decode(address).pkScript);
  const blocked={...f.coins[0],txid:"dd".repeat(32),vout:0,script,contractScript:script,value:30000};
  const free={...blocked,txid:"ee".repeat(32),value:50000};f.setCoins([blocked,free]);
@@ -369,7 +365,7 @@ test("a terminal conflict excludes its exact ordinary inputs while disjoint fund
 test("fresh conflict restore reserves original funding inputs while a new signer can spend disjoint funds",async t=>{
  const f=await swapClientFixture(t,"lost submit",true);
  const {ArkAddress}=await import("@arkade-os/sdk"),{hex}=await import("../protocol");
- const {restoreSwapRecord,IndexedDbAssetSwapRepository}=await import("@arkade-os/swap"),{fixtureInvoice}=await import("../../test/lightning-fixture");
+ const {fixtureInvoice}=await import("../../test/lightning-fixture");
  const address=await f.wallet.getAddress(),script=hex(ArkAddress.decode(address).pkScript);
  f.setCoins([30000,50000].map((value,i)=>({...f.coins[0],value,txid:(i?"ee":"dd").repeat(32),vout:0,script,contractScript:script})));
  await f.wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});await f.start();
@@ -394,7 +390,7 @@ test("fresh conflict restore reserves original funding inputs while a new signer
 });
 
 test("ordinary balance reads do not enumerate 1000 completed signed swaps",async t=>{
- const f=await swapClientFixture(t),{fixtureSwap}=await import("../../test/swap-record"),{arkSnapshot}=await import("./ark");
+ const f=await swapClientFixture(t),{arkSnapshot}=await import("./ark");
  for(let i=0;i<1000;i++)await f.store.saveSwapRecord(fixtureSwap("lightning_receive",String(i).padStart(5,"0"),"settled",{profile:{signedMaterial:"x".repeat(16384)}}));
  let fullPages=0,reservationPages=0,records=0,bytes=0;
  const full=f.store.getSwapRecordsPage.bind(f.store),reserved=f.store.getReservedSwapRecordsPage.bind(f.store);
@@ -407,12 +403,26 @@ test("ordinary balance reads do not enumerate 1000 completed signed swaps",async
  t.diagnostic(JSON.stringify({fixture:"balance reservation work with 1001 SDK swaps",fullPages,reservationPages,records,localJSONBytes:bytes,elapsedMs:performance.now()-start,live:false}));
 });
 
+test("accepted Lightning funding keeps the lockup out of selection and returns HD change",async t=>{
+ const f=await swapClientFixture(t,undefined,true);
+ await f.fundWallet(42000);await f.start();
+ const {fixtureInvoice}=await import("../../test/lightning-fixture");
+ const quote=await f.client.quote({to:fixtureInvoice("ef".repeat(32),9900)});
+ assert.equal(quote.give.amount,10000n);
+ await f.client.accept(quote);f.setIndexed();
+ const {fundingTxid,lockupPkScript}=await f.record(quote.id);
+ assert.ok(fundingTxid);
+ const observed=await f.indexer.getVtxos({scripts:[lockupPkScript]});
+ assert.ok(observed.vtxos.some(c=>c.txid===fundingTxid&&c.vout===0&&c.value===10000));
+ const spendable=await f.wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});
+ assert.ok(spendable.some(c=>c.txid===fundingTxid&&c.vout===1&&c.value===32000));
+ assert.ok(spendable.every(c=>c.txid!==fundingTxid||c.vout!==0),"HTLC stays out of ordinary selection");
+});
+
 test("Lightning funding retains parked 100-sat change through a lost finalize reply",async t=>{
  const f=await swapClientFixture(t,"lost finalize");
- const {ArkAddress,Transaction}=await import("@arkade-os/sdk"),{hex}=await import("../protocol");
- const address=ArkAddress.decode(await f.wallet.getAddress()),script=hex(address.pkScript);
- f.setCoins([{...f.coins[0],txid:"dd".repeat(32),value:1200,script,contractScript:script}]);
- await f.wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});
+ const {Transaction}=await import("@arkade-os/sdk"),{hex}=await import("../protocol");
+ const address=await f.fundWallet(1200);
  await f.start();
  const {fixtureInvoice}=await import("../../test/lightning-fixture");
  const quote=await f.client.quote({to:fixtureInvoice("ef".repeat(32),1000)});

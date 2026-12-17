@@ -29,15 +29,15 @@ const titles = {
   complete:"Trade payment confirmed",
   chat:"Message sent",
   dispute:"Dispute opened",
-  replace_payout: "Renewed payout approved",
-  renew_escrow: "Escrow renewal approved",
+  replace_payout: "Updated payout approved",
+  renew_escrow: "Escrow update approved",
   evidence:"Dispute statement saved",
   accept_ruling:"Ruling approved. Settlement started",
   bitcoin:"Unilateral exit approved",
   handoff_bitcoin:"Coordinator received the approved unilateral exit payout",
   review:"Trade reviewed",
   ruling:"The platform signed a ruling",
-  standing:"Standing updated",
+  standing:"Trade updated",
   admin:"Trade updated",
 } satisfies Record<components["schemas"]["TradeCommand"]["action"],string>;
 
@@ -57,7 +57,7 @@ export function presentTradeUpdate(event:TradeCue){
     payment_due:"Your payment window is ending soon.",
     recover:"Your locked funds are ready to return.",
     offer_due:"Your offer is ending soon.",
-    escrow_due:"Check whether escrow renewal needs your attention.",
+    escrow_due:"Check your escrow before it expires.",
   }[event.kind],attention:true};
   const {action,source,state}=event, other=source==="peer";
   let title=Object.hasOwn(titles,action)?titles[action as keyof typeof titles]:"Trade updated";

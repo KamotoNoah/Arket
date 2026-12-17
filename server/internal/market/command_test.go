@@ -64,6 +64,7 @@ func TestSharedVector(t *testing.T) {
 			UTF8                  string
 			CoordinationSignature string `json:"coordination_signature"`
 			DeviceSignature       string `json:"device_signature"`
+			ActorSignature        string `json:"actor_signature"`
 		} `json:"writer"`
 	}
 	b, err := os.ReadFile("../../../api/vectors.json")
@@ -103,9 +104,16 @@ func TestSharedVector(t *testing.T) {
 	}
 	v.Command.Payload = `{ "changed": true }`
 	w := v.Writer
-	if ValidateWriter(w.Command) != nil || string(WriterBytes(w.Command)) != w.UTF8 || !Verify(w.Command.Key, w.CoordinationSignature, WriterBytes(w.Command)) || !Verify(w.Command.Device, w.DeviceSignature, WriterBytes(w.Command)) {
+	if ValidateWriter(w.Command) != nil || string(WriterBytes(w.Command)) != w.UTF8 || !Verify(w.Command.Key, w.CoordinationSignature, WriterBytes(w.Command)) || !Verify(w.Command.Device, w.DeviceSignature, WriterBytes(w.Command)) ||
+		w.Command.Scope == nil || !Verify(w.Command.Scope.Actor, w.ActorSignature, WriterBytes(w.Command)) {
 		t.Fatal("shared writer bytes differ")
 	}
+	generation := w.Command.Scope.Generation
+	w.Command.Scope.Generation = "00000001-0000-4000-8000-000000000004"
+	if Verify(w.Command.Scope.Actor, w.ActorSignature, WriterBytes(w.Command)) {
+		t.Fatal("writer signature accepted another generation")
+	}
+	w.Command.Scope.Generation = generation
 	w.Command.ExpectedFence = "18"
 	if Verify(w.Command.Device, w.DeviceSignature, WriterBytes(w.Command)) {
 		t.Fatal("writer signature accepted another fence")

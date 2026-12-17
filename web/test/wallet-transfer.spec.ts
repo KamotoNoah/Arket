@@ -2,7 +2,8 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {observeWallet,walletState} from "../../scripts/live-lightning";
-import {createWallet,navigate,openPayment} from "./helpers";
+import {createWallet} from "./helpers";
+import {navigate,openPayment} from "../../scripts/live-browser";
 
 for(const delayed of [false,true])test(`everyday SDK transfer reaches both browsers; delayed output observation ${delayed}`,async({browser})=>{
   const f=await boardingFixture(),sender=await browser.newContext(),receiver=await browser.newContext();

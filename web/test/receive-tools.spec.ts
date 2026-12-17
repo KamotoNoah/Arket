@@ -1,15 +1,9 @@
-import {expect,test} from "@playwright/test";
-import {createServer} from "vite";
+import {expect} from "@playwright/test";
+import {test} from "./module-test";
 
-test("receive shares its exact QR, records distinct payments, and scans with the fallback",async({page})=>{
-  const server=await createServer({configFile:"web/vite.config.ts",server:{port:0,hmr:false}});
-  try{
-    await server.listen();
-    const address=server.httpServer!.address();
-    if(!address||typeof address==="string")throw new Error("Missing fixture port");
-    const origin=`http://localhost:${address.port}`;
-    await page.goto(`${origin}/wasm_exec.js`);
-    await page.addStyleTag({url:`${origin}/src/ui/screens.css`});
+test("receive shares its exact QR, records distinct payments, and scans with the fallback",async({page,moduleURL})=>{
+    await page.goto(moduleURL);
+    await page.addStyleTag({url:"/src/ui/screens.css"});
     const mount=(canShare:boolean)=>page.evaluate(async supported=>{
       Object.defineProperty(window,"BarcodeDetector",{value:undefined});
       const shared:ShareData[]=[];
@@ -95,8 +89,7 @@ test("receive shares its exact QR, records distinct payments, and scans with the
       }}}});
     });
     await mount(false);
-    await share.click();
-    await expect(body).toHaveAttribute("data-native-share",JSON.stringify({command:"share_payment_request",args:{text:request}}));
-    await expect(page.getByText("Share address",{exact:true})).toHaveCount(0);
-  }finally{await server.close();}
+    // An ordinary web page cannot opt into native capabilities with flags.
+    await expect(share).toHaveCount(0);
+    await expect(body).not.toHaveAttribute("data-native-share");
 });

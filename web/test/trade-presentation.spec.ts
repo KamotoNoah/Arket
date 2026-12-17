@@ -1,7 +1,8 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
-import {receiveArkAddress, createWallet,connectWallet,navigate,prepareOfferReview,confirmTradeAction} from "./helpers";
+import {receiveArkAddress,createWallet,connectWallet} from "./helpers";
+import {navigate,prepareOfferReview,confirmTradeAction} from "../../scripts/live-browser";
 import {uiCapture} from "./ui-review";
 
 for(const width of [1440,390])test(`offer progress and returned deposit remain clear at ${width}px`,async({browser})=>{
@@ -20,7 +21,7 @@ for(const width of [1440,390])test(`offer progress and returned deposit remain c
   await expect(page.getByRole("dialog")).toContainText("0.5% of the trade amount");
   await page.locator(".offer-persona-choice img").evaluateAll(images=>Promise.all(images.map(i=>(i as HTMLImageElement).decode())));
   const name=page.locator(".offer-persona-choice .identity-name");
-  await expect(name).not.toHaveText("Loading name...");
+  await expect(name).toHaveText(/\S+/);
   const size=await name.evaluate(async el=>{
     await document.fonts.ready;
     // Measure a wide combination in the actual font, independent of the random persona.

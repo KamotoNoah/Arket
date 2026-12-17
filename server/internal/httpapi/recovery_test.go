@@ -122,7 +122,7 @@ func TestWriterDispatchWithOneConnection(t *testing.T) {
 			device := newWriter(t, nil)
 			device.authority = authority.PublicKey
 			device.scope = scopedCommand(wire.WriterCommand{Key: device.key}, "00000001-0000-4000-8000-000000000001").Scope
-			id, payload, final := executionPayload(t)
+			id, payload, final := executionPayload(t, 0)
 			submit := executionCommand(device, "1", id, "submit", payload)
 			c := submit.Authorization.Command
 			maker := device.key
@@ -185,25 +185,13 @@ func TestWriterDispatchWithOneConnection(t *testing.T) {
 func TestCurrentTradeDispatchInterruptionAndScopedHandover(t *testing.T) {
 	for _, interrupted := range []bool{false, true} {
 		t.Run(map[bool]string{false: "lost browser reply", true: "lost provider reply"}[interrupted], func(t *testing.T) {
-			db, _ := setup(t)
-			authority, err := market.NewAuthority("")
-			if err != nil {
-				t.Fatal(err)
-			}
+			db, server, a := setupTradeWriter(t)
+			api := fixtureAPI(server)
 			transport := &executionTransport{entered: make(chan struct{}), release: make(chan struct{}), fail: interrupted}
-			api := &API{Store: db, Hub: &Hub{}, TradeAuthority: authority, Offchain: transport}
-			server := httptest.NewServer(api.testHandler(nil))
-			defer server.Close()
-			a := newWriter(t, nil)
-			b := newWriter(t, a.root)
-			scope := scopedCommand(wire.WriterCommand{Key: a.key}, "00000001-0000-4000-8000-000000000001").Scope
-			a.scope = scope
-			a.authority = authority.PublicKey
-			b.scope = scope
-			b.authority = authority.PublicKey
-			insertWriterTrade(t, db, wire.WriterCommand{Scope: scope}, a.key)
+			api.Offchain = transport
+			b := a.otherDevice(t)
 			requireWriter(t, server, a.sign("claim", "0", "", "", ""), 200)
-			id, payload, _ := executionPayload(t)
+			id, payload, _ := executionPayload(t, 0)
 			request := executionCommand(a, "1", id, "submit", payload)
 			transport.preflightFail = true
 			if reply := executeCall(t, server, request, 503); !strings.Contains(string(reply), `"financial_not_started"`) || transport.submits != 0 {
@@ -260,10 +248,8 @@ func TestCurrentTradeDispatchInterruptionAndScopedHandover(t *testing.T) {
 			if !interrupted && string(original) != string(exact) {
 				t.Fatal("lost reply changed exact result")
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			var active string
-			if err = db.Pool.QueryRow(ctx, `SELECT active_operation FROM arket_v1.wallet_writers WHERE key=$1`, market.WriterKey(request.Authorization.Command)).Scan(&active); err != nil || active != id {
+			var state wire.WriterState
+			if err = json.Unmarshal(requireWriter(t, server, b.sign("status", "0", "", "", ""), 200), &state); err != nil || state.ActiveOperation != id {
 				t.Fatal("lost reply cleared its fence", err)
 			}
 		})
@@ -279,81 +265,60 @@ func scopedCommand(c wire.WriterCommand, trade string) wire.WriterCommand {
 	return c
 }
 
-func TestTradeAndMaintenanceReserveOverlappingInputsInBothDirections(t *testing.T) {
-	for _, maintenanceFirst := range []bool{true, false} {
-		t.Run(map[bool]string{true: "maintenance then trade", false: "trade then maintenance"}[maintenanceFirst], func(t *testing.T) {
-			db, _ := setup(t)
-			device := newWriter(t, nil)
-			first := device.sign("dispatch", "1", randomToken(), "submit", randomToken()).Command
-			second := device.sign("dispatch", "1", randomToken(), "submit", randomToken()).Command
-			tradeID := "00000001-0000-4000-8000-000000000001"
-			if maintenanceFirst {
-				second = scopedCommand(second, tradeID)
-			} else {
-				first = scopedCommand(first, tradeID)
-			}
-			for _, c := range []wire.WriterCommand{first, second} {
-				claim := c
-				claim.Action = "claim"
-				claim.ExpectedFence = "0"
-				claim.CommandId = randomToken()[:8] + "-0000-4000-8000-" + randomToken()[:12]
-				claim.OperationId = ""
-				claim.Phase = ""
-				claim.Digest = ""
-				result, err := db.Writer(context.Background(), claim)
-				if err != nil || result.Status != 200 {
-					t.Fatal("scope claim failed", err, result.Status)
-				}
-			}
-			point := strings.Repeat("12", 32) + ":0"
-			effects := 0
-			ready := func(context.Context) error { return nil }
-			effect := func(context.Context) ([]byte, error) { effects++; return []byte(`{}`), nil }
-			result, err := db.ExecuteWriter(context.Background(), first, nil, []byte(`{}`), ready, effect, point)
-			if err != nil || result.Status != 200 || effects != 1 {
-				t.Fatal("first effect failed", err, result.Status, effects)
-			}
-			result, err = db.ExecuteWriter(context.Background(), second, nil, []byte(`{}`), ready, effect, point)
-			if err != nil || result.Status != 409 || effects != 1 {
-				t.Fatal("overlapping input was transmitted", err, result.Status, effects)
-			}
-			result, err = db.ExecuteWriter(context.Background(), second, nil, []byte(`{}`), ready, effect, strings.Repeat("13", 32)+":0")
-			if err != nil || result.Status != 200 || effects != 2 {
-				t.Fatal("unrelated input was blocked", err, result.Status, effects)
-			}
-		})
+func TestOverlappingTradeInputsStayReservedAcrossWriters(t *testing.T) {
+	db, server, first := setupTradeWriter(t)
+	second := first.otherDevice(t)
+	c := scopedCommand(wire.WriterCommand{Key: first.key}, "00000001-0000-4000-8000-000000000003")
+	second.scope = c.Scope
+	insertWriterTrade(t, db, c, first.key)
+	for _, writer := range []writerDevice{first, second} {
+		requireWriter(t, server, writer.sign("claim", "0", "", "", ""), 200)
+	}
+	id, payload, _ := executionPayload(t, 0)
+	executeCall(t, server, executionCommand(first, "1", id, "submit", payload), 200)
+	if reply := executeCall(t, server, executionCommand(second, "1", id, "submit", payload), 409); !strings.Contains(string(reply), "financial_inputs_reserved") {
+		t.Fatalf("other writer could use an overlapping input: %s", reply)
+	}
+	id, payload, _ = executionPayload(t, 1)
+	executeCall(t, server, executionCommand(second, "1", id, "submit", payload), 200)
+	if got := fixtureAPI(server).Offchain.(*executionTransport).submits; got != 2 {
+		t.Fatalf("dispatched %d effects", got)
 	}
 }
 
+// Store-level fixtures exercise admission separately from signature checks.
+func fixtureDispatch(c wire.WriterCommand) store.TradeDispatch {
+	record := wire.CoordinatorRecovery{Account: c.Key, Actor: c.Scope.Actor, TradeId: c.Scope.TradeId, Generation: c.Scope.Generation,
+		OperationId: c.OperationId, Phase: string(c.Phase), RequestDigest: c.Digest, Digest: randomToken(), Payload: `{"ciphertext":"fixture"}`}
+	return store.TradeDispatch{StoredCoordinatorRecovery: wire.StoredCoordinatorRecovery{Recovery: record, Signature: "fixture storage receipt"},
+		CheckTrade: func(wire.Trade, bool) error { return nil }}
+}
+
 func TestEncryptedRecoveryAndInputReservationCommitBeforeEffect(t *testing.T) {
-	db, _ := setup(t)
-	device := newWriter(t, nil)
-	command := scopedCommand(device.sign("dispatch", "1", randomToken(), "submit", randomToken()).Command, "00000001-0000-4000-8000-000000000001")
-	claim := command
-	claim.Action = "claim"
-	claim.CommandId = "00000001-0000-4000-8000-000000000004"
-	claim.ExpectedFence = "0"
-	claim.OperationId = ""
-	claim.Phase = ""
-	claim.Digest = ""
-	if result, err := db.Writer(context.Background(), claim); err != nil || result.Status != 200 {
-		t.Fatal("claim failed", err)
-	}
-	recovery := wire.StoredCoordinatorRecovery{Recovery: wire.CoordinatorRecovery{Account: device.key, TradeId: command.Scope.TradeId, Generation: command.Scope.Generation, OperationId: command.OperationId, Phase: "submit", Digest: randomToken(), Payload: `{"ciphertext":"fixture"}`}, Signature: "fixture storage receipt"}
-	insertWriterTrade(t, db, command, device.key)
-	dispatch := store.TradeDispatch{StoredCoordinatorRecovery: recovery, CheckTrade: func(wire.Trade, bool) error { return nil }}
+	db, server, device := setupTradeWriter(t)
+	requireWriter(t, server, device.sign("claim", "0", "", "", ""), 200)
+	command := device.sign("dispatch", "1", randomToken(), "submit", randomToken()).Command
+	dispatch := fixtureDispatch(command)
 	ctx := context.Background()
+	effects := 0
+	ready := func(context.Context) error { return nil }
+	effect := func(context.Context) ([]byte, error) { effects++; return []byte(`{}`), nil }
+	point := strings.Repeat("14", 32) + ":0"
+	if _, err := db.Writer(ctx, command); err == nil {
+		t.Fatal("metadata-only writer admitted financial work")
+	}
+	for _, partial := range []store.TradeDispatch{{StoredCoordinatorRecovery: dispatch.StoredCoordinatorRecovery}, {CheckTrade: dispatch.CheckTrade}} {
+		if _, err := db.ExecuteWriter(ctx, command, partial, ready, effect, point); err == nil || effects != 0 {
+			t.Fatal("incomplete dispatch reached the writer")
+		}
+	}
 	if _, err := db.Pool.Exec(ctx, `CREATE FUNCTION arket_v1.reject_record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.command_id LIKE 'recovery:%' THEN RAISE EXCEPTION 'fixture storage unavailable'; END IF; RETURN NEW; END $$`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(ctx, `CREATE TRIGGER reject_record BEFORE INSERT ON arket_v1.commands FOR EACH ROW EXECUTE FUNCTION arket_v1.reject_record()`); err != nil {
 		t.Fatal(err)
 	}
-	effects := 0
-	ready := func(context.Context) error { return nil }
-	effect := func(context.Context) ([]byte, error) { effects++; return []byte(`{}`), nil }
-	point := strings.Repeat("14", 32) + ":0"
-	if _, err := db.ExecuteWriter(ctx, command, &dispatch, []byte(`{}`), ready, effect, point); err == nil || effects != 0 {
+	if _, err := db.ExecuteWriter(ctx, command, dispatch, ready, effect, point); err == nil || effects != 0 {
 		t.Fatal("failed storage started an effect", err, effects)
 	}
 	var count int
@@ -374,12 +339,12 @@ func TestEncryptedRecoveryAndInputReservationCommitBeforeEffect(t *testing.T) {
 		}
 		return nil
 	}
-	first, err := db.ExecuteWriter(ctx, command, &dispatch, []byte(`{}`), ready, effect, point)
-	if err != nil || first.Status != 200 || first.RecoverySignature != recovery.Signature || effects != 1 {
+	first, err := db.ExecuteWriter(ctx, command, dispatch, ready, effect, point)
+	if err != nil || first.Status != 200 || first.RecoverySignature != dispatch.Signature || effects != 1 {
 		t.Fatal("durable effect failed", err, first.Status, effects)
 	}
 	// Lost response retries use the exact saved result, never another transmission.
-	second, err := db.ExecuteWriter(ctx, command, &dispatch, []byte(`{}`), ready, effect, point)
+	second, err := db.ExecuteWriter(ctx, command, dispatch, ready, effect, point)
 	if err != nil || second.Status != 200 || string(first.Body) != string(second.Body) || effects != 1 {
 		t.Fatal("exact retry repeated an effect", err, effects)
 	}
@@ -447,7 +412,7 @@ func TestTypedRecoveryRetainsReceiptAcrossTradeRefusalAndReplay(t *testing.T) {
 	// storage precedes that state refusal and its receipt must survive it.
 	signed := tradeSigned(f.buyer, f.trade, "publish", market.TradePayload{})
 	api := &API{Store: f.db, Hub: &Hub{}, TradeAuthority: f.authority, Fixture: true,
-		WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+		WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	in := recoveryInput{signed.Recovery, signed.Command.Actor, f.trade.Id, d.Generation, signed.Command.CommandId, "publish", market.TradeDigest(signed.Command)}
 	stored, err := api.saveRecovery(context.Background(), in)
 	if err != nil || stored.Signature == "" {
@@ -628,14 +593,24 @@ func TestCoordinatorArchiveAdmissionCoverage(t *testing.T) {
 		}
 	}
 	check(true)
-	if _, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.wallet_writers(key,device,fence,expires_at,active_operation) VALUES($1,'fixture',1,now(),'pending')`, account.key); err != nil {
+	key := market.TradeWriterKey(account.key, "fixture", "generation")
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.wallet_writers(key,device,fence,expires_at) VALUES($1,'fixture',1,now())`, key); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	insert := func(id string) error {
+		_, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,account_key,input_points)
+            VALUES($1,$2,'submit','exact',$3,ARRAY[$4::text])`, key, id, account.key, account.key+":0")
+		return err
+	}
+	if err := insert("pending"); err != nil {
 		t.Fatal(err)
 	}
 	check(false)
-	if _, err := db.Pool.Exec(ctx, `UPDATE arket_v1.wallet_writers SET active_operation='' WHERE key=$1`, account.key); err != nil {
-		t.Fatal(err)
+	if err := insert("another"); err == nil || !strings.Contains(err.Error(), "writer_active_submit") {
+		t.Fatal("a single writer could have two active submissions", err)
 	}
-	if _, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,device,fence,account_key) VALUES($1,'pending','submit','exact','fixture',1,$1)`, account.key); err != nil {
+	if _, err := db.Pool.Exec(ctx, `UPDATE arket_v1.writer_operations SET completed=true WHERE key=$1`, key); err != nil {
 		t.Fatal(err)
 	}
 	check(false)

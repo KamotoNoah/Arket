@@ -16,6 +16,7 @@ import (
 	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
 	"github.com/arkade-os/arkd/pkg/ark-lib/script"
 	"github.com/arkade-os/arkd/pkg/ark-lib/tree"
+	"github.com/arkade-os/arkd/pkg/ark-lib/txutils"
 	"github.com/arkade-os/arkd/pkg/client-lib/client"
 	"github.com/arkade-os/arkd/pkg/client-lib/indexer"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
@@ -177,11 +178,6 @@ func TestNativeWithdrawalRequiresExactInputRetirement(t *testing.T) {
 	f := &fixtureIndexer{result: &indexer.VtxosResponse{}}
 	o := &Observer{Indexer: f}
 	id := strings.Repeat("02", 32)
-	// No Ark change does not trigger a broad script query. The caller must
-	// separately observe the native transaction and every input's retirement.
-	if got, err := o.BoardingCompleted(context.Background(), id, proof, 0); err != nil || !got || f.calls != 0 {
-		t.Fatal("native-only output observation", got, err, f.calls)
-	}
 	check := func(want bool) {
 		t.Helper()
 		got, err := o.BatchInputsRetired(context.Background(), id, proof)
@@ -209,6 +205,49 @@ func TestNativeWithdrawalRequiresExactInputRetirement(t *testing.T) {
 	f.result.Page = &indexer.PageResponse{Current: 1, Total: 2}
 	if _, err := o.BatchInputsRetired(context.Background(), id, proof); err == nil {
 		t.Fatal("partial page accepted")
+	}
+}
+
+func TestEscrowBatchSigningPath(t *testing.T) {
+	script := append([]byte{txscript.OP_1, txscript.OP_DATA_32}, make([]byte, 32)...)
+	output := wire.NewTxOut(5000, script)
+	want := []*wire.TxOut{output}
+	node := func() *tree.TxTree {
+		tx := wire.NewMsgTx(3)
+		tx.AddTxIn(wire.NewTxIn(&wire.OutPoint{}, nil, nil))
+		tx.AddTxOut(output)
+		tx.AddTxOut(txutils.AnchorOutput())
+		packet, err := psbt.NewFromUnsignedTx(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &tree.TxTree{Root: packet}
+	}
+	for _, scenario := range []string{"shared parent", "extra branch", "delayed leaf", "parent locktime", "parent anchor", "wrong script class"} {
+		parent, leaf := node(), node()
+		tx := parent.Root.UnsignedTx
+		tx.TxOut = []*wire.TxOut{output, output, txutils.AnchorOutput()}
+		parent.Children = map[uint32]*tree.TxTree{0: leaf}
+		switch scenario {
+		case "extra branch":
+			parent.Children[1] = node()
+		case "delayed leaf":
+			leaf.Root.UnsignedTx.TxIn[0].Sequence = 1
+		case "parent locktime":
+			tx.LockTime = 1
+		case "parent anchor":
+			tx.TxOut[2].Value = 1
+		case "wrong script class":
+			tx.TxOut[0] = wire.NewTxOut(output.Value, append([]byte{txscript.OP_0}, script[1:]...))
+		}
+		id, err := escrowBatchLeaf(parent, want)
+		if scenario == "shared parent" {
+			if err != nil || id != leaf.Root.UnsignedTx.TxID() {
+				t.Fatal("valid path rejected", err)
+			}
+		} else if err == nil {
+			t.Errorf("accepted %s", scenario)
+		}
 	}
 }
 

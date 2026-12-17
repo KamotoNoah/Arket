@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronRight, X } from "lucide-react";
 import { Button } from "./controls";
 
-export type PaymentSplash = {
+type PaymentSplash = {
   id: string;
   direction: "in" | "out";
   amount: number;

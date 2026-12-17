@@ -67,6 +67,7 @@ test("a later signer change remains provable through a dispute, including after 
   const f=await fixture();
   t.after(()=>f.close());
   const {trade,data:d}=f,original=d.locks;
+  d.statementDeadline=Math.floor(Date.now()/1000)+86400;
   d.dispute=renewalConsent(f,"buyer","dispute",{generation:d.generation,previousState:"payment_sent",locks:original,refresh:await originalRefresh(f)});
   d.outcome="dispute";trade.state="disputed";
   const replace=async (byte:string,nextSigner?:string)=>{

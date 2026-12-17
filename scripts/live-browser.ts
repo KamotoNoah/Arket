@@ -1,6 +1,5 @@
 import {expect,type Locator,type Page} from "@playwright/test";
 import {fiatForSats} from "../web/src/trade/catalog";
-import type {WalletState} from "../web/src/wallet/types";
 
 // Activity retains hidden progress space to preserve scroll. Only visible
 // progress blocks a runner; this helper never retries a financial command.
@@ -81,7 +80,7 @@ export async function confirmOffer(page:Page){
  await dialog.getByRole("button",{name:"Create offer draft",exact:true}).click();
 }
 
-export async function walletScreen(page:Page,name:"Home"|"Market"|"Trades"|"Activity"|"Settings"){
+export async function navigate(page:Page,name:"Home"|"Market"|"Trades"|"Activity"|"Settings"){
   const dialog=page.getByRole("dialog");
   if(await dialog.isVisible())await page.keyboard.press("Escape");
   const navigation=page.getByRole("navigation",{name:"Main navigation"});
@@ -89,7 +88,7 @@ export async function walletScreen(page:Page,name:"Home"|"Market"|"Trades"|"Acti
   if(name==="Trades"&&!await link.isVisible()){
     const screen=page.getByRole("main",{name:"Your trades",exact:true});
     if(await screen.isVisible())return;
-    await walletScreen(page,"Market");
+    await navigate(page,"Market");
     await page.getByRole("button",{name:"Your offers",exact:true}).or(link).first().click();
     await expect(screen).toBeVisible();
     return;
@@ -100,7 +99,7 @@ export async function walletScreen(page:Page,name:"Home"|"Market"|"Trades"|"Acti
 
 export async function openSavedTrade(page:Page,id:string,history=false){
   if(!history&&await page.locator(`[data-trade-id="${id}"][data-trade-state]:visible`).isVisible())return;
-  await walletScreen(page,history?"Activity":"Trades");
+  await navigate(page,history?"Activity":"Trades");
   const screen=page.getByRole("main",{name:history?"Activity":"Your trades",exact:true});
   const open=screen.locator(`[data-activity-trade="${id}"]:visible`).or(
     screen.locator(`[data-owned-offer="${id}"]:visible`).getByRole("button",{name:/^(Continue|Open offer)$/}),
@@ -111,19 +110,21 @@ export async function openSavedTrade(page:Page,id:string,history=false){
   await open.click();
 }
 
-type SettingsPage = "Wallet settings"|"Backup & recovery"|"Wallet lock"|"Advanced tools";
+const settingsLabels={advanced:"Advanced tools",wallet:"Wallet settings",recovery:"Backup & recovery",lock:"Wallet lock"} as const;
+type SettingsPage = keyof typeof settingsLabels;
 const disclosureSections:Record<string,SettingsPage>={
-  "How offline renewal works":"Wallet settings",
-  "Payment recovery details":"Advanced tools","Escrow-preserving packages":"Advanced tools",
-  "Advanced recovery service addresses":"Backup & recovery","Previous recovery locations":"Backup & recovery",
-  "Device and saved-operation details":"Advanced tools",
+  "Service address":"wallet",
+  "Payment recovery details":"advanced","Escrow-preserving packages":"advanced",
+  "Advanced recovery service addresses":"recovery","Previous recovery locations":"recovery",
+  "Exit access details":"advanced",
 };
 export async function openSettingsSection(page:Page,section:SettingsPage){
-  const heading=page.getByRole("heading",{level:1,name:section,exact:true});
+  const name=settingsLabels[section];
+  const heading=page.getByRole("heading",{level:1,name,exact:true});
   if(await heading.isVisible())return;
   const menu=page.getByRole("navigation",{name:"Settings sections"});
-  if(!await menu.isVisible())await walletScreen(page,"Settings");
-  await menu.getByRole("button",{name:section,exact:true}).click();
+  if(!await menu.isVisible())await navigate(page,"Settings");
+  await menu.getByRole("button",{name,exact:true}).click();
   await expect(heading).toBeVisible();
 }
 export async function openDisclosure(page:Page,title:string|RegExp){
@@ -133,57 +134,13 @@ export async function openDisclosure(page:Page,title:string|RegExp){
   if(await summary.locator("..").getAttribute("open")===null)await summary.click();
 }
 
-// Administrative actions live behind their actual product disclosure, never
-// behind hidden/legacy controls. Readiness and signatures remain worker checks.
-export async function writerAction(page:Page,name:string){
-  const action=page.getByRole("button",{name,exact:true});
-  if(!await action.isVisible()){
-    await openDisclosure(page,"Device and saved-operation details");
-  }
-  await action.click();
-}
-
 // Opening a saved receipt never dispatches or repeats its financial operation.
-export async function walletPayment(page:Page,rail:"ark"|"bitcoin"|"lightning"){
-  await walletScreen(page,"Home");
+export async function openPayment(page:Page,rail:"ark"|"bitcoin"|"lightning"){
+  await navigate(page,"Home");
   const saved=page.getByRole("button",{name:rail==="bitcoin"?"View withdrawal":rail==="lightning"?"View Lightning payment":"View payment",exact:true});
   if(await saved.isVisible())await saved.click();
   else await page.getByRole("button",{name:"Send",exact:true}).click();
 
-}
-
-// Explicit retained-operation handover only; ordinary wallet/trade acceptance
-// does not acquire or release the account-wide authority.
-export async function releaseWriter(page:Page){
-  await walletScreen(page,"Settings");
-  await openSettingsSection(page,"Advanced tools");
-  // Observe the normal UI command's worker reply, including its fresh writer
-  // projection. No hidden financial command or transport-specific interception.
-  const watch=async(action:string)=>{
-    await page.evaluate(action=>{
-      const scope=window as typeof window&{writerReply?:Promise<WalletState>};
-      scope.writerReply=new Promise((resolve,reject)=>{
-        const original=Worker.prototype.postMessage,timer=setTimeout(()=>{Worker.prototype.postMessage=original;reject(Error("Writer observation timed out."));},45000);
-        Worker.prototype.postMessage=function(message,transfer){
-          if(message?.command?.method==="writer"&&message.command.action===action){
-            Worker.prototype.postMessage=original;
-            const read=(event:MessageEvent)=>{if(event.data.id!==message.id)return;this.removeEventListener("message",read);clearTimeout(timer);if(event.data.error)reject(Error(event.data.error));else resolve(event.data.result.state);};
-            this.addEventListener("message",read);
-          }
-          Reflect.apply(original,this,[message,transfer]);
-        };
-      });
-    },action);
-  };
-  const result=()=>page.evaluate(()=>(window as typeof window&{writerReply:Promise<WalletState>}).writerReply).then(s=>s.writer!);
-  const status=async()=>{await watch("status");await writerAction(page,"Check device status");const current=await result();await walletIdle(page);return current;};
-  let current=await status();
-  if(current.activeOperation){await writerAction(page,"Check completion");await walletIdle(page);current=await status();}
-  if(current.activeOperation)throw new Error('Live validation: the exact observed operation remains fenced; retain this profile and reconcile it before another payment.');
-  if(Date.parse(current.expiresAt)<=Date.now())return;
-  await watch("release");await page.getByRole('button',{name:"Disable saved-operation access",exact:true}).click();
-  const released=await result();await walletIdle(page);
-  expect(released.activeOperation).toBe(false);expect(Date.parse(released.expiresAt)).toBeLessThan(Date.now());
 }
 
 // Financial confirmation stays in the normal UI. Reopen only an explicitly

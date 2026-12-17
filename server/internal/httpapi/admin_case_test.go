@@ -10,7 +10,7 @@ func TestCaseOperationsRequireAmber(t *testing.T) {
 	a := API{Origin: "https://admin.example"}
 	mux := http.NewServeMux()
 	a.mountAmber(mux)
-	for _, op := range []string{"review", "delivery", "ruling", "case-chat"} {
+	for _, op := range []string{"review", "case-status", "ruling", "case-chat", "open-bitcoin"} {
 		for _, origin := range []string{a.Origin, "https://other.example"} {
 			req := httptest.NewRequest("POST", "/api/admin/"+op, nil)
 			req.Header.Set("Origin", origin)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
 	"github.com/arkade-os/arkd/pkg/ark-lib/script"
-	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"regexp"
@@ -47,12 +46,12 @@ func (t *Treasury) Address(index uint32) (string, string, error) {
 		return "", "", err
 	}
 	key := hex.EncodeToString(schnorr.SerializePubKey(pub))
-	address, err := ReceivingAddress(key, deployment.Signer[2:], "")
+	address, err := ReceivingAddress(key, deployment.Signer[2:])
 	return address, key, err
 }
 
-// ReceivingAddress matches the SDK default or delegated receiver with the deployment exit delay.
-func ReceivingAddress(ownerKey, signer, delegate string) (string, error) {
+// ReceivingAddress matches the SDK default receiver with the deployment exit delay.
+func ReceivingAddress(ownerKey, signer string) (string, error) {
 	owner, err := Key(ownerKey)
 	if err != nil {
 		return "", err
@@ -62,13 +61,6 @@ func ReceivingAddress(ownerKey, signer, delegate string) (string, error) {
 		return "", err
 	}
 	tree := script.NewDefaultVtxoScript(owner, operator, arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: deployment.ExitDelay})
-	if delegate != "" {
-		third, err := contractKey(delegate, owner, operator)
-		if err != nil {
-			return "", err
-		}
-		tree.Closures = append(tree.Closures, &script.MultisigClosure{PubKeys: []*btcec.PublicKey{owner, third, operator}})
-	}
 	tap, _, err := tree.TapTree()
 	if err != nil {
 		return "", err

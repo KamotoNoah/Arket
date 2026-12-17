@@ -1,9 +1,9 @@
-import {receiveArkAddress, reconnectWallet} from "./helpers";
+import {receiveArkAddress,connectWallet,createWallet,unlockWallet,restoreWallet} from "./helpers";
+import {navigate,openPayment,openDisclosure} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,unlockWallet,restoreWallet,navigate,openPayment,openDisclosure} from "./helpers";
 import {observeWallet,walletState} from "../../scripts/live-lightning";
 import {uiCapture} from "./ui-review";
 
@@ -126,7 +126,7 @@ test("Home trade discovery failure does not block an ordinary wallet after reope
     await page.getByRole("button",{name:"Lock wallet",exact:true}).first().click();
     await unlockWallet(page);await navigate(page,"Home");
     await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);
-    await reconnectWallet(page);
+    await connectWallet(page);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
     const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
@@ -149,7 +149,7 @@ test("held SDK discovery does not block ordinary balance inspection",async({brow
     await page.getByRole("button",{name:/Discover existing funds|Check wallet discovery/}).click();
     await held.entered;
     await navigate(page,"Home");
-    await reconnectWallet(page);
+    await connectWallet(page);
     await expect(page.locator("[data-wallet-balance]")).toContainText("0");
     expect(f.calls.register).toBe(0);expect(f.calls.submitArk).toBe(0);
     held.release();held=undefined;
@@ -218,7 +218,7 @@ test("ordinary send keeps feedback and navigation usable while exact output obse
   await page.keyboard.press("Escape");await navigate(page,"Activity");
   await expect(page.getByRole("tablist",{name:"Activity view"})).toBeVisible();
   await navigate(page,"Home");
-  await reconnectWallet(page);
+  await connectWallet(page);
   // The financial effect has finished. A held read-only recipient lookup must
   // not keep the command queue occupied or imply observed completion.
   expect(f.calls.submitArk).toBe(1);expect(outputReads).toBe(1);release();

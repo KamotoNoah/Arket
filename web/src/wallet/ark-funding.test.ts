@@ -1,17 +1,21 @@
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {InMemoryIntentRepository,DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
-import {decodePSBT,encodePSBT,offchainFixture,takeStanding} from "../../test/offchain-fixture";
+import {InMemoryBatchRegistrationRepository,DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
+import {offchainFixture,fixtureStanding} from "../../test/offchain-fixture";
+import {takeFundingFixture} from "../../test/trade-fixture";
 import {labFixture} from "../dev/trade-scenes";
 import {hex} from "../protocol";
 import {ESCROW_RESERVE} from "../trade/payment-timing";
-import {details,fundingTargets} from "../trade/model";
+import {details,fundingTarget} from "../trade/model";
+import {labOfferPolicy} from "../dev/offer-policy";
 import {walletNetwork,PinnedArkProvider} from "./ark";
 import {escrowContract} from "./contracts";
 import {FinancialJournal, finalizationObserved, journaledOffchainProvider, validateFunding} from "./financial";
-import {verifySubmissionResponse} from "./psbt";
+import {psbtString,financialPSBT,parseSubmit,verifySubmissionResponse} from "./psbt";
 import {FinancialPending,PublishRefusal,ProviderConfirmationRequired,RenewalPaused,TradeFundsUnavailable,WalletRefusal} from "./types";
+
+walletNetwork.offerPolicy={...labOfferPolicy,paymentWindows:[]};
 
 for(const action of ["publish","take"] as const)
 for(const type of ["default","delegate","executor"] as const)test(`${action} journals baseline ${type} change without stored signing metadata`,async()=>{
@@ -20,24 +24,25 @@ for(const type of ["default","delegate","executor"] as const)test(`${action} jou
     {scene:"buyer-funded",maker:"seller",viewer:"buyer"},Date.now());
   const terms=details(sample);
   const trade={...sample,state:action==="take"?"listed" as const:"draft" as const,id:crypto.randomUUID(),details:JSON.stringify({...terms,generation:crypto.randomUUID(),
-    operator:hex(sdk.operatorKey),directFunding:{fundingWindow:5400},
+    operator:hex(sdk.operatorKey),
     publicUntil:Math.floor(Date.now()/1000)+86400,draftExpiresAt:Math.floor(Date.now()/1000)+1800,
     ...(action==="take"?{locks:terms.locks.filter(lock=>lock.role==="maker_bond")}:{})})};
-  const targets=fundingTargets(trade,actor).map((target,vout)=>({...target,vout}));
-  const changeIndex=targets.length;
+  const target=fundingTarget(trade,actor);
+  const changeIndex=1;
   const baseline=await identityDescriptor(sdk.identity);
   const stop=new WalletRefusal("Fixture stopped at the journal before disclosure.");
   let writes=0;
-  const journal={operations:new Map(),reservations:{inputs:[]},phase:async()=>({}),prepareFunding:async(request:Parameters<typeof validateFunding>[0],funding:Parameters<typeof validateFunding>[1])=>{
+  const journal={operations:new Map(),reservations:{inputs:[]},prepareFunding:async(request:Parameters<typeof validateFunding>[0],funding:Parameters<typeof validateFunding>[1])=>{
     writes++;
     validateFunding(request,funding);
-    assert.equal(funding.trade?.action,action);
-    assert.deepEqual(funding.owned,[changeIndex]);
-    assert.equal(funding.contracts?.[0]?.type,type);
-    assert.equal(funding.contracts?.[0]?.descriptor,baseline);
+    assert.equal(funding.snapshot.state,action==="publish"?"draft":"listed");
+    const change=hex(financialPSBT(request.signedArkTx).getOutput(changeIndex).script!);
+    assert.equal(funding.contracts[change].type,type);
+    assert.equal(funding.contracts[change].descriptor,baseline);
+    assert.equal(Object.keys(funding.contracts).length,change===hex(input.pkScript)?1:2);
     throw stop;
   }} as unknown as FinancialJournal;
-  const provider=new PinnedArkProvider(walletNetwork.url,()=>journal,"fixture",{
+  const provider=new PinnedArkProvider(walletNetwork,()=>journal,"fixture",{
     current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
   } as never);
   const otherKey=await sdk.operatorIdentity.xOnlyPublicKey();
@@ -60,13 +65,13 @@ for(const type of ["default","delegate","executor"] as const)test(`${action} jou
   }))];
   for(const [index,{script:change}] of scripts.entries()){
     const built=buildOffchainTx(sdk.inputs,[
-      {script:escrowContract(targets[0].binding).pkScript,amount:BigInt(targets[0].value)},
-      {script:change.pkScript,amount:BigInt(sdk.inputs[0].value-targets[0].value)},
+      {script:escrowContract(target.binding).pkScript,amount:BigInt(target.value)},
+      {script:change.pkScript,amount:BigInt(sdk.inputs[0].value-target.value)},
     ],sdk.serverUnrollScript);
-    const tx=encodePSBT(await sdk.identity.sign(built.arkTx));
+    const tx=psbtString(await sdk.identity.sign(built.arkTx));
     const primary=type==="executor"?input:change;
     provider.wallet={
-      intentRepository:provider.exclusions.share(new InMemoryIntentRepository()),
+      intentRepository:provider.exclusions.share(new InMemoryBatchRegistrationRepository()),
       identity:sdk.identity,network:{hrp:"tark"},offchainTapscript:primary,operatorPubkey:sdk.operatorKey,
       defaultContractScript:hex(primary.pkScript),
       isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
@@ -76,30 +81,29 @@ for(const type of ["default","delegate","executor"] as const)test(`${action} jou
       send:({maxChangeFee,validUntil}:{maxChangeFee:number;validUntil?:number})=>{
         assert.equal(validUntil,action==="take"?Math.floor(Date.parse(terms.acceptedRate!.as_of)/1000)+14*60:undefined);
         assert.equal(maxChangeFee,0);
-        return provider.submitTx(tx,built.checkpoints.map(encodePSBT));
+        return provider.submitTx(tx,built.checkpoints.map(psbtString));
       },
     } as unknown as Wallet;
-    await assert.rejects(provider.fundTrade({id:trade.id,actor,generation:details(trade).generation} as never,trade,targets,action,action==="take"?takeStanding(trade.id,actor):undefined),
+    await assert.rejects(provider.fundTrade({id:trade.id,actor,generation:details(trade).generation} as never,trade,fixtureStanding(trade.id,actor)),
       index===0?error=>error===stop:/couldn’t verify where your change would return/);
   }
   assert.equal(writes,1);
 });
 
-test("observes and retries an 80-input publication with the larger SDK-signed response", async()=>{
-  const sdk=await offchainFixture(undefined,false,true);
-  const {trade:sample,actor}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"});
-  const trade={...sample,id:crypto.randomUUID(),details:JSON.stringify({...details(sample),generation:crypto.randomUUID(),operator:hex(sdk.operatorKey)})};
-  const [target]=fundingTargets(trade,actor);
+test("observes and retries an 80-input contribution with the larger SDK-signed response", async()=>{
+  const sdk=await takeFundingFixture({delegated:true});
+  const funding=sdk.fundingFor(10_000);
+  const target=fundingTarget(funding.snapshot,funding.member.actor);
   const inputs=Array.from({length:80},()=>({...sdk.inputs[0],
     txid:hex(crypto.getRandomValues(new Uint8Array(32))),value:1000}));
   const script=escrowContract(target.binding).pkScript;
   const built=buildOffchainTx(inputs,[{script,amount:BigInt(target.value)},
     {script:sdk.script.pkScript,amount:80000n-BigInt(target.value)}],sdk.serverUnrollScript);
-  const request={signedArkTx:encodePSBT(await sdk.identity.sign(built.arkTx)),checkpointTxs:built.checkpoints.map(encodePSBT)};
+  const request={signedArkTx:psbtString(await sdk.identity.sign(built.arkTx)),checkpointTxs:built.checkpoints.map(psbtString)};
   assert.ok(request.signedArkTx.length<60_000);
   const account=crypto.randomUUID(),key=crypto.getRandomValues(new Uint8Array(32));
-  const journal=new FinancialJournal(account,key,undefined);
-  await journal.prepare(built.arkTx.id,{stage:"submit",request,protocol:"arket.market.v1"});
+  const journal=new FinancialJournal(account,key);
+  await journal.prepareFunding(request,funding);
   const operator=hex(sdk.operatorKey);
   let observed=false;
   const observe:Parameters<typeof journaledOffchainProvider>[4]=(saved,response)=>finalizationObserved({
@@ -112,13 +116,13 @@ test("observes and retries an 80-input publication with the larger SDK-signed re
     async()=>assert.fail("The durable receipt should avoid provider reconciliation."),observe,sdk.transport);
   const response=await transport(journal).submitTx(request.signedArkTx,request.checkpointTxs);
   assert.ok(response.finalArkTx.length>60_000);
-  verifySubmissionResponse(request,response,operator);
-  const finalCheckpoints=await Promise.all(response.signedCheckpointTxs.map(async cp=>encodePSBT(await sdk.identity.sign(decodePSBT(cp)))));
-  const reopened=new FinancialJournal(account,key,undefined),retry=transport(reopened);
+  verifySubmissionResponse(parseSubmit(request),response,operator);
+  const finalCheckpoints=await Promise.all(response.signedCheckpointTxs.map(async cp=>psbtString(await sdk.identity.sign(financialPSBT(cp)))));
+  const reopened=new FinancialJournal(account,key),retry=transport(reopened);
   assert.deepEqual(await retry.submitTx(request.signedArkTx,request.checkpointTxs),response);
   await assert.rejects(retry.finalizeTx(response.arkTxid,finalCheckpoints),ProviderConfirmationRequired);
   observed=true;
-  const restored=new FinancialJournal(account,key,undefined);
+  const restored=new FinancialJournal(account,key);
   await transport(restored).finalizeTx(response.arkTxid,finalCheckpoints);
   assert.equal(restored.operations.get(response.arkTxid)?.status,"observed");
   assert.equal(sdk.calls.submit.length,1);
@@ -140,7 +144,7 @@ for (const scenario of ["covered", "free renewal", "renewed too short", "missing
     const unrelated={...short,txid:"unrelated",value:1_000};
     const long={...short,txid:"fresh",expiresAt:new Date(now+30*86400_000)};
     let renewed=0,sends=0;
-    const provider=new PinnedArkProvider(walletNetwork.url,()=>undefined,"fixture",{
+    const provider=new PinnedArkProvider(walletNetwork,()=>undefined,"fixture",{
       current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
     } as never);
     provider.wallet={
@@ -162,8 +166,7 @@ for (const scenario of ["covered", "free renewal", "renewed too short", "missing
       if(scenario==="fee required")throw fee;
       if(scenario==="funding expired")t.mock.method(Date,"now",()=>now+60_000);
     }} as unknown as NonNullable<typeof provider.maintenance>;
-    const targets=fundingTargets(trade,actor).map((target,vout)=>({...target,vout}));
-    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,targets,"take",takeStanding(trade.id,actor)),
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor)),
       error=>scenario==="missing expiry"?error instanceof TradeFundsUnavailable&&/verify when/.test(error.message):
         scenario==="renewed too short"?error instanceof TradeFundsUnavailable&&/need coverage through/.test(error.message):
         scenario==="funding expired"?error instanceof Error&&/window has ended/.test(error.message):scenario==="fee required"?error instanceof TradeFundsUnavailable&&/No fee was approved/.test(error.message):error===stop);
@@ -174,21 +177,22 @@ for (const scenario of ["covered", "free renewal", "renewed too short", "missing
 
 for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "renewal unavailable", "pending"] as const){
   test(`publishing reports the verified next action · ${scenario}`,async t=>{
-    const {trade:sample}=labFixture({scene:"buyer-funded",maker:"buyer",viewer:"buyer"});
-    const now=Date.now(),day=86400,fundingWindow=5400;
+    const {trade:sample}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"});
+    const now=Date.now(),day=86400,fundingWindow=7200;
     const pending=new FinancialPending("Waiting for wallet confirmation.");
     t.mock.method(Date,"now",()=>now);
     const swift=scenario==="SWIFT";
     if(scenario==="chat"){
-      const original=walletNetwork.paymentWindows;
-      walletNetwork.paymentWindows=[{method:"cash",class:"slow",min:48*3600,default:72*3600,ceil:168*3600}];
-      t.after(()=>{walletNetwork.paymentWindows=original;});
+      const original=walletNetwork.offerPolicy!.paymentWindows;
+      walletNetwork.offerPolicy!.paymentWindows=[{method:"cash",class:"slow",min:48*3600,default:72*3600,ceil:168*3600}];
+      t.after(()=>{walletNetwork.offerPolicy!.paymentWindows=original;});
     }
-    const trade={...sample,state:"draft" as const,trade_window:7*day,
+    const method=swift?"swift":"cash";
+    const trade={...sample,trade_window:7*day,
       details:JSON.stringify({...details(sample),draftExpiresAt:Math.floor(now/1000)+1800,
-        paymentMethods:[swift?"swift":"cash"],paymentOptions:[{method:swift?"swift":"cash",class:"slow",seconds:7*day}],swift:swift?{hours:168}:undefined,
-        reserve:ESCROW_RESERVE,publicDuration:day,directFunding:{fundingWindow},locks:[]})};
-    const provider=new PinnedArkProvider(walletNetwork.url,()=>undefined,"fixture",{
+        paymentMethod:method,paymentOptions:[{method,class:"slow",seconds:7*day}],swift:swift?{hours:168}:undefined,
+        reserve:ESCROW_RESERVE,publicDuration:day,directFunding:{fundingWindow}})};
+    const provider=new PinnedArkProvider(walletNetwork,()=>undefined,"fixture",{
       current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
     } as never);
     const paymentAndListing=scenario==="listing"?7*day+1319*60:7*day-3600;
@@ -209,8 +213,7 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "renewal
       if(scenario==="renewal unavailable")throw new Error("provider-specific details");
       throw new RenewalPaused("fee","Renewal requires a fee.");
     }} as unknown as NonNullable<typeof provider.maintenance>;
-    const target={value:5000} as ReturnType<typeof fundingTargets>[number];
-    await assert.rejects(provider.fundTrade({id:trade.id,actor:trade.maker} as never,trade,[{...target,vout:0}],"publish"),error=>{
+    await assert.rejects(provider.fundTrade({id:trade.id,actor:trade.maker} as never,trade,fixtureStanding(trade.id,trade.maker)),error=>{
       if(scenario==="pending")return error===pending;
       assert.ok(error instanceof PublishRefusal);
       assert.deepEqual(error.issue,scenario==="balance"?{kind:"balance",shortfall:2000}:
@@ -225,9 +228,11 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "renewal
 test("a take that ages during input renewal never reaches wallet.send",async()=>{
   const now=Date.now(),{trade,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"buyer"},now);
   const terms=details(trade);
+  trade.state="listed";
+  terms.locks=terms.locks.filter(l=>l.role==="maker_bond");
   terms.acceptedRate={...terms.rate,as_of:new Date(now-13*60000-59_000).toISOString()};
   trade.details=JSON.stringify(terms);
-  const provider=new PinnedArkProvider(walletNetwork.url,()=>({operations:new Map()} as FinancialJournal),"fixture",{
+  const provider=new PinnedArkProvider(walletNetwork,()=>({operations:new Map()} as FinancialJournal),"fixture",{
     current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
   } as never);
   let renewed=false;
@@ -241,7 +246,7 @@ test("a take that ages during input renewal never reaches wallet.send",async()=>
   const clock=Date.now;
   try{
     Date.now=()=>now+(renewed?2000:0);
-    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,[{value:5000} as never],"take",takeStanding(trade.id,actor)),/price needs updating/);
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor)),/price needs updating/);
     assert.ok(renewed);
   }finally{Date.now=clock;}
 });
@@ -250,10 +255,13 @@ test("publication keeps the full reserve after a late maker timeout",async()=>{
   const {contributionCoverage}=await import("./contribution-coverage");
   const now=1_800_000_000_000,{trade}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},now);
   const terms=details(trade);
-  terms.paymentOptions=terms.paymentOptions!.map(option=>({...option,seconds:14400,chatSeconds:14400}));
+  terms.paymentOptions=terms.paymentOptions.map(option=>({...option,seconds:14400,chatSeconds:14400}));
   terms.latestMatchAt=now/1000+terms.publicDuration+86400;
-  const end=terms.latestMatchAt+terms.directFunding!.fundingWindow+(terms.reserve??ESCROW_RESERVE);
-  const assess=contributionCoverage(terms,14400,"publish",5000,[]);
+  const end=terms.latestMatchAt+terms.directFunding.fundingWindow+terms.reserve;
+  for(const invalid of [{latestMatchAt:0},{directFunding:{fundingWindow:5400}}]){
+    assert.throws(()=>contributionCoverage({...terms,...invalid},14400,"publish",5000,labOfferPolicy),/signed funding deadline/);
+  }
+  const assess=contributionCoverage(terms,14400,"publish",5000,labOfferPolicy);
   const coin={txid:"maker",vout:0,value:5000,expiresAt:new Date(end*1000)};
   assert.deepEqual(assess([coin],now,true),{coins:[coin]});
   assert.deepEqual(assess([{...coin,expiresAt:new Date((end-1)*1000)}],now,true),
@@ -263,7 +271,7 @@ test("publication keeps the full reserve after a late maker timeout",async()=>{
 test("trade funding requires exact or returnable change from eligible inputs",async()=>{
   const {contributionCoverage}=await import("./contribution-coverage");
   const now=Date.now(),{trade}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},now);
-  const assess=contributionCoverage(details(trade),trade.trade_window!,"publish",5000,[]);
+  const assess=contributionCoverage(details(trade),trade.trade_window!,"publish",5000,labOfferPolicy);
   const coin=(value:number,days:number)=>({txid:String(value),vout:0,value,expiresAt:new Date(now+days*86400000)});
   const consolidated=coin(5000,30);
   const fragments=Array.from({length:9},(_,i)=>({...coin(500,31),txid:String(i)}));
@@ -288,7 +296,10 @@ test("trade funding requires exact or returnable change from eligible inputs",as
 test("a seller reserves one input slot for its offer deposit during selection",async()=>{
   const {contributionCoverage}=await import("./contribution-coverage");
   const now=Date.now(),{trade}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"},now);
-  const assess=contributionCoverage(details(trade),trade.trade_window!,"lock",100000,[]);
+  const d=details(trade);
+  for(const fundingDeadline of [undefined,d.fundingDeadline!+1])
+    assert.throws(()=>contributionCoverage({...d,fundingDeadline},trade.trade_window!,"lock",100000,labOfferPolicy),/signed funding deadline/);
+  const assess=contributionCoverage(d,trade.trade_window!,"lock",100000,labOfferPolicy);
   const coins=Array.from({length:100},(_,vout)=>({txid:"aa".repeat(32),vout,value:1000,expiresAt:new Date(now+30*86400000)}));
   assert.throws(()=>assess(coins,now,false,330),/too many wallet inputs/);
   coins[0].value=2000;

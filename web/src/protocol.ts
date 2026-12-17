@@ -26,20 +26,14 @@ export const sessionActorBytes = (
   ]);
 export const hex = (bytes: ArrayBuffer | Uint8Array) =>
   bytesToHex(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
-export const unhex = (value: string): Uint8Array => {
-  const count = value.length >> 1;
-  const out = new Uint8Array(count);
-  for (let i = 0; i < count; i++)
-    out[i] = parseInt(value.slice(i * 2, i * 2 + 2), 16);
-  return out;
-};
+export {hexToBytes as unhex} from "@noble/hashes/utils.js";
 export const toBase64 = (bytes: Uint8Array): string => {
   let text = "";
   for (let i = 0; i < bytes.length; i += 8192)
     text += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(text);
 };
-export const fromBase64 = (value: string): Uint8Array => {
+export const fromBase64 = (value: string) => {
   const binary = atob(value);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);

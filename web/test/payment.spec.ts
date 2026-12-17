@@ -2,7 +2,8 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {receiveArkAddress, createWallet,navigate,openPayment} from "./helpers";
+import {receiveArkAddress,createWallet} from "./helpers";
+import {navigate,openPayment} from "../../scripts/live-browser";
 
 // New ordinary payments have SDK durability; relay/writer failure is no longer
 // an authorization gate. Exact retained journals are exercised by SDK fixtures.

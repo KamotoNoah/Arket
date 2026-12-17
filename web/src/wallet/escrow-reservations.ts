@@ -1,11 +1,11 @@
-import {Transaction,type Outpoint} from "@arkade-os/sdk";
+import type {Outpoint} from "@arkade-os/sdk";
 import {sameSignedFields} from "../trade/lifecycle";
-import {hex,fromBase64} from "../protocol";
+import {hex} from "../protocol";
 import {tradeCommandSlot,type SignedTradeCommand,type TradeCommand,type TradeMember} from "../trade/model";
 import {read,retainRestoredCommand,rejectReservedCommand} from "../trade/storage";
 import {decodeRecovery,escrowCommandPrefixes as prefixes,reservesWalletInputs,type RecoveryHead} from "./recovery";
 import {localRecovery,recoveryRecord,saveRecovery,type SavedRecord} from "./recovery-store";
-import {financialPSBT,selectedInputs} from "./psbt";
+import {financialPSBT,parseSubmit} from "./psbt";
 import type {SavedCommand} from "./trade-runtime";
 import {RecoveryFailure} from "./types";
 
@@ -28,7 +28,7 @@ export function retainedEscrowInputs(entity:string,value:Record<string,unknown>)
     if(value.kind!=="trade-command"||command?.action!=="pair_bond"||entity!==entityFor(command.action,command))
       throw new Error("Invalid retained sale funding.");
     const {payout,securePrincipal,locks}=JSON.parse(command.payload);
-    const [deposit,...coins]=selectedInputs(payout);
+    const [deposit,...coins]=parseSubmit(payout).inputs;
     if(!securePrincipal||!coins.length||locks?.length!==1||deposit.txid!==locks[0].txid||deposit.vout!==locks[0].vout)
       throw new Error("The sale funding inputs differ.");
     return coins.map(({txid,vout})=>({txid,vout}));
@@ -47,15 +47,6 @@ export function retainedEscrowInputs(entity:string,value:Record<string,unknown>)
     const input=proof.getInput(3);
     if(!input.txid||input.index===undefined)throw new Error("Missing escrow renewal sponsor.");
     return [{txid:hex(input.txid),vout:input.index}];
-  }
-  if(entity.startsWith("trade-bitcoin-payout:")){
-    const intent=value.intent as {registerProof:string;intentTxId:string;intentVtxos:{txid:string;vout:number}[]}|undefined;
-    if(value.kind!=="trade-bitcoin-payout"||!intent||intent.intentTxId!==value.id||intent.intentVtxos?.length!==1)
-      throw new Error("Invalid retained Bitcoin payout binding.");
-    const proof=Transaction.fromPSBT(fromBase64(intent.registerProof)),point=intent.intentVtxos[0],input=proof.getInput(1);
-    if(proof.id!==intent.intentTxId||proof.inputsLength!==2||!input.txid||hex(input.txid)!==point.txid||input.index!==point.vout)
-      throw new Error("The retained Bitcoin payout has changed inputs.");
-    return [{txid:point.txid,vout:point.vout}];
   }
   return [];
 }
@@ -115,7 +106,7 @@ export class EscrowReservations {
 
   static async open(account:string,key:Uint8Array){
     const reservations=new EscrowReservations(account,key);
-    const rows=await Promise.all([...Object.values(prefixes),"trade-bitcoin-payout:"].map(prefix=>localRecovery(account,prefix)));
+    const rows=await Promise.all(Object.values(prefixes).map(prefix=>localRecovery(account,prefix)));
     await reservations.restore(rows.flat().map(saved=>({event:saved.event,record:reservations.decode(saved)})));
     return reservations;
   }
@@ -135,7 +126,7 @@ export class EscrowReservations {
       if(!points.length)continue;
       if(record.revision!==1||record.parent!==null||payload.protocol!=="arket.market.v1")throw new RecoveryFailure("invalid");
       this.retain(entity,event.id,points);
-      if(reservesWalletInputs(entity)&&await refused(payload.signed as SignedTradeCommand))this.held.delete(entity);
+      if(await refused(payload.signed as SignedTradeCommand))this.held.delete(entity);
     }
   }
 

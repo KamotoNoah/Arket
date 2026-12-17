@@ -1,11 +1,12 @@
+import {labOfferPolicy} from "../dev/offer-policy";
 import "fake-indexeddb/auto";
 import {IDBFactory} from "fake-indexeddb";
 import assert from "node:assert/strict";
 import {after,test,type TestContext} from "node:test";
 import {setImmediate} from "node:timers/promises";
-import {IndexedDBIntentRepository,IndexedDBWalletRepository,Wallet} from "@arkade-os/sdk";
+import {IndexedDBBatchRegistrationRepository,IndexedDBWalletRepository,Wallet} from "@arkade-os/sdk";
 import {emptyArkBalance} from "../../test/ark-fixture";
-import type {Trade} from "../protocol";
+import {COORDINATOR,NETWORK,type Trade} from "../protocol";
 import {configureWalletNetwork,walletNetwork} from "./ark";
 import {newPhrase} from "./keys";
 import type {WalletCommand,WalletReply} from "./types";
@@ -21,7 +22,7 @@ Object.assign(globalThis,{self:{location,postMessage(reply:Reply){
   requests.delete(reply.id);
 }}});
 after(()=>{if(previous)Object.defineProperty(globalThis,"self",previous);else Reflect.deleteProperty(globalThis,"self");});
-await configureWalletNetwork(async()=>({fixture:true,signer:walletNetwork.signer,
+await configureWalletNetwork(async()=>({...labOfferPolicy,network:NETWORK,coordinator:COORDINATOR,fixture:true,signer:walletNetwork.signer,
   arkURL:location.origin+"/ark",bitcoinURL:location.origin+"/bitcoin",boardingEnabled:false,lightningEnabled:false}));
 await import("./worker");
 
@@ -68,7 +69,7 @@ async function opening(t:TestContext,hold:"ordinary"|"maintenance"|"subscription
     await release.promise;
     if(fail)throw new Error("Could not read pending "+kind);
   }
-  t.mock.method(IndexedDBIntentRepository.prototype,"getBatchRegistrationsPage",async()=>{
+  t.mock.method(IndexedDBBatchRegistrationRepository.prototype,"getBatchRegistrationsPage",async()=>{
     await read("maintenance");
     return {items:[]};
   });
@@ -94,7 +95,7 @@ async function opening(t:TestContext,hold:"ordinary"|"maintenance"|"subscription
   return {calls,entered:entered.promise,release:release.open,reject:()=>{fail=true;release.open();}};
 }
 
-const exportDispute={method:"bitcoinDispute",action:"export",trade:{id:"disputed",details:"{}"} as Trade} as const;
+const handoffDispute={method:"bitcoinDispute",action:"handoff",trade:{id:"disputed",details:"{}"} as Trade} as const;
 const relays=["ws://localhost:8101","ws://localhost:8102"];
 async function exitOpening(t:TestContext){
   const {bitcoinDisputesAcceptance,recoveryRelays}=walletNetwork;
@@ -103,55 +104,55 @@ async function exitOpening(t:TestContext){
   const pending=await opening(t,"ordinary");
   const reads=t.mock.method(IDBObjectStore.prototype,"get");
   const membershipReads=()=>reads.mock.calls.filter(call=>
-    call.this instanceof IDBObjectStore&&call.this.name==="members"&&call.arguments[0]===exportDispute.trade.id).length;
+    call.this instanceof IDBObjectStore&&call.this.name==="members"&&call.arguments[0]===handoffDispute.trade.id).length;
   return {...pending,membershipReads};
 }
 
-test("only one dispute export reaches membership when the SDK wallet is still opening",async t=>{
+test("only one dispute handoff reaches membership when the SDK wallet is still opening",async t=>{
   const pending=await exitOpening(t);
-  const first=send(exportDispute);
+  const first=send(handoffDispute);
   await pending.entered;
-  const second=send(exportDispute);
+  const second=send(handoffDispute);
   pending.release();
   const [owner,refused]=await Promise.all([first,second]);
   assert.equal(pending.membershipReads(),1);
   assert.match(owner.error!,/exact wallet membership/);
   assert.match(refused.error!,/exit is already running/);
-  assert.match((await send(exportDispute)).error!,/exact wallet membership/);
+  assert.match((await send(handoffDispute)).error!,/exact wallet membership/);
   assert.equal(pending.membershipReads(),2);
 });
 
-test("pausing while the wallet opens prevents the export from reading membership",async t=>{
+test("pausing while the wallet opens prevents the handoff from reading membership",async t=>{
   const pending=await exitOpening(t);
-  const first=send(exportDispute);
+  const first=send(handoffDispute);
   await pending.entered;
   await stateAfter({method:"bitcoinRecovery",action:"stop",relays});
-  const competing=send(exportDispute);
+  const competing=send(handoffDispute);
   pending.release();
   assert.ok((await first).error);
   assert.match((await competing).error!,/exit is already running/);
   assert.equal(pending.membershipReads(),0);
-  assert.match((await send(exportDispute)).error!,/exact wallet membership/);
+  assert.match((await send(handoffDispute)).error!,/exact wallet membership/);
 });
 
-test("a locked wallet's late opening cannot release a new dispute export",async t=>{
+test("a locked wallet's late opening cannot release a new dispute handoff",async t=>{
   const pending=await exitOpening(t);
-  const stale=send(exportDispute);
+  const stale=send(handoffDispute);
   await pending.entered;
   lock();
   await stateAfter({method:"unlock",password});
   const entered=gate(),release=gate();
   t.after(release.open);
-  t.mock.method(IndexedDBIntentRepository.prototype,"getBatchRegistrationsPage",async()=>{
+  t.mock.method(IndexedDBBatchRegistrationRepository.prototype,"getBatchRegistrationsPage",async()=>{
     entered.open();
     await release.promise;
     return {items:[]};
   });
-  const fresh=send(exportDispute);
+  const fresh=send(handoffDispute);
   await entered.promise;
   pending.release();
   assert.ok((await stale).error);
-  const competing=send(exportDispute);
+  const competing=send(handoffDispute);
   release.open();
   assert.match((await competing).error!,/exit is already running/);
   assert.match((await fresh).error!,/exact wallet membership/);
@@ -169,13 +170,13 @@ test("recovery excludes a dispute throughout the SDK pending payment check",asyn
   });
   const recovery=send({method:"bitcoinRecovery",action:"prepare",relays});
   await entered.promise;
-  const dispute=send(exportDispute);
+  const dispute=send(handoffDispute);
   pending.release();
   release.open();
   assert.match((await dispute).error!,/exit is already running/);
   assert.equal(pending.calls.opens,0);
   assert.match((await recovery).error!,/pending SDK payment/);
-  assert.match((await send(exportDispute)).error!,/exact wallet membership/);
+  assert.match((await send(handoffDispute)).error!,/exact wallet membership/);
 });
 
 test("pausing a queued recovery prevents it starting when the financial queue clears",async t=>{
@@ -208,7 +209,7 @@ test(`discovery joins a failed ${kind} read and connect retries with a fresh SDK
   const state=await stateAfter({method:"inspect"});
   assert.equal(state.connected,false);
   assert.equal(state.discoveryRequired,true);
-  assert.equal(state.inputBindingsKnown,undefined);
+  assert.equal(state.availableSats,undefined);
   assert.equal(state.ordinaryCheckNeeded,undefined);
 
   const retry=await stateAfter({method:"connect"});

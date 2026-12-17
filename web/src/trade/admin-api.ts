@@ -16,7 +16,7 @@ async function errorMessage(path:string,response:Response){
 }
 export async function post(path:string,data?:unknown){
   const response=await fetch("/api/admin/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data??{})});
-  if(response.status===403&&["query","review","case-status","case-chat","ruling","delivery"].includes(path))window.dispatchEvent(new Event("arket-admin-expired"));
+  if(response.status===403&&["query","review","case-status","case-chat","ruling","open-bitcoin"].includes(path))window.dispatchEvent(new Event("arket-admin-expired"));
   if(!response.ok)throw new AdminRequestError(response.status,await errorMessage(path,response));
   return response;
 }

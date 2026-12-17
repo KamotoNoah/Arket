@@ -1,8 +1,6 @@
 package store
 
 import (
-	"context"
-	"os"
 	"strings"
 	"testing"
 
@@ -11,27 +9,17 @@ import (
 )
 
 func TestStandingWindowWriterCancellation(t *testing.T) {
-	dsn := os.Getenv("ARKET_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("requires isolated PostgreSQL")
-	}
-	ctx := context.Background()
-	s, err := Open(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Pool.Close()
+	s := standingTestStore(t)
+	ctx := t.Context()
 	must := func(e error) {
 		t.Helper()
 		if e != nil {
 			t.Fatal(e)
 		}
 	}
-	must(s.Migrate(ctx))
-	for i, name := range []string{"undispatched", "dispatched", "not-authorized"} {
+	for i, name := range []string{"undispatched", "dispatched"} {
 		digit := string(rune('a' + i))
 		dispatched := i == 1
-		authorized := i != 2
 		t.Run(name, func(t *testing.T) {
 			trade, actor, key := "standing-cancel-"+name, "standing-cancel-persona", strings.Repeat(digit, 63)+"c"
 			operation := strings.Repeat("f", 64)
@@ -50,14 +38,10 @@ func TestStandingWindowWriterCancellation(t *testing.T) {
 			must(openStandingWindow(ctx, tx, key, 4))
 			_, err = admitStandingWindowTrade(ctx, tx, key, trade, actor, operation, writerKey)
 			must(err)
-			active := ""
-			if authorized {
-				active = operation
-			}
-			_, err = tx.Exec(ctx, `INSERT INTO arket_v1.wallet_writers(key,device,fence,expires_at,active_operation) VALUES($1,$2,1,now()+interval '1 minute',$3)`, writerKey, command.Device, active)
+			_, err = tx.Exec(ctx, `INSERT INTO arket_v1.wallet_writers(key,device,fence,expires_at) VALUES($1,$2,1,now()+interval '1 minute')`, writerKey, command.Device)
 			must(err)
-			if authorized {
-				_, err = tx.Exec(ctx, `INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,device,fence,dispatched) VALUES($1,$2,'submit',$3,$4,1,$5)`, writerKey, operation, command.Digest, command.Device, dispatched)
+			if dispatched {
+				_, err = tx.Exec(ctx, `INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,account_key,input_points) VALUES($1,$2,'submit',$3,$4,ARRAY[$5::text])`, writerKey, operation, command.Digest, command.Key, operation+":0")
 				must(err)
 			}
 			must(tx.Commit(ctx))
@@ -69,7 +53,14 @@ func TestStandingWindowWriterCancellation(t *testing.T) {
 				_, _ = s.Pool.Exec(ctx, `DELETE FROM arket_v1.trades WHERE id=$1`, trade)
 				_, _ = s.Pool.Exec(ctx, `DELETE FROM arket_v1.standing_windows WHERE window_key=$1`, key)
 			}()
-			result, err := s.Writer(ctx, command)
+			wrong := command
+			wrong.OperationId, wrong.CommandId = strings.Repeat("1", 64), "wrong"
+			result, err := s.Writer(ctx, wrong)
+			must(err)
+			if result.Status != 409 {
+				t.Fatal("cancelled another operation")
+			}
+			result, err = s.Writer(ctx, command)
 			must(err)
 			status, err := s.StandingStatus(ctx, trade, actor, key)
 			must(err)
@@ -84,7 +75,8 @@ func TestStandingWindowWriterCancellation(t *testing.T) {
 				late := command
 				late.Action = "dispatch"
 				late.CommandId = "late"
-				result, err := s.Writer(ctx, late)
+				dispatch := TradeDispatch{StoredCoordinatorRecovery: wire.StoredCoordinatorRecovery{Recovery: wire.CoordinatorRecovery{Account: late.Key, Actor: actor, TradeId: trade, Generation: late.Scope.Generation, OperationId: operation, RequestDigest: late.Digest, Phase: "submit"}, Signature: "fixture"}, CheckTrade: func(wire.Trade, bool) error { t.Fatal("cancelled operation reached payout check"); return nil }}
+				result, err := s.ExecuteWriter(ctx, late, dispatch, nil, nil, operation+":0")
 				must(err)
 				if result.Status != 409 {
 					t.Fatalf("late dispatch returned %d after exact cancellation", result.Status)

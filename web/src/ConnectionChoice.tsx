@@ -3,8 +3,13 @@ import { Button, Dialog, Notice } from "./ui/controls";
 import {androidShell,installed} from "./installed";
 
 type Route = "direct" | "tor";
-type Connection = [saved:Route | "", status:"first" | "running" | "offline" | "starting",
-  torAvailable?:boolean, directAvailable?:boolean, processRoute?:Route | ""];
+export type ConnectionStatus = {
+  saved:Route | null;
+  status:"first" | "running" | "offline" | "starting";
+  torAvailable:boolean;
+  directAvailable:boolean;
+  processRoute:Route | null;
+};
 const shell=installed;
 async function change(choice:Route,retry=false,lock=false){
   const apply=()=>shell!.invoke<void>("set_connection",{choice,retry});
@@ -21,21 +26,21 @@ async function change(choice:Route,retry=false,lock=false){
 export const resetTorConnection=()=>change("tor",true,true);
 
 function Options({onDone,onBusy}: {onDone?:()=>void;onBusy?:(busy:boolean)=>void}){
-  const [connection,setConnection]=useState<Connection>();
+  const [connection,setConnection]=useState<ConnectionStatus>();
   const [selected,setSelected]=useState<Route>();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   useEffect(()=>{
     let current=true;
-    void shell?.invoke<Connection>("connection_choice").then(value=>{
+    void shell?.invoke<ConnectionStatus>("connection_choice").then(value=>{
       if(!current)return;
       setConnection(value);
-      setSelected(value[0]||undefined);
-      if(value[1]!=="starting"||onDone)return;
+      setSelected(value.saved??undefined);
+      if(value.status!=="starting"||onDone)return;
       setBusy(true);
       void change("tor").catch(reason=>{
         if(!current)return;
-        setConnection(["tor","offline",value[2],value[3]]);
+        setConnection({...value,status:"offline"});
         setError(typeof reason==="string"?reason:"Could not start Tor. Arket has not switched to Direct.");
         setBusy(false);
       });
@@ -45,27 +50,25 @@ function Options({onDone,onBusy}: {onDone?:()=>void;onBusy?:(busy:boolean)=>void
 
   function submit(choice=selected){
     if(!choice||!connection||busy)return;
-    if(onDone&&connection[0]===choice){onDone();return;}
+    if(onDone&&connection.saved===choice){onDone();return;}
     setBusy(true);onBusy?.(true);setError("");
-    void change(choice,false,!!connection[0]&&connection[0]!==choice).catch(async reason=>{
-      const state=await shell!.invoke<Connection>("connection_choice").catch(()=>connection);
+    void change(choice,false,!!connection.saved&&connection.saved!==choice).catch(async reason=>{
+      const state=await shell!.invoke<ConnectionStatus>("connection_choice").catch(()=>connection);
       setConnection(state);
       setError(typeof reason==="string"?reason:reason instanceof Error?reason.message:"Could not change the connection.");
       setBusy(false);onBusy?.(false);
     });
   }
-  const running=connection?.[1]==="running";
-  const processRoute=connection?.[4]||connection?.[0];
-  const restart=!!selected&&selected!==processRoute&&
-    (running||androidShell&&!!(connection?.[4]||connection?.[1]==="offline"));
-  const directOnly=connection?.[2]===false;
+  const running=connection?.status==="running";
+  const restart=!!selected&&!!connection?.processRoute&&selected!==connection.processRoute;
+  const directOnly=connection?.torAvailable===false;
   const restarting=onDone||running;
-  if(connection?.[3]===false) return <>
+  if(connection&&!connection.directAvailable) return <>
     {!onDone&&<header><h1>Connect through Tor</h1><p>Arket uses Tor on this installation. It hides your IP address from the services Arket uses.</p></header>}
     {onDone&&<p>This installation uses Tor.</p>}
-    {(error||directOnly||connection[1]==="offline")&&<Notice tone="caution">{error||"Tor is unavailable right now."}</Notice>}
+    {(error||directOnly||connection.status==="offline")&&<Notice tone="caution">{error||"Tor is unavailable right now."}</Notice>}
     <Button variant="primary" disabled={busy||directOnly&&!onDone} onClick={()=>onDone?onDone():submit("tor")}>
-      {busy?"Starting Tor…":onDone?"Done":connection[1]==="offline"?"Retry Tor":"Connect through Tor"}
+      {busy?"Starting Tor…":onDone?"Done":connection.status==="offline"?"Retry Tor":"Connect through Tor"}
     </Button>
   </>;
   return <>
@@ -85,9 +88,9 @@ function Options({onDone,onBusy}: {onDone?:()=>void;onBusy?:(busy:boolean)=>void
       </fieldset>
       {onDone&&directOnly&&<p>Tor is unavailable on this installation.</p>}
       {restart&&<p>{androidShell?"Arket will close. Reopen it to use the new connection.":"Arket will restart and lock the wallet."} Saved operations are retained.</p>}
-      {(error||connection?.[1]==="offline")&&<Notice tone="caution">{error||"Tor is unavailable. Arket has not switched to Direct."}</Notice>}
+      {(error||connection?.status==="offline")&&<Notice tone="caution">{error||"Tor is unavailable. Arket has not switched to Direct."}</Notice>}
       <Button variant="primary" type="submit" disabled={!connection||!selected||busy||directOnly&&selected==="tor"}>
-        {busy?"Applying connection choice…":restart?(androidShell?"Save and close":"Save and restart"):restarting?"Done":connection?.[1]==="offline"&&selected==="tor"?"Retry Tor":"Continue"}
+        {busy?"Applying connection choice…":restart?(androidShell?"Save and close":"Save and restart"):restarting?"Done":connection?.status==="offline"&&selected==="tor"?"Retry Tor":"Continue"}
       </Button>
     </form>
   </>;

@@ -35,7 +35,7 @@ func TestMarketSettingsBindDraftAndSurviveReconfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := api.walletNetworkCall()
-	if cfg.Economics == nil || *cfg.Economics != custom || cfg.OfferLimits == nil || cfg.OfferLimits.DraftLifetime != 900 {
+	if cfg.Economics == nil || *cfg.Economics != custom || cfg.OfferLimits.DraftLifetime != 900 {
 		t.Fatal("missing wallet terms")
 	}
 	raw, _ := json.Marshal(cfg)
@@ -55,9 +55,10 @@ func TestMarketSettingsBindDraftAndSurviveReconfiguration(t *testing.T) {
 	}
 
 	draft := wire.Trade{Id: "23722b1e-5f5d-421b-b4fe-501589edfe31", Revision: "0"}
+	d.Maker.Key = freshMakerKey(t)
 	payload := market.TradePayload{
 		MakerRole: "seller", Minimum: "6000000", Principal: "6000000", Fiat: "600000", Person: &d.Maker, Generation: d.Generation,
-		PaymentMethods: []string{"ach"}, PublicDuration: 3600, LatestMatchAt: time.Now().Unix() + 4500,
+		PaymentOptions: fixturePaymentOptions("ach"), PublicDuration: 3600, LatestMatchAt: time.Now().Unix() + 4500,
 	}
 	maker.call(t, "command", tradeSigned(maker, draft, "draft", payload), 400, nil)
 	tampered := custom
@@ -65,9 +66,9 @@ func TestMarketSettingsBindDraftAndSurviveReconfiguration(t *testing.T) {
 	payload.Economics = &tampered
 	maker.call(t, "command", tradeSigned(maker, draft, "draft", payload), 400, nil)
 	payload.Economics = &custom
-	payload.PaymentMethods = []string{"wise"}
+	payload.PaymentOptions = fixturePaymentOptions("wise")
 	maker.call(t, "command", tradeSigned(maker, draft, "draft", payload), 400, nil)
-	payload.PaymentMethods = []string{"ach"}
+	payload.PaymentOptions = fixturePaymentOptions("ach")
 	signed := tradeSigned(maker, draft, "draft", payload)
 	var receipt wire.Receipt
 	first := maker.call(t, "command", signed, 200, &receipt)

@@ -43,17 +43,23 @@
     "command": {
       "network": "mutinynet",
       "coordinator": "arket-local-v1",
-      "key": "fbed61ae35cbc0d476c0c29068a4efc7984b87b86acad86eaf3392c9f04f0894",
-      "device": "091a5512b6e76207472c6a3dfa4d22b7760004ca4f7a5a5e1553ddfe00bf1247",
+      "key": "66be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "device": "0b513ad9b4924015ca0902ed079044d3ac5dbec2306f06948c10da8eb6e39f2d",
       "command_id": "10000000-0000-4000-8000-000000000001",
-      "action": "authorize",
+      "action": "dispatch",
       "expected_fence": "17",
       "operation_id": "cea27c35d8f5dd77c60ac214b8e64c0041f3bfca5a4b5353ff03d3d5cb08c6a7",
       "phase": "submit",
-      "digest": "ad6142d67d78e3dc0c78bcfb3a5fd25664b7f6031a7e0d3bda65ec4e04a568b9"
+      "digest": "ad6142d67d78e3dc0c78bcfb3a5fd25664b7f6031a7e0d3bda65ec4e04a568b9",
+      "scope": {
+        "trade_id": "00000001-0000-4000-8000-000000000001",
+        "generation": "00000001-0000-4000-8000-000000000002",
+        "actor": "91a28a0b74381593a4d9469579208926afc8ad82c8839b7644359b9eba9a4b3a"
+      }
     },
-    "utf8": "[\"arket.writer.v2\",\"mutinynet\",\"arket-local-v1\",\"fbed61ae35cbc0d476c0c29068a4efc7984b87b86acad86eaf3392c9f04f0894\",\"091a5512b6e76207472c6a3dfa4d22b7760004ca4f7a5a5e1553ddfe00bf1247\",\"10000000-0000-4000-8000-000000000001\",\"authorize\",\"17\",\"cea27c35d8f5dd77c60ac214b8e64c0041f3bfca5a4b5353ff03d3d5cb08c6a7\",\"submit\",\"ad6142d67d78e3dc0c78bcfb3a5fd25664b7f6031a7e0d3bda65ec4e04a568b9\",\"\",\"\",\"\"]",
-    "coordination_signature": "ff718cf273fd47ee0bbfbe8cb93a72bfca1e748f9fdb5eab1964a591ddc091c66807a823bf05a70d82bcb20095e980f15d064f2aa88475195425caa92f09130f",
-    "device_signature": "c50264819f3ae015aefa255c54a50882930a967b2565b33799ba40e81bf4b8e88f39f6c0ec73b05a54c1e83880ff0a25ca0b802c4651586c65723e549cf71c04"
+    "utf8": "[\"arket.writer.v2\",\"mutinynet\",\"arket-local-v1\",\"66be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a\",\"0b513ad9b4924015ca0902ed079044d3ac5dbec2306f06948c10da8eb6e39f2d\",\"10000000-0000-4000-8000-000000000001\",\"dispatch\",\"17\",\"cea27c35d8f5dd77c60ac214b8e64c0041f3bfca5a4b5353ff03d3d5cb08c6a7\",\"submit\",\"ad6142d67d78e3dc0c78bcfb3a5fd25664b7f6031a7e0d3bda65ec4e04a568b9\",\"00000001-0000-4000-8000-000000000001\",\"00000001-0000-4000-8000-000000000002\",\"91a28a0b74381593a4d9469579208926afc8ad82c8839b7644359b9eba9a4b3a\"]",
+    "coordination_signature": "95ae7bb653a22e21481e3e31514b47f36b163a3390f7d8eca5a7d6e7ff93b86de2d36b0cc1c166d2cefba0f039dae27d8b23403ef6aa00594728922a5756bb0c",
+    "device_signature": "859e6d4127ba378f96d5af8d9b89c419cb21b019f2a5d84665ddfe6b806c1255fe96429e5293c741aa8ba836f759616adde3dc7716a899c29fb3f7dcafa31a01",
+    "actor_signature": "84e2ae880746e696e2b9381ca2a6174061e7f5af04ab97d8bc8534add1b40460289e92bd8adad4efea71cb5ceddf750634a4f519741221ae01c8361806124b03"
   }
 }

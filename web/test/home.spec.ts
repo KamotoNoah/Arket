@@ -1,8 +1,8 @@
-import {receiveArkAddress, confirmFundedTake,confirmOffer,confirmTradeAction,connectWallet,prepareOfferReview,reviewFundedTake} from "./helpers";
+import {receiveArkAddress,connectWallet,createWallet,password} from "./helpers";
+import {confirmFundedTake,confirmOffer,confirmTradeAction,prepareOfferReview,reviewFundedTake,navigate} from "../../scripts/live-browser";
 import { test, expect } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
-import { createWallet, navigate } from "./helpers";
 import { uiCapture, uiReflow } from "./ui-review";
 
 for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activity and opens market actions at ${width}px`, async ({browser}) => {
@@ -230,7 +230,7 @@ test("Home shows the saved balance during a held SDK read and refreshes in place
     await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
     held=f.holdVtxoReadAfter(0);
-    await page.getByLabel("Wallet password",{exact:true}).fill((await import("./helpers")).password);
+    await page.getByLabel("Wallet password",{exact:true}).fill(password);
     await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();await held.entered;
     await expect(page.locator("[data-wallet-total]")).toHaveText(/^0\s*sats$/);
     await expect(page.locator(".wallet-security-line")).toHaveCount(0);

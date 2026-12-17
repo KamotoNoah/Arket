@@ -26,46 +26,15 @@ type writerSubmission struct {
 
 func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecution) (result applicationResult, failure *applicationError) {
 	c := request.Authorization.Command
-	if market.ValidateWriter(c) != nil || c.Action != "dispatch" && c.Action != "receipt" {
-		failure = &applicationError{400, "invalid_writer", "Execution requires an exact dispatch command."}
+	if c.Action != "dispatch" {
+		failure = &applicationError{400, "invalid_writer", "Execution requires an exact trade dispatch command."}
 		return
 	}
-	bytesToSign := market.WriterBytes(c)
-	if !market.Verify(c.Key, request.Authorization.CoordinationSignature, bytesToSign) || !market.Verify(c.Device, request.Authorization.DeviceSignature, bytesToSign) {
-		failure = &applicationError{403, "invalid_writer_signature", "Both wallet coordination and current device signatures are required."}
+	if failure = authenticateWriter(request.Authorization); failure != nil {
 		return
 	}
 	hash := sha256.Sum256([]byte(request.Payload))
 	var points []string
-	// Retained results are read-only, independent of any retired transport.
-	if c.Action == "receipt" && c.Scope == nil {
-		if hex.EncodeToString(hash[:]) != c.Digest {
-			failure = &applicationError{400, "invalid_financial_payload", "The saved request digest differs."}
-			return
-		}
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		out, err := a.Store.ExecuteWriter(ctx, c, nil, nil, nil, nil)
-		if err != nil {
-			failure = internalError(err)
-			return
-		}
-		if out.Timing != nil {
-			result.Timing = out.Timing
-			result.TimingReceipt = c.OperationId + ":" + string(c.Phase)
-			result.Replayed = true
-		}
-		result.Status, result.Body = out.Status, out.Body
-		return
-	}
-	if strings.HasPrefix(request.Payload, `{"kind":"boarding-`) {
-		failure = &applicationError{400, "unsupported_saved_operation", "Saved boarding work is read-only. SDK maintenance owns new operations; retained inputs stay reserved."}
-		return
-	}
-	if c.Phase != "submit" && c.Phase != "finalize" {
-		failure = &applicationError{400, "invalid_financial_payload", "Unknown financial phase."}
-		return
-	}
 	var submit writerSubmission
 	var final struct {
 		ArkTxid            string   `json:"arkTxid"`
@@ -108,22 +77,22 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		failure = &applicationError{400, "invalid_financial_payload", "The payload must match the exact signed phase, transaction and digest."}
 		return
 	}
-	if failure = a.writerScopeCall(ctx, request.Authorization, &submit); failure != nil {
+	if failure = a.writerScopeCall(ctx, c, &submit); failure != nil {
 		return
 	}
-	if c.Scope == nil || a.TradeAuthority == nil || request.Recovery == nil || request.Recovery.Account != c.Key ||
-		market.ValidateRecovery(*request.Recovery, a.TradeAuthority.PublicKey) != nil ||
+	if a.TradeAuthority == nil || request.Recovery.Account != c.Key ||
+		market.ValidateRecovery(request.Recovery, a.TradeAuthority.PublicKey) != nil ||
 		request.Recovery.Actor != c.Scope.Actor || request.Recovery.TradeId != c.Scope.TradeId || request.Recovery.Generation != c.Scope.Generation ||
 		request.Recovery.OperationId != c.OperationId || request.Recovery.Phase != string(c.Phase) || request.Recovery.RequestDigest != c.Digest {
 		failure = &applicationError{400, "recovery_invalid", "Current trade execution requires its exact encrypted recovery and scoped authority."}
 		return
 	}
-	recovery, err := a.TradeAuthority.RecoveryReceipt(ctx, *request.Recovery)
+	recovery, err := a.TradeAuthority.RecoveryReceipt(ctx, request.Recovery)
 	if err != nil {
 		failure = internalError(err)
 		return
 	}
-	if c.Action != "receipt" && a.Offchain == nil {
+	if a.Offchain == nil {
 		failure = &applicationError{409, "spending_disabled", "Financial transport is disabled."}
 		return
 	}
@@ -144,7 +113,7 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 			return checkTradePayout(trade, matchedTakeReturn, c, submit, final.FinalCheckpointTxs)
 		},
 	}
-	out, err := a.Store.ExecuteWriter(ctx, c, &dispatch, []byte(request.Payload), ready, func(admission context.Context) (body []byte, err error) {
+	out, err := a.Store.ExecuteWriter(ctx, c, dispatch, ready, func(admission context.Context) (body []byte, err error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(admission), 15*time.Second)
 		defer cancel()
 		start := time.Now()
@@ -184,7 +153,7 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 	}
 	if out.Status == 200 {
 		result.Recovery.Signature = out.RecoverySignature
-		if c.Scope != nil && c.Action == "dispatch" && c.Phase == "finalize" && a.Service != nil {
+		if c.Phase == "finalize" && a.Service != nil {
 			// The durable retry survives a lost finalize reply or a missed wake.
 			tag, e := a.Store.Pool.Exec(ctx, `UPDATE arket_v1.pending_takes SET due=now() WHERE operation=$1`, c.OperationId)
 			if e == nil && tag.RowsAffected() > 0 {
@@ -279,8 +248,7 @@ func matchesTradeSpend(trade wire.Trade, d market.TradeDetails, c wire.WriterCom
 		return false
 	}
 	tx, err := market.ParsePSBT(d.Released.SignedArkTx)
-	// Only the execution endpoint carries checkpoints. A writer command
-	// without a payload can bind the signer and operation but starts no effect.
+	// Pairing finalization checks its signed checkpoints separately.
 	return err == nil && tx.UnsignedTx.TxID() == c.OperationId &&
 		(submit == nil || sameCheckpointTransactions(submit.CheckpointTxs, d.Released.CheckpointTxs))
 }

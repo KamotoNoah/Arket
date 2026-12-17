@@ -4,11 +4,12 @@ import {flushSync} from "react-dom";
 import {createRoot} from "react-dom/client";
 import {OfferWizard} from "../src/trade/OfferWizard";
 import {WalletActivity} from "../src/wallet/WalletActivity";
-import {walletActivityReader,type ActivityRequest} from "../src/wallet/activity";
+import {TxType,type Wallet} from "@arkade-os/sdk";
+import {arkHistory,walletActivityReader,type ActivityRequest} from "../src/wallet/activity";
 import {wallet} from "../src/wallet/client";
 import type {OfferPreset} from "../src/trade/presets";
 import type {WalletState} from "../src/wallet/types";
-import {paymentMethods} from "../src/trade/catalog";
+import {labOfferPolicy} from "../src/dev/offer-policy";
 import {offerPresets} from "../src/wallet/storage";
 import {deriveKeys,newPhrase} from "../src/wallet/keys";
 import "../src/ui/screens.css";
@@ -22,7 +23,7 @@ const setup=()=>{
 // No financial wallet or transport is initialized; settings use disposable keys.
 export async function templateFixture(){
  const root=setup(),original=wallet.service;
- const sample=(account:string):OfferPreset=>({id:account,name:`Original ${account}`,role:"seller",currency:"USD",methods:["ach"],publicDuration:86400,range:false,minimum:"100",maximum:"100",premiumBps:0,window:14400});
+ const sample=(account:string):OfferPreset=>({id:account,name:`Original ${account}`,role:"seller",currency:"USD",paymentOptions:[{method:"ach",seconds:14400}],publicDuration:86400,range:false,minimum:"100",maximum:"100",premiumBps:0,fundingWindow:10800});
  const keys=new Map(["A","B"].map(account=>[account,deriveKeys(newPhrase())]));
  for(const account of keys.keys())await offerPresets(keys.get(account)!,[sample(account)]);
  const stats={reads:0,writes:0,offers:0};
@@ -49,8 +50,8 @@ export async function templateFixture(){
   });
  });
  wallet.service=async(operation,payload)=>{
-  const result=operation==="configuration"?{fundingWindows:{instant:{choices:[7200,9000,10800],default:9000},other:{choices:[7200,10800,14400,18000,21600,25200,28800],default:10800}},paymentWindows:paymentMethods.map(m=>({method:m.id,class:m.class==="instant"?"instant":m.class==="slow"?"slow":"regular",min:14400,default:86400,ceil:172800}))}:
-   operation==="rates"?{currency:(payload as {currency:string}).currency,rate:"100000",source:"Yadio",as_of:new Date().toISOString(),signature:"0".repeat(128)}:undefined;
+  const result=operation==="configuration"?labOfferPolicy:
+   operation==="rates"?{currency:(payload as {currency:string}).currency,rate:"100000",source:"market",as_of:new Date().toISOString(),signature:"0".repeat(128)}:undefined;
   if(!result)throw Error("Unexpected fixture service call");
   return {protocol:"arket.service.v1",network:"mutinynet",service:"fixture",id:"fixture",operation,digest:"",status:200,payload:JSON.stringify(result)} as Awaited<ReturnType<typeof wallet.service>>;
  };
@@ -68,7 +69,7 @@ export async function pendingActivityFixture(){
  const input={txid:"b".repeat(64),vout:0,script:"51",spender:"c".repeat(64)},spend={id:"a".repeat(64),trade:"fixture",inputs:[input]};
  let gate=deferred(),fail=false,settled=false,active:ReturnType<typeof walletActivityReader>,update!:(account?:string)=>void,account="A";
  const create=(owner:string)=>{
-  const history={read:async()=>[{key:{arkTxid:(owner==="A"?"d":"e").repeat(64)},type:"RECEIVED",amount:owner==="A"?1234:4321,createdAt:1000,settled:false}],invalidate(){},withdrawals:[],lightning:undefined} as any;
+  const history=arkHistory({getTransactionHistory:async()=>[{key:{boardingTxid:"",commitmentTxid:"",arkTxid:(owner==="A"?"d":"e").repeat(64)},type:TxType.TxReceived,amount:owner==="A"?1234:4321,createdAt:1000,settled:false}]} as unknown as Wallet);
   const source={walletRepository:{async getVtxosForScriptPage(){stats.storage++;return {items:[]};}},indexerProvider:{async getVtxos(){stats.provider++;const held=gate;await held.promise;if(fail)throw Error("Indexer unavailable");return {vtxos:settled?[{...input,value:5000,isSpent:true,spentBy:input.spender}]:[]};}}} as any;
   const reader=walletActivityReader(owner,history,()=>({operations:[]}),source,()=>{if(active===reader){stats.notices++;update();}});return reader;
  };

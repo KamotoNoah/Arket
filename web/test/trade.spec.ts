@@ -1,13 +1,17 @@
 import {loginFixtureAdmin} from "./amber-fixture";
-import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {reviewRuling} from "../../scripts/live-browser";
-import {receiveArkAddress, spendRestoredBalance, reviewFundedTake,confirmFundedTake,takeOffer,confirmOffer,prepareOfferReview} from "./helpers";
-import {confirmTradeAction,submitStatementWithoutChat} from "./helpers";
+import {
+  chooseReceiveFormat,reviewRuling,reviewFundedTake,confirmFundedTake,takeOffer,confirmOffer,
+  prepareOfferReview,confirmTradeAction,navigate,openSavedTrade,openDisclosure,
+} from "../../scripts/live-browser";
+import {
+  receiveArkAddress,spendRestoredBalance,submitStatementWithoutChat,createWallet,connectWallet,
+  unlockWallet,restoreWallet,configureRecovery,observeMarketMessages,workerFaultScript,
+  createConnectedWallet,setupParticipants,
+} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress, Transaction } from "@arkade-os/sdk";
 import { boardingFixture,bitcoinRequestCounts } from "./boarding-fixture";
 import { relayFixture } from "./relay-fixture";
-import {createWallet,connectWallet,navigate,unlockWallet,restoreWallet,openSavedTrade,configureRecovery,openDisclosure,observeMarketMessages,workerFaultScript,createConnectedWallet,setupParticipants} from "./helpers";
 import {writeFile,rm} from "node:fs/promises";
 import {RecoveryReplicas,recoveryHeads} from "../src/wallet/recovery";
 import {deriveKeys} from "../src/wallet/keys";
@@ -184,10 +188,12 @@ IDBObjectStore.prototype.put=function(value,...args){
     if(outcome==="release"){
       await reviewFundedTake(taker);
       const dialog=taker.getByRole("dialog"),choice=dialog.getByRole("region",{name:"Your name and picture for this trade",exact:true});
-      await expect(choice.locator(".identity-name")).not.toHaveText("Loading name...");
+      await expect(choice.locator(".identity-name")).toHaveText(/\S+/);
+      const originalName=await choice.locator(".identity-name").innerText();
       const original=await choice.locator("img").getAttribute("src"),effects=f.calls.submitArk;
       await choice.getByRole("button",{name:"Change persona",exact:true}).click();
       await expect(choice.locator("img")).not.toHaveAttribute("src",original!);
+      await expect(choice.locator(".identity-name")).not.toHaveText(originalName);
       selectedName=(await choice.locator(".identity-name").textContent())!;
       expect(f.calls.submitArk).toBe(effects);
       await snapshots("taker-persona-review");
@@ -195,7 +201,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       await confirmFundedTake(taker);
       await expect.poll(async()=>!!JSON.parse((await f.trade(id)).details!).takerConsent,{timeout:30000}).toBe(true);
       const payload=JSON.parse(JSON.parse((await f.trade(id)).details!).takerConsent.command.payload);
-      expect((await createPersona(payload.person.appearance)).name).toBe(selectedName);
+      expect(createPersona(payload.person.appearance).name).toBe(selectedName);
       expect(JSON.parse((await f.trade(id)).details!).makerBondPaired).toBeFalsy();
       await maker.goto(f.url);await unlockWallet(maker);await openSavedTrade(maker,id);
     }else await takeOffer(taker);
@@ -282,21 +288,24 @@ IDBObjectStore.prototype.put=function(value,...args){
       expect(f.serviceCalls.filter(row=>row.operation==="command"&&row.action==="chat")).toHaveLength(before);
       await expect(buyer.getByText("Unsent instructions",{exact:true})).toHaveCount(0);
     }
-    const compose=seller.getByLabel("Message",{exact:true});
+    const compose=seller.getByLabel("Message",{exact:true}),prefix="Payment instructions";
+    await compose.fill(allowPayout?prefix:instructions);
     if(allowPayout){
       // The buyer's payout can arrive while the seller is typing instructions.
-      const prefix="Payment instructions";
-      await compose.fill(prefix);
       await expect.poll(()=>f.serviceCalls.some(c=>c.operation==="command"&&c.action==="payout")).toBe(true);
       await expect(room).toHaveAttribute("data-trade-state","matched");
       allowPayout();
       transport.beforeMessage=undefined;
-      await expect(room).toHaveAttribute("data-trade-state","funded",{timeout:30000});
+    }
+    // The funding transition briefly disables Send while the wallet verifies
+    // chat access. Wait for the seller's new room before clicking it.
+    await expect(seller.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
+    if(allowPayout){
       await expect(compose).toBeFocused();
       await seller.keyboard.insertText(instructions.slice(prefix.length));
-      await expect(compose).toHaveValue(instructions);
       expect(f.serviceCalls.filter(row=>row.action==="chat"&&row.operation==="command")).toHaveLength(0);
-    }else await compose.fill(instructions);
+    }
+    await expect(compose).toHaveValue(instructions);
     await seller.getByRole("button",{name:"Send",exact:true}).click();
     await expect(buyer.locator(".chat-message > p").filter({hasText:"Payment instructions"})).toHaveText(instructions);
     if(receiptProbe){
@@ -357,7 +366,8 @@ IDBObjectStore.prototype.put=function(value,...args){
     if(checkNotice)await navigate(seller,"Home");
     await buyer.getByRole("button",{name:/^I've sent /}).click();
     const payment=buyer.getByRole("dialog",{name:"Confirm you sent the payment?"});
-    await expect(payment).toContainText("release the same payout after escrow renewal");
+    await expect(payment.getByRole("button",{name:"About payout approval"})).toBeVisible();
+    await expect(payment).not.toContainText(/renewal/i,{useInnerText:true});
     await expect(payment).not.toContainText(/no payment is owed|refund/i);
     await payment.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
     await expect(room).toHaveAttribute("data-trade-state","payment_sent");
@@ -395,7 +405,8 @@ IDBObjectStore.prototype.put=function(value,...args){
       await expect(room).toHaveAttribute("data-trade-state","payment_sent");
       const opening=buyer.getByRole("dialog",{name:"Open a dispute?"});
       await expect(opening).toContainText("full saved chat or no chat");
-      await expect(opening).toContainText("one free escrow renewal");
+      await expect(opening).not.toContainText(/renewal/i,{useInnerText:true});
+      await expect(opening.getByRole("button",{name:"Request. About who signs"})).toBeVisible();
       await expect(opening).toContainText("dispute fee from escrow");
       await expect(opening).not.toContainText("100%");
       await snapshots("dispute-confirmation");
@@ -493,8 +504,7 @@ IDBObjectStore.prototype.put=function(value,...args){
             expect(refreshed.locks.map(({script,value}:{script:string;value:number})=>({script,value})))
               .toEqual(original.locks.map(({script,value}:{script:string;value:number})=>({script,value})));
             const change=f.coins.find(coin=>coin.outpoint.txid===refreshed.locks[0].txid&&coin.outpoint.vout===2);
-            const registration=f.requests.find(request=>request.kind==="boarding-register")!;
-            const proof=Transaction.fromPSBT(Buffer.from(registration.intent!.proof,"base64"));
+            const proof=Transaction.fromPSBT(Buffer.from(f.registration!.proof,"base64"));
             expect(proof.inputsLength).toBe(4);
             expect(proof.outputsLength).toBe(3);
             const sponsor=proof.getInput(3).witnessUtxo!;
@@ -512,7 +522,7 @@ IDBObjectStore.prototype.put=function(value,...args){
           }else await reviewRuling(arbiter,{buyer:100,seller:0,arbiter:0},"buyer");
           // The expired deposit is still unswept. Both contracts and any
           // approved fee input need their own completed forfeit.
-          expect(f.requests.filter(r=>r.kind==="boarding-finalize").map(r=>r.forfeits?.length)).toEqual([paidRenewal?3:2]);
+          expect(f.forfeitCounts).toEqual([paidRenewal?3:2]);
         }
         const rulingReply=arbiter.waitForResponse(response=>new URL(response.url()).pathname==="/api/admin/ruling");
         await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
@@ -585,10 +595,10 @@ IDBObjectStore.prototype.put=function(value,...args){
                   const heads=recoveryHeads(keys.recovery,[...a.records.values()].filter(event=>event.pubkey===keys.recoveryPublicKey));
                   return heads.get(`financial:${payoutID}:submit`)?.record.payload.stage;
                 },{timeout:30000}).toBe("submit");
-                const replicas=new RecoveryReplicas([a.url,b.url]);
+                const replicas=new RecoveryReplicas([a.url,b.url], keys.recovery);
                 try{
-                  const heads=await replicas.reservations(keys.recovery);
-                  expect(heads.get(`financial:${payoutID}:submit`)?.record.payload.stage).toBe("submit");
+                  const head=await replicas.readHead(`financial:${payoutID}:submit`);
+                  expect(head?.record.payload.stage).toBe("submit");
                 }finally{replicas.close();}
               }
               await takerContext.close();

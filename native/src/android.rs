@@ -3,6 +3,7 @@ mod connection;
 #[path = "tor.rs"]
 mod tor;
 
+use connection::Choice;
 use std::{
     fs, io,
     path::PathBuf,
@@ -21,8 +22,7 @@ use tauri::{
 const ORIGIN: &str = "https://tauri.localhost";
 const SETUP: &str = "/connection.html";
 const TOR_QUERY: &str = "tor=1";
-const DIRECT: u8 = 1;
-const TOR: u8 = 2;
+const TOR: u8 = Choice::Tor as u8;
 
 struct Proxy(PluginHandle<Wry>);
 struct Connection {
@@ -35,18 +35,10 @@ struct Connection {
     runtime: Mutex<Runtime>,
 }
 struct Runtime {
-    saved: u8,
-    tried: u8,
+    saved: Option<Choice>,
+    process_route: Option<Choice>,
     child: Option<mpsc::Sender<()>>,
     progress: Option<Arc<tor::Progress>>,
-}
-
-fn choice_name(choice: u8) -> &'static str {
-    match choice {
-        DIRECT => "direct",
-        TOR => "tor",
-        _ => "",
-    }
 }
 
 async fn arti(plugin: &Proxy) -> Option<PathBuf> {
@@ -63,7 +55,7 @@ async fn arti(plugin: &Proxy) -> Option<PathBuf> {
 async fn connection_choice(
     state: State<'_, Connection>,
     plugin: State<'_, Proxy>,
-) -> Result<(&'static str, &'static str, bool, bool, &'static str), &'static str> {
+) -> Result<connection::ConnectionStatus, &'static str> {
     let tor_available = arti(&plugin).await.is_some();
     let runtime = state.runtime.lock().await;
     let closed = state.closed.load(Ordering::Acquire);
@@ -72,22 +64,18 @@ async fn connection_choice(
         "first"
     } else if admitted != 0 {
         "running"
-    } else if runtime.tried == TOR {
+    } else if runtime.process_route == Some(Choice::Tor) {
         "offline"
-    } else if runtime.saved == TOR {
-        "starting"
     } else {
         "first"
     };
-    Ok((
-        choice_name(runtime.saved),
+    Ok(connection::ConnectionStatus {
+        saved: runtime.saved,
         status,
         tor_available,
-        state.direct_available,
-        // The current WebView proxy stays installed until process exit.
-        // After logout warn before switching it, without preselecting it.
-        if closed { choice_name(admitted) } else { "" },
-    ))
+        direct_available: state.direct_available,
+        process_route: runtime.process_route,
+    })
 }
 
 fn start_arti(
@@ -184,12 +172,8 @@ async fn leave_wallet(
     }
     state.closed.store(true, Ordering::Release);
     let cleanup = reset_notifications(&plugin, true).await;
-    match fs::remove_file(state.directory.join("connection")) {
-        Ok(()) => (),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
-        Err(_) => return Err("Could not clear the saved connection preference."),
-    }
-    runtime.saved = 0;
+    connection::clear_choice(&state.directory)?;
+    runtime.saved = None;
     cleanup?;
     window
         .navigate(format!("{ORIGIN}{SETUP}").parse().unwrap())
@@ -216,11 +200,10 @@ async fn set_connection(
     state: State<'_, Connection>,
     plugin: State<'_, Proxy>,
 ) -> Result<(), &'static str> {
-    let choice = match choice.as_str() {
-        "direct" if state.direct_available => DIRECT,
-        "tor" => TOR,
-        _ => return Err("Invalid connection choice."),
-    };
+    let choice = Choice::parse(&choice)?;
+    if choice == Choice::Direct && !state.direct_available {
+        return Err("Invalid connection choice.");
+    }
     let mut runtime = state.runtime.lock().await;
     let admitted = state.admitted.load(Ordering::Acquire);
     let closed = state.closed.load(Ordering::Acquire);
@@ -232,14 +215,13 @@ async fn set_connection(
     }
     // Reading or dismissing settings never closes the wallet. A mode change
     // never retargets sockets in a live process.
-    if !closed && choice == admitted && !retry {
+    if !closed && choice as u8 == admitted && !retry {
         return Ok(());
     }
-    let restart = runtime.tried != 0 && (runtime.tried != choice || retry && admitted != 0);
-    let binary = if choice == TOR {
-        if admitted == 0 && runtime.saved == TOR {
-            runtime.tried = TOR;
-        }
+    let restart = runtime
+        .process_route
+        .is_some_and(|route| route != choice || retry && admitted != 0);
+    let binary = if choice == Choice::Tor {
         Some(
             arti(&plugin)
                 .await
@@ -248,10 +230,10 @@ async fn set_connection(
     } else {
         None
     };
-    if runtime.saved != choice {
-        connection::save_choice(&state.directory, choice_name(choice))
+    if runtime.saved != Some(choice) {
+        connection::save_choice(&state.directory, choice)
             .map_err(|_| "Could not save the connection preference.")?;
-        runtime.saved = choice;
+        runtime.saved = Some(choice);
     }
     if restart {
         let _ = reset_notifications(&plugin, false).await;
@@ -262,15 +244,15 @@ async fn set_connection(
             .await
             .map_err(|_| "Close Arket and reopen it to change connection.");
     }
-    runtime.tried = choice;
+    runtime.process_route = Some(choice);
     if let Some(binary) = binary.filter(|_| admitted != TOR) {
         let (child, progress) = start_proxy(&plugin, binary, state.directory.join("tor")).await?;
         runtime.child = Some(child);
         runtime.progress = Some(progress);
     }
     state.closed.store(false, Ordering::Release);
-    state.admitted.store(choice, Ordering::Release);
-    let route = if choice == TOR {
+    state.admitted.store(choice as u8, Ordering::Release);
+    let route = if choice == Choice::Tor {
         format!("{ORIGIN}/?{TOR_QUERY}")
     } else {
         format!("{ORIGIN}/")
@@ -482,7 +464,7 @@ async fn device_vault(
         .map_err(|_| "Biometric access was not completed. Use your wallet password.")
 }
 
-async fn open_window(app: &tauri::AppHandle, saved: u8, initial: u8) -> tauri::Result<()> {
+async fn open_window(app: &tauri::AppHandle, saved: Option<Choice>) -> tauri::Result<()> {
     // Initializing the browser engine loads no wallet page. A saved Tor
     // route still starts blank until the WebView proxy has been applied.
     let plugin = app.state::<Proxy>();
@@ -491,17 +473,10 @@ async fn open_window(app: &tauri::AppHandle, saved: u8, initial: u8) -> tauri::R
         .run_mobile_plugin_async::<()>("prepareWebView", serde_json::json!({}))
         .await;
     let handle = app.clone();
-    let page = if saved == TOR {
-        WebviewUrl::External("about:blank".parse().unwrap())
-    } else {
-        WebviewUrl::App(
-            if initial == DIRECT {
-                "index.html"
-            } else {
-                "connection.html"
-            }
-            .into(),
-        )
+    let page = match saved {
+        Some(Choice::Tor) => WebviewUrl::External("about:blank".parse().unwrap()),
+        Some(Choice::Direct) => WebviewUrl::App("index.html".into()),
+        None => WebviewUrl::App("connection.html".into()),
     };
     let window=WebviewWindowBuilder::new(app,"connection",page)
         .use_https_scheme(true)
@@ -509,14 +484,13 @@ async fn open_window(app: &tauri::AppHandle, saved: u8, initial: u8) -> tauri::R
         .on_navigation(move |url| {
             let state=handle.state::<Connection>();
             let admitted=state.admitted.load(Ordering::Acquire);
-            if admitted==0 && saved==TOR && url.as_str()=="about:blank" { return true; }
+            if admitted==0 && saved==Some(Choice::Tor) && url.as_str()=="about:blank" { return true; }
             url.origin().ascii_serialization()==ORIGIN && wallet_page(url,admitted,state.closed.load(Ordering::Acquire))
         })
         .on_new_window(|_,_| NewWindowResponse::Deny).build()?;
-    if saved == TOR {
+    if saved == Some(Choice::Tor) {
         let state = app.state::<Connection>();
         let mut runtime = state.runtime.lock().await;
-        runtime.tried = TOR;
         let started = async {
             let binary = arti(&plugin).await?;
             start_proxy(&plugin, binary, state.directory.join("tor"))
@@ -578,32 +552,25 @@ pub fn run() {
             let direct_available = descriptor["relays"]
                 .as_array()
                 .is_some_and(|routes| !routes.is_empty());
-            let saved = match fs::read_to_string(directory.join("connection")) {
-                Ok(value) => match value.trim() {
-                    "direct" if direct_available => DIRECT,
-                    "direct" => 0,
-                    "tor" => TOR,
-                    _ => return Err(io::Error::other("Invalid saved connection").into()),
-                },
-                Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
-                Err(err) => return Err(err.into()),
-            };
-            let initial = if saved == DIRECT { DIRECT } else { 0 };
+            let saved = connection::saved_choice(&directory)?
+                .filter(|choice| *choice == Choice::Tor || direct_available);
+            let initial = saved.filter(|choice| *choice == Choice::Direct);
             app.manage(Connection {
                 directory,
                 direct_available,
-                admitted: AtomicU8::new(initial),
+                admitted: AtomicU8::new(initial.map_or(0, |route| route as u8)),
                 closed: std::sync::atomic::AtomicBool::new(false),
                 runtime: Mutex::new(Runtime {
                     saved,
-                    tried: initial,
+                    // A saved Tor route is attempted before the setup page can load.
+                    process_route: saved,
                     child: None,
                     progress: None,
                 }),
             });
             let startup = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                if open_window(&startup, saved, initial).await.is_err() {
+                if open_window(&startup, saved).await.is_err() {
                     startup.exit(1);
                 }
             });

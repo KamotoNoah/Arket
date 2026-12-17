@@ -2,7 +2,7 @@
 // intervals can overlap between browsers and must not be summed as wall time.
 // Bytes are event JSON, excluding framing/TLS and live subscription hint echoes.
 export const timings={relayMs:0,relayPublishMs:0,relayReadMs:0,relayPublications:0,relayReads:0,
-  backupBytes:0,readbackBytes:0,coordinatorMs:0,inputGuardMs:0,sdkMs:0,sdkPreflightMs:0,bitcoinMs:0,replayedSDKMs:0,missingSDKTimings:0,verificationMs:0,journalValidationMs:0,encodingMs:0,coordinatorWaitMs:0,
+  backupBytes:0,readbackBytes:0,coordinatorMs:0,inputGuardMs:0,sdkMs:0,sdkPreflightMs:0,bitcoinMs:0,replayedSDKMs:0,missingSDKTimings:0,journalValidationMs:0,encodingMs:0,coordinatorWaitMs:0,
   financialQueueMs:0,workerQueueMs:0,sdkPreparationMs:0,writerLockMs:0,coordinatorDBQueueMs:0,serviceWrapMs:0,serviceVerifyMs:0,serviceWriteMs:0,serviceCursorReads:0,serviceReplyReads:0,serviceReplyEvents:0,recoveryRecordReads:0,recoveryDecodes:0,tradeMemberAllocations:0};
 export type TimingSample={id:string;operation:string;step:string;startedAt:number;
   outcome:"running"|"pending"|"completed"|"failed";elapsedMs?:number;counters?:typeof timings;unknown?:("sdkMs"|"coordinatorMs")[]};

@@ -5,25 +5,27 @@ import {createInterface} from "node:readline";
 import {setTimeout as delay} from "node:timers/promises";
 import {ArkAddress,CSVMultisigTapscript,DefaultVtxo,RestIndexerProvider,SingleKey,type ExtendedVirtualCoin} from "@arkade-os/sdk";
 import {hex,unhex,type Trade} from "../src/protocol";
-import {binding,details,fundingTargets,lockValue,payoutTemplate,payoutTransactions,receivingAddress,releaseApproval,settlementPlan,takeAccountBinding,verifyRenewedRelease,type TradeDetails} from "../src/trade/model";
+import {binding,details,fundingTarget,lockValue,payoutTemplate,payoutTransactions,receivingAddress,releaseApproval,settlementPlan,takeAccountBinding,verifyMixedPayment,verifyRenewedRelease,type TradeDetails} from "../src/trade/model";
 import {escrowContract} from "../src/wallet/contracts";
-import {buildSellerPairing,verifyMixedPayment} from "../src/wallet/mixed-pairing";
 import {financialPSBT,psbtString} from "../src/wallet/psbt";
-import {escrowSigner,signDisputeRefresh,signPayout,signTakeReturn} from "../src/wallet/trade";
+import {buildSellerPairing,escrowSigner,signDisputeRefresh,signPayout,signTakeReturn} from "../src/wallet/trade";
+import {selectedPayment} from "../src/trade/payment-timing";
 import {sellerPairingConsent} from "./seller-pairing-fixture";
 import {approveRefundFixture,renewalConsent,reportPaymentFixture,ruleFixture,tradeCryptoFixture} from "./trade-fixture";
 
 async function localTrade(authority:string|undefined,makerRole:"buyer"|"seller"){
-  const url="http://127.0.0.1:7070",indexer=new RestIndexerProvider(url);
+  const {ARKET_REGTEST_ARK_URL:url,ARKET_REGTEST_ARK_CONTAINER:container,ARKET_REGTEST_ARK_DATADIR:dataDir}=process.env;
+  if(process.env.ARKET_TEST_LOCAL_PAIRING!=="1"||!url||!container||!dataDir)throw new Error("Local regtest required.");
+  const indexer=new RestIndexerProvider(url);
   const info=await (await fetch(url+"/v1/info")).json();
-  const ark=(...args:string[])=>execFileSync("docker",["exec","arkd","ark","--datadir","/tmp/arket-renew-e2e",...args],{encoding:"utf8",timeout:120000});
+  const ark=(...args:string[])=>execFileSync("docker",["exec",container,"ark","--datadir",dataDir,...args],{encoding:"utf8",timeout:120000});
   const config=JSON.parse(ark("config"));
-  if(process.env.ARKET_TEST_LOCAL_PAIRING!=="1"||info.network!=="regtest"||config.network!=="regtest"||
+  if(info.network!=="regtest"||config.network!=="regtest"||
     config.server_url!=="http://localhost:7070"||config.signer_pubkey!==info.signerPubkey)throw new Error("Local regtest required.");
   const operator=unhex(info.signerPubkey.slice(2)),address=()=>JSON.parse(ark("receive")).offchain_address;
   // Read only the disposable CLI's public key. Check the receiver before funding.
-  const field=execFileSync("docker",["exec","arkd","grep","-oE",'"pubkey"[[:space:]]*:[[:space:]]*"[a-f0-9]{66}"',
-    "/tmp/arket-renew-e2e/state.json"],{encoding:"utf8",timeout:15000});
+  const field=execFileSync("docker",["exec",container,"grep","-oE",'"pubkey"[[:space:]]*:[[:space:]]*"[a-f0-9]{66}"',
+    dataDir+"/state.json"],{encoding:"utf8",timeout:15000});
   const payoutKey=JSON.parse("{"+field+"}").pubkey.slice(2),receiver=address();
   if(receivingAddress(payoutKey,hex(operator))!==receiver)throw new Error("Wrong local wallet or regtest exit delay.");
   async function fund(targets:{script:string;value:number;txid:string;vout:number}[]){
@@ -71,14 +73,13 @@ export async function localLosingTake(authority:string,role:"buyer"|"seller",rat
     d.locks=d.locks.slice(0,1);
     d.rate=d.acceptedRate=rate;
     trade.details=JSON.stringify(d);
-    const locks=fundingTargets(trade,member.actor).map(({binding,value})=>({
-      role:binding.role,value,script:hex(escrowContract(binding).pkScript),txid:"",vout:0,
-    }));
+    const target=fundingTarget(trade,member.actor);
+    const locks=[{role:target.binding.role,value:target.value,script:hex(escrowContract(target.binding).pkScript),txid:"",vout:target.vout}];
     await fund(locks);
     const payout=await signTakeReturn(wallet,f[role],member,trade,locks);
     const signed=renewalConsent(f,role,"match",{
       policy:trade.policy_id,currency:trade.fiat_currency,principal:trade.principal_sats,fiat:trade.fiat_minor,person,rate,
-      paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,paymentMethod:d.paymentMethod,window:d.window,
+      paymentOptions:d.paymentOptions,reserve:d.reserve,paymentMethod:d.paymentMethod,
       publicDuration:d.publicDuration,latestMatchAt:d.latestMatchAt,directFunding:d.directFunding,generation:d.generation,
       locks,operation:locks[0].txid,payout,take:{role,rail:"ark",returnAddress:member.address,
         accountBinding:takeAccountBinding(f[role].coordinationPublicKey,trade.id,d.generation)},
@@ -118,6 +119,7 @@ export async function localRuling(){
     for(const lock of d.locks)await fund([lock]);
     trade.state="funded";trade.details=JSON.stringify(d);
     const refresh=await signDisputeRefresh(buyer,buyerMember,trade);
+    d.statementDeadline=Math.floor(Date.now()/1000)+86400;
     d.dispute=renewalConsent(f,"buyer","dispute",{generation:d.generation,previousState:trade.state,locks:d.locks,refresh});
     trade.state="disputed";
     const {approved}=await ruleFixture(f,[
@@ -135,28 +137,29 @@ export async function localSellerPairing(authority:string,reserved=false){
   const maker=escrowSigner(seller,sellerMember);
   try{
     const amounts=reserved?[22000]:[11500,11500];
-    const signers=amounts.map(()=>SingleKey.fromRandomBytes()),coins:ExtendedVirtualCoin[]=[];
-    for(const [i,key] of signers.entries()){
-      const tree=new DefaultVtxo.Script({pubKey:await key.xOnlyPublicKey(),serverPubKey:operator,csvTimelock:{type:"seconds",value:BigInt(d.delay)}});
-      coins.push({script:hex(tree.pkScript),value:amounts[i],tapTree:tree.encode(),forfeitTapLeafScript:tree.forfeit()} as ExtendedVirtualCoin);
-    }
+    const funding=await Promise.all(amounts.map(async value=>{
+      const signer=SingleKey.fromRandomBytes();
+      const tree=new DefaultVtxo.Script({pubKey:await signer.xOnlyPublicKey(),serverPubKey:operator,csvTimelock:{type:"seconds",value:BigInt(d.delay)}});
+      const coin={script:hex(tree.pkScript),value,tapTree:tree.encode(),forfeitTapLeafScript:tree.forfeit()} as ExtendedVirtualCoin;
+      return {coin,signer};
+    }));
     const faucet=ArkAddress.decode(sellerMember.address);
     if(reserved){
       d.directFunding!.autoPairSellerMaxSats=trade.principal_sats;
-      d.maker.payoutKey=hex(await signers[0].xOnlyPublicKey());
-      d.maker.address=sellerMember.address=new ArkAddress(operator,unhex(coins[0].script).slice(2),"tark").encode();
-      await fund([d.locks[0],coins[0]]);
+      d.maker.payoutKey=hex(await funding[0].signer.xOnlyPublicKey());
+      d.maker.address=sellerMember.address=new ArkAddress(operator,unhex(funding[0].coin.script).slice(2),"tark").encode();
+      await fund([d.locks[0],funding[0].coin]);
       await fund([d.locks[1]]);
-    }else await fund([...d.locks,...coins]);
+    }else await fund([...d.locks,...funding.map(input=>input.coin)]);
     trade.details=JSON.stringify(d);
     const plan=settlementPlan(trade,{outcome:"pairing"});
-    const payout=await buildSellerPairing(wallet,plan,maker.signer,coins,signers);
-    verifyMixedPayment(plan,payout,sellerMember,reserved?[]:[1],false);
+    const payout=await buildSellerPairing(wallet,plan,maker.signer,funding);
+    verifyMixedPayment(plan,payout,sellerMember,false);
     const operation=financialPSBT(payout.signedArkTx).id;
     const pairing={trade:{...trade},operation,payload:{generation:d.generation,locks:plan.locks,securePrincipal:trade.principal_sats,pairingConsent:sellerPairingConsent(trade,seller,operation),payout}};
     // Sign the exact two-input settlement for the predicted outpoint. The Go
     // harness submits only after independently observing both contributions.
-    d.makerBondPaired=true;d.paymentReadyAt=d.matchedAt!+1;d.deadline=d.paymentReadyAt+d.window!;
+    d.makerBondPaired=true;d.paymentReadyAt=d.matchedAt!+1;d.deadline=d.paymentReadyAt+selectedPayment(d).seconds;
     d.locks[0]={...d.locks[0],txid:operation,vout:0,value:23100,script:d.locks[1].script};
     trade.state="funded";trade.details=JSON.stringify(d);
     d.payout=f.early=await signPayout(wallet,buyer,buyerMember,trade);
@@ -185,7 +188,7 @@ export async function localSellerPairing(authority:string,reserved=false){
         const release=await signPayout(wallet,seller,sellerMember,releasing,details(releasing).released);
         // Return the seller's 990 sats to the same disposable faucet as the
         // other two outputs. The reserve used its own wallet signing key.
-        const tx=financialPSBT(release.signedArkTx),coin=coins[0],key=signers[0];
+        const tx=financialPSBT(release.signedArkTx),{coin,signer:key}=funding[0];
         if(hex(tx.getOutput(1).script!)!==coin.script||tx.getOutput(1).amount!==990n)throw new Error("Unexpected seller payout.");
         const sweep=payoutTransactions(wallet,[{txid:tx.id,vout:1,script:coin.script,value:990,tapTree:coin.tapTree,
           tapLeafScript:coin.forfeitTapLeafScript}],[{script:faucet.pkScript,amount:990n}]);

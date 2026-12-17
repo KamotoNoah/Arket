@@ -3,15 +3,15 @@ import { boardingFixture } from "./boarding-fixture";
 import { tradeCryptoFixture } from "./trade-fixture";
 import { signDisputeRefresh } from "../src/wallet/trade";
 import { signTrade } from "../src/wallet/keys";
-import { encryptEvidence, chatTranscriptDigest } from "../src/wallet/dispute";
-import { binding, tradeCommandBytes, type TradeCommand } from "../src/trade/model";
-import { NETWORK, COORDINATOR, hex } from "../src/protocol";
+import { encryptEvidence } from "../src/wallet/dispute";
+import { binding, chatTranscriptDigest, tradeCommandBytes, type TradeCommand } from "../src/trade/model";
+import { NETWORK, COORDINATOR, hex, unhex } from "../src/protocol";
 import { escrowContract } from "../src/wallet/contracts";
 
 
 export async function installSubmittedCase(network:Awaited<ReturnType<typeof boardingFixture>>,f:Awaited<ReturnType<typeof tradeCryptoFixture>>,scenario:"both"|"expired-empty"="both"){
     f.data.operator = network.info.signerPubkey.slice(2);
-    const operator = Uint8Array.from(f.data.operator.match(/../g)!, value => parseInt(value, 16));
+    const operator = unhex(f.data.operator);
     const address = (pubkey: Uint8Array) => {
       const script = new VtxoScript([CSVMultisigTapscript.encode({ pubkeys: [pubkey], timelock: { type: "seconds", value: 2048n } }).script,
         MultisigTapscript.encode({ pubkeys: [pubkey, operator] }).script]);

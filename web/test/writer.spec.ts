@@ -1,18 +1,17 @@
 import { expect, test } from "@playwright/test";
-import { createWallet, restoreWallet, configureRecovery, writerAction ,openSettingsSection} from "./helpers";
-import {releaseWriter} from "../../scripts/live-browser";
-import assert from "node:assert/strict";
+import {createWallet,restoreWallet,configureRecovery,checkDeviceStatus} from "./helpers";
+import {openSettingsSection} from "../../scripts/live-browser";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
 
-test('live cleanup checks coordinator authority instead of stale idle UI',async({page})=>{
+test('exit access checks current authority before releasing a stale idle lease',async({page})=>{
   const f=await boardingFixture(),one=await relayFixture(),two=await relayFixture();
   try{
     await page.context().route('https://**',route=>route.abort());
     await page.goto(f.url);await createWallet(page);await configureRecovery(page,[one.url,two.url]);
     await openSettingsSection(page,"advanced");
-    await page.getByRole('button',{name:"Enable saved-operation access",exact:true}).click();
-    await expect(page.getByText("This device can continue saved operations and unilateral exits.",{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:"Enable exit access",exact:true}).click();
+    await expect(page.getByText("This device can continue unilateral exits.",{exact:true})).toBeVisible();
     let releases=0;
     const stop=f.serviceHook(async(request,phase)=>{
       if(request.operation!=="writer"||phase!=="request")return;
@@ -21,10 +20,14 @@ test('live cleanup checks coordinator authority instead of stale idle UI',async(
       if(command.action!=="status")return;
       await f.fulfillService(request,200,{fence:"1",device:command.device,expires_at:new Date(Date.now()+120000).toISOString(),active_operation:'ab'.repeat(32)});return false;
     });
-    await assert.rejects(releaseWriter(page),/remains fenced/);
+    const disable=page.getByRole("button",{name:"Disable exit access",exact:true});
+    await disable.click();
+    await expect(page.getByText(/The device reported an unexpected active transaction/)).toBeVisible();
     expect(releases).toBe(0);
-    await expect(page.getByRole('button',{name:'Check completion',exact:true})).toBeVisible();
-    stop();await releaseWriter(page);
+    stop();
+    await checkDeviceStatus(page);
+    await disable.click();
+    await expect(page.getByRole("button",{name:"Enable exit access",exact:true})).toBeEnabled();
   }finally{await f.close();await one.close();await two.close();}
 });
 
@@ -54,9 +57,9 @@ test("two browser profiles coordinate one writer, retry a lost claim exactly and
       if(phase==="reply"&&lose){lose=false;return false;}
     });
     await openSettingsSection(a,"advanced");
-    await a.getByRole("button", { name: "Enable saved-operation access" }).click();
+    await a.getByRole("button", { name: "Enable exit access" }).click();
     await expect(
-      a.getByText("This device can continue saved operations and unilateral exits.", { exact: true }),
+      a.getByText("This device can continue unilateral exits.", { exact: true }),
     ).toBeVisible({timeout:30000});
     expect(claims.length).toBe(2);
     expect(claims[0]).toBe(claims[1]);
@@ -64,28 +67,28 @@ test("two browser profiles coordinate one writer, retry a lost claim exactly and
     const stopClaims=f.serviceHook(async(request,phase)=>{if(phase==='request'&&request.operation==='writer'&&JSON.parse(request.payload).command.action==='claim')peerClaims++;});
     await configureRecovery(b,[one.url,two.url]);
     await openSettingsSection(b,"advanced");
-    await expect(b.getByRole('button',{name:"Enable saved-operation access",exact:true})).toHaveCount(0);
+    await expect(b.getByRole('button',{name:"Enable exit access",exact:true})).toHaveCount(0);
     await b.getByRole('button',{name:'Check again',exact:true}).click();
     expect(peerClaims).toBe(0); // Checking an active peer never takes control.
-    await releaseWriter(a);
+    await a.getByRole("button",{name:"Disable exit access",exact:true}).click();
     await expect(
-      a.getByRole("button", { name: "Enable saved-operation access" }),
+      a.getByRole("button", { name: "Enable exit access" }),
     ).toBeEnabled();
     await b.getByRole('button',{name:'Check again',exact:true}).click();
-    await b.getByRole("button", { name: "Enable saved-operation access" }).click();
+    await b.getByRole("button", { name: "Enable exit access" }).click();
     await expect.poll(()=>peerClaims).toBe(1);stopClaims();
     await expect(
-      b.getByText("This device can continue saved operations and unilateral exits.", { exact: true }),
+      b.getByText("This device can continue unilateral exits.", { exact: true }),
     ).toBeVisible();
     await openSettingsSection(a,"advanced");
-    await writerAction(a,"Check device status");
+    await checkDeviceStatus(a);
     await expect(
-      a.getByText("This device can continue saved operations and unilateral exits.", { exact: true }),
+      a.getByText("This device can continue unilateral exits.", { exact: true }),
     ).toHaveCount(0);
     for(const page of [a,b])await expect(page.locator("[data-wallet-total]")).toHaveText(/^0\s*sats$/);
     expect(f.calls.submitArk).toBe(0);
     await b
-      .getByRole("button", { name: "Disable saved-operation access", exact: true })
+      .getByRole("button", { name: "Disable exit access", exact: true })
       .click();
   } finally {
     await original.close();

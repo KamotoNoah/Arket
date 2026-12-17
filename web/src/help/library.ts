@@ -11,31 +11,8 @@ export type Guide = {
 const files = import.meta.glob<Guide>("./guides/*/*.md", { eager: true, import: "default", query: "?guide" });
 const byID = new Map(Object.values(files).map(guide => [guide.id, guide]));
 
-const redirects = new Map([
-  ["start/trade-funds#why-settle-on-ark", "start/trade-funds#buying-bitcoin-on-ark"],
-  ["start/trade-funds#the-payout-doesnt-need-lightning", "start/trade-funds#buying-bitcoin-on-ark"],
-  ["start/trade-funds#who-holds-the-bitcoin-during-a-trade", "start/trade-funds#how-does-trade-escrow-work"],
-  ["start/trade-funds#arket-cant-release-escrow-alone", "start/trade-funds#how-does-trade-escrow-work"],
-  ["start/trade-funds#what-if-my-bank-takes-a-few-days", "start/trade-funds#instant-payments-and-bank-transfers"],
-  ["start/trade-funds#when-a-bank-transfer-takes-days", "start/trade-funds#instant-payments-and-bank-transfers"],
-  ["start/trade-funds#a-new-face-with-your-history-intact", "start/trade-funds#trade-personas-and-privacy"],
-  ["start/trade-funds#two-names-one-trade-history", "start/trade-funds#trade-personas-and-privacy"],
-  ["start/create-wallet", "wallet/backups"],
-  ["market/find-offer", "market/create-offer"],
-  ["wallet/send", "wallet/receive"],
-  ["how/coordinator", "how/behind-a-trade"],
-  ["market/buy", "start/first-trade"],
-  ["market/sell", "start/first-trade"],
-  ["market/trade-updates", "problems/trade-payment"],
-  ["problems/timers", "problems/trade-payment"],
-  ["problems/pending", "wallet/balance#did-my-wallet-payment-go-through"],
-  ["problems/restore", "wallet/backups#move-to-a-new-device"],
-  ["how/signing-permissions", "how/behind-a-trade#what-am-i-signing"],
-  ["how/escrow-renewal", "how/behind-a-trade#what-happens-when-escrow-renews"],
-]);
-
 export function resolveGuide(route: string) {
-  const [id, section] = (redirects.get(route) ?? route).split("#");
+  const [id, section] = route.split("#");
   const guide = byID.get(id);
   const index = section && guide ? guide.sectionIDs.indexOf(section) : -1;
   return { guide, sectionID: index >= 0 ? `guide-section-${index + 1}` : undefined };
@@ -52,12 +29,12 @@ export const overview = entry("start/trade-funds", "Follow a deposit, trade payo
 
 export const features = [
   { ...overview, art: "market-ark" },
-  { ...entry("start/animal-names", "Keep your standing across new identities.",
-    ["pseudonym", "pseudonymous", "can anyone link my trades", "who can see my name", "standing", "reputation", "animal", "change persona"]), art: "market-persona" },
+  { ...entry("start/animal-names", "What your trading partner sees.",
+    ["pseudonym", "pseudonymous", "can anyone link my trades", "who can see my name", "animal", "change persona"]), art: "market-persona" },
 ];
 
-const escrow = entry("how/behind-a-trade", "Who signs, what renews and what happens in a dispute.",
-  ["escrow", "who controls escrow", "is my bitcoin safe", "what am I signing", "2 of 3", "escrow renewal", "renewal pending", "signing key", "key rotation", "multisig"]);
+const escrow = entry("how/behind-a-trade", "Who signs the payout and what happens in a dispute.",
+  ["escrow", "who controls escrow", "is my bitcoin safe", "what am I signing", "2 of 3", "multisig"]);
 
 export const topics = [
   { id: "market", title: "Buying and selling", articles: [
@@ -80,7 +57,6 @@ export const topics = [
     entry("wallet/receive", "Move Bitcoin on-chain, on Ark or over Lightning.", ["add funds", "top up", "shortfall", "deposit bitcoin", "fund my wallet", "withdraw", "withdraw bitcoin", "send bitcoin", "receive bitcoin", "qr code", "invoice", "lightning"]),
     entry("wallet/balance", "Find reserved, locked or incoming sats. Check a pending payment.",
       ["where are my sats", "balance wrong", "locked funds", "bitcoin missing", "missing bitcoin", "wallet payment missing", "lightning refund", "wallet payment stuck"]),
-    entry("wallet/renewal", "Offline renewal and what it can cost.", ["offline renewal"]),
   ] },
   { id: "recovery", title: "Backup and recovery", articles: [
     entry("wallet/backups", "Lost phone, forgotten password, restore wallet, archive check or missing trades.",
@@ -108,7 +84,6 @@ function normalize(text: string) {
     .replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim()
     .replace(/\b(seed phrase|mnemonic phrase|seed|mnemonic|recovery words)\b/g, "recovery phrase")
     .replace(/\b(bonds?|collateral|deposits)\b/g, "deposit")
-    .replace(/\breputation\b/g, "standing")
     .replace(/\bon chain\b/g, "onchain")
     .replace(/\b(buy|sell|send|post|withdraw)ing\b/g, "$1")
     .replace(/\breceiving\b/g, "receive")
@@ -128,14 +103,18 @@ function normalize(text: string) {
     .replace(/\b(payments|trades|offers|timers|messages|disputes|premiums|vtxos|psbts|checkpoints)\b/g, word => word.slice(0, -1));
 }
 
+// Keep this reference available from specific searches and troubleshooting links.
+const renewal = entry("wallet/renewal", "Wallet and escrow renewal fees and approvals.",
+  ["renew", "wallet renewal", "offline renewal", "escrow renewal", "renewal pending", "signing key", "key rotation"]);
 const entries = [
   ...features,
   ...topics.flatMap(topic => topic.articles),
   ...insideArket.articles.filter(article => article !== escrow),
+  renewal,
 ];
 const indexed = new Set(entries.map(({ guide }) => guide.id));
 if (indexed.size !== byID.size || indexed.size !== entries.length)
-  throw new Error("List each help guide once in the directory.");
+  throw new Error("Index each help guide once.");
 
 const stopWords = new Set(
   "a an the i my to how why where do does is are what can in on for me it s t of and did has have ve when you we both but with will if want".split(" "),
@@ -167,6 +146,7 @@ export function searchGuides(query: string) {
   const key = words.join(" ");
   return index.flatMap(({ guide, aliases, title, sections, keywords, intro, passages }) => {
     const alias = aliases.includes(key);
+    if (guide === renewal.guide && !alias && !words.some(word => /^(renew|expir)/.test(word))) return [];
     let score = alias ? 100 : 0;
     for (const word of words) {
       if (matches(title, word)) score += 8;

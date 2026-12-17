@@ -3,7 +3,8 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {CHAIN} from "../deployment";
 import {COORDINATOR,NETWORK,POLICY,hex,type Trade} from "../protocol";
 import {details,lockValue,type Participant,type SignedTradeCommand,type TradeDetails} from "../trade/model";
-import {DEFAULT_FUNDING_WINDOW,contributionRoles} from "../trade/terms";
+import {labOfferPolicy} from "./offer-policy";
+import {contributionRoles} from "../trade/terms";
 import {rateBytes} from "../trade/rates";
 import type {ExchangeRate} from "../trade/catalog";
 import type {WalletState} from "../wallet/types";
@@ -83,10 +84,10 @@ export function selectionQuery(value:LabSelection) {
 
 const publicKey = (n:number) => hex(schnorr.getPublicKey(new Uint8Array(32).fill(n)));
 const person = (n:number):Participant => ({actor:publicKey(n),key:publicKey(n+2),chat:publicKey(n+4),payoutKey:publicKey(n+6),address:"lab-preview-not-a-payment-address",bitcoinAddress:"lab-preview-not-a-payment-address",appearance:String(n).repeat(64)});
-export const LAB_PEOPLE = {buyer:person(1),seller:person(2)};
+const LAB_PEOPLE = {buyer:person(1),seller:person(2)};
 const rateKey=new Uint8Array(32).fill(9);
 export function labRate(currency="USD",now=Date.now(),value="100000"):ExchangeRate {
-  const rate:ExchangeRate={currency,rate:value,as_of:new Date(now).toISOString(),source:"Yadio",signature:""};
+  const rate:ExchangeRate={currency,rate:value,as_of:new Date(now).toISOString(),source:"market",signature:""};
   rate.signature=hex(schnorr.sign(sha256(rateBytes(rate)),rateKey,new Uint8Array(32)));
   return rate;
 }
@@ -98,13 +99,13 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
   const unmatched=["draft","listed","paused","withdrawing","withdrawn"].includes(scene.state);
   const mixed=selection.scene==="mixed-offer";
   if(mixed)rate=labRate("EUR",now);
-  const paymentOptions:NonNullable<TradeDetails["paymentOptions"]>=mixed?[
+  const paymentOptions:TradeDetails["paymentOptions"]=mixed?[
     {method:"sepa-instant",class:"instant",seconds:21600},{method:"sepa",class:"regular",seconds:172800},{method:"swift",class:"slow",seconds:259200}
   ]:[{method:"ach",class:"regular",seconds:86400}];
-  const window=paymentOptions[0].seconds,fundingWindow=mixed?9000:DEFAULT_FUNDING_WINDOW;
+  const window=paymentOptions[0].seconds,fundingWindow=labOfferPolicy.fundingWindows[mixed?"instant":"regular"].default;
   const noShow=["maker-absent","bond-pending","bond-settled"].includes(selection.scene);
   const matchedAt=Math.floor(now/1000)-(noShow?fundingWindow+600:600);
-  const d:TradeDetails={minimumFiat:"10000",paymentMethods:paymentOptions.map(option=>option.method),paymentOptions,...(mixed?{swift:{currency:"EUR",route:"EUR wire",hours:72}}:{}),publicDuration:86400,draftExpiresAt:Math.floor(now/1000)+1800,...(scene.state!=="draft"?{publicUntil:Math.floor(now/1000)+86400}:{}),paymentMethod:paymentOptions[0].method,window,latestMatchAt:unmatched?Math.floor(now/1000)+86400+1800:matchedAt+(selection.scene==="bond-settled"?300:86400),directFunding:{fundingWindow,...(selection.maker==="buyer"?{autoPairBuyer:true}:{})},rate,generation:"lab-not-a-funding-generation",maker,...(!unmatched?{taker,acceptedRate:rate,matchedAt,deadline:matchedAt+window,fundingDeadline:matchedAt+fundingWindow,takerConsent:labCommand("match",taker.actor),...(!noShow&&selection.scene!=="partial-refund"&&(scene.state!=="matched"||selection.scene==="seller-funded")?{makerBondPaired:true as const}:{})}:{}),arbiter:hex(schnorr.getPublicKey(rateKey)),operator:publicKey(10),feeAddress:"lab-not-a-fee-address",delay:4096,locks:[],makerConsent:labCommand("draft",maker.actor)};
+  const d:TradeDetails={reserve:labOfferPolicy.escrowReserve,minimumFiat:"10000",paymentOptions,...(mixed?{swift:{currency:"EUR",route:"EUR wire",hours:72}}:{}),publicDuration:86400,draftExpiresAt:Math.floor(now/1000)+1800,...(scene.state!=="draft"?{publicUntil:Math.floor(now/1000)+86400}:{}),paymentMethod:paymentOptions[0].method,latestMatchAt:unmatched?Math.floor(now/1000)+86400+1800:matchedAt+(selection.scene==="bond-settled"?300:86400),directFunding:{fundingWindow,...(selection.maker==="buyer"?{autoPairBuyer:true}:{})},rate,generation:"lab-not-a-funding-generation",maker,...(!unmatched?{taker,acceptedRate:rate,matchedAt,deadline:matchedAt+window,fundingDeadline:matchedAt+fundingWindow,takerConsent:labCommand("match",taker.actor),...(!noShow&&selection.scene!=="partial-refund"&&(scene.state!=="matched"||selection.scene==="seller-funded")?{makerBondPaired:true as const}:{})}:{}),arbiter:hex(schnorr.getPublicKey(rateKey)),operator:publicKey(10),feeAddress:"lab-not-a-fee-address",delay:4096,locks:[],makerConsent:labCommand("draft",maker.actor)};
   if(selection.scene==="funding-pending")d.funding={[actor]:{operation:"lab-saved-deposit",locks:[]}};
   if(scene.state==="withdrawing"||scene.state==="withdrawn")d.outcome="withdrawal";
   if(scene.state==="cancelling"){

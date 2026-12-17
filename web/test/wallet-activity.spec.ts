@@ -1,8 +1,8 @@
-import {receiveArkAddress, openDisclosure} from "./helpers";
+import {receiveArkAddress,createWallet,connectWallet,unlockWallet} from "./helpers";
+import {openDisclosure,navigate} from "../../scripts/live-browser";
 import {uiCapture,uiReflow} from "./ui-review";
 import {test,expect,type Browser} from "@playwright/test";
 import {arkFixture} from "./ark-fixture";
-import {createWallet,navigate,connectWallet,unlockWallet} from "./helpers";
 import {boardingFixture} from "./boarding-fixture";
 import {ArkAddress} from "@arkade-os/sdk";
 import {observeWallet,runWalletJourney} from "../../scripts/live-lightning";
@@ -115,7 +115,6 @@ for(const width of [1440,390])test(`wallet payments isolate a marketplace outage
     await page.getByRole("tab",{name:"Wallet payments",exact:true}).click();
     await expect(page.locator("[data-wallet-activity-id]")).toContainText("Ark transfer · 42,000 sats");
     await uiCapture(page,"activity/service-outage",`wallet-${width}`,true);
-    if(process.env.ARKET_UI_LIGHTNING_BEFORE)return;
     await expect(retry).toBeHidden();
     await page.getByRole("tab",{name:"Trade history",exact:true}).click();
     await expect(retry).toBeVisible();

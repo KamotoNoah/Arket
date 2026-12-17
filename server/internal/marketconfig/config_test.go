@@ -38,14 +38,14 @@ func TestMarketExampleMatchesBuiltins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	windows, funding := market.WindowPolicies(), market.MakerFundingWindows
+	windows, funding := market.WindowPolicies(), market.MakerFundingWindows()
 	example, err := Load("../../../market.example.jsonc")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(prices, example) || len(prices.Sources) != 4 || strings.Join(prices.Sources, ", ") != marketprice.DefaultAPIs || prices.Interval != time.Minute || prices.OutlierBps != 500 ||
 		market.AdvertisedEconomics() != nil || !reflect.DeepEqual(market.OfferLimits(), market.DefaultOfferLimits()) ||
-		!reflect.DeepEqual(windows, market.WindowPolicies()) || !reflect.DeepEqual(funding, market.MakerFundingWindows) ||
+		!reflect.DeepEqual(windows, market.WindowPolicies()) || !reflect.DeepEqual(funding, market.MakerFundingWindows()) ||
 		market.ConfiguredEscrowReserve() != market.EscrowReserve || len(market.SWIFTProfiles()) != 0 {
 		t.Fatal("commented example differs from built-in market settings")
 	}
@@ -70,7 +70,7 @@ func TestMarketConfigOverrides(t *testing.T) {
 	e, l, w := market.AdvertisedEconomics(), market.OfferLimits(), market.MethodWindowPolicy("wise")
 	if e == nil || e.MinSats != 40000 || e.MaxSats != 10000000 || e.DepositBps != 800 || e.MakerFeeBps != 40 || e.TakerFeeBps != 120 ||
 		e.SlashBps != 5000 || e.SlashPlatformBps != 2500 || l.MaxMethods != 2 || l.DraftLifetime != 600 || l.MaxListing != 172800 ||
-		w.Class != "slow" || w.ChatSeconds == nil || *w.ChatSeconds != 36000 || market.MakerFundingWindows.Slow.Default != 36000 ||
+		w.Class != "slow" || w.ChatSeconds == nil || *w.ChatSeconds != 36000 || market.MakerFundingWindows().Slow.Default != 36000 ||
 		market.ConfiguredEscrowReserve() != 150*3600 || market.SWIFTProfiles()[0].Hours != 120 || len(prices.Sources) != 1 || prices.Interval != 2*time.Minute || prices.OutlierBps != 300 {
 		t.Fatal("settings missing", e, l, w, prices)
 	}

@@ -2,11 +2,6 @@ import type { AnimalPersona } from "./identity.mjs";
 export function composeSvg(
   persona: AnimalPersona,
   portraitBase64: string,
-  options?: { transparent?: boolean; size?: number },
-): string;
-export function hallmarkSvg(
-  persona: AnimalPersona,
-  size?: number,
 ): string;
 export function portraitArt(persona: AnimalPersona, from?: AnimalPersona): {
   frame: string;
@@ -14,4 +9,4 @@ export function portraitArt(persona: AnimalPersona, from?: AnimalPersona): {
   angle: number;
   width: number;
 };
-export function svgLayer(content: string, size?: number): string;
+export function svgLayer(content: string): string;

@@ -29,7 +29,7 @@ function fixture(options:{context?:(trade:any)=>Promise<void>;claim?:(trade:any)
     capture:()=>()=>state.keys===ownerKeys&&state.financialJournal===ownerJournal,
     actor:trade=>tradeActor(ownerKeys,trade.id),
     retainContext:options.durable
-     ?(trade,guard)=>retainTradeContext(trade,ownerKeys.accountID,ownerKeys.recovery,guard,undefined,value=>value)
+     ?(trade,guard)=>retainTradeContext(trade,ownerKeys.accountID,ownerKeys.recovery,guard,value=>value)
      :async(trade,guard)=>{await (options.context??(async()=>{}))(trade);guard();},
     claim:trade=>state.trades().account(trade),
     recover:trade=>state.trades().recoverRecipient(trade),

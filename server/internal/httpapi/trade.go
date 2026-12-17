@@ -13,6 +13,7 @@ import (
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -32,7 +33,7 @@ func (a *API) financialConfig() (operator, fee string) {
 		return operator, fee
 	}
 	a.feeMu.Unlock()
-	fee, _ = market.ReceivingAddress(a.TradeAuthority.PublicKey, operator, "")
+	fee, _ = market.ReceivingAddress(a.TradeAuthority.PublicKey, operator)
 	if fee != "" {
 		a.feeMu.Lock()
 		a.feeKey = cacheKey
@@ -179,7 +180,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		failure = &applicationError{409, "trade_disabled", "Financial trading needs a configured arbiter."}
 		return
 	}
-	if p.Person != nil && (p.Person.Key == operator || p.Person.Key == a.TradeAuthority.PublicKey) {
+	if p.Person != nil && (strings.EqualFold(p.Person.Key, operator) || strings.EqualFold(p.Person.Key, a.TradeAuthority.PublicKey)) {
 		failure = &applicationError{400, "trade_keys", "Independent participant and service keys are required."}
 		return
 	}
@@ -224,7 +225,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 	}
 	if c.Action == "match" {
-		if d.DirectFunding == nil {
+		if !d.ValidFundingTerms() {
 			return applicationResult{}, &applicationError{409, "trade_terms", "This offer lacks signed funding terms."}
 		}
 		if signed.Recovery == nil || p.Take == nil ||
@@ -303,20 +304,12 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			failure = &applicationError{409, "trade_disabled", "Standing needs a configured issuer."}
 			return
 		}
-		var closing []store.StandingCloseAuthorization
-		if p.Standing != nil && p.Standing.Window != nil {
-			if a.Service == nil {
-				failure = &applicationError{409, "standing_admission", "The private reputation update is unavailable."}
-				return
-			}
-			proof, err := market.OpenStandingWindowProof(*p.Standing.Window, a.Service.secret, c.TradeId, c.Actor)
-			if err != nil || proof.Purpose != "close" {
-				failure = &applicationError{409, "standing_admission", "The private reputation update is invalid."}
-				return
-			}
-			closing = append(closing, store.StandingCloseAuthorization{Proof: proof, Archive: &result.Recovery.Recovery})
+		proof, refusal := a.privateStanding(c, p.Standing)
+		if refusal != "" {
+			failure = &applicationError{409, "standing_admission", refusal}
+			return
 		}
-		out, e := a.Store.Standing(ctx, c, a.Standing.BlindSign, closing...)
+		out, e := a.Store.Standing(ctx, c, *proof, result.Recovery.Recovery, a.Standing.BlindSign)
 		if e != nil {
 			failure = internalError(e)
 			return
@@ -386,7 +379,12 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		takeObservedAt := time.Now()
 		var takeObservedUntil time.Time
-		requiredUntil = time.Unix(terms.TakeCoverageUntil(takeObservedAt.Unix()), 0)
+		until := terms.TakeCoverageUntil(takeObservedAt.Unix())
+		if until == 0 {
+			reject("the original offer terms could not be verified.")
+			return
+		}
+		requiredUntil = time.Unix(until, 0)
 		maker, err := fundingOutputs(t, d, d.Locks)
 		if err != nil {
 			reject("exact maker bond differs.")
@@ -442,7 +440,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		if c.ExpectedRevision != t.Revision {
 			return refuseInputs("revision_changed", "The trade changed. Check the current terms before securing it.")
 		}
-		if d.DirectFunding == nil || len(d.Locks) != market.EscrowLockCount || d.Locks[0].Role != "maker_bond" || d.Locks[1].Role != "taker_bond" {
+		if len(d.Locks) != market.EscrowLockCount || d.Locks[0].Role != "maker_bond" || d.Locks[1].Role != "taker_bond" {
 			reject("both deposits must be present before pairing.")
 			return
 		}
@@ -475,7 +473,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			}
 			coins, err := a.Ark.ExactUnspent(ctx, outputs)
 			if err == nil {
-				_, err = fundingExpiry(coins, time.Now().Add(time.Duration(d.CoverageWindow(d.PaymentMethod)+d.ReserveSeconds())*time.Second), false)
+				_, err = fundingExpiry(coins, time.Now().Add(time.Duration(d.SelectedPayment().Coverage()+d.Reserve)*time.Second), false)
 			}
 			if err != nil {
 				return refuseInputs("pairing_inputs", "The wallet inputs could not be verified for the full trade window. Check your balance and retry.")
@@ -722,7 +720,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		d.ReadinessRenewal = &signed
 		readyAt := a.now()
-		requiredUntil = time.Unix(readyAt+d.CoverageWindow(d.PaymentMethod)+d.ReserveSeconds(), 0)
+		requiredUntil = time.Unix(readyAt+d.SelectedPayment().Coverage()+d.Reserve, 0)
 		if !observe(d.Locks) {
 			return
 		}
@@ -940,14 +938,16 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		d.Bitcoin.Handoff = market.TradeDigest(c)
 	case "bitcoin":
-		if !a.BitcoinDisputesAcceptance || !market.RulingUsesBitcoin(t, d) || d.Bitcoin != nil || t.State != "disputed" || d.Released != nil || d.Preparation != nil || d.Payout != nil || !market.ValidKey(recoveryAccount) || market.Role(t, c.Actor) != market.Executor(d) || p.Bitcoin == nil || market.ValidateBitcoinSettlement(t, d, *p.Bitcoin) != nil {
+		if !a.BitcoinDisputesAcceptance || d.Bitcoin != nil || t.State != "disputed" || d.Released != nil || d.Preparation != nil || d.Payout != nil || !market.ValidKey(recoveryAccount) || market.Role(t, c.Actor) != market.Executor(d) || p.Bitcoin == nil {
 			reject("Bitcoin dispute authorization is disabled or differs from its exact fee review.")
 			return
 		}
 		value := *p.Bitcoin
-		value.Wallet = recoveryAccount
-		packet, _ := market.ParsePSBT(value.Parent)
-		value.Operation = packet.UnsignedTx.TxHash().String()
+		commit, e = a.TradeAuthority.PrepareBitcoinSettlement(ctx, t, d, &value)
+		if e != nil {
+			reject(e.Error())
+			return
+		}
 		value.Generation = d.Generation
 		value.Digest = market.TradeDigest(c)
 		value.Preparation = c.CommandId
@@ -955,9 +955,6 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		value.Observed = nil
 		d.Bitcoin = &value
 		t.State = "adjudicating"
-		commit = func(next *market.TradeDetails) error {
-			return a.TradeAuthority.SignBitcoinSettlement(ctx, next.Bitcoin)
-		}
 	case "complete":
 		if d.MakerBondPaired && d.PairingConsent != nil && c.ExpectedRevision != t.Revision &&
 			slices.ContainsFunc(d.Locks, func(l market.Lock) bool { return l.Role == "maker_bond" && l.Txid == p.Operation && l.Vout == 0 }) {
@@ -1107,54 +1104,27 @@ func signedWithRecovery(signed wire.SignedTradeCommand, recovery *wire.Coordinat
 	return signed
 }
 
-// standingAdmission is the one admission/outcome rule every marketplace
-// participant passes, maker or taker, first trade or hundredth: a signed
-// declaration presenting the rolling pass or declaring the explicit New
-// state. A missing, mixed or unverifiable declaration refuses admission
-// plainly. Nothing here is optional, and nothing here touches an ordinary
-// wallet operation, which never signs a trade command.
-func (a *API) privateStanding(c wire.TradeCommand, p *market.StandingPresentation) (*market.StandingWindowProof, string) {
-	if p == nil || p.Window == nil {
+// A participant opens a window with an explicit New declaration or a
+// verified pass. Subsequent actions prove control of that same window.
+func (a *API) privateStanding(c wire.TradeCommand, envelope *market.StandingWindowEnvelope) (*market.StandingWindowProof, string) {
+	if envelope == nil {
 		return nil, "The private standing authorization is required."
 	}
 	const invalid = "The private standing authorization is invalid."
-	if a.Service == nil || p.New || p.Count != 0 || p.Serial != "" || p.Signature != "" {
+	if a.Service == nil {
 		return nil, invalid
 	}
-	proof, err := market.OpenStandingWindowProof(*p.Window, a.Service.secret, c.TradeId, c.Actor)
-	if err != nil {
+	proof, err := market.OpenStandingWindowProof(*envelope, a.Service.secret, c.TradeId, c.Actor)
+	if err != nil || (c.Action == "standing") != (proof.Purpose == "close") {
 		return nil, invalid
 	}
-	switch proof.Purpose {
-	case "open":
-		if _, refusal := a.standingAdmission(proof.Initial); refusal != "" {
-			return nil, refusal
-		}
-	case "join":
-	default:
-		return nil, invalid
+	// OpenStandingWindowProof has checked the purpose and credential shape.
+	if p := proof.Initial; p != nil && !p.New && (a.Standing == nil || a.Standing.VerifyPass(p.Count, p.Serial, p.Signature) != nil) {
+		return nil, "the presented standing pass is invalid"
 	}
 	return &proof, ""
 }
 
-func (a *API) standingAdmission(p *market.StandingPresentation) (tier, refusal string) {
-	if p == nil {
-		return "", "marketplace admission requires this participant's signed standing declaration"
-	}
-	if p.New {
-		if !p.DeclaresNew() {
-			return "", "the New standing declaration must not carry pass fields"
-		}
-		return market.StandingTier(0), ""
-	}
-	if !p.Valid() {
-		return "", "the presented standing pass is malformed"
-	}
-	if a.Standing == nil || a.Standing.VerifyPass(p.Count, p.Serial, p.Signature) != nil {
-		return "", "the presented standing pass is invalid"
-	}
-	return market.StandingTier(p.Count), ""
-}
 func (a *API) tradeChatCall(ctx context.Context, session authSession, id string, all bool, after string) ([]wire.SignedTradeCommand, *applicationError) {
 	t, err := a.Store.Trade(ctx, session.Actors, id, false)
 	if err != nil {
@@ -1224,7 +1194,7 @@ func (a *API) tradeDetailMatchReceipt(ctx context.Context, session authSession, 
 		return nil
 	}
 	d, err := market.ReadDetails(trade)
-	if err != nil || d.DirectFunding == nil || d.TakerConsent == nil {
+	if err != nil || !d.ValidFundingTerms() || d.TakerConsent == nil {
 		return nil
 	}
 	c := d.TakerConsent.Command

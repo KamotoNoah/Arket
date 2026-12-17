@@ -8,7 +8,7 @@ import {timings} from "./timings";
 const handoverReads=new Set<WalletCommand["method"]>(["inspect","unlock","create","restore","protect","reveal","deviceVaultKey",
   "activity","destination","recovery","discover","restoreReservations","prepareExits","tradeIDs","tradeIdentity","authorize",
   "reviewTrade","serviceWatch","service","caseChat","offerPresets","tradeUpdateRead","cacheTrades","lightningDetails",
-  "quoteLightning","bitcoinDisputeState","tradeObserved","bitcoinDisputeDelivery","retryBackups","retryReputation","networkChanged","resume","lock"]);
+  "quoteLightning","tradeObserved","retryBackups","retryReputation","networkChanged","resume","lock"]);
 export function handoverAdmission(method:WalletCommand["method"]){
   if(method==="connect"||method==="configure")return "interruptible";
   return handoverReads.has(method)?"worker":"posted";
@@ -51,7 +51,7 @@ export function commandContention(command: WalletCommand): Contention {
     case "discover":
       return {withdrawal:"wait",sdk:"refuse"};
     case "writer":
-      return {withdrawal:command.action==="resume"||command.action==="cancel"?"wait":undefined,bitcoinExit:"refuse"};
+      return {bitcoinExit:"refuse"};
     default:
       return {};
   }
@@ -65,8 +65,9 @@ const safeErrorPattern =
   /^(This wallet is open|This browser already|A vault already|Incorrect password|Check the recovery|Use a password|Unlock your wallet|Create or restore|Bitcoin |Current Bitcoin|Saved Bitcoin|Claim this browser|The vault identity|Browser storage|Could not read|Recovery (verification|exit|wallet|has no|verifier|relay|record)|Verify both recovery|Writer coordination|Financial |Submission outcome|Finalization outcome)/;
 
 export function walletErrorMessage(error:unknown){
-  if((error as {code?:string})?.code==="standing_admission")return "The wallet couldn’t verify this trade. Check backup & recovery if this continues.";
   const message=error instanceof Error?error.message:"";
+  if((error as {code?:string})?.code==="standing_admission"||/\b(?:standings?|reputation)\b/i.test(message))
+    return "Your wallet couldn’t verify this trade. If this continues, check Backup & recovery.";
   const safe=error instanceof RecoveryFailure||error instanceof PaymentAmountError||error instanceof FinancialPending||error instanceof WalletRefusal||
     (error as {code?:string})?.code==="standing_pending"||safeErrorPattern.test(message);
   return safe ? message : undefined;

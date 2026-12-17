@@ -45,7 +45,7 @@ func penaltySigners(t *testing.T, tr *wire.Trade, d *TradeDetails) func(wire.Tra
 		}
 		terms := TradePayload{
 			Generation: d.Generation, Policy: tr.PolicyId, Economics: tr.Economics,
-			DirectFunding: d.DirectFunding, LatestMatchAt: d.LatestMatchAt, Currency: tr.FiatCurrency,
+			DirectFunding: &d.DirectFunding, LatestMatchAt: d.LatestMatchAt, Currency: tr.FiatCurrency,
 			Person: &d.Maker, MakerRole: string(tr.MakerRole), MinimumFiat: d.MinimumFiat,
 			Principal: *tr.MaximumSats, Fiat: *tr.MaximumFiatMinor,
 		}
@@ -90,7 +90,7 @@ func TestMakerPenaltySplitAndOperatorReply(t *testing.T) {
 	max := "200000"
 	fiatMax := "10000"
 	trade := wire.Trade{Id: "821f691a-3964-42f0-862e-f424d3f0b9ec", PolicyId: PolicyID, FiatCurrency: "USD", State: "refunding", Maker: maker.Actor, MakerRole: "seller", Taker: &taker.Actor, MaximumSats: &max, MaximumFiatMinor: &fiatMax, FiatMinor: "5001", PrincipalSats: "100001"}
-	d := TradeDetails{Generation: "421f691a-3964-42f0-862e-f424d3f0b9ec", MinimumFiat: "2500", Arbiter: arb.PublicKey, Operator: operator.PublicKey, FeeAddress: platform.Address, Delay: 512, Maker: maker, Taker: &taker, Window: 86400, MatchedAt: 1800000000, LatestMatchAt: 1800000600, Outcome: "early_refund", DirectFunding: &wire.DirectFundingTerms{FundingWindow: 7200}}
+	d := TradeDetails{Reserve: EscrowReserve, Generation: "421f691a-3964-42f0-862e-f424d3f0b9ec", MinimumFiat: "2500", Arbiter: arb.PublicKey, Operator: operator.PublicKey, FeeAddress: platform.Address, Delay: 512, Maker: maker, Taker: &taker, PaymentMethod: "ach", PaymentOptions: []PaymentOption{{Method: "ach", Class: SpeedStandard, Seconds: 86400}}, MatchedAt: 1800000000, LatestMatchAt: 1800000600, Outcome: "early_refund", DirectFunding: wire.DirectFundingTerms{FundingWindow: 7200}}
 	sign := penaltySigners(t, &trade, &d)
 	match, err := arb.SignMatch(ctx, trade.Id, d)
 	if err != nil {

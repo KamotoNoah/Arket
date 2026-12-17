@@ -6,6 +6,14 @@ import type {Trade} from "../protocol";
 
 const trade = {} as Trade; // Only the action affects contention.
 
+test("trade verification errors keep internal account details out of the message",()=>{
+  const state={status:"unlocked",connected:true} as const;
+  for(const error of [new Error("Could not read the saved reputation."),new Error("Financial trade: The listing or standing pass is no longer available."),
+    Object.assign(new Error("internal detail"),{code:"standing_admission"})]){
+    assert.equal(classifyCommandError("1",error,state).error,"Your wallet couldn’t verify this trade. If this continues, check Backup & recovery.");
+  }
+});
+
 test("metadata and reads do not inherit the trade funding gate",()=>{
   for(const action of ["pause","resume","discard"] as const)
     assert.deepEqual(commandContention({method:"tradeAction",trade,action}),{});
@@ -26,7 +34,7 @@ test("handover distinguishes posted effects, worker-owned work and interruptible
 });
 
 test("contention distinguishes waiting for exact work from starting work",()=>{
-  assert.equal(commandContention({method:"writer",action:"resume"}).withdrawal,"wait");
+  assert.equal(commandContention({method:"writer",action:"release"}).bitcoinExit,"refuse");
   assert.equal(commandContention({method:"writer",action:"claim"}).withdrawal,undefined);
   assert.equal(commandContention({method:"discover"}).withdrawal,"wait");
   assert.equal(commandContention({method:"receiveLightning",id:"saved"}).sdk,undefined);
@@ -82,7 +90,7 @@ test("paused execution and sponsorship keep ownership until detached work settle
     admission.stopBitcoinExit();
     assert.equal(signal.aborted,true);
     assert.throws(admission.requireFunding,/Bitcoin recovery is active/);
-    await assert.rejects(admission.runBitcoinExit({method:"bitcoinDispute",action:"export",trade},async()=>({})),FinancialBusy);
+    await assert.rejects(admission.runBitcoinExit({method:"bitcoinDispute",action:"handoff",trade},async()=>({})),FinancialBusy);
     assert.deepEqual(finished,[]);
     settle();
     await execution;

@@ -18,7 +18,7 @@ const views: { value: View; label: string }[] = [
 ];
 const states = ["draft", "listed", "paused", "matched", "funded", "payment_sent", "releasing", "completed",
   "withdrawing", "withdrawn", "cancelling", "refunding", "refunded", "disputed", "adjudicating", "resolved"];
-export const stateLabel = (state: string) => ({
+const stateLabel = (state: string) => ({
   disputed: "Disputed", adjudicating: "Settlement pending", resolved: "Resolved",
   payment_sent: "Payment reported", listed: "Open offer", paused: "Paused", draft: "Draft",
 }[state] ?? state.replaceAll("_", " "));

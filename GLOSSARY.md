@@ -369,7 +369,7 @@ The role or roles a ruling allows to approve: buyer, seller or either.
 The one trader whose accepted approval commits first and who then signs the payout. Permission and selection are different facts.
 
 **Dispute package**:
-The authenticated, recipient-encrypted Bitcoin dispute package the arbitrator may deliver by file or relay. Delivering it executes nothing.
+The signed Bitcoin payout, fee transaction and escrow proofs the selected trader’s wallet saves before handing the payout to the coordinator.
 
 **Chat**:
 The encrypted conversation between a trade's two personas, carried as signed commands and stored by the coordinator as ciphertext only.
@@ -427,7 +427,7 @@ The one encrypted connection owner between a wallet's worker, or an operator tab
 The wallet session's shared set of relay connections, which the channel and recovery borrow.
 
 **Route**:
-One relay destination an attempt or delivery was saved with. Retries keep the original route.
+One relay destination saved with an attempt. Retries keep the original route.
 
 **Relay**:
 A Nostr event transport and store. It carries messages and decides nothing.
@@ -472,9 +472,6 @@ A saved, authenticated bundle of exit material for particular outputs.
 
 **Lightning refund**:
 The sender's recovery path for an unpaid outgoing swap. A Bitcoin refund needs the swap terms, signed transaction ancestry, the sender's key and the contract's relative delay.
-
-**Delivery**:
-Sending a dispute package to a recipient's trade key by relay or file. It is transport, not execution.
 
 ### Ark and Bitcoin protocol words
 

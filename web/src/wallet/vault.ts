@@ -120,6 +120,34 @@ export function vaultDatabase(): Promise<IDBDatabase> {
     req.onerror = () => reject(new Error("Browser storage is unavailable."));
   });
 }
+
+// Secrets enter IndexedDB only as the authenticated ciphertext envelope. SDK
+// repositories have separate per-wallet names and remain its source of truth.
+export async function installVault(envelope: VaultEnvelope, mode: "new" | "restore" | "ordinary") {
+  const progress = {discoveryRequired:mode!=="new", marketRecoveryRequired:mode==="restore"};
+  const db = await vaultDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("vault", "readwrite", { durability: "strict" });
+      const store = tx.objectStore("vault");
+      // A failed or repeated restore must never replace this vault.
+      store.add(envelope, "current");
+      store.put(progress.discoveryRequired, "discoveryPending");
+      store.put(progress.marketRecoveryRequired, "reservationRestorePending");
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = () =>
+        reject(
+          new Error(
+            "A vault already exists here, or storage could not save it.",
+          ),
+        );
+    });
+    return progress;
+  } finally {
+    db.close();
+  }
+}
+
 export async function loadVault(): Promise<VaultEnvelope | undefined> {
   const db = await vaultDatabase();
   try {

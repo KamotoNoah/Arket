@@ -1,8 +1,7 @@
-import {ed25519} from "@noble/curves/ed25519.js";
-import {schnorr} from "@noble/curves/secp256k1.js";
+import {verifyActorMessage,verifyAuthorityMessage} from "../trade/signatures";
 import {sha256} from "@noble/hashes/sha2.js";
 import {decrypt,encrypt,getConversationKey} from "nostr-tools/nip44";
-import {COORDINATOR,NETWORK,hex,unhex,type Trade} from "../protocol";
+import {COORDINATOR,NETWORK,hex,type Trade} from "../protocol";
 import type {ServiceAccess} from "../service";
 import {details,verifyTradeConsent} from "../trade/model";
 import {signTrade,tradeChatKey,tradeIdentity,type WalletKeys} from "./keys";
@@ -58,11 +57,10 @@ function openEntry(row:EncryptedEntry,thread:Thread,arbiter:string,key:Uint8Arra
   const {id,author,cipher,signature,createdAt}=row;
   const invalid=()=>new CaseChatError("Could not verify a message in this dispute.");
   if(!isID(id)||(author!=="trader"&&author!=="arbiter")||!isTimestamp(createdAt)||
-    typeof cipher!=="string"||cipher.length<132||cipher.length>8192||!/^[A-Za-z0-9+/]+={0,2}$/.test(cipher)||
-    typeof signature!=="string"||!/^[0-9a-f]{128}$/.test(signature))throw invalid();
+    typeof cipher!=="string"||cipher.length<132||cipher.length>8192||!/^[A-Za-z0-9+/]+={0,2}$/.test(cipher))throw invalid();
   const signed=signedBytes(thread,arbiter,author,id,cipher);
-  const valid=author==="trader"?ed25519.verify(unhex(signature),signed,unhex(thread.participant)):
-    schnorr.verify(unhex(signature),sha256(signed),unhex(arbiter));
+  const valid=author==="trader"?verifyActorMessage(thread.participant,signature,signed):
+    verifyAuthorityMessage(arbiter,signature,signed);
   if(!valid)throw invalid();
   const clear=JSON.parse(decrypt(cipher,key));
   if(clear.domain!==domain||clear.trade!==thread.trade||clear.dispute!==thread.dispute||

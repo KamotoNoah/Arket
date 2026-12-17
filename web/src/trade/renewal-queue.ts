@@ -1,4 +1,4 @@
-import {Intent, verifyTapscriptSignatures, type Identity, type Transaction} from "@arkade-os/sdk";
+import {Proof, verifyTapscriptSignatures, type Identity, type Transaction} from "@arkade-os/sdk";
 import {fromBase64, hex, toBase64} from "../protocol";
 
 // Only the two escrow coins identify the queued renewal. Never grant access to
@@ -10,7 +10,7 @@ function queueProof(registration:Transaction,type:"get-intent"|"delete",expiresA
     const {txid,index,sequence,witnessUtxo,tapLeafScript,unknown}=registration.getInput(i);
     return {txid,index,sequence,witnessUtxo,tapLeafScript,unknown};
   });
-  return Intent.create(JSON.stringify({type,expire_at:expiresAt}),inputs);
+  return Proof.create(JSON.stringify({type,expire_at:expiresAt}),inputs);
 }
 
 export async function signRenewalQueue(registration:Transaction,signer:Identity,escrowExpiresAt?:number):Promise<RenewalQueue>{

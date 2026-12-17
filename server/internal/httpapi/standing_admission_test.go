@@ -23,7 +23,7 @@ func TestStandingAdmissionIsMandatoryForBothRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := walletfixture.Command(t.Context(), `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
+	cmd := walletfixture.Command(t.Context(), `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("public SDK fixture failed")
@@ -38,7 +38,7 @@ func TestStandingAdmissionIsMandatoryForBothRoles(t *testing.T) {
 	d, _ := market.ReadDetails(fixture.Trade)
 	authority.CheckpointScript = fixture.Checkpoint
 	reader := &tradeIndexer{}
-	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	server := httptest.NewServer(api.testHandler(nil))
 	defer server.Close()
 	maker, taker := newBrowser(t, server), newBrowser(t, server)
@@ -46,7 +46,7 @@ func TestStandingAdmissionIsMandatoryForBothRoles(t *testing.T) {
 	d.Taker.Actor = taker.actor
 	var receipt wire.Receipt
 	maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: fixture.Trade.Id, Revision: "0"}, "draft", market.TradePayload{
-		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation, Person: &d.Maker, LatestMatchAt: d.LatestMatchAt, Window: 86400,
+		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation, Person: &d.Maker, LatestMatchAt: d.LatestMatchAt,
 	}), 200, &receipt)
 	listed0 := receipt.Trade
 	locked := d.Locks[0]
@@ -54,6 +54,8 @@ func TestStandingAdmissionIsMandatoryForBothRoles(t *testing.T) {
 
 	// Missing, mixed and forged declarations must fail before reserving funding.
 	funding := market.TradePayload{Operation: locked.Txid, Locks: []market.Lock{locked}}
+	maker.call(t, "command", signFixtureTrade(maker, listed0, "funding", funding), 409, nil)
+	funding.Standing = maker.standingPresentation(listed0.Id, "close", nil)
 	maker.call(t, "command", signFixtureTrade(maker, listed0, "funding", funding), 409, nil)
 	funding.Standing = maker.standingPresentation(listed0.Id, "open", &market.StandingPresentation{New: true, Count: 3, Serial: "abcd", Signature: "ef"})
 	maker.call(t, "command", signFixtureTrade(maker, listed0, "funding", funding), 409, nil)
@@ -67,7 +69,7 @@ func TestStandingAdmissionIsMandatoryForBothRoles(t *testing.T) {
 
 	match := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil)
 	exact := match
-	for _, standing := range []*market.StandingPresentation{nil,
+	for _, standing := range []*market.StandingWindowEnvelope{nil,
 		taker.standingPresentation(listed.Id, "open", &market.StandingPresentation{Count: 1, Serial: "abcd", Signature: "ef"}),
 		taker.standingPresentation(listed.Id, "join", nil)} {
 		match.Standing = standing

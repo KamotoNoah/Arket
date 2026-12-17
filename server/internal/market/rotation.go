@@ -73,22 +73,22 @@ func RenewalLocks(t wire.Trade, d TradeDetails, nextSigner string) ([]Lock, erro
 // reconstruct the original receiving contract from its signed owner public
 // key. A different beneficiary or a different exit policy cannot match.
 func payoutScript(t wire.Trade, d TradeDetails, role string) ([]byte, error) {
-	address, owner, delegate := d.FeeAddress, d.FeeKey, ""
+	address, owner := d.FeeAddress, d.FeeKey
 	if role == "coordinator" {
 		if d.FeeIndex == nil {
 			owner = d.Arbiter
 		}
 	} else {
 		person := Person(t, d, role)
-		address, owner, delegate = person.Address, person.PayoutKey, person.PayoutDelegate
+		address, owner = person.Address, person.PayoutKey
 	}
 	signer := d.EscrowSigner()
 	if signer != d.Operator {
-		original, err := ReceivingAddress(owner, d.Operator, delegate)
+		original, err := ReceivingAddress(owner, d.Operator)
 		if err != nil || original != address || !deployment.SignerSuccessor(d.Operator, signer) {
 			return nil, errors.New("cannot verify original Ark payout owner")
 		}
-		address, err = ReceivingAddress(owner, signer, delegate)
+		address, err = ReceivingAddress(owner, signer)
 		if err != nil {
 			return nil, err
 		}

@@ -54,13 +54,9 @@ func ValidateWriter(c wire.WriterCommand) error {
 		if c.OperationId != "" || c.Phase != "" || c.Digest != "" {
 			return errors.New("unexpected writer operation")
 		}
-	case "authorize", "dispatch", "receipt", "reconcile", "resume", "cancel":
-		phase := string(c.Phase)
-		if !ValidKey(c.OperationId) || !ValidKey(c.Digest) || (phase != "submit" && phase != "finalize" && phase != "confirm" && phase != "nonces" && phase != "signatures" && phase != "abort") {
+	case "dispatch", "reconcile", "resume", "cancel":
+		if c.Scope == nil || !ValidKey(c.OperationId) || !ValidKey(c.Digest) || c.Phase != "submit" && c.Phase != "finalize" {
 			return errors.New("invalid writer operation")
-		}
-		if c.Scope != nil && phase != "submit" && phase != "finalize" {
-			return errors.New("scoped execution supports only Ark submission and finalization")
 		}
 		if (c.Action == "reconcile" || c.Action == "resume" || c.Action == "cancel") && c.Phase != "submit" {
 			return errors.New("recovery must bind the exact submission")

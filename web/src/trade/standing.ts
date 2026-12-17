@@ -11,7 +11,7 @@ const suite = RSABSSA.SHA384.PSS.Randomized();
 
 export type StandingPass = { count: number; serial: string; signature: string };
 export type StandingKeys = Array<Record<string, unknown>>;
-export type StandingTier = "New" | "Established" | "Veteran";
+type StandingTier = "New" | "Established" | "Veteran";
 
 export function standingTier(count: number): StandingTier {
   if (count >= 10) return "Veteran";

@@ -28,11 +28,11 @@ Owl chooses **Confirm and secure trade**. In one transaction, the wallet combine
 
 If Rabbit posted the offer, Owl would lock 105,000 sats together when accepting. Rabbit’s unlocked wallet would move Rabbit’s deposit into escrow. If someone else won that match, Owl’s signed return would cover all 105,000 sats.
 
-### Inspect: Ready to pay · Authorize the payout and one free renewal
+### Inspect: Ready to pay · Authorize the payout
 
 Rabbit’s wallet checks both escrow outputs, then signs one payout PSBT, two checkpoint PSBTs and a proof for looking up the transaction. The payout fixes the amounts and destinations. Once Arket verifies it, the payment clock starts.
 
-For [escrow renewal](behind-a-trade.md#what-happens-when-escrow-renews), the wallet also signs a registration proof and two partial **forfeit PSBTs**. These let Arket and the provider renew both outputs once for free. The wallet also signs time-limited permissions to look up and cancel a stalled renewal request. Those permissions can’t transfer funds.
+For [escrow renewal](../wallet/renewal.md#what-happens-when-escrow-renews), the wallet signs a registration proof and two partial **forfeit PSBTs**. These let Arket and the provider renew both outputs once for free. Separate, time-limited permissions let them check or cancel a stalled request without moving funds.
 
 ### Inspect: I’ve sent · Rabbit reports the payment
 

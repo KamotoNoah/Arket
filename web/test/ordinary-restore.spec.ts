@@ -1,8 +1,8 @@
-import {receiveArkAddress, takeOffer} from "./helpers";
+import {receiveArkAddress,createWallet,restoreWallet,unlockWallet} from "./helpers";
+import {takeOffer,navigate,openSettingsSection,prepareOfferReview,confirmOffer,confirmTradeAction,openSavedTrade} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,restoreWallet,unlockWallet,navigate,openSettingsSection,prepareOfferReview,confirmOffer,confirmTradeAction,openSavedTrade} from "./helpers";
 import {ArkAddress} from "@arkade-os/sdk";
 import {uiCapture} from "./ui-review";
 import {details} from "../src/trade/model";

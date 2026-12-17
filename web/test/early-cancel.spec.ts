@@ -1,9 +1,12 @@
-import {receiveArkAddress, reviewFundedTake,confirmFundedTake} from "./helpers";
+import {receiveArkAddress,createWallet,restoreWallet,connectWallet,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
+import {
+  reviewFundedTake,confirmFundedTake,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,
+  openSavedTrade,
+} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {hex} from "../src/protocol";
 import {boardingFixture} from "./boarding-fixture";
-import {createWallet,restoreWallet,connectWallet,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,openSavedTrade,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
 import {details,checkpointTrade,verifyTradeConsent} from "../src/trade/model";
 import {deriveKeys} from "../src/wallet/keys";
 import {uiCapture,uiReflow} from "./ui-review";

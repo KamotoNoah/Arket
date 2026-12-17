@@ -6,31 +6,32 @@ import {
   disputeRefreshProofBytes,
   originalDisputeLocks,
   verifyDispute,
+  verifyRuling,
+  chatCommitment,
+  chatTranscriptDigest,
   payouts,
   participant,
   checkpointTrade,
-  ownedPayouts,
   tradeCommandBytes,
   payoutExecutor,
   type TradeCommand,
   validatePayoutBundle,
   payoutTemplate,
+  verifyTradePayment,
 } from "../trade/model";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {approveFixtureRuling,disputeCryptoFixture,preparedPayoutFixture,ruleFixture} from "../../test/trade-fixture";
-import {verifyRuling,encryptEvidence,decryptEvidence,arbiterCommand,chatCommitment,chatTranscriptDigest,type SelectedEvidence} from "./dispute";
+import {encryptEvidence,decryptEvidence,arbiterCommand,type SelectedEvidence} from "./dispute";
 import {allocateContributions,contributionRoles,returnContributions,type Shares} from "../trade/terms";
-import {signDisputeRefresh, signPayout} from "./trade";
+import {signDisputeRefresh,signPayout,encryptTradeMessage} from "./trade";
 import {psbtString, financialPSBT, withholdCheckpoints} from "./psbt";
 import {sha256} from "@noble/hashes/sha2.js";
 import {hex,NETWORK,COORDINATOR} from "../protocol";
-import {validatePayment} from "./payment";
 import {signTrade,tradeKeys} from "./keys";
 import {CHAIN} from "../deployment";
 import {DefaultVtxo,SingleKey} from "@arkade-os/sdk";
 import {encrypt,getConversationKey} from "nostr-tools/nip44";
-import {encryptTradeMessage} from "./trade";
 
 for(const maker of ["buyer","seller"] as const)test(`a selected Bitcoin preparation cannot authorize Ark signing: ${maker}`,async()=>{
  const f=await disputeCryptoFixture(maker,"buyer");
@@ -88,7 +89,7 @@ for(const maker of ["buyer","seller"] as const)for(const allocation of [
   validatePayoutBundle(f.trade,full,template,[f.data.arbiter,participant(f.trade,executor).key]);
   const outputs=payouts(f.trade);assert.equal(outputs.reduce((sum,out)=>sum+out.amount,0n),110000n);
   assert.equal(outputs.filter(out=>out.owner===undefined).reduce((sum,out)=>sum+out.amount,0n),amounts.arbiter);
-  for(const role of ["buyer","seller"] as const)validatePayment(withholdCheckpoints(full),{destination:"fixture",owned:ownedPayouts(f.trade,role),trade:{member:f[`${role}Member`],snapshot:checkpointTrade(f.trade),pendingProof:full.pendingProof,checkpointTxs:full.checkpointTxs}});
+  for(const role of ["buyer","seller"] as const)verifyTradePayment(withholdCheckpoints(full),{destination:"fixture",member:f[`${role}Member`],snapshot:checkpointTrade(f.trade),pendingProof:full.pendingProof,checkpointTxs:full.checkpointTxs});
   const tampered=financialPSBT(full.signedArkTx);tampered.updateOutput(0,{amount:1n},true);
   assert.throws(()=>validatePayoutBundle(f.trade,{...full,signedArkTx:psbtString(tampered)},template,[f.data.arbiter]),/differs|output|allocation|amount|Financial/i);
  }finally{f.close();}
@@ -107,7 +108,7 @@ for(const maker of ["buyer","seller"] as const)for(const recipient of ["buyer","
   validatePayoutBundle(f.trade,full,f.template,[participant(f.trade,recipient).key,f.data.arbiter]);
   assert.throws(()=>validatePayoutBundle(f.trade,f.approved,f.template,[participant(f.trade,recipient).key]),/Missing signatures/);
   for(const role of ["buyer","seller"] as const){
-   validatePayment(withholdCheckpoints(full),{destination:"fixture",owned:ownedPayouts(f.trade,role),trade:{member:f[`${role}Member`],snapshot:checkpointTrade(f.trade),pendingProof:full.pendingProof,checkpointTxs:full.checkpointTxs}});
+   verifyTradePayment(withholdCheckpoints(full),{destination:"fixture",member:f[`${role}Member`],snapshot:checkpointTrade(f.trade),pendingProof:full.pendingProof,checkpointTxs:full.checkpointTxs});
   }
   const saved=f.trade.details;
   delete f.data.rulingConsents![f[`${recipient}Member`].actor];f.trade.details=JSON.stringify(f.data);
@@ -271,13 +272,12 @@ for(const opener of ["buyer","seller"] as const)test(`dispute refresh binds orig
   assert.equal(prepared.id,financialPSBT(full.signedArkTx).id);
   const restored=JSON.parse(JSON.stringify(checkpointTrade(f.trade)));
   for(const role of ["buyer","seller"] as const){
-   const owned=ownedPayouts(restored,role);
-   assert.ok(owned.length);
-   validatePayment(withholdCheckpoints(full),{destination:"fixture",owned,trade:{
-    member:f[`${role}Member`],snapshot:restored,pendingProof:full.pendingProof,checkpointTxs:full.checkpointTxs}});
+   assert.ok(payouts(restored).some(out=>out.owner===role));
+   verifyTradePayment(withholdCheckpoints(full),{destination:"fixture",
+    member:f[`${role}Member`],snapshot:restored,pendingProof:full.pendingProof,checkpointTxs:full.checkpointTxs});
   }
   const other=opener==="buyer"?"seller":"buyer";
-  const changedEvidence={...JSON.parse(f.data.ruling!.command.payload),evidenceIDs:[crypto.randomUUID()]};
+  const changedEvidence={...JSON.parse(f.data.ruling!.command.payload),evidenceIDs:[crypto.randomUUID(),crypto.randomUUID()].sort()};
   f.data.ruling=await arbiterCommand(f.arbiter,f.trade,"ruling",changedEvidence);
   await approveFixtureRuling(f,opener);
   assert.throws(()=>verifyRuling(checkpointTrade(f.trade)),/evidence/);
@@ -310,7 +310,7 @@ for(const paid of [false,true])test(`restored seller can approve an arbitration 
   f.trade.details=JSON.stringify(f.data);
   const signer=SingleKey.fromRandomBytes();
   const contract=new DefaultVtxo.Script({pubKey:await signer.xOnlyPublicKey(),serverPubKey:await f.operator.xOnlyPublicKey(),csvTimelock:{type:"seconds",value:BigInt(CHAIN.exitDelay)}});
-  const sponsor={signer,script:hex(contract.pkScript),feeSats:17,coin:{script:hex(contract.pkScript),txid:"db".repeat(32),vout:1,value:5000,tapTree:contract.encode(),proofTapLeafScript:contract.forfeit(),forfeitTapLeafScript:contract.forfeit(),status:{confirmed:true},isUnrolled:false,createdAt:new Date(),virtualStatus:{state:"settled" as const}}};
+  const sponsor={signer,script:hex(contract.pkScript),feeSats:17,coin:{txid:"db".repeat(32),vout:1,value:5000,tapTree:contract.encode(),proofTapLeafScript:contract.forfeit(),forfeitTapLeafScript:contract.forfeit(),status:{confirmed:true}}};
   const secondCommand:TradeCommand={...opening,command_id:crypto.randomUUID(),actor:f.sellerMember.actor,action:"renew_escrow",payload:JSON.stringify({locks:f.data.locks,generation:f.data.generation,refresh:await signDisputeRefresh(f.seller,f.sellerMember,f.trade,paid?sponsor:undefined)})};
   const secondConsent={command:secondCommand,signature:signTrade(tradeCommandBytes(secondCommand),f.seller,f.trade.id)};
   const secondLeaf=hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -346,7 +346,9 @@ test("a ruling requires both statements before the deadline or an explicit elaps
   }
   const a=crypto.randomUUID(),b=crypto.randomUUID();
   for(const trade of [await review(future,[a]),await review(future,[a,a]),await review(future,[],future),
-    await review(undefined,[]),await review(past,[]),await review(past,[],past-1),await review(past,undefined,past),
+    await review(undefined,[]),await review(undefined,[a]),await review(undefined,[a,b].sort()),await review(0,[a]),
+    await review(-1,[a]),await review(past+0.5,[a]),await review(past,[""]),await review(past,[a,a]),
+    await review(past,[a,b].sort().reverse()),await review(past,[a,b,crypto.randomUUID()].sort()),await review(past,[]),await review(past,[],past-1),await review(past,undefined,past),
     await review(past,[a],past)])assert.throws(()=>verifyRuling(trade),/evidence/);
   for(const trade of [await review(future,[a,b].sort()),await review(past,[a]),await review(past,[],past)]){
    verifyRuling(trade);

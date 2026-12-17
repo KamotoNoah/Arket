@@ -1,6 +1,7 @@
 import {activeSignerAfter} from "../deployment";
 import type {Trade} from "../protocol";
 import type {LockedOutput,TradeDetails} from "./model";
+import {validFundingWindow} from "./terms";
 
 export function hasPayoutPreparation(d:TradeDetails):boolean {
   return !!d.preparation || Object.values(d.earlyCancellation?.returns ?? {}).some(leg => !!leg.preparation);
@@ -38,9 +39,16 @@ export function earlyCancellationOpen(trade:Trade,d:TradeDetails){
     !d.paymentReadyAt&&!d.deadline&&!d.timingProof&&!Object.keys(d.funding??{}).length&&hasBothEscrowLocks(d);
 }
 
+// The publication script fixes the latest possible maker timeout before a match.
+export function makerBondMaturity({latestMatchAt,directFunding}:Pick<TradeDetails,"latestMatchAt"|"directFunding">){
+  if(directFunding&&validFundingWindow(directFunding.fundingWindow)&&Number.isSafeInteger(latestMatchAt)&&
+     latestMatchAt>=500000000&&latestMatchAt<=0xffffffff-directFunding.fundingWindow)
+    return latestMatchAt+directFunding.fundingWindow;
+}
+
 // An outstanding funding attempt must resolve before either side acts on the clock.
 export function makerFundingDeadline(trade:Trade,d:TradeDetails){
-  if(!d.makerBondPaired&&d.directFunding&&d.takerConsent&&d.matchedAt&&d.fundingDeadline&&
+  if(!d.makerBondPaired&&makerBondMaturity(d)&&d.takerConsent&&d.matchedAt&&d.fundingDeadline&&
      d.fundingDeadline===d.matchedAt+d.directFunding.fundingWindow&&earlyCancellationOpen(trade,d))
     return d.fundingDeadline;
 }

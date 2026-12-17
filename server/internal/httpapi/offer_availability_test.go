@@ -42,7 +42,7 @@ func listedOffer(t *testing.T, role string, direct ...*wire.DirectFundingTerms) 
 	d, _ := market.ReadDetails(fixture.Trade)
 	authority.CheckpointScript = fixture.Checkpoint
 	reader := &tradeIndexer{}
-	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	server := httptest.NewServer(api.testHandler(nil))
 	t.Cleanup(server.Close)
 	maker, taker := newBrowser(t, server), newBrowser(t, server)
@@ -69,44 +69,40 @@ func TestDirectFundingStandingReservation(t *testing.T) {
 	review := market.TakeReview{Candidate: listed, Terms: d, ActiveSigner: d.Operator}
 	review.Terms.AcceptedRate = &d.Rate
 	open := taker.standingPresentation(listed.Id, "open", &market.StandingPresentation{New: true})
-	prepare := func(trade wire.Trade, operation string) wire.TradeCommand {
-		return signFixtureTrade(taker, trade, "match", market.TradePayload{Standing: open, Operation: operation}).Command
+	type attempt struct {
+		signed wire.SignedTradeCommand
+		grant  store.TakeWriterGrant
 	}
-	first := prepare(listed, strings.Repeat("21", 32))
-	second := prepare(listed, strings.Repeat("31", 32))
-	proof, refusal := api.privateStanding(first, open)
+	prepare := func(trade wire.Trade, prefix string) attempt {
+		grant := store.TakeWriterGrant{Actor: taker.actor, Funding: strings.Repeat(prefix+"1", 32), Return: strings.Repeat(prefix+"2", 32)}
+		signed := signFixtureTrade(taker, trade, "match", market.TradePayload{Standing: open, Operation: grant.Funding})
+		return attempt{signed, grant}
+	}
+	first, second := prepare(listed, "2"), prepare(listed, "3")
+	proof, refusal := api.privateStanding(first.signed.Command, open)
 	if refusal != "" {
 		t.Fatal(refusal)
 	}
-	proof.WriterKey = market.TradeWriterKey(taker.actor, listed.Id, d.Generation)
-	grants := map[string]store.TakeWriterGrant{
-		first.CommandId:  {Actor: taker.actor, Funding: strings.Repeat("21", 32), Return: strings.Repeat("22", 32)},
-		second.CommandId: {Actor: taker.actor, Funding: strings.Repeat("31", 32), Return: strings.Repeat("32", 32)},
+	submit := func(a attempt, terms market.TakeReview) error {
+		exact := wire.StoredCoordinatorRecovery{Recovery: *a.signed.Recovery}
+		_, err := api.Store.PrepareTake(ctx, a.signed, terms, exact, *proof, a.grant.Funding, a.grant.Return)
+		return err
 	}
-	exact := func(c wire.TradeCommand) wire.StoredCoordinatorRecovery {
-		return wire.StoredCoordinatorRecovery{Recovery: wire.CoordinatorRecovery{
-			Account: taker.actor, Actor: c.Actor, Authority: d.Arbiter, TradeId: c.TradeId,
-			Generation: d.Generation, OperationId: c.CommandId, Phase: "match", RequestDigest: market.TradeDigest(c),
-		}}
-	}
-	dust := prepare(listed, strings.Repeat("11", 32))
+	dust := prepare(listed, "1")
 	belowDust := review
 	belowDust.Candidate.PrincipalSats = "1"
-	for _, attempt := range []market.TakeReview{belowDust, review} {
-		if _, err := api.Store.PrepareTake(ctx, dust, attempt, exact(dust), proof); !errors.Is(err, store.ErrTakeAdmission) {
+	for _, terms := range []market.TakeReview{belowDust, review} {
+		if err := submit(dust, terms); !errors.Is(err, store.ErrTakeAdmission) {
 			t.Fatalf("sub-dust admission refusal was not retained: %v", err)
 		}
 	}
-	status, err := api.Store.ReadTakeStatus(ctx, dust, exact(dust).Recovery, strings.Repeat("11", 32), d.Arbiter)
+	status, err := api.Store.ReadTakeStatus(ctx, dust.signed.Command, *dust.signed.Recovery, dust.grant.Funding, d.Arbiter)
 	if err != nil || status.State != "refused" {
 		t.Fatalf("refused Take status: %+v %v", status, err)
 	}
 	outcomes := make(chan error, 2)
-	for _, c := range []wire.TradeCommand{first, second} {
-		go func() {
-			_, err := api.Store.PrepareTake(ctx, c, review, exact(c), proof, grants[c.CommandId])
-			outcomes <- err
-		}()
+	for _, a := range []attempt{first, second} {
+		go func() { outcomes <- submit(a, review) }()
 	}
 	winners := 0
 	for range 2 {
@@ -121,31 +117,37 @@ func TestDirectFundingStandingReservation(t *testing.T) {
 		t.Fatalf("standing reservation produced %d admissions", winners)
 	}
 	var original store.TakeWriterGrant
-	for _, c := range []wire.TradeCommand{first, second} {
-		saved, err := api.Store.HasCoordinatorRecovery(ctx, exact(c).Recovery)
+	for _, a := range []attempt{first, second} {
+		saved, err := api.Store.HasCoordinatorRecovery(ctx, *a.signed.Recovery)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if saved {
-			original = grants[c.CommandId]
-			if _, err = api.Store.PrepareTake(ctx, c, review, exact(c), proof, original); err != nil {
+			original = a.grant
+			if err = submit(a, review); err != nil {
 				t.Fatal("exact admission retry changed:", err)
+			}
+			var pending wire.SignedTradeCommand
+			if err := api.Store.Pool.QueryRow(ctx, `SELECT signed FROM arket_v1.pending_takes WHERE actor=$1 AND operation=$2`, taker.actor, original.Funding).Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			if pending.Command != a.signed.Command || pending.Signature != a.signed.Signature || pending.Recovery != nil || pending.TakeObservation != nil {
+				t.Fatal("pending observation must retain only the exact signed consent")
 			}
 		}
 	}
 	var paused wire.Receipt
 	maker.call(t, "command", tradeSigned(maker, listed, "pause", offerGeneration(listed)), 200, &paused)
-	third := prepare(paused.Trade, strings.Repeat("41", 32))
-	if _, err = api.Store.PrepareTake(ctx, third, review, exact(third), proof); !errors.Is(err, store.ErrTakeAdmission) {
+	if err = submit(prepare(paused.Trade, "4"), review); !errors.Is(err, store.ErrTakeAdmission) {
 		t.Fatal("paused listing admitted funding:", err)
 	}
 	var resumed wire.Receipt
 	maker.call(t, "command", tradeSigned(maker, paused.Trade, "resume", offerGeneration(paused.Trade)), 200, &resumed)
-	newAttempt := prepare(resumed.Trade, strings.Repeat("41", 32))
-	latest := store.TakeWriterGrant{Actor: taker.actor, Funding: strings.Repeat("41", 32), Return: strings.Repeat("42", 32)}
-	if _, err = api.Store.PrepareTake(ctx, newAttempt, review, exact(newAttempt), proof, latest); !errors.Is(err, store.ErrTakeAdmission) {
+	newAttempt := prepare(resumed.Trade, "4")
+	if err = submit(newAttempt, review); !errors.Is(err, store.ErrTakeAdmission) {
 		t.Fatal("a newer listing revision must retain the unresolved take:", err)
 	}
+	latest := newAttempt.grant
 	writer := wire.WriterCommand{Key: taker.actor, Scope: &struct {
 		Actor      string `json:"actor"`
 		Generation string `json:"generation"`
@@ -164,6 +166,30 @@ func TestDirectFundingStandingReservation(t *testing.T) {
 func offerGeneration(trade wire.Trade) market.TradePayload {
 	d, _ := market.ReadDetails(trade)
 	return market.TradePayload{Generation: d.Generation}
+}
+
+func TestTakeReturnRequiresOneExactContribution(t *testing.T) {
+	api, _, taker, listed, _, reader := listedOffer(t, "buyer")
+	p := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil)
+	validate := func() error {
+		_, _, _, err := api.TradeAuthority.ValidateTakeReturn(listed, signFixtureTrade(taker, listed, "match", p))
+		return err
+	}
+	if err := validate(); err != nil {
+		t.Fatal(err)
+	}
+	lock := p.Locks[0]
+	for name, locks := range map[string][]market.Lock{"missing": nil, "extra": {lock, lock}} {
+		p.Locks = locks
+		if validate() == nil {
+			t.Fatalf("accepted %s contribution", name)
+		}
+	}
+	p.Locks = []market.Lock{lock}
+	p.Operation = strings.Repeat("00", 32)
+	if validate() == nil {
+		t.Fatal("accepted a different funding operation")
+	}
 }
 
 func TestLosingTakeAfterOfferRenewal(t *testing.T) {
@@ -199,6 +225,16 @@ func TestLosingTakeAfterOfferRenewal(t *testing.T) {
 				Minimum: *listed.MinimumSats, Principal: listed.PrincipalSats, Fiat: listed.FiatMinor, MakerRole: string(listed.MakerRole),
 				Person: &person, RenewFrom: d.Generation, Generation: "33333333-0000-4000-8000-000000000001",
 			}), 200, &renewed)
+			// The old key stays bound even after the live row has been replaced.
+			duplicate := wire.Trade{Id: "10000000-0000-4000-8000-" + randomToken()[:12], Revision: "0"}
+			var refusal wire.Failure
+			maker.call(t, "command", tradeSigned(maker, duplicate, "draft", market.TradePayload{
+				Minimum: *listed.MinimumSats, Principal: listed.PrincipalSats, Fiat: listed.FiatMinor, MakerRole: string(listed.MakerRole),
+				Person: &d.Maker, Generation: d.Generation,
+			}), 409, &refusal)
+			if refusal.Code != "trade_exists" {
+				t.Fatalf("archived publication key: %s", refusal.Code)
+			}
 			taker.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: signed}, 409, nil)
 			taker.call(t, "command", signed, 409, nil)
 			writer := newWriter(t, taker.key)
@@ -213,7 +249,10 @@ func TestLosingTakeAfterOfferRenewal(t *testing.T) {
 			}
 			taker.call(t, "writer", writer.sign("claim", "0", "", "", ""), 200, nil)
 			for _, op := range []string{p.Operation, randomToken()} {
-				taker.call(t, "writer", writer.sign("authorize", "1", op, "submit", randomToken()), 403, nil)
+				signed := writer.sign("dispatch", "1", op, "submit", randomToken())
+				if failure := api.writerScopeCall(t.Context(), signed.Command, &writerSubmission{}); failure == nil || failure.Status != 403 || failure.Code != "trade_authority" {
+					t.Fatal("renewed offer accepted a dispatch under the previous grant", failure)
+				}
 			}
 			request := map[string]any{"phase": "return", "signed": signed}
 			if path == "ordinary" {
@@ -336,7 +375,9 @@ func TestOfferAvailabilityExactReceiptsAndAuthority(t *testing.T) {
 				t.Fatal("stale resume reopened or reread the offer")
 			}
 			var spent int
-			api.Store.Pool.QueryRow(ctx, `SELECT count(*) FROM arket_v1.standing_spent WHERE trade_id=$1`, listed.Id).Scan(&spent)
+			if err := api.Store.Pool.QueryRow(ctx, `SELECT count(*) FROM arket_v1.standing_spent`).Scan(&spent); err != nil {
+				t.Fatal(err)
+			}
 			if spent != 0 {
 				t.Fatal("availability consumed standing")
 			}

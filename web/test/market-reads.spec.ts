@@ -1,48 +1,30 @@
-import {test,expect} from "@playwright/test";
-import {createServer} from "vite";
+import {expect} from "@playwright/test";
+import {test} from "./module-test";
 
-test("trade retries retain the original review and wallet failure at phone width",async({page})=>{
- await page.setViewportSize({width:390,height:844});
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
- try{
-  await server.listen();const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("trade retries retain the original review and wallet failure at phone width",async({page,moduleURL})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(moduleURL);
   const result=await page.evaluate(async()=>{const {tradeFailureProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return tradeFailureProbe();});
   expect(result).toEqual({cancellationRetry:true,wrongRetry:false,reviewOpen:true,calls:["cancel_early","lock"],
    duplicateFunding:false,busyStatus:"Securing trade funds…",blockedStatus:"Securing this trade is paused.",walletAction:true,exactError:true,genericError:false});
- }finally{await server.close();}
 });
 
-test("an overdue disputed trade keeps background renewal quiet and recovers without polling",async({page})=>{
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
- try{
-  await server.listen();const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("an overdue disputed trade keeps background renewal quiet and recovers without polling",async({page,moduleURL})=>{
+  await page.goto(moduleURL);
   const result=await page.evaluate(async()=>{const {disputeRenewalProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return disputeRenewalProbe();});
   expect(result).toEqual({quiet:true,actionable:true,recoveryOpened:true,checks:3,cleared:true});
- }finally{await server.close();}
 });
 
-test("offer controls retry the saved action even before pending membership arrives",async({page})=>{
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
- try{
-  await server.listen();const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("offer controls retry the saved action even before pending membership arrives",async({page,moduleURL})=>{
+  await page.goto(moduleURL);
   const result=await page.evaluate(async()=>{const {offerAvailabilityProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return offerAvailabilityProbe();});
   expect(result).toEqual({before:"Resume offer",after:{label:"Check saved result",status:"Checking whether your offer paused. Retry the saved action to check its result."},
     reconciled:"Resume offer",calls:["resume","pause"]});
- }finally{await server.close();}
 });
 
-test("marketplace read owner reuses complete replies and preserves newer hints and accounts",async({page})=>{
- test.setTimeout(60000);
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,strictPort:false,hmr:false}});
- try{
-  await server.listen();const address=server.httpServer!.address();if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("marketplace read owner reuses complete replies and preserves newer hints and accounts",async({page,moduleURL})=>{
+  test.setTimeout(60000);
+  await page.goto(moduleURL);
   const samples=await page.evaluate(async()=>{const {marketReadProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return marketReadProbe();});
   console.info(JSON.stringify({fixture:"marketplace response reuse",samples,live:false}));
   expect(samples).toEqual([
@@ -81,15 +63,10 @@ test("marketplace read owner reuses complete replies and preserves newer hints a
    {fixture:"public market publication",listingReads:0},
    {fixture:"open public listing",listingReads:1},
   ]);
- }finally{await server.close();}
 });
 
-test("an offer, a selected listing and saved details keep independent warnings for one observer",async({page})=>{
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
- try{
-   await server.listen();const address=server.httpServer!.address();
-   if(!address||typeof address==="string")throw Error("No fixture port.");
-   await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("an offer, a selected listing and saved details keep independent warnings for one observer",async({page,moduleURL})=>{
+  await page.goto(moduleURL);
    const result=await page.evaluate(async()=>{
      const {marketReadWarningProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");
      return marketReadWarningProbe();
@@ -101,15 +78,10 @@ test("an offer, a selected listing and saved details keep independent warnings f
      stale:{...listing,offers:"Offer update is still loading.",published:false},
      afterRemoval:clear,reopened:clear,beforeSwitch:listing,afterSwitch:clear,
    });
- }finally{await server.close();}
 });
 
-test("a recent or history retry clears only the matching persona grant warning",async({page})=>{
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
- try{
-  await server.listen();const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("a recent or history retry clears only the matching persona grant warning",async({page,moduleURL})=>{
+  await page.goto(moduleURL);
   for(const withHistory of [false,true]){
    const result=await page.evaluate(async withHistory=>{
      const {personaGrantProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");
@@ -118,16 +90,11 @@ test("a recent or history retry clears only the matching persona grant warning",
    expect(result).toEqual({recent:{warning:withHistory,owner:true,revision:"7"},attempts:withHistory?[2,2]:[2],
      heads:withHistory?[1,1]:[1],history:withHistory?1:0,warning:""});
   }
- }finally{await server.close();}
 });
 
-test("reconnect checks unchanged and completed trades across the 50 row and 4 MiB limits",async({page})=>{
- test.setTimeout(60_000);
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
- try{
-  await server.listen();const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("reconnect checks unchanged and completed trades across the 50 row and 4 MiB limits",async({page,moduleURL})=>{
+  test.setTimeout(60_000);
+  await page.goto(moduleURL);
   for(const [count,payloadBytes,boundary] of [[50,0,0],[51,0,50],[12,370*1024,11]]){
    const result=await page.evaluate(async args=>{
      const {reconnectPageProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");
@@ -136,51 +103,30 @@ test("reconnect checks unchanged and completed trades across the 50 row and 4 Mi
    expect(result).toEqual({boundary,unchanged:{active:count,reads:boundary?["7"]:[],error:""},
      completed:{active:count-1,history:1,selected:"completed",reads:["8"],error:""}});
   }
- }finally{await server.close();}
 });
 
-test("authenticated recent details correct the cached room even at the same revision",async({page})=>{
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
- try{
-  await server.listen();const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("authenticated recent details correct the cached room even at the same revision",async({page,moduleURL})=>{
+  await page.goto(moduleURL);
   const result=await page.evaluate(async()=>{const {cachedTradeCorrectionProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return cachedTradeCorrectionProbe();});
   expect(result).toEqual({before:{room:"funded",confirmed:false},corrected:"completed",room:"completed",details:true,received:true,
     confirmed:true,history:["completed"],active:0,view:"completed",reads:0,notices:["completed"],saved:["completed"]});
- }finally{await server.close();}
 });
 
-test("only the visible conversation catches up, including a hint during a held read",async({page})=>{
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
- try{
-  await server.listen();const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("only the visible conversation catches up, including a hint during a held read",async({page,moduleURL})=>{
+  await page.goto(moduleURL);
   const result=await page.evaluate(async()=>{const {chatReadProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return chatReadProbe();});
   console.info(JSON.stringify({fixture:"visible conversation",...result}));
   expect(result).toEqual({unrelated:0,otherThreads:0,hidden:0,reopened:{reads:1,latest:true},gap:{reads:1,latest:true},whileHeld:1,afterHeld:2,keptHistory:true});
- }finally{await server.close();}
 });
 
-test("maker room catches up during a throttled read and notification navigation joins the retry",async({page})=>{
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
- try{
-  await server.listen();const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("maker room catches up during a throttled read and notification navigation joins the retry",async({page,moduleURL})=>{
+  await page.goto(moduleURL);
   const result=await page.evaluate(async()=>{const {staleMakerProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return staleMakerProbe();});
   expect(result).toEqual({opened:"4",reads:2,room:"matched"});
- }finally{await server.close();}
 });
 
-test("room sync distinguishes deferred wallet wakes from covered coordinator revisions",async({page})=>{
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
- try{
-  await server.listen();const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No fixture port.");
-  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+test("room sync distinguishes deferred wallet wakes from covered coordinator revisions",async({page,moduleURL})=>{
+  await page.goto(moduleURL);
   const result=await page.evaluate(async()=>{const {roomSyncProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return roomSyncProbe();});
   expect(result).toEqual({held:1,repeated:2,unrelated:2,coalesced:3,recovered:5,applied:5});
- }finally{await server.close();}
 });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
+import {signDirectFixture} from "../../test/trade-fixture";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {escrowOutput} from "../wallet/contracts";
 import {financialPSBT} from "../wallet/psbt";
@@ -46,21 +47,16 @@ test("both signatures pin the schedule across restore, repricing and early retur
     const trade={...f.initial,economics,maker_bond_sats:"20000",taker_bond_sats:"20000",
       maker_fee_sats:"1500",taker_fee_sats:"2000"};
     for (const lock of d.locks) lock.value=lockValue(trade,d,lock.role);
-    const maker=JSON.parse(d.makerConsent.command.payload);
-    const taker=JSON.parse(d.takerConsent!.command.payload);
-    const mismatch={...economics,slashBps:6000};
-    const signed=(makerTerms:TradeEconomics|undefined,takerTerms:TradeEconomics|undefined)=>({
-      ...trade,details:JSON.stringify({...d,
-        makerConsent:f.signed("buyer","draft",{...maker,economics:makerTerms}),
-        takerConsent:f.signed("seller","match",{...taker,economics:takerTerms}),
-      }),
-    });
-    const restored=checkpointTrade(signed(economics,economics));
+    await signDirectFixture({...f,trade,data:d});
+    const restored=checkpointTrade(trade);
     verifyTradeConsent(restored);
     assert.deepEqual(restored.economics,economics);
-    for(const other of [undefined,mismatch]){
-      assert.throws(()=>verifyTradeConsent(signed(other,economics)),/signed limits/);
-      assert.throws(()=>verifyTradeConsent(signed(economics,other)),/signed limits/);
+    for(const other of [undefined,{...economics,slashBps:6000}]){
+      const changed={...d};
+      await signDirectFixture({...f,trade:{...trade,economics:other},data:changed});
+      for(const field of ["makerConsent","takerConsent"] as const){
+        assert.throws(()=>verifyTradeConsent(restored,{...d,[field]:changed[field]}),/signed limits/);
+      }
     }
     assert.throws(()=>verifyTradeConsent({...restored,maker_fee_sats:"500"}),/fee policy/);
     assert.throws(()=>verifyTradeConsent({...restored,economics:undefined}),/fee policy/);

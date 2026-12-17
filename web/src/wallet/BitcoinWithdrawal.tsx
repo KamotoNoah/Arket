@@ -28,11 +28,8 @@ export function BitcoinWithdrawal({
   const saved = state.withdrawal,
     quote = saved?.phase === "review" ? saved.review : undefined,
     review = quote?.id === editingReview ? undefined : quote;
-  const pending =
-    saved?.phase === "running" ||
-    (!!saved?.id && !!state.financialRecovery?.unresolved);
-  const unknown = !!saved?.id && saved.phase === "paused" &&
-    (saved.source === "sdk" || !!state.financialRecovery?.unresolved);
+  const pending = saved?.phase === "running";
+  const unknown = !!saved?.id && saved.phase === "paused";
   // A fresh form or an edited quote is presentation only. Neither discards
   // the retained operation nor grants permission to register another batch.
   const showForm =
@@ -168,17 +165,6 @@ export function BitcoinWithdrawal({
                 Its funds stay reserved. You can spend other available funds.</>}
               </Notice>
             )}
-          {saved.phase === "paused" &&
-            saved.source!=="sdk"&&
-            !!state.financialRecovery?.unresolved && (
-              <Button
-                variant="primary"
-                disabled={busy || !state.recoveryVerified}
-                onClick={() => void run(() => wallet.writer("resume",saved.id))}
-              >
-                Continue saved withdrawal
-              </Button>
-            )}
           {saved.txid && (
             <Button
               disabled={busy}
@@ -191,7 +177,7 @@ export function BitcoinWithdrawal({
               Check Bitcoin confirmation
             </Button>
           )}
-          {saved.source==="sdk"&&saved.phase==="paused"&&!saved.txid&&<Disclosure title="Provider confirmation needed">
+          {saved.phase==="paused"&&!saved.txid&&<Disclosure title="Provider confirmation needed">
             <p>The withdrawal record is saved. A missing reply does not confirm cancellation. Arket will not send a replacement while the result is unknown.</p>
             <code>{saved.id}</code>
           </Disclosure>}

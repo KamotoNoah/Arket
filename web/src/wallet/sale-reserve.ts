@@ -1,42 +1,44 @@
 import {ArkAddress,canSpendOffchain,type Wallet} from "@arkade-os/sdk";
-import {hex,type Trade} from "../protocol";
-import {details,type SettlementPlan,type TradeMember} from "../trade/model";
-import type {EscrowFunding} from "./escrow-exit";
-import type {FinancialJournal,FinancialOperation,SubmitRecord} from "./financial";
-import {financialPSBT,selectedInputs} from "./psbt";
+import {hex} from "../protocol";
+import {makerBondMaturity} from "../trade/lifecycle";
+import {details,type SettlementPlan,type TradeDetails,type TradeMember} from "../trade/model";
+import type {EscrowFunding,FinancialJournal,FinancialOperation,SubmitRecord} from "./financial";
+import {financialPSBT,parseSubmit} from "./psbt";
 
 // The sale stays in the maker's own wallet at publication output 1. Only
 // output 0 is subject to the offer timeout. A hold is never a spend signature.
 export function saleReserveUntil(funding?:EscrowFunding){
-  const trade=funding?.trade;
-  if(trade?.action!=="publish")return;
-  const d=details(trade.snapshot);
-  if(d.directFunding?.autoPairSellerMaxSats)return d.latestMatchAt!+d.directFunding.fundingWindow;
+  if(funding?.snapshot.state!=="draft")return;
+  const d=details(funding.snapshot);
+  if(!d.directFunding.autoPairSellerMaxSats)return;
+  const maturity=makerBondMaturity(d);
+  if(!maturity)throw new Error("The sale reserve has no valid signed deadline.");
+  return maturity;
 }
 
 export function reserveSpentBy(submit:SubmitRecord){
-  const trade=submit.payment?.trade;
+  const trade=submit.payment;
   if(!trade||trade.member.actor!==trade.snapshot.maker||trade.snapshot.maker_role!=="seller")return;
   const d=details(trade.snapshot);
   if(!d.directFunding?.autoPairSellerMaxSats||d.makerBondPaired)return;
   const bond=d.locks.find(l=>l.role==="maker_bond");
-  if(bond?.vout===0&&selectedInputs(submit.request).some(p=>p.txid===bond.txid&&p.vout===0&&p.script===bond.script&&p.value===BigInt(bond.value)))return bond.txid;
+  if(bond?.vout===0&&parseSubmit(submit.request).inputs.some(p=>p.txid===bond.txid&&p.vout===0&&p.script===bond.script&&p.value===BigInt(bond.value)))return bond.txid;
 }
 
 // Batch returns and rollovers can consume the deposit without a local payment.
 // Retire only the hold from this maker's own authenticated publication.
-export async function retireSale(journal:FinancialJournal,trade:Trade,current:()=>void){
-  const d=details(trade);
+export async function retireSale(journal:FinancialJournal,d:TradeDetails,current:()=>void){
+  const draft=d.makerConsent.command;
   let generation=d.generation,id:string|undefined;
-  if(d.directFunding?.autoPairSellerMaxSats){
+  if(d.directFunding.autoPairSellerMaxSats){
     if(d.makerBondPaired)return;
     id=d.locks.find(l=>l.role==="maker_bond")?.txid;
   }else{
     // After a lost rollover reply only the new offer may be available.
     // Its verified maker consent identifies the exact previous deposit.
-    const {renewFrom,payout}=JSON.parse(d.makerConsent.command.payload);
+    const {renewFrom,payout}=JSON.parse(draft.payload);
     if(!renewFrom||!payout||renewFrom===generation)return;
-    const [bond,other]=selectedInputs(payout);
+    const [bond,other]=parseSubmit(payout).inputs;
     if(other||bond.vout!==0)return;
     id=bond.txid;
     generation=renewFrom;
@@ -47,8 +49,8 @@ export async function retireSale(journal:FinancialJournal,trade:Trade,current:()
   // Retire only the optional output hold. The original inputs remain excluded
   // until the journal independently observes the funding transaction.
   if(!entry?.saleUntil||!entry.stages.has("finalize")||submit?.stage!=="submit")return;
-  const publish=submit.funding?.trade;
-  if(!publish||publish.action!=="publish"||publish.member.actor!==trade.maker||publish.member.id!==trade.id||
+  const publish=submit.funding;
+  if(!publish||publish.snapshot.state!=="draft"||publish.member.actor!==draft.actor||publish.member.id!==draft.trade_id||
     publish.member.generation!==generation||publish.member.address!==d.maker.address||
     generation===d.generation&&details(publish.snapshot).makerConsent.signature!==d.makerConsent.signature)return;
   await journal.prepare(id,{stage:"sale-retired",arkTxid:id},current);
@@ -56,14 +58,13 @@ export async function retireSale(journal:FinancialJournal,trade:Trade,current:()
 }
 
 export function checkSaleOutput(funding:EscrowFunding,tx:ReturnType<typeof financialPSBT>){
-  const trade=funding.trade;
-  if(trade?.action!=="publish")return;
-  const d=details(trade.snapshot),cap=d.directFunding?.autoPairSellerMaxSats;
+  if(funding.snapshot.state!=="draft")return;
+  const d=details(funding.snapshot),cap=d.directFunding?.autoPairSellerMaxSats;
   if(!cap)return;
   const output=tx.getOutput(1);
-  if(!funding.owned?.includes(1)||!output?.script||output.amount!==BigInt(cap)||
-    trade.member.actor!==trade.snapshot.maker||trade.member.address!==d.maker.address||
-    hex(output.script)!==hex(ArkAddress.decode(trade.member.address).pkScript))
+  if(!output?.script||!Object.hasOwn(funding.contracts,hex(output.script))||output.amount!==BigInt(cap)||
+    funding.member.actor!==funding.snapshot.maker||funding.member.address!==d.maker.address||
+    hex(output.script)!==hex(ArkAddress.decode(funding.member.address).pkScript))
     throw new Error("The sale reserve differs from the approved amount or wallet.");
 }
 
@@ -77,9 +78,9 @@ export function salePublication(plan:SettlementPlan,member:TradeMember,operation
     !d.fundingDeadline||Date.now()>=d.fundingDeadline*1000||operation?.status!=="observed"||operation.id!==bond.txid||
     !operation.saleUntil||operation.saleUntil<d.fundingDeadline)return;
   const submit=operation.stages.get("submit");
-  if(submit?.stage!=="submit"||submit.protocol!=="arket.market.v1"||!submit.funding?.trade)return;
-  const saved=submit.funding.trade,original=details(saved.snapshot);
-  if(saved.action!=="publish"||saved.snapshot.id!==trade.id||saved.snapshot.maker!==member.actor||
+  if(submit?.stage!=="submit"||submit.protocol!=="arket.market.v1"||!submit.funding)return;
+  const saved=submit.funding,original=details(saved.snapshot);
+  if(saved.snapshot.state!=="draft"||saved.snapshot.id!==trade.id||saved.snapshot.maker!==member.actor||
     saved.member.id!==trade.id||saved.member.generation!==d.generation||
     saved.member.address!==member.address||original.makerConsent.signature!==d.makerConsent.signature||
     original.directFunding?.autoPairSellerMaxSats!==cap||saved.snapshot.principal_sats!==cap||

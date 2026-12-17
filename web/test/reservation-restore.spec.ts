@@ -1,10 +1,9 @@
-import {receiveArkAddress, confirmOffer,prepareOfferReview} from "./helpers";
-import {confirmTradeAction} from "./helpers";
+import {receiveArkAddress,createWallet,connectWallet,restoreWallet,configureRecovery} from "./helpers";
+import {confirmOffer,prepareOfferReview,confirmTradeAction,navigate,openSavedTrade} from "../../scripts/live-browser";
 import {test,expect} from '@playwright/test';
 import {ArkAddress} from '@arkade-os/sdk';
 import {boardingFixture} from './boarding-fixture';
 import {relayFixture} from './relay-fixture';
-import {createWallet,connectWallet,navigate,restoreWallet,configureRecovery,openSavedTrade} from './helpers';
 
 for(const dispatched of [false,true])test(`stale authenticated backups cannot admit a newer ${dispatched?'accepted':'unsent'} deposit during coordinator outage`,async({browser})=>{
  test.setTimeout(90000);

@@ -1,4 +1,6 @@
+import "fake-indexeddb/auto";
 import {test} from "node:test";
+import {FinancialJournal,resumeFinancial} from "./financial";
 import assert from "node:assert/strict";
 import {paidTradeFixture,tradeCryptoFixture,withdrawalCryptoFixture,refundCryptoFixture} from "../../test/trade-fixture";
 import {
@@ -11,24 +13,25 @@ import {
   payouts,
   payoutAmounts,
   validateTradePolicy,
-  ownedPayouts,
   selectTradeAmount,
-  fundingTargets,
+  fundingTarget,
   settlementPlan,
   verifyRefundConsent,
+  verifyTradePayment,
 } from "../trade/model";
 import {signPayout} from "./trade";
-import {psbtString, financialPSBT, verifySubmissionResponse, withholdCheckpoints} from "./psbt";
-import {validatePayment} from "./payment";
+import {psbtString, financialPSBT, parseSubmit, verifySubmissionResponse, withholdCheckpoints} from "./psbt";
 import {MultisigTapscript,verifyTapscriptSignatures,combineTapscriptSigs} from "@arkade-os/sdk";
 import {hex} from "../protocol";
 
 test("range funding keeps the maximum maker bond separate from the selected taker bond",async()=>{
  const f=await tradeCryptoFixture("buyer");try{
   const selected=selectTradeAmount({...f.trade,details:JSON.stringify({...f.data,locks:f.data.locks.filter(lock=>lock.role==="maker_bond").map(lock=>({...lock,value:10000}))}),minimum_sats:"100000",maximum_sats:"200000",maximum_fiat_minor:"20000",maker_bond_sats:"10000"},"12346");
-  const targets=fundingTargets({...selected,state:"listed"},f.sellerMember.actor);
-  assert.deepEqual(targets.map(target=>[target.binding.role,target.value]),[["taker_bond",129633]]);
+  const target=fundingTarget({...selected,state:"listed"},f.sellerMember.actor);
+  assert.deepEqual([target.binding.role,target.value,target.vout],["taker_bond",129633,0]);
   assert.equal(selected.maker_bond_sats,"10000");
+  assert.throws(()=>fundingTarget({...selected,state:"listed"},f.buyerMember.actor),/unavailable/);
+  assert.throws(()=>fundingTarget({...f.trade,state:"listed"},f.sellerMember.actor),/already locked/);
  }finally{f.close();}
 });
 
@@ -40,7 +43,7 @@ for(const role of ["buyer","seller"] as const)test(`cooperative ${role}-maker re
       pendingProof:psbtString(await f.arbiter.sign(financialPSBT(f.early.pendingProof)))};
     const full=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,approved);
     validatePayoutBundle(f.trade,full,f.template,[f.data.maker.key,f.data.taker!.key,f.data.arbiter]);
-    validatePayment(withholdCheckpoints(full),{destination:"fixture",owned:[1],trade:{member:f.sellerMember,snapshot:checkpointTrade(f.trade),pendingProof:full.pendingProof,checkpointTxs:full.checkpointTxs}});
+    verifyTradePayment(withholdCheckpoints(full),{destination:"fixture",member:f.sellerMember,snapshot:checkpointTrade(f.trade),pendingProof:full.pendingProof,checkpointTxs:full.checkpointTxs});
     const saved=f.data.refundConsent;
     delete f.data.refundConsent;f.trade.details=JSON.stringify(f.data);
     assert.throws(()=>verifyRefundConsent(f.trade,full),/consent/);
@@ -64,10 +67,11 @@ for(const [role,roles,amounts] of [
       pendingProof:psbtString(await f.arbiter.sign(financialPSBT(f.early.pendingProof)))};
     const full=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,approved);
     validatePayoutBundle(f.trade,full,f.template,[f.data.maker.key,f.data.taker!.key,f.data.arbiter]);
-    for(const [member,owner] of [[f.buyerMember,"buyer"],[f.sellerMember,"seller"]] as const){
-      const payment={destination:"fixture",owned:ownedPayouts(f.trade,owner),trade:{member,snapshot:checkpointTrade(f.trade),pendingProof:full.pendingProof,checkpointTxs:full.checkpointTxs}};
-      validatePayment(withholdCheckpoints(full),payment);
-      assert.throws(()=>validatePayment(withholdCheckpoints(full),{...payment,owned:[99]}),/consent differs/);
+    for(const member of [f.buyerMember,f.sellerMember]){
+      const payment={destination:"fixture",member,snapshot:checkpointTrade(f.trade),pendingProof:full.pendingProof,checkpointTxs:full.checkpointTxs};
+      verifyTradePayment(withholdCheckpoints(full),payment);
+      const forged={...payment,owned:[99]};
+      assert.throws(()=>verifyTradePayment(withholdCheckpoints(full),forged),/unsupported instructions/);
     }
     const before=f.trade.details;
     f.trade.details=JSON.stringify({...f.data,refundConsent:undefined});
@@ -105,14 +109,24 @@ for(const role of ["buyer","seller"] as const)test(`SDK ${role}-maker trade bind
       checkpointTxs:await Promise.all(seller.checkpointTxs.map(async cp=>psbtString(await f.arbiter.sign(financialPSBT(cp))))),
       pendingProof:psbtString(await f.arbiter.sign(financialPSBT(seller.pendingProof)))};
     const required=[f.data.maker.key,f.data.taker!.key,f.data.arbiter];validatePayoutBundle(f.trade,complete,f.template,required);
-    const withheld=withholdCheckpoints({signedArkTx:complete.signedArkTx,checkpointTxs:complete.checkpointTxs});
-    validatePayment(withheld,{destination:"fixture",owned:[0],trade:{member:f.buyerMember,snapshot:f.trade,pendingProof:complete.pendingProof,checkpointTxs:complete.checkpointTxs}});
-    assert.throws(()=>validatePayment(complete,{destination:"fixture",owned:[0],trade:{member:f.buyerMember,snapshot:f.trade,pendingProof:complete.pendingProof,checkpointTxs:complete.checkpointTxs}}),/unsigned request/);
+    const withheld=withholdCheckpoints(complete);
+    assert.deepEqual(Object.keys(withheld),["signedArkTx","checkpointTxs"]);
+    const payment={destination:"fixture",member:f.buyerMember,snapshot:f.trade,pendingProof:complete.pendingProof,checkpointTxs:complete.checkpointTxs};
+    const verified=verifyTradePayment(withheld,payment);
+    assert.deepEqual(verified.bundle,complete);
+    assert.equal(verified.tx.id,f.template.arkTx.id);
+    assert.throws(()=>verifyTradePayment(complete,payment),/unsigned request/);
+    for(const checkpointTxs of [undefined,[]])assert.throws(()=>verifyTradePayment(withheld,
+      {...payment,checkpointTxs:checkpointTxs as string[]}),/checkpoint shares are missing/);
+    for(const checkpointTxs of [[...complete.checkpointTxs].reverse(),complete.checkpointTxs.slice(1)])
+      assert.throws(()=>verifyTradePayment(withheld,{...payment,checkpointTxs}),/unsigned request/);
     assert.equal(withheld.checkpointTxs.length,2);
+    const requiredByCheckpoint=new Map<string,string[]>();
     for(let i=0;i<2;i++){
       const initial=financialPSBT(withheld.checkpointTxs[i]);assert.equal(initial.getInput(0).tapScriptSig,undefined);
       const server=await f.operator.sign(initial),leaf=server.getInput(0).tapLeafScript![0][1].slice(0,-1);
       const signers=MultisigTapscript.decode(leaf).params.pubkeys.map(hex);
+      requiredByCheckpoint.set(initial.id,signers);
       assert.throws(()=>verifyTapscriptSignatures(server,0,signers),/Missing signatures from/);
       // Live operators normalize PSBT maps. Retained client signatures remain
       // valid; merging unrelated signing metadata must not block finalization.
@@ -124,24 +138,43 @@ for(const role of ["buyer","seller"] as const)test(`SDK ${role}-maker trade bind
       const combined=combineTapscriptSigs(shares,server);
       verifyTapscriptSignatures(combined,0,signers);assert.equal(combined.id,initial.id);
     }
-    for(const [member,index]of [[f.buyerMember,0],[f.sellerMember,1]] as const)validatePayment(complete,{destination:"fixture independent destination",owned:[index],trade:{member,snapshot:f.trade,pendingProof:complete.pendingProof}});
+    assert.deepEqual(payouts(f.trade).slice(0,2).map(out=>out.owner),["buyer","seller"]);
+    for(const member of [f.buyerMember,f.sellerMember])verifyTradePayment(withheld,{destination:"fixture independent destination",member,snapshot:f.trade,pendingProof:complete.pendingProof,checkpointTxs:complete.checkpointTxs});
     const compact=checkpointTrade({...f.trade,details:JSON.stringify({...f.data,materials:{peer:"unneeded encrypted graph".repeat(10000)},payout:f.early})});
     assert.equal(JSON.parse(compact.details!).materials,undefined);assert.equal(details(compact).payout,undefined);
-    validatePayment(complete,{destination:"fixture",owned:[0],trade:{member:f.buyerMember,snapshot:compact,pendingProof:complete.pendingProof}});
+    verifyTradePayment(withheld,{...payment,snapshot:compact});
     assert.equal(details(compact).makerConsent.signature,f.data.makerConsent.signature);
     const response={arkTxid:f.template.arkTx.id,finalArkTx:psbtString(await f.operator.sign(financialPSBT(complete.signedArkTx))),
       signedCheckpointTxs:await Promise.all(complete.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(financialPSBT(cp)))))};
-    verifySubmissionResponse(complete,response,f.data.operator);
-    verifySubmissionResponse(complete,{...response,signedCheckpointTxs:[...response.signedCheckpointTxs].reverse()},f.data.operator);
+    const checked=parseSubmit(complete);
+    verifySubmissionResponse(checked,response,f.data.operator);
+    verifySubmissionResponse(checked,{...response,signedCheckpointTxs:[...response.signedCheckpointTxs].reverse()},f.data.operator);
+    const journal=new FinancialJournal(crypto.randomUUID(),f.seller.recovery);
+    await journal.preparePayment(withheld,{...payment,member:f.sellerMember});
+    const reversed=await Promise.all([...withheld.checkpointTxs].reverse().map(async cp=>psbtString(await f.operator.sign(financialPSBT(cp)))));
+    let final:string[]=[];
+    await resumeFinancial(await journal.phase(response.arkTxid,"submit"),{
+      submitTx:async(signedArkTx,checkpointTxs)=>{
+        assert.deepEqual({signedArkTx,checkpointTxs},withheld);
+        return {...response,signedCheckpointTxs:reversed};
+      },
+      finalizeTx:async(id,cps)=>{assert.equal(id,response.arkTxid);final=cps;},
+    },f.data.operator,async()=>assert.fail("A payout must reuse its signed checkpoint shares."));
+    assert.deepEqual(final.map(cp=>financialPSBT(cp).id),reversed.map(cp=>financialPSBT(cp).id));
+    for(const cp of final.map(financialPSBT)){
+      const signers=requiredByCheckpoint.get(cp.id);
+      assert.ok(signers);
+      verifyTapscriptSignatures(cp,0,signers);
+    }
     for(const checkpoints of [response.signedCheckpointTxs.slice(1),[...response.signedCheckpointTxs,response.signedCheckpointTxs[0]],
       [response.signedCheckpointTxs[0],response.signedCheckpointTxs[0]]])
-      assert.throws(()=>verifySubmissionResponse(complete,{...response,signedCheckpointTxs:checkpoints},f.data.operator));
+      assert.throws(()=>verifySubmissionResponse(checked,{...response,signedCheckpointTxs:checkpoints},f.data.operator));
     const unexpected=financialPSBT(response.signedCheckpointTxs[0]);unexpected.updateOutput(0,{amount:unexpected.getOutput(0).amount!+1n},true);
-    assert.throws(()=>verifySubmissionResponse(complete,{...response,signedCheckpointTxs:[psbtString(unexpected),...response.signedCheckpointTxs.slice(1)]},f.data.operator));
+    assert.throws(()=>verifySubmissionResponse(checked,{...response,signedCheckpointTxs:[psbtString(unexpected),...response.signedCheckpointTxs.slice(1)]},f.data.operator));
     const altered=financialPSBT(complete.signedArkTx);altered.updateOutput(0,{amount:altered.getOutput(0).amount!-1n},true);altered.updateOutput(2,{amount:altered.getOutput(2).amount!+1n},true);
     assert.throws(()=>validatePayoutBundle(f.trade,{...complete,signedArkTx:psbtString(altered)},f.template,required),/approved template/);
-    assert.throws(()=>validatePayment({...complete,signedArkTx:psbtString(altered)},{destination:"fixture",owned:[0],trade:{member:f.buyerMember,snapshot:f.trade,pendingProof:complete.pendingProof}}),/allocation/);
-    assert.throws(()=>validatePayment(complete,{destination:"fixture",owned:[0],trade:{member:f.buyerMember,snapshot:{...f.trade,maker_fee_sats:"5000"},pendingProof:complete.pendingProof}}),/fee policy/);
+    assert.throws(()=>verifyTradePayment({...withheld,signedArkTx:psbtString(altered)},payment),/allocation/);
+    assert.throws(()=>verifyTradePayment(withheld,{...payment,snapshot:{...f.trade,maker_fee_sats:"5000"}}),/fee policy/);
     assert.throws(()=>verifyReleaseConsent(f.trade,{...complete,signedArkTx:psbtString(altered)}),/seller's exact authorization/);
     const metadata=financialPSBT(complete.checkpointTxs[0]),utxo=metadata.getInput(0).witnessUtxo!;
     metadata.updateInput(0,{witnessUtxo:{...utxo,amount:utxo.amount+1n}},true);
@@ -171,13 +204,13 @@ for(const role of ["buyer","seller"] as const)test(`unmatched ${role}-maker with
     f.trade.state="withdrawing";f.data.releaseConsent=f.consent;f.trade.details=JSON.stringify(f.data);
     const payout=await signPayout(f.wallet,f.maker,f.member,f.trade,released);
     validatePayoutBundle(f.trade,payout,payoutTemplate(f.wallet,f.trade),[f.data.maker.key,f.data.arbiter]);
-    const payment={destination:"fixture",owned:[0],trade:{member:f.member,snapshot:checkpointTrade(f.trade),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs}};
-    const request=withholdCheckpoints(payout);validatePayment(request,payment);
+    const payment={destination:"fixture",member:f.member,snapshot:checkpointTrade(f.trade),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs};
+    const request=withholdCheckpoints(payout);verifyTradePayment(request,payment);
     assert.equal(financialPSBT(request.signedArkTx).getOutput(0).amount,5000n);
     for(const changed of [{...f.trade,taker:"another-person"},{...f.trade,state:"matched" as const},
       {...f.trade,details:JSON.stringify({...f.data,locks:[{...f.data.locks[0],role:"principal"}]})}])assert.throws(()=>payouts(changed));
     const altered=financialPSBT(request.signedArkTx);altered.updateOutput(0,{amount:9999n},true);
-    assert.throws(()=>validatePayment({...request,signedArkTx:psbtString(altered)},payment),/exact maker bond/);
+    assert.throws(()=>verifyTradePayment({...request,signedArkTx:psbtString(altered)},payment),/exact maker bond/);
     const metadata=financialPSBT(payout.checkpointTxs[0]),utxo=metadata.getInput(0).witnessUtxo!;
     metadata.updateInput(0,{witnessUtxo:{...utxo,amount:9999n}},true);
     assert.throws(()=>validatePayoutBundle(f.trade,{...payout,checkpointTxs:[psbtString(metadata)]},payoutTemplate(f.wallet,f.trade),[f.data.maker.key]),/signing metadata/);

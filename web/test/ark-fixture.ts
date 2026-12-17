@@ -1,3 +1,4 @@
+import {labOfferPolicy} from "../src/dev/offer-policy";
 import {executorFixtureScript,routeExecutor} from "./executor-fixture";
 import {boardingFixture} from "./boarding-fixture";
 import {unlockWallet} from "./helpers";
@@ -45,7 +46,7 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
   await context.route("**/service.json",route=>route.fulfill({json:config}));
   service.serviceHook(async(request,phase)=>{
     if(request.operation!=="configuration"||phase!=="request")return;
-    await service.fulfillService(request,200,{fixture:false,signer:walletNetwork.signer,arkURL:walletNetwork.url,bitcoinURL:walletNetwork.bitcoinURL,boardingEnabled:false,lightningEnabled:false,recoveryRelays:["ws://127.0.0.1:1","ws://127.0.0.1:2"]});return false;
+    await service.fulfillService(request,200,{...labOfferPolicy,network:config.network,coordinator:config.coordinator,fixture:false,signer:walletNetwork.signer,arkURL:walletNetwork.url,bitcoinURL:walletNetwork.bitcoinURL,boardingEnabled:false,lightningEnabled:false,recoveryRelays:["ws://127.0.0.1:1","ws://127.0.0.1:2"]});return false;
   });
   let openInfo!:()=>void;const initialInfo=new Promise<void>(resolve=>{openInfo=resolve;});
   await routeExecutor(context, "https://executor.mutinynet.arkade.sh", walletNetwork.signer);
@@ -154,7 +155,7 @@ export function arkFixtureInfo() {
     deprecatedSigners:[],serviceStatus:{},maxTxWeight:"40000",maxOpReturnOutputs:"3",
   };
 }
-export const emptyArkBalance=():Awaited<ReturnType<import("@arkade-os/sdk").Wallet["getBalance"]>>=>({
-  contractLocked:0,deprecatedSignerLocked:0,intentLocked:0,total:0,available:0,settled:0,preconfirmed:0,recoverable:0,pendingRecovery:0,unrolled:0,pendingSettlement:0,reserved:0,gated:0,
-  boarding:{confirmed:0,unconfirmed:0,total:0},assets:[],availableAssets:[],
-});
+export const emptyArkBalance=()=>({
+  total:0,contractLocked:0,deprecatedSignerLocked:0,pendingSettlement:0,reserved:0,unrolled:0,
+  boarding:{confirmed:0,unconfirmed:0,total:0},
+} satisfies Partial<Awaited<ReturnType<import("@arkade-os/sdk").Wallet["getBalance"]>>>);

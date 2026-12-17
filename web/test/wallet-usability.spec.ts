@@ -1,11 +1,10 @@
-import {openDisclosure} from "./helpers";
-import {chooseReceiveFormat} from "../../scripts/live-browser";
+import {receiveArkAddress,createWallet,waitForExitCoverage,configureRecovery} from "./helpers";
+import {openDisclosure,chooseReceiveFormat,navigate,openSettingsSection} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
 import {arkOnly} from "../src/wallet/ark";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {receiveArkAddress, createWallet,navigate,waitForExitCoverage,configureRecovery,openSettingsSection} from "./helpers";
 import {uiCapture,uiReflow} from "./ui-review";
 import {fixtureInvoice} from "./lightning-fixture";
 import type {WalletState} from "../src/wallet/types";
@@ -61,7 +60,7 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     const page=await context.newPage();await page.goto(f.url);await createWallet(page);
     await configureRecovery(page,[a.url,b.url]);
     await openSettingsSection(page,"advanced");
-    await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await page.getByRole("button",{name:"Enable exit access",exact:true}).click();
     await openSettingsSection(page,"recovery");
     await expect(page.locator('[data-backup-audit="complete"]')).toBeVisible();
     await expect(page.getByLabel("Backup service address 1",{exact:true})).not.toBeVisible();
@@ -72,9 +71,9 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await uiCapture(page,"usability/settings","healthy",true);
     await openSettingsSection(page,"advanced");
-    await openDisclosure(page,"Device and saved-operation details");
-    await page.getByRole("button",{name:"Disable saved-operation access",exact:true}).click();
-    await expect(page.getByRole("button",{name:"Enable saved-operation access",exact:true})).toBeEnabled();
+    await openDisclosure(page,"Exit access details");
+    await page.getByRole("button",{name:"Disable exit access",exact:true}).click();
+    await expect(page.getByRole("button",{name:"Enable exit access",exact:true})).toBeEnabled();
     await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
     const receive=page.getByRole("dialog",{name:"Receive Bitcoin",exact:true});
     const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);

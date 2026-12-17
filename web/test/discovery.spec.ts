@@ -1,7 +1,7 @@
 import {gunzipSync} from "node:zlib";
-import {openDisclosure,openSettingsSection} from "./helpers";
+import {createWallet,configureRecovery,restoreWallet,connectWallet} from "./helpers";
+import {openDisclosure,openSettingsSection,navigate} from "../../scripts/live-browser";
 import { test,expect } from "@playwright/test";
-import { createWallet,configureRecovery,restoreWallet,navigate,connectWallet} from "./helpers";
 import { relayFixture } from "./relay-fixture";
 import { arkFixture } from "./ark-fixture";
 
@@ -16,7 +16,7 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     // This journey measures read-only recovery, independently of the enabled
     // default's signed background renewal authorizations.
     await openSettingsSection(page,"wallet");
-    const delegation=page.getByRole("checkbox",{name:"Allow offline renewal",exact:true});
+    const delegation=page.getByRole("checkbox",{name:"Allow Arkade to renew funds",exact:true});
     await delegation.uncheck();await expect(delegation).toBeEnabled();
     const fixture=await arkFixture(original,phrase,3,delegated);
     // Capture can start during relay configuration. Keep its root read held
@@ -24,7 +24,7 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     const capture=fixture.holdRoots();
     try{await configureRecovery(page,[a.url,b.url]);b.rejectWrites=true;}
     finally{capture.release();}
-    await navigate(page,"Settings");await openDisclosure(page,"Device and saved-operation details");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await navigate(page,"Settings");await openDisclosure(page,"Exit access details");await page.getByRole("button",{name:"Enable exit access",exact:true}).click();
     const discoveryStarted=performance.now();
     await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Discover existing funds"}).click();
     await expect(page.getByRole("button",{name:"Check wallet discovery"})).toBeVisible({timeout:30000});
@@ -70,20 +70,20 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     expect(fixture.calls.roots).toBe(reads);
     expect(fixture.calls.boardingProbes).toBe(boardingProbes);
     expect(fixture.calls.effects).toBe(0);
-    await navigate(page,"Settings");await openDisclosure(page,"Device and saved-operation details");await page.getByRole("button",{name:"Disable saved-operation access",exact:true}).click();
-    await expect(page.getByRole("button",{name:"Enable saved-operation access",exact:true})).toBeEnabled();
+    await navigate(page,"Settings");await openDisclosure(page,"Exit access details");await page.getByRole("button",{name:"Disable exit access",exact:true}).click();
+    await expect(page.getByRole("button",{name:"Enable exit access",exact:true})).toBeEnabled();
     await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
     const peer=await restored.newPage();await peer.goto("/");await restoreWallet(peer,phrase,true);
     await navigate(peer,"Settings");
     await openSettingsSection(peer,"wallet");
-    const restoredDelegation=peer.getByRole("checkbox",{name:"Allow offline renewal",exact:true});
+    const restoredDelegation=peer.getByRole("checkbox",{name:"Allow Arkade to renew funds",exact:true});
     await restoredDelegation.uncheck();await expect(restoredDelegation).toBeEnabled();
     // Background capture remains enabled during restore. A failed early root
     // request is not a download or evidence that preparation needed the provider.
     // Make every raw-root read unavailable to prove the replicas supply bytes.
     const fresh=await arkFixture(restored,phrase,3,delegated,{rawRootsUnavailable:true});
     await configureRecovery(peer,[a.url,b.url]);
-    await navigate(peer,"Settings");await openDisclosure(peer,"Device and saved-operation details");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await navigate(peer,"Settings");await openDisclosure(peer,"Exit access details");await peer.getByRole("button",{name:"Enable exit access",exact:true}).click();
     await openDisclosure(peer,"Payment recovery details");await peer.getByRole("button",{name:/Discover existing funds|Check wallet discovery/}).click();
     await expect(peer.getByRole("button",{name:"Check wallet discovery"})).toBeEnabled({timeout:30000});
     const restoredProbes=fresh.calls.boardingProbes;

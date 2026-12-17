@@ -68,7 +68,10 @@ func TestSellerPairingRegtest(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
-	const url = "http://127.0.0.1:7070"
+	url := os.Getenv("ARKET_REGTEST_ARK_URL")
+	if url == "" {
+		t.Fatal("run scripts/test-escrow-regtest.mjs with a local regtest target")
+	}
 	client, err := grpcclient.NewClient(url, "arket/0.1.0")
 	if err != nil {
 		t.Fatal(err)
@@ -398,7 +401,7 @@ func checkLocalRuling(t *testing.T, ctx context.Context, checkpoint string, chec
 // A pause after funding prevents either payer's take from winning the listing.
 func checkLocalTakeReturns(t *testing.T, ctx context.Context, authority *market.Authority, check func([]market.Lock) []types.Vtxo, submit func(string, market.Submission)) {
 	t.Helper()
-	rate, err := authority.SignRate(ctx, market.RateQuote{Currency: "USD", Rate: "100000", AsOf: time.Now().UTC().Format(time.RFC3339), Source: market.MarketRateSource})
+	rate, err := authority.SignRate(ctx, wire.ExchangeRate{Currency: "USD", Rate: "100000", AsOf: time.Now().UTC().Format(time.RFC3339), Source: wire.MarketRateSource})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +458,7 @@ func renewLocalEscrow(t *testing.T, ctx context.Context, provider client.Client,
 			t.Fatal(err)
 		}
 		queued := func() (bool, error) {
-			return ark.LookupQueuedRenewal(ctx, "http://127.0.0.1:7070", proofs.Inspect.Proof, proofs.Inspect.Message, refresh.Proof, refresh.Message)
+			return ark.LookupQueuedRenewal(ctx, os.Getenv("ARKET_REGTEST_ARK_URL"), proofs.Inspect.Proof, proofs.Inspect.Message, refresh.Proof, refresh.Message)
 		}
 		if found, err := queued(); err != nil || found {
 			t.Errorf("expected empty queue before registration, found=%v err=%v", found, err)

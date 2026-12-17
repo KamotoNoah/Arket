@@ -1,7 +1,10 @@
 import {bech32} from "@scure/base";
 import {sha256} from "@noble/hashes/sha2.js";
 import {ripemd160} from "@noble/hashes/legacy.js";
-import {ArkAddress,SingleKey,UnifiedHTLC,ArkadeContractHandler} from "@arkade-os/sdk";
+import {
+  ArkAddress,SingleKey,UnifiedHTLC,ArkadeContractHandler,Wallet,MnemonicIdentity,RestOperatorProvider,
+  RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryBatchRegistrationRepository,
+} from "@arkade-os/sdk";
 import {unilateralClaimDelay,LIGHTNING_RECEIVE_PAIR,LIGHTNING_SEND_PAIR,type RfqQuote,type RfqTransport} from "@arkade-os/swap/protocol";
 import {lightningInvoice} from "../src/wallet/invoice";
 import {hex} from "../src/protocol";
@@ -75,23 +78,32 @@ export async function lightningSolver(operatorKey:string,exitDelay:number) {
     expireQuoteAfter(seconds:number){quoteSeconds=seconds;}};
 }
 
+export function lightningClientOptions(solver:Awaited<ReturnType<typeof lightningSolver>>,minimum=330) {
+  return {
+    restoreFamilies:["rfq"],policy:{drive:"manual"},
+    discovery:{network:"mutinynet",snapshot:[{
+      solver:"fixture-ln",source:"fixture",sourceType:"local",
+      base_asset:{id:"arkade:mutinynet/slip44:1",name:"Bitcoin",ticker:"BTC",decimals:8},
+      quote_asset:{id:"bolt11:mutinynet/slip44:1",name:"Bitcoin",ticker:"BTC",decimals:8},
+      fee_bps:100,min_base_amount:"330",max_base_amount:"100000",min_quote_amount:String(minimum),max_quote_amount:"100000",
+      discovery_pubkey:solver.pubkey,transports:{nostr:{relays:["wss://fixture.invalid"]}},
+    }]},
+    transportFor:()=>Object.assign(solver.transport,{attestedResponder:solver.pubkey}),
+    corridors:{lightning:{decode:lightningInvoice}},
+  } satisfies Pick<import("@arkade-os/swap").SwapClientConfig,"restoreFamilies"|"policy"|"discovery"|"transportFor"|"corridors">;
+}
+
 // Produce the same durable record as an SDK client that already accepted a
 // receive quote. Browser recovery tests start from this record. Newly issued
 // invoices in the product use the separate LNURL route.
 export async function acceptedReceiveRecord(phrase:string,providerURL:string,solver:Awaited<ReturnType<typeof lightningSolver>>,amount:number){
-  const {Wallet,MnemonicIdentity,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository}=await import("@arkade-os/sdk");
   const {InMemoryAssetSwapRepository,createSwapClient}=await import("@arkade-os/swap");
   const {arkOnly}=await import("../src/wallet/ark");
   const wallet=await Wallet.create({identity:MnemonicIdentity.fromMnemonic(phrase,{isMainnet:false}),walletMode:"hd",settlementConfig:false,
-    manualOnchainSync:true,oneShotSubmit:false,arkProvider:new RestArkProvider(providerURL),indexerProvider:new RestIndexerProvider(providerURL),
-    onchainProvider:arkOnly,storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryIntentRepository()}});
+    manualOnchainSync:true,oneShotSubmit:false,operatorProvider:new RestOperatorProvider(providerURL),indexerProvider:new RestIndexerProvider(providerURL),
+    onchainProvider:arkOnly,storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryBatchRegistrationRepository()}});
   const repository=new InMemoryAssetSwapRepository();
-  const client=createSwapClient({wallet,repository,restoreFamilies:["rfq"],policy:{drive:"manual"},
-    discovery:{network:"mutinynet",snapshot:[{solver:"fixture-ln",source:"fixture",sourceType:"local",pair:"BTC/lightning:BTC",
-      base_asset:{id:"btc",name:"Bitcoin",ticker:"BTC",decimals:8},quote_asset:{id:"btc",name:"Bitcoin",ticker:"BTC",decimals:8},quote_corridor:"lightning",
-      fee_bps:100,min_base_amount:"330",max_base_amount:"100000",min_quote_amount:"330",max_quote_amount:"100000",
-      discovery_pubkey:solver.pubkey,transports:{nostr:{relays:["wss://fixture.invalid"]}}}]},
-    transportFor:()=>Object.assign(solver.transport,{attestedResponder:solver.pubkey}),corridors:{lightning:{decode:lightningInvoice}}});
+  const client=createSwapClient({wallet,repository,...lightningClientOptions(solver)});
   try{
     const quote=await client.quote({via:"lightning",amount:BigInt(amount),amountOn:"give"});
     await client.accept(quote);

@@ -721,18 +721,6 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
   60% { opacity: 1; }
   100% { opacity: 1; transform: translate(0, 0) rotate(0deg) scale(1) var(--facing); }
 }
-.persona-seal {
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  color: var(--faint);
-}
-.persona-seal svg {
-  width: 100%;
-  height: 100%;
-}
-.persona-seal svg > g { stroke: currentColor; }
-/* Waiting faces on an empty board: the picture replaces the paragraph. */
 /* Only a newly observed payment gets the animated confirmation. */
 .splash-layer {
   position: fixed;
@@ -879,13 +867,6 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
     font-size: var(--type-size-body);
   }
 }
-.setup-progress {
-  display: grid;
-  justify-items: center;
-  gap: var(--s3);
-  min-height: 52px;
-  color: var(--muted);
-}
 .setup-dots {
   display: inline-flex;
   gap: 7px;
@@ -902,10 +883,6 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
 @keyframes setup-breathe {
   0%, 80%, 100% { opacity: 0.35; transform: translateY(0); }
   40% { opacity: 1; transform: translateY(-3px); }
-}
-.setup-progress-text {
-  margin: 0;
-  font-size: var(--type-size-label);
 }
 /* Loading state: only the three dots, centered, with the sr-only status text. */
 .setup-loading {
@@ -1044,23 +1021,6 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
 .section-fields {
   display: grid;
   gap: var(--s4);
-}
-.section-status {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  color: var(--muted);
-}
-.section-status.is-verified {
-  color: var(--positive);
-}
-.section-status h3 {
-  font-size: var(--type-size-label);
-  font-weight: var(--type-weight-medium);
-}
-.section-status svg {
-  width: 16px;
-  height: 16px;
 }
 .diagnostic-lines {
   display: grid;
@@ -1373,10 +1333,6 @@ body:has(dialog[open]) {
   color: var(--muted);
   font-size: var(--type-size-meta);
 }
-.market-method-name, .market-method-names { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.market-method-names { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
-.market-method-marks { display: flex; flex: none; flex-wrap: wrap; gap: var(--s1); max-width: 100%; }
-.market-method-marks .method-asset { flex: none; width: 16px; height: 16px; }
 .market-premium, .market-expiry {
   justify-self: end;
   white-space: nowrap;
@@ -1425,8 +1381,6 @@ body:has(dialog[open]) {
   .market-row { min-height: 48px; }
   .market-amount { font-size: var(--type-size-reading); }
   .market-method { font-size: var(--type-size-label); }
-  .market-method:has(.market-method-names) .market-method-marks { max-width: 70%; }
-  .market-method-names { position: static; width: auto; height: auto; clip-path: none; }
 }
 .payment-method-label { display: inline-flex; align-items: center; gap: var(--s2); }
 .method-choices { border: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s2); }
@@ -1774,13 +1728,6 @@ body:has(dialog[open]) {
   max-height: 120px;
   resize: vertical;
 }
-.chat-closed {
-  padding: var(--s4);
-  border: 1px solid var(--border);
-  color: var(--muted);
-  font-size: var(--type-size-label);
-  line-height: var(--type-leading-reading);
-}
 .dispute-evidence {
   display: grid;
   grid-template-columns: minmax(0, 560px);
@@ -1855,10 +1802,6 @@ body:has(dialog[open]) {
   padding-left: var(--s5);
   color: var(--muted);
   line-height: var(--type-leading-reading);
-}
-.outcome-description {
-  display: grid;
-  gap: var(--s3);
 }
 /**** Exceptional recovery and arbiter use the same form/ledger primitives. ****/
 .recovery-workspace {
@@ -2343,7 +2286,7 @@ body:has(dialog[open]) {
 .offer-step{display:grid;gap:20px;min-width:0}
 .offer-step[aria-label="Offer review"]{gap:var(--s3)}
 .offer-step h3{font-size: var(--type-size-section);letter-spacing: var(--type-tracking-heading);outline:none}
-.offer-side,.method-picker{border:0;margin:0;padding:0;display:grid;gap:10px;min-width:0}
+.offer-side{border:0;margin:0;padding:0;display:grid;gap:10px;min-width:0}
 .offer-side{grid-template-columns:1fr 1fr}
 .choice-option{display:flex;gap:12px;align-items:center;border:1px solid var(--border);border-radius:var(--r1);padding:14px;min-height:52px;cursor:pointer;position:relative;min-width:0}
 .choice-option:has(input:checked){background:var(--raised);border-color:var(--accent)}
@@ -2468,14 +2411,9 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
 @media(max-width:420px){.offer-side{grid-template-columns:1fr}.offer-rate{gap:4px}.offer-rate .button{padding-inline:8px}}
 
 .offer-side legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-@media(max-width:540px){.method-picker{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 .dialog-footer{flex-shrink:0;padding:16px 24px;border-top:1px solid var(--border);background:var(--surface)}
 @media(max-width:540px){.dialog-heading{padding:var(--s3) var(--s4)}.dialog-body{padding:var(--s4)}.dialog-footer{padding:16px}}
-
-.standing-tier{display:flex;gap:12px;align-items:baseline}
-.standing-tier strong{font-size:var(--type-size-section);letter-spacing: var(--type-tracking-heading)}
-.standing-tier small{color:var(--muted)}
 
 .trade-deadline{font-size:var(--type-size-meta);color:var(--muted);font-variant-numeric:tabular-nums;white-space:normal;max-width:100%}
 .trade-deadline.is-warn{color:#e8b34b}
@@ -2495,8 +2433,6 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
 .offer-summary strong { font-variant-numeric: var(--type-figures-data); }
 .offer-summary strong small { margin-inline-start: var(--s1); }
 .offer-summary small, .offer-state span { color: var(--muted); }
-.offer-method { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); font-size: var(--type-size-label); }
-.offer-method .method-asset { flex-shrink: 0; }
 .offer-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .offer-actions .button { padding-inline: var(--s2); }
 .offer-availability p { max-width: 280px; margin: 0; }

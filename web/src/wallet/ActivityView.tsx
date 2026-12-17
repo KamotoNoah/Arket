@@ -110,14 +110,7 @@ export const ActivityRow = memo(function ActivityRow({
             </span>
           </strong>
           <span className="payment-history-info">
-            <span>
-              {statusText}
-              {row.backupPending
-                ? ["completed", "observed", "broadcast", "confirmed"].includes(row.status)
-                  ? " · completion backup pending"
-                  : " · backup pending"
-                : ""}
-            </span>
+            <span>{statusText}</span>
             <ActivityTime at={row.createdAt}/>
           </span>
           {!pendingTrade && <span className="status-label sr-only">{label}</span>}
@@ -162,7 +155,7 @@ export function ActivityReceipt({row,onClose}:{row:Entry;onClose:()=>void}) {
     <div className="form-stack activity-receipt">
       <div>
         <p className="caption">{row.tradeID?row.kind==="Trade lock"?"Locked for this trade":"Net wallet movement":!observed?"Planned amount":row.kind==="Ark renewal"?"Renewed amount":
-          (row.entity||row.nativeIntent)&&row.direction==="out"?"Recipient amount":
+          (row.kind==="Lightning send"||row.nativeIntent)&&row.direction==="out"?"Recipient amount":
           row.direction==="in"?"Amount added to your wallet":"Amount leaving your wallet"}</p>
         <p className="amount-medium">{sats(String(row.amount))} <small>sats</small></p>
       </div>
@@ -188,7 +181,7 @@ export function ActivityReceipt({row,onClose}:{row:Entry;onClose:()=>void}) {
       {row.txid&&<Disclosure title="Transaction details">
         <p className="caption">{row.kind==="Bitcoin withdrawal"?"Bitcoin":"Ark"} transaction</p>
         <code>{row.txid}</code>
-        {row.kind==="Ark transfer"&&!row.entity&&<p className="caption">This history records the wallet movement. It does not include the recipient or a separate fee breakdown.</p>}
+        {row.kind==="Ark transfer"&&<p className="caption">This history records the wallet movement. It does not include the recipient or a separate fee breakdown.</p>}
       </Disclosure>}
       <Button variant="primary" onClick={onClose}>Done</Button>
     </div>

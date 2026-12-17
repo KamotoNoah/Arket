@@ -8,15 +8,15 @@ import {
   type SettlementEvent,
   buildOffchainTx,
   CSVMultisigTapscript,
-  Intent,
+  Proof,
   matchServerCheckpoints,
   MultisigTapscript,
-  RestArkProvider,
+  RestOperatorProvider,
   SingleKey,
   Transaction,
   verifyTapscriptSignatures,
   type SendParams,
-  type ArkadeInfo,
+  type OperatorInfo,
   ArkadeContractHandler,
   collectContracts,
   contractSigner,
@@ -86,7 +86,7 @@ test("public Lightning refund sets exact CLTV but has no authoritative maturity 
     receiverPkScript:new Uint8Array([0x51,0x20,...await receiver.xOnlyPublicKey()]),senderPkScript:new Uint8Array([0x51,0x20,...senderKey])});
   let submits=0,finalizes=0;
   const checkpoint=CSVMultisigTapscript.encode({pubkeys:[serverKey],timelock:{type:"seconds",value:4096n}});
-  await assert.rejects(pushRefundWithoutReceiver({async getInfo(){return {checkpointTapscript:hex(checkpoint.script),network:"regtest",forfeitPubkey:"02"+hex(serverKey)} as ArkadeInfo;},
+  await assert.rejects(pushRefundWithoutReceiver({async getInfo(){return {checkpointTapscript:hex(checkpoint.script),network:"regtest",forfeitPubkey:"02"+hex(serverKey)} as OperatorInfo;},
     async submitTx(encoded){submits++;const tx=Transaction.fromPSBT(Uint8Array.from(Buffer.from(encoded,"base64")));
       assert.equal(tx.lockTime,refundLocktime);assert.ok(tx.lockTime>chainMTP);
       throw new Error("fixture operator refuses immature CLTV");},async finalizeTx(){finalizes++;}},
@@ -218,8 +218,8 @@ test("SDK builds/signs exact escrow and checkpoint bytes; altered payout fails v
   };
   assert.equal(send.recipients.length, 2);
   assert.equal(ArkAddress.decode(send.recipients[0].address).hrp, "tark");
-  assert.equal(typeof RestArkProvider.prototype.getPendingTxs, "function");
-  const proof = Intent.create(
+  assert.equal(typeof RestOperatorProvider.prototype.getPendingTxs, "function");
+  const proof = Proof.create(
     { type: "get-pending-tx", expire_at: 0 },
     [
       {

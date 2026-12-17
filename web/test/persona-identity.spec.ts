@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { boardingFixture } from "./boarding-fixture";
-import { createWallet, navigate, confirmOffer,prepareOfferReview } from "./helpers";
+import {createWallet} from "./helpers";
+import {navigate,confirmOffer,prepareOfferReview} from "../../scripts/live-browser";
 import { uiCapture } from "./ui-review";
 
 // Playful identity is display only. These cases hold the two rules that keep it

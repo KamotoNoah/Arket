@@ -1,65 +1,37 @@
 package market
 
 import (
+	"arket/server/internal/wire"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math/big"
 	"regexp"
 	"time"
-
-	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 )
-
-// A public, short-lived price observation. Signed terms retain it for exact
-// recovery; it is never authority to move wallet funds or change a locked bond.
-type RateQuote struct {
-	Currency  string `json:"currency"`
-	Rate      string `json:"rate"`
-	AsOf      string `json:"as_of"`
-	Source    string `json:"source"`
-	Signature string `json:"signature"`
-}
 
 const RateQuoteLifetime = 15 * time.Minute
 
-// MarketRateSource identifies the coordinator's reference price. The source is
-// signed, so verification must still accept previously issued Yadio quotes.
-const MarketRateSource = "market"
-
 var decimalRate = regexp.MustCompile(`^[0-9]{1,18}(\.[0-9]{1,12})?$`)
 
-func RateBytes(q RateQuote) []byte {
-	b, _ := json.Marshal([]string{"arket.rate.v1", Network, Coordinator, q.Currency, q.Rate, q.AsOf, q.Source})
+func RateBytes(q wire.ExchangeRate) []byte {
+	b, _ := json.Marshal([]string{"arket.rate.v1", Network, Coordinator, q.Currency, q.Rate, q.AsOf, string(q.Source)})
 	return b
 }
-func (a *Authority) SignRate(ctx context.Context, q RateQuote) (RateQuote, error) {
+func (a *Authority) SignRate(ctx context.Context, q wire.ExchangeRate) (wire.ExchangeRate, error) {
 	signature, err := a.signMessage(ctx, RateBytes(q))
 	q.Signature = signature
 	return q, err
 }
-func VerifyRate(q RateQuote, key string, fresh bool) error {
+func VerifyRate(q wire.ExchangeRate, key string, fresh bool) error {
 	return verifyRateAt(q, key, fresh, time.Now())
 }
 
-func verifyRateAt(q RateQuote, key string, fresh bool, at time.Time) error {
-	public, err := Key(key)
-	if err != nil {
-		return err
-	}
-	raw, err := hex.DecodeString(q.Signature)
-	if err != nil {
-		return err
-	}
-	signature, err := schnorr.ParseSignature(raw)
-	if err != nil {
-		return err
-	}
-	digest := sha256.Sum256(RateBytes(q))
+func verifyRateAt(q wire.ExchangeRate, key string, fresh bool, at time.Time) error {
 	asOf, err := time.Parse(time.RFC3339Nano, q.AsOf)
-	if err != nil || !signature.Verify(digest[:], public) || (q.Source != MarketRateSource && q.Source != "Yadio") || !decimalRate.MatchString(q.Rate) || fresh && (asOf.After(at.Add(2*time.Minute)) || at.Sub(asOf) > RateQuoteLifetime) {
+	if err != nil || q.Source != wire.MarketRateSource || !decimalRate.MatchString(q.Rate) ||
+		fresh && (asOf.After(at.Add(2*time.Minute)) || at.Sub(asOf) > RateQuoteLifetime) ||
+		!verifyAuthorityMessage(key, q.Signature, RateBytes(q)) {
 		return errors.New("invalid or stale exchange rate")
 	}
 	_, err = SatsForFiat("1", q, 0)
@@ -68,7 +40,7 @@ func verifyRateAt(q RateQuote, key string, fresh bool, at time.Time) error {
 
 // Premium is an adjustment to the Bitcoin price, independent of the maker's
 // side. Basis points keep the signed terms exact to two percentage decimals.
-func SatsForFiat(minor string, q RateQuote, premiumBps int64) (string, error) {
+func SatsForFiat(minor string, q wire.ExchangeRate, premiumBps int64) (string, error) {
 	if premiumBps < -9999 || premiumBps > 99900 {
 		return "", errors.New("premium must be between -99.99% and 999%")
 	}

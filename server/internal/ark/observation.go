@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -98,52 +97,6 @@ func ExactFundingGroup(observed map[types.Outpoint]types.Vtxo, outputs []Funding
 		coins[i] = v
 	}
 	return coins, nil
-}
-
-// A fresh receive script has one exact boarding output. The signed initial
-// intent binds its script/value; the saved commitment binds the batch. This
-// bounded Ark-only read is completion evidence, never current spendability.
-func (o *Observer) BoardingCompleted(ctx context.Context, commitment string, proof *psbt.Packet, native ...uint32) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	var script []byte
-	var amount int64
-	for i, out := range proof.UnsignedTx.TxOut {
-		if slices.Contains(native, uint32(i)) {
-			continue // Native withdrawal evidence is checked by the Bitcoin reader.
-		}
-		if out.Value > 0 && txscript.IsPayToTaproot(out.PkScript) {
-			if script != nil {
-				return false, errors.New("multiple boarding recipients")
-			}
-			script = out.PkScript
-			amount = out.Value
-		}
-	}
-	if script == nil {
-		if len(native) == 1 {
-			return true, nil // Native evidence and original input retirement are checked separately.
-		}
-		return false, errors.New("missing boarding recipient")
-	}
-	result, err := o.Indexer.GetVtxos(ctx, indexer.WithScripts([]string{hex.EncodeToString(script)}))
-	if err != nil {
-		return false, err
-	}
-	if result.Page != nil && result.Page.Current < result.Page.Total || len(result.Vtxos) > 100 {
-		return false, errors.New("boarding observation exceeds bound")
-	}
-	matched := 0
-	for _, coin := range result.Vtxos {
-		if !slices.Contains(coin.CommitmentTxids, commitment) {
-			continue
-		}
-		if coin.Script != hex.EncodeToString(script) || coin.Amount != uint64(amount) {
-			return false, errors.New("boarding output differs")
-		}
-		matched++
-	}
-	return matched == 1, nil
 }
 
 // A native payout alone cannot retire another batch's still-spendable inputs.

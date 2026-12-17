@@ -119,6 +119,7 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 	}
 	e = nil
 	var out Result
+	var publicationKey string
 	if c.Action == "draft" {
 		d, err := market.ReadDetails(next)
 		if err != nil {
@@ -162,6 +163,8 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 		}
 		if !inserted {
 			out = result(409, wire.Failure{Code: "trade_exists", Message: "Trade already exists."})
+		} else {
+			publicationKey = d.Maker.Key
 		}
 	}
 	if out.Status == 0 {
@@ -194,8 +197,6 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 		}
 		if chat != nil && chatBytes+incomingBytes > 524288 {
 			out = result(409, wire.Failure{Code: "chat_full", Message: "This conversation has reached its size limit. Existing messages remain available; use your dispute statement if you need help."})
-		} else if c.Action != "draft" && current.Revision != c.ExpectedRevision && chat == nil {
-			out = result(409, wire.Failure{Code: "revision_changed", Message: "Trade changed. Refresh before continuing the saved financial operation."})
 		} else if refusal := market.CheckLockedTrade(current, next, currentDetails, c, chat != nil, lockedAt); refusal.Code != "" {
 			out = result(409, refusal)
 		} else {
@@ -294,6 +295,18 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return result(409, wire.Failure{Code: "financial_inputs_reserved", Message: "Bitcoin inputs overlap retained work. Keep the original recovery records; unrelated funds remain available."}), nil
 				}
 			}
+			if c.Action == "pair_bond" && current.MakerRole == "seller" {
+				reserved, err := reserveSellerPairing(ctx, tx, current.Id, next)
+				if err != nil {
+					return Result{}, err
+				}
+				if !reserved {
+					// Persist the refusal before signing so the wallet can safely
+					// release its local reservation even if the reply is lost.
+					refusal := result(409, wire.Failure{Code: "financial_inputs_reserved", Message: "A selected input is already reserved. Check your wallet and retry."})
+					return commitTradeResult(ctx, tx, c, refusal, "")
+				}
+			}
 			var failure wire.Failure
 			if c.Action == "match" {
 				next, failure, err = commitFundedTake(ctx, tx, current, currentDetails, take, window)
@@ -319,19 +332,6 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					if !ok {
 						return result(409, wire.Failure{Code: "pairing_unobserved", Message: "The paired deposit is awaiting exact Ark observation."}), nil
 					}
-				}
-			}
-			if c.Action == "pair_bond" && current.MakerRole == "seller" {
-				reserved, err := reserveSellerPairing(ctx, tx, current.Id, next)
-				if err != nil {
-					return Result{}, err
-				}
-				if !reserved {
-					// The seller can release its local reservation on a definitive
-					// refusal. Save it under the command and input locks, without
-					// publishing the signed pairing or advancing the trade.
-					refusal := result(409, wire.Failure{Code: "financial_inputs_reserved", Message: "A selected input is already reserved. Check your wallet and retry."})
-					return commitTradeResult(ctx, tx, c, refusal)
 				}
 			}
 			if chat != nil {
@@ -388,12 +388,19 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 	if c.Action == "open_bitcoin" && out.Status != 200 {
 		return out, nil
 	}
-	return commitTradeResult(ctx, tx, c, out)
+	return commitTradeResult(ctx, tx, c, out, publicationKey)
 }
 
-func commitTradeResult(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, out Result) (Result, error) {
-	if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,$4,$5)`, c.Actor, c.CommandId, market.TradeDigest(c), out.Status, out.Body); err != nil {
+func commitTradeResult(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, out Result, publicationKey string) (Result, error) {
+	tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result,publication_key)
+ VALUES ($1,$2,$3,$4,$5,lower(nullif($6,''))) ON CONFLICT (publication_key) WHERE publication_key IS NOT NULL DO NOTHING`,
+		c.Actor, c.CommandId, market.TradeDigest(c), out.Status, out.Body, publicationKey)
+	if err != nil {
 		return Result{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		// Roll back the entire draft, including any rollover and event.
+		return result(409, wire.Failure{Code: "trade_exists", Message: "This deposit key already belongs to an offer."}), nil
 	}
 	return out, tx.Commit(ctx)
 }
@@ -609,19 +616,13 @@ func chatRows(rows pgx.Rows, e error) ([]wire.SignedTradeCommand, error) {
 	return out, rows.Err()
 }
 
-// Standing issues the one replacement pass a terminal trade role earns.
-// The count is decided from the trade's own outcome and the pass redeemed at
-// its join; the blind signature is produced inside the transaction so a
-// crash can never strand an issuance without its audit row, and the exact
-// command receipt makes retries replays rather than re-issuance.
-func (s *Store) Standing(ctx context.Context, c wire.TradeCommand,
-	sign func(count int, blinded []byte) ([]byte, error), window ...StandingCloseAuthorization) (Result, error) {
-	var p struct {
-		Blinded string `json:"blinded"`
-		Count   int    `json:"count"`
-	}
-	if json.Unmarshal([]byte(c.Payload), &p) != nil || len(p.Blinded) > 2048 || p.Count < 0 || p.Count > market.StandingKeyCount ||
-		(p.Count == 0 && (len(window) == 0 || p.Blinded != "")) || (p.Count > 0 && p.Blinded == "") {
+// Standing closes a window, records its recovery location and issues the
+// resulting pass in one transaction. A zero count closes without a pass.
+func (s *Store) Standing(ctx context.Context, c wire.TradeCommand, proof market.StandingWindowProof,
+	archive wire.CoordinatorRecovery, sign func(count int, blinded []byte) ([]byte, error)) (Result, error) {
+	p, err := market.DecodeTradePayload(c.Payload)
+	if err != nil || len(p.Blinded) > 2048 || p.Count < 0 || p.Count > market.StandingKeyCount ||
+		(p.Count == 0) != (p.Blinded == "") {
 		return result(400, wire.Failure{Code: "standing_request", Message: "A blinded standing request bound to its count is required."}), nil
 	}
 	blinded, e := hex.DecodeString(p.Blinded)
@@ -666,43 +667,38 @@ func (s *Store) Standing(ctx context.Context, c wire.TradeCommand,
 	if market.Role(current, c.Actor) == "" {
 		return result(403, wire.Failure{Code: "trade_participant", Message: "This persona is not a trade participant."}), nil
 	}
-	if len(window) != 0 {
-		var belongs bool
-		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2 AND window_key=$3)`, c.TradeId, c.Actor, window[0].Proof.Key).Scan(&belongs); err != nil {
-			return Result{}, err
-		}
-		if !belongs || window[0].Proof.Purpose != "close" {
-			return result(403, wire.Failure{Code: "standing_participant", Message: "This trade cannot close the shared reputation update."}), nil
-		}
-		if err := closeStandingWindow(ctx, tx, window[0].Proof.Key, p.Count); err != nil {
-			if errors.Is(err, errStandingWindow) {
-				return result(409, wire.Failure{Code: "standing_changed", Message: "The reputation update is not ready or its score changed."}), nil
-			}
-			return Result{}, err
-		}
-		receipt := wire.Receipt{CommandId: c.CommandId, Trade: current}
-		if p.Count != 0 {
-			signature, err := sign(p.Count, blinded)
-			if err != nil {
-				return result(409, wire.Failure{Code: "standing_request", Message: "The replacement pass could not be signed."}), nil
-			}
-			receipt.Standing = &struct {
-				Count     int    `json:"count"`
-				Signature string `json:"signature"`
-			}{p.Count, hex.EncodeToString(signature)}
-		}
-		if r := window[0].Archive; r != nil {
-			if _, err := tx.Exec(ctx, `UPDATE arket_v1.standing_windows SET close_actor=$2,close_command=$3,close_account=$4,close_archive=$5 WHERE window_key=$1`, window[0].Proof.Key, c.Actor, c.CommandId, r.Account, market.RecoveryID(*r)); err != nil {
-				return Result{}, err
-			}
-		}
-		out = result(200, receipt)
-		if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,$4,$5)`, c.Actor, c.CommandId, market.TradeDigest(c), out.Status, []byte(out.Body)); err != nil {
-			return Result{}, err
-		}
-		return out, tx.Commit(ctx)
+	var belongs bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2 AND window_key=$3)`, c.TradeId, c.Actor, proof.Key).Scan(&belongs); err != nil {
+		return Result{}, err
 	}
-	return result(409, wire.Failure{Code: "standing_admission", Message: "The private reputation update is required."}), nil
+	if !belongs || proof.Purpose != "close" {
+		return result(403, wire.Failure{Code: "standing_participant", Message: "This trade cannot close the shared reputation update."}), nil
+	}
+	if err := closeStandingWindow(ctx, tx, proof.Key, p.Count); err != nil {
+		if errors.Is(err, errStandingWindow) {
+			return result(409, wire.Failure{Code: "standing_changed", Message: "The reputation update is not ready or its score changed."}), nil
+		}
+		return Result{}, err
+	}
+	receipt := wire.Receipt{CommandId: c.CommandId, Trade: current}
+	if p.Count != 0 {
+		signature, err := sign(p.Count, blinded)
+		if err != nil {
+			return result(409, wire.Failure{Code: "standing_request", Message: "The replacement pass could not be signed."}), nil
+		}
+		receipt.Standing = &struct {
+			Count     int    `json:"count"`
+			Signature string `json:"signature"`
+		}{p.Count, hex.EncodeToString(signature)}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE arket_v1.standing_windows SET close_actor=$2,close_command=$3,close_account=$4,close_archive=$5 WHERE window_key=$1`, proof.Key, c.Actor, c.CommandId, archive.Account, market.RecoveryID(archive)); err != nil {
+		return Result{}, err
+	}
+	out = result(200, receipt)
+	if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,$4,$5)`, c.Actor, c.CommandId, market.TradeDigest(c), out.Status, []byte(out.Body)); err != nil {
+		return Result{}, err
+	}
+	return out, tx.Commit(ctx)
 }
 
 func sponsoredRefreshStopped(ctx context.Context, tx pgx.Tx, t wire.Trade, d market.TradeDetails) (bool, error) {
@@ -1125,9 +1121,7 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 		market.ObserveEarlyReturn(&current, &d, consent.Command.Actor, leaf)
 	} else if quiet {
 		if current.State == "cancelling" {
-			d.RetiredCancellation, d.Cancellation = d.Cancellation, nil
-			current.State = wire.TradeState(d.CancellationState)
-			d.CancellationState = ""
+			market.ClearCancellation(&current, &d)
 		}
 		if d.ReadinessProof == nil {
 			d.ReadinessProof = proof

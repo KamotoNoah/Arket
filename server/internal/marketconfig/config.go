@@ -39,9 +39,9 @@ type settings struct {
 	Currencies     []string `json:"currencies"`
 	Methods        []string `json:"payment_methods"`
 
-	Payment market.WindowConfig   `json:"payment"`
-	Reserve int64                 `json:"escrow_reserve_hours"`
-	SWIFT   []market.SWIFTProfile `json:"swift_profiles"`
+	Payment market.WindowConfig `json:"payment"`
+	Reserve int64               `json:"escrow_reserve_hours"`
+	SWIFT   []wire.SWIFTProfile `json:"swift_profiles"`
 
 	APIs       string `json:"market_price_apis"`
 	Refresh    int64  `json:"market_price_refresh_seconds"`

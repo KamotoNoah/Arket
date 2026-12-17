@@ -1,3 +1,5 @@
+import { PALETTES } from "./catalog.mjs";
+
 export function escapeXml(text) {
   return String(text).replace(
     /[&<>"']/g,
@@ -9,46 +11,6 @@ export function check(index, count) {
   if (!Number.isInteger(index) || index < 0 || index >= count) throw new Error("Unknown artwork layer.");
 }
 
-// Each existing palette has a sunlit and shaded paper tone. The ink and the
-// colour word still belong to the original palette. The outer wash is open
-// above the shoulders so ears, whiskers and antlers can cross its edge.
-const paper = [
-  "dfe8b7 91b38a",
-  "cadbea 809ac0",
-  "eed0e3 c78eba",
-  "c2efda 74b9b3",
-  "f3d6ac c18e6d",
-  "d4d9fe 8e97da",
-  "ffdbde ed9eaa",
-  "dedfdd 9babb1",
-  "c1ebf1 67b0c5",
-  "ffd3b2 dc8661",
-  "c0d1ef 7e92bb",
-  "dbedbe 90bf82",
-  "ffc9c6 df838e",
-  "f2e7cc d4b48b",
-  "bbefe2 63b6b4",
-  "ffe6ac e3b65f",
-  "e2ebf2 9cb8ca",
-  "ded4fa b19ada",
-  "d1e6ae 76ae87",
-  "d0dfe4 8ea9b4",
-  "fbd0db d893ad",
-  "f3d9c8 c6937b",
-  "c2e0ef 73a9cc",
-  "ecd4b6 b38c74",
-  "e9d5ff b59dde",
-  "e0ebc8 a4bd96",
-  "ffdfb0 e79560",
-  "d1e5fb 89afe2",
-  "cbecd6 89c19c",
-  "d8ddf9 999aca",
-  "ffeab6 efc171",
-  "dfe5e1 9dadad",
-];
-
-// One tile, one landscape and one small motif per portrait. The indices use
-// the existing recipe. Repeating SVG paths avoid noise filters and bitmaps.
 const textures = [
   "M2 2h.3M6 6h.3",
   "M2 1l1 1-1 1-1-1ZM6 5l1 1-1 1-1-1Z",
@@ -108,15 +70,18 @@ const cuts = [
 ];
 const cut = person => cuts[person.emblemIndex % cuts.length];
 
-export function paperDisc(persona, p, from) {
+const layouts = [[false, 0], [true, 0], [false, -5], [false, 6]];
+export const BACKGROUND_COUNT = scenes.length * layouts.length;
+export const ACCENT_COUNT = glints.length;
+export const PATTERN_COUNT = textures.length;
+
+export function paperDisc(persona, from) {
   const { backgroundIndex, patternIndex, accentIndex, paletteIndex } = persona;
-  const [sun, shade] = paper[paletteIndex].split(" ");
-  const [mirror, lift] = [
-    [false, 0],
-    [true, 0],
-    [false, -5],
-    [false, 6],
-  ][backgroundIndex >> 3];
+  check(backgroundIndex, BACKGROUND_COUNT);
+  check(accentIndex, ACCENT_COUNT);
+  check(patternIndex, PATTERN_COUNT);
+  const p = PALETTES[paletteIndex];
+  const [mirror, lift] = layouts[Math.floor(backgroundIndex / scenes.length)];
   const line = patternIndex === 0 ? 1.3 : 0.65;
   const light = 12 + backgroundIndex;
   // Animated SVG is used only when the user chooses a new, uncommitted
@@ -124,17 +89,17 @@ export function paperDisc(persona, p, from) {
   const tween = (name, start, end) => from && start !== end
     ? `<animate attributeName="${name}" from="${start}" to="${end}" dur=".4s" calcMode="spline" keySplines=".22 .1 .2 1" fill="freeze"/>`
     : "";
-  const [oldSun, oldShade] = from ? paper[from.paletteIndex].split(" ") : [];
+  const prior = from && PALETTES[from.paletteIndex];
   return `<defs>
     <path id="cut" d="${cut(persona)}">${tween("d", from && cut(from), cut(persona))}</path>
-    <linearGradient id="paper" x1="${light}%" y1="0" x2="${100 - light}%" y2="100%"><stop stop-color="#${sun}">${tween("stop-color", "#"+oldSun, "#"+sun)}</stop><stop offset="1" stop-color="#${shade}">${tween("stop-color", "#"+oldShade, "#"+shade)}</stop></linearGradient>
+    <linearGradient id="paper" x1="${light}%" y1="0" x2="${100 - light}%" y2="100%"><stop stop-color="${p.sun}">${tween("stop-color", prior?.sun, p.sun)}</stop><stop offset="1" stop-color="${p.shade}">${tween("stop-color", prior?.shade, p.shade)}</stop></linearGradient>
     <pattern id="grain" width="8" height="8" patternUnits="userSpaceOnUse"><path d="${textures[patternIndex]}" fill="none" stroke="${p.base}" stroke-width="${line}" stroke-linecap="round"/></pattern>
     <clipPath id="edge"><use href="#cut"/></clipPath></defs>
     <use href="#cut" transform="rotate(${mirror ? -21 : 21} 50 52) translate(0 3)" fill="${p.accent}" opacity=".32"/>
     <g clip-path="url(#edge)">
       <path fill="url(#paper)" d="M0 0h100v100H0z"/>
       <path fill="url(#grain)" opacity=".14" d="M0 0h100v100H0z"/>
-      <g transform="translate(${mirror ? 100 : 0} ${lift}) scale(${mirror ? -1 : 1} 1)" fill="#fffdf4" opacity=".44">${scenes[backgroundIndex % 8]}</g>
+      <g transform="translate(${mirror ? 100 : 0} ${lift}) scale(${mirror ? -1 : 1} 1)" fill="#fffdf4" opacity=".44">${scenes[backgroundIndex % scenes.length]}</g>
       <path fill="${p.base}" opacity=".09" d="M-2 70Q24 49 65 68T102 50V100H-2Z"/>
       <ellipse cx="50" cy="91" rx="30" ry="6" fill="${p.ink}" opacity=".13"/>
       <path d="M11 52Q14 23 43 13M20 72Q32 88 46 89" stroke="#fff9e6" fill="none" opacity=".42" stroke-linecap="round"/>

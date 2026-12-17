@@ -1,7 +1,7 @@
-import type {components} from "../api.gen";
 import type {TradeDetails} from "../trade/model";
-import {coverageWindow, ESCROW_RESERVE} from "../trade/payment-timing";
-import {DEFAULT_OFFER_LIMITS} from "../trade/offer-limits";
+import {makerBondMaturity} from "../trade/lifecycle";
+import {coverageWindow,selectedPayment} from "../trade/payment-timing";
+import type {OfferTimingPolicy} from "../trade/offer-limits";
 import {escrowCoverage} from "../trade/terms";
 import {MAX_ARK_INPUTS} from "./psbt";
 import {PublishRefusal, TradeFundsUnavailable} from "./types";
@@ -24,14 +24,15 @@ function fundingInputs<T extends FundingInput>(preferred:T[], candidates:()=>T[]
 
 export function contributionCoverage(
   terms:TradeDetails, fixed:number, action:"publish"|"take"|"lock", amount:number,
-  paymentWindows:readonly components["schemas"]["PaymentMethodPolicy"][], limits=DEFAULT_OFFER_LIMITS,
+  policy:OfferTimingPolicy|undefined,
 ) {
-  if(fixed<=0)throw new Error("The trade payment window could not be verified.");
+  if(fixed<=0||terms.paymentOptions?.[0]?.seconds!==fixed)throw new Error("The trade payment window could not be verified.");
+  if(!makerBondMaturity(terms)||action==="lock"&&(!Number.isSafeInteger(terms.fundingDeadline)||
+    terms.fundingDeadline!==terms.matchedAt!+terms.directFunding.fundingWindow))
+    throw new Error("The signed funding deadline could not be verified.");
   // Seller pairing spends the publication output at input zero.
   const limit=action==="lock"?MAX_ARK_INPUTS-1:MAX_ARK_INPUTS;
-  const methods=action==="publish"?terms.paymentMethods:[terms.paymentMethod];
-  const options=terms.paymentOptions?.filter(o=>methods.includes(o.method));
-  if(!options||options.length!==methods.length)throw new Error("The signed payment options are missing.");
+  const options=action==="publish"?terms.paymentOptions:[selectedPayment(terms)];
   const chatCoverage=coverageWindow(options,terms.reserve);
   const publicSeconds=action==="publish"?terms.publicDuration:0;
   return function assess<T extends FundingInput>(fresh:readonly T[], now:number, allowRenewal:boolean, minimumChange=0):
@@ -39,10 +40,10 @@ export function contributionCoverage(
     const currentSecond=Math.floor(now/1000);
     const cutoff=action==="lock"?terms.fundingDeadline:action==="take"?terms.publicUntil:terms.draftExpiresAt;
     if(cutoff && currentSecond>=cutoff)throw new TradeFundsUnavailable("The offer or its funding window has ended.");
-    const funding=action==="lock"?Math.max(0,(terms.fundingDeadline??currentSecond)-currentSecond):terms.directFunding?.fundingWindow??0;
+    const funding=action==="lock"?terms.fundingDeadline!-currentSecond:terms.directFunding.fundingWindow;
     // The deposit timeout is fixed at draft signing, even if publication is immediate.
-    const draftTail=action==="publish"&&terms.latestMatchAt?terms.latestMatchAt-currentSecond-publicSeconds:0;
-    const window=Math.max(chatCoverage,draftTail+(terms.reserve??ESCROW_RESERVE))+funding;
+    const draftTail=action==="publish"?terms.latestMatchAt-currentSecond-publicSeconds:0;
+    const window=Math.max(chatCoverage,draftTail+terms.reserve)+funding;
     const threshold=window+publicSeconds, requiredUntil=now+threshold*1000;
     // A single eligible coin needs one checkpoint. Avoid sorting the balance
     // or grouping unrelated wallet inputs when one coin already suffices.
@@ -59,7 +60,8 @@ export function contributionCoverage(
         `You need ${shortfall.toLocaleString()} more sats for this deposit.`);
       throw new TradeFundsUnavailable("There isn’t enough available Bitcoin to lock this trade amount. Check the balance in Wallet.");
     }
-    const coverage=escrowCoverage(fresh,amount,window,now,publicSeconds,limits);
+    // Current listing limits only govern suggested edits, never a signed contribution.
+    const coverage=escrowCoverage(fresh,amount,window,now,publicSeconds,policy?.offerLimits);
     const {coins:preferred,longestListing:maximum,coversWindow}=coverage;
     if(coversWindow){
       const eligible=()=>fresh.filter(coin=>(coin.expiresAt?.getTime()??0)>=requiredUntil);
@@ -77,6 +79,8 @@ export function contributionCoverage(
         throw new TradeFundsUnavailable("Your wallet couldn’t verify when enough of your available Bitcoin expires. Refresh your wallet before trying again.");
       }
       if(action==="publish"){
+        if(!policy)throw new PublishRefusal({kind:"timing"},"Refresh the market settings to adjust the offer timing.");
+        const {offerLimits:limits,paymentWindows}=policy;
         if(maximum>=limits.minListing){
           // Leave time to review the suggestion. Short listings can have
           // minute-level bounds, even where no whole hour fits.
@@ -85,7 +89,7 @@ export function contributionCoverage(
           throw new PublishRefusal({kind:"timing",suggestion:{publicDuration}},"Your deposit can cover a shorter listing.");
         }
         for(const publicDuration of new Set([publicSeconds,limits.minListing])){
-          const seconds=Math.floor(((coverage.expiresAt-now)/1000-funding-publicDuration-(terms.reserve??ESCROW_RESERVE))/3600)*3600;
+          const seconds=Math.floor(((coverage.expiresAt-now)/1000-funding-publicDuration-terms.reserve)/3600)*3600;
           if(seconds<draftTail)continue;
           const adjusted=options.map(o=>({...o,seconds:Math.min(o.seconds,seconds)}));
           if(adjusted.some((o,i)=>{

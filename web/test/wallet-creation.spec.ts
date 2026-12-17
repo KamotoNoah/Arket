@@ -1,7 +1,8 @@
 import {test,expect,type Page} from '@playwright/test';
 import {writeFile,rm} from 'node:fs/promises';
 import {boardingFixture} from './boarding-fixture';
-import {workerFaultScript,password,unlockWallet,navigate,readRecoveryPhrase,openSettingsSection} from './helpers';
+import {workerFaultScript,password,unlockWallet,readRecoveryPhrase} from "./helpers";
+import {navigate,openSettingsSection} from "../../scripts/live-browser";
 import {uiCapture} from './ui-review';
 
 async function hasSignIn(page:Page){

@@ -4,7 +4,7 @@ The [system map](system-map.md) identifies the services involved in a trade. The
 [escrow guide](../CONTRACTS.md) explains who can spend the funds.
 
 Arket uses Nostr for its coordinator/arbitrator channel and encrypted recovery
-delivery. It also uses NIP-44 encryption for chat and dispute evidence.
+backups. It also uses NIP-44 encryption for chat and dispute evidence.
 The coordinator checks market commands and commits them in PostgreSQL. The Ark provider handles online settlement.
 
 ## 1. The different Nostr uses
@@ -16,7 +16,6 @@ The coordinator checks market commands and commits them in PostgreSQL. The Ark p
 | Trade chat | One trader → other trader, through the service | Signed command containing independently encrypted chat | Participant signatures, chat admission policy and peer decryption |
 | Dispute evidence | Trader → arbitrator, through the service | Encrypted statement and optional complete frozen chat openings | Arbitrator decrypts and verifies against the signed case |
 | Recovery replicas | Wallet → its configured backup relays | Self-encrypted recovery records and bounded parts | Wallet recovery key, record authentication and reconciliation |
-| Dispute-package delivery | Arbitrator's browser → recipient's trade key | Encrypted, signed Bitcoin dispute/recovery package | The same package verifier used by file import |
 
 There is one configured coordinator/arbitrator. Arket does not discover
 interchangeable operators, federate market databases or submit public DVM jobs.
@@ -25,8 +24,7 @@ The Nostr channel is an application protocol with a known service identity.
 Source: [service.ts](../web/src/service.ts),
 [tradeCipher](../web/src/wallet/trade.ts),
 [dispute evidence](../web/src/wallet/dispute.ts),
-[recovery.ts](../web/src/wallet/recovery.ts),
-[relay-delivery.ts](../web/src/wallet/relay-delivery.ts).
+[recovery.ts](../web/src/wallet/recovery.ts).
 
 ## 2. Authority does not require a separate HTTP check
 
@@ -271,14 +269,9 @@ local recovery records stay available and remote work waits for configuration. B
 resume wakes the existing unlocked session once; focus does not start a wallet or replay
 a command. Relay-only jitter and backoff remain separate from financial retry authority.
 The worker uses a dedicated recovery connection per relay for owner authentication. Service traffic uses the coordinator pool.
-Authenticated trade-recipient connections remain isolated.
 Pending resume work can check an established route with a bounded empty query. A real
 relay response keeps the connection while the coordinator finishes; silence replaces only
-that socket. This check grants no financial authority. Cursor catch-up uses available routes,
-and delivery resume reads only unfinished groups while preserving admission backoff.
-When live coverage returns after a disconnect, those groups catch up again even if an
-older history read finished during the gap. The existing owner coalesces that follow-up;
-other healthy routes keep their completed history.
+that socket. This check grants no financial authority. Healthy routes keep their subscriptions.
 
 Replicas help recover data when the original browser is unavailable. They do
 not replace exact local persistence or the coordinator's encrypted operation
@@ -298,49 +291,18 @@ Source: [recovery formats and replicas](../web/src/wallet/recovery.ts),
 [local recovery store](../web/src/wallet/recovery-store.ts),
 [coordinator recovery](../web/src/wallet/coordinator-recovery.ts).
 
-## 7. Dispute-package delivery
+## 7. Bitcoin dispute handoff
 
-This path transports a signed recovery package from the arbitrator's browser
-to a known trade recipient. It does not settle the dispute by itself.
+The operator can open unilateral recovery for the current ruling. The selected
+trader reviews the fees and approves the exact payout. The wallet verifies the
+signed package and saves it to the trader's encrypted backup replicas with the
+ruling before it sends the signed transactions to the coordinator. The coordinator
+records the handoff, submits the authorized transactions and observes them on
+Bitcoin. Only the selected trader needs to be online for the handoff.
 
-1. The operator prepares the authenticated package for that trade and recipient.
-2. The adapter wraps bounded parts with NIP-59. Here the inner rumor kind is
-   `14`, the seal is signed by the pinned arbitrator, and the outer event is
-   kind `1059`.
-3. The operator saves the complete encrypted bundle and original relay route
-   atomically before publication.
-4. The existing outbox publishes and retries those exact events, including
-   after reopening or lost acknowledgements.
-5. The recipient worker subscribes using known trade chat keys. It verifies
-   the pinned author and the package's trade, generation, ruling, recipient
-   and digest against authenticated saved context.
-6. File import and relay delivery share one admission path and canonical record.
-   Duplicate deliveries coalesce; conflicting packages are refused.
-7. Saving the package does not authorize a new signature or broadcast.
-
-Stored context lets a known recipient admit the package even while the
-coordinator is unavailable. Missing context or a storage failure keeps the
-complete group pending. A definitive verification failure or package conflict
-releases the group's assembly. The recipient checks session ownership again
-after reading the canonical slot and before writing it.
-
-Catch-up and assembly have explicit event, page and byte budgets. An
-unreachable history page or exhausted budget is incomplete delivery, not
-successful recovery. Retry uses the existing session and backoff owners.
-Locking the wallet closes its receiving subscriptions.
-
-A failed relay retries its own catch-up without rereading healthy replicas.
-An EOSE timer does not count as a relay reply. If a relay requires NIP-42
-authentication, the worker signs with that recipient's existing trade chat key
-on a separate connection and filter. It never authenticates several trades
-with one wallet identity; connection/IP metadata can still correlate activity.
-
-Bitcoin execution requires the coordinator operator to open recovery for the current ruling and the eligible trader to select it. See [the contract guide's limits](../CONTRACTS.md#10-what-is-enabled-and-what-remains-limited).
-
-Source: [operator-delivery.ts](../web/src/wallet/operator-delivery.ts),
-[relay-delivery.ts](../web/src/wallet/relay-delivery.ts),
-[recipient delivery](../web/src/wallet/dispute-deliveries.ts),
-[package admission](../web/src/wallet/bitcoin-dispute.ts).
+See [wallet execution](../web/src/wallet/bitcoin-dispute-execution.ts),
+[package verification](../web/src/wallet/bitcoin-dispute.ts) and
+[coordinator admission](../server/internal/httpapi/bitcoin.go).
 
 ## 8. What does not use the marketplace Nostr channel
 

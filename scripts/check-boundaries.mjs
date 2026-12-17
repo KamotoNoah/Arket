@@ -124,12 +124,15 @@ export function checkBoundaries(sources, options = compilerOptions) {
   const isUiOrReact = (path) =>
     path.startsWith("web/src/ui/") || path.endsWith(".tsx") || /^react(?:$|\/|-)/.test(path);
   const liveOwners = new Set([
+    "web/src/wallet/contract-signing.ts",
+    "web/src/wallet/trade.ts",
     "web/src/wallet/client.ts",
     "web/src/wallet/worker.ts",
     "web/src/trade/client.ts",
     "web/src/trade/storage.ts",
     "web/src/wallet/recovery-store.ts",
     "web/src/wallet/storage.ts",
+    "web/src/wallet/vault.ts",
     "web/src/service.ts",
   ]);
 
@@ -147,6 +150,7 @@ export function checkBoundaries(sources, options = compilerOptions) {
     "web/src/trade/terms.ts",
     "web/src/trade/catalog.ts",
     "web/src/trade/rates.ts",
+    "web/src/trade/signatures.ts",
     "web/src/trade/standing.ts",
   ]) {
     walk(

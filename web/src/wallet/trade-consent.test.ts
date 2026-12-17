@@ -3,27 +3,18 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR, NETWORK, POLICY, hex} from "../protocol";
-import {checkpointTrade, details, settlementPlan, timingProofBytes, tradeCommandBytes, verifyReleaseConsent, verifyTradeConsent, type TradeCommand} from "../trade/model";
-import {paidTradeFixture,renewalConsent,tradeCryptoFixture,ruleFixture} from "../../test/trade-fixture";
-import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {signTrade} from "./keys";
+import {checkpointTrade, details, settlementPlan, tradeCommandBytes, timingProofBytes, verifyReleaseConsent, verifyTradeConsent} from "../trade/model";
+import {paidTradeFixture,renewalConsent,tradeCryptoFixture,signDirectFixture,ruleFixture} from "../../test/trade-fixture";
+import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {signDisputeRefresh,signPayout} from "./trade";
 import {returnContributions} from "../trade/terms";
 import {financialPSBT} from "./psbt";
 
-function signBuyerMakerTerms(f:Awaited<ReturnType<typeof tradeCryptoFixture>>){
-  for(const [person,action,keys] of [[f.data.maker,"draft",f.buyer],[f.data.taker!,"match",f.seller]] as const){
-   const command:TradeCommand={command_id:crypto.randomUUID(),actor:person.actor,trade_id:f.trade.id,expected_revision:"0",network:NETWORK,coordinator:COORDINATOR,action,
-    payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,paymentMethod:"ach",window:86400,principal:"100000",fiat:"10000",rate:f.data.rate,...(action==="draft"?{minimum:"100000",minimumFiat:"10000",generation:f.data.generation,makerRole:"buyer"}:{})})};
-   const signed={command,signature:signTrade(tradeCommandBytes(command),keys,f.trade.id)};
-   if(action==="draft")f.data.makerConsent=signed;else f.data.takerConsent=signed;
-  }
-}
-
 test("a signed normal payout does not replace the buyer's payment report",async()=>{
   const f=await paidTradeFixture("buyer");
   try{
-    signBuyerMakerTerms(f);
+    await signDirectFixture(f);
     const d=f.data;
     verifyTradeConsent(f.trade,d);
     verifyReleaseConsent(f.trade,f.early,d);
@@ -42,8 +33,17 @@ test("a signed normal payout does not replace the buyer's payment report",async(
 test("draft and match consent accept reordered fields and reject changed trade terms",async()=>{
  const f=await tradeCryptoFixture();try{
   f.trade.state="funded";
-  signBuyerMakerTerms(f);
-  f.trade.details=JSON.stringify(f.data);verifyTradeConsent(f.trade);
+  await signDirectFixture(f);
+  verifyTradeConsent(f.trade);
+  for(const change of [
+    {directFunding:undefined},{directFunding:{fundingWindow:5400}},
+    {latestMatchAt:undefined},{latestMatchAt:499999999},{latestMatchAt:0xffffffff},
+    {fundingDeadline:undefined},{fundingDeadline:f.data.fundingDeadline!+1},
+  ])assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,...change})}),/funding/);
+  for(const reserve of [undefined,0,"367200",367200+3600]){
+    const details=JSON.stringify({...f.data,reserve});
+    assert.throws(()=>verifyTradeConsent({...f.trade,details}),/signed escrow reserve/);
+  }
   const reverseFields=(value:object)=>Object.fromEntries(Object.entries(value).reverse());
   const reordered={...f.data,maker:reverseFields(f.data.maker),taker:reverseFields(f.data.taker!),
    rate:reverseFields(f.data.rate!),acceptedRate:reverseFields(f.data.acceptedRate!)};
@@ -57,6 +57,11 @@ test("draft and match consent accept reordered fields and reject changed trade t
     assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...reordered,[role]:changed})}),/signed participant consent/);
    }
   }
+  for(const change of [{trade_id:crypto.randomUUID()},{network:NETWORK==="mainnet"?"mutinynet":"mainnet"},{coordinator:"another-market"}] as const){
+    const command={...f.data.makerConsent.command,...change};
+    const makerConsent={command,signature:signTrade(tradeCommandBytes(command),f[f.trade.maker_role],f.trade.id)};
+    assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,makerConsent})}),/participant consent/);
+  }
   const match=f.data.matchProof!;
   for(const [coordinator,network] of [[COORDINATOR,"mainnet"],["another-market",NETWORK]]){
     const bytes=new TextEncoder().encode(`arket.match.v4|${coordinator}|${network}|${POLICY}|${f.trade.id}|${f.data.generation}|${match.window}|${match.matchedAt}|ach|86400|367200||`);
@@ -65,7 +70,7 @@ test("draft and match consent accept reordered fields and reject changed trade t
   }
   assert.ok(details(checkpointTrade(f.trade)).matchProof); // The authenticated stamp survives essential recovery.
   assert.throws(()=>verifyTradeConsent({...f.trade,fiat_currency:"EUR"}));
-  assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,paymentMethods:["wise"],publicDuration:86400,paymentMethod:"wise"})}));
+  assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,paymentOptions:[{...f.data.paymentOptions[0],method:"wise"}],publicDuration:86400,paymentMethod:"wise"})}));
   assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,acceptedRate:{...f.data.acceptedRate,as_of:new Date().toISOString()}})}));
   // Arithmetic is not authentication: moving the readiness clock together
   // keeps deadline == readyAt + window, yet only the coordinator's signature
@@ -79,7 +84,7 @@ test("draft and match consent accept reordered fields and reject changed trade t
   // fields verify once the coordinator signs them, proving the signature—
   // not the arithmetic—decides.
   const restamped={...f.data,paymentReadyAt:f.data.paymentReadyAt!+3600,deadline:f.data.deadline!+3600};
-  const clock={method:f.data.paymentMethod,window:restamped.window!,readyAt:restamped.paymentReadyAt!,deadline:restamped.deadline!};
+  const clock={method:f.data.paymentMethod,window:restamped.paymentOptions[0].seconds,readyAt:restamped.paymentReadyAt!,deadline:restamped.deadline!};
   restamped.timingProof={...clock,
     signature:hex(await f.arbiter.signMessage(sha256(timingProofBytes(f.trade.id,f.data.generation,clock))))};
   verifyTradeConsent({...f.trade,details:JSON.stringify(restamped)});
@@ -137,6 +142,7 @@ test(`a paired escrow disputed from ${previousState} before payment retains veri
   trade.state=previousState;trade.details=JSON.stringify(d);
   const refresh=await signDisputeRefresh(f.seller,f.sellerMember,trade);
   const opening={generation:d.generation,previousState,locks:d.locks,refresh};
+  d.statementDeadline=Math.floor(Date.now()/1000)+86400;
   d.dispute=renewalConsent(f,"seller","dispute",opening);
   trade.state="disputed";trade.details=JSON.stringify(d);
   const options={wallet:f.wallet};

@@ -1,11 +1,9 @@
 // Integer-only market terms, shared by review and execution verification.
 import type {Trade} from "../protocol";
-import {DEFAULT_OFFER_LIMITS} from "./offer-limits";
-export const MIN_WINDOW=4*3600;
-export const MIN_FUNDING_WINDOW=7200;
-export const DEFAULT_FUNDING_WINDOW=10800;
-export const MAX_FUNDING_WINDOW=24*3600;
-export const FUNDING_WINDOW_STEP=1800;
+import type {OfferLimits} from "./offer-limits";
+const MIN_FUNDING_WINDOW=7200;
+const MAX_FUNDING_WINDOW=24*3600;
+const FUNDING_WINDOW_STEP=1800;
 export function validFundingWindow(value:number){
   return Number.isSafeInteger(value)&&value>=MIN_FUNDING_WINDOW&&value<=MAX_FUNDING_WINDOW&&value%FUNDING_WINDOW_STEP===0;
 }
@@ -87,7 +85,7 @@ export type LockRole=typeof lockRoles[number];
 // economic components independently, including per-component rounding.
 export const contributionRoles=["principal","maker_bond","taker_bond"] as const;
 export type ContributionRole=typeof contributionRoles[number];
-export type AllocationRow=Shares&{role:ContributionRole};
+type AllocationRow=Shares&{role:ContributionRole};
 export type Allocation=AllocationRow[];
 export const contributionOwner=(role:ContributionRole,maker:"buyer"|"seller")=>role==="principal"?"seller":role==="maker_bond"?maker:maker==="buyer"?"seller":"buyer";
 export const contributionLabel=(role:ContributionRole,maker:"buyer"|"seller")=>role==="principal"?"Seller principal":contributionOwner(role,maker)==="buyer"?"Buyer deposit":"Seller deposit";
@@ -138,7 +136,7 @@ type DatedCoin = {value:number; expiresAt?:Date};
 
 // The limiting expiry is the earliest expiry among the selected inputs.
 export function escrowCoverage<T extends DatedCoin>(
-  coins:readonly T[], amount:number, paymentSeconds:number, now:number, publicSeconds=0, limits=DEFAULT_OFFER_LIMITS,
+  coins:readonly T[], amount:number, paymentSeconds:number, now:number, publicSeconds:number, limits:OfferLimits|undefined,
 ){
   const dated=coins.filter(coin=>coin.expiresAt && Number.isFinite(coin.expiresAt.getTime()))
     .sort((a,b)=>b.expiresAt!.getTime()-a.expiresAt!.getTime() || b.value-a.value);
@@ -152,7 +150,7 @@ export function escrowCoverage<T extends DatedCoin>(
     return {
       expiresAt:expiry,
       coins:dated.slice(0,index+1),
-      longestListing:minutes*60>=limits.minListing?Math.min(limits.maxListing,minutes*60):0,
+      longestListing:limits&&minutes*60>=limits.minListing?Math.min(limits.maxListing,minutes*60):0,
       coversWindow:expiry>=requiredUntil+publicSeconds*1000,
     };
   }

@@ -2,9 +2,12 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {ExecutorContractHandler,DefaultVtxo,HDDescriptorProvider,InMemoryWalletRepository,DescriptorIdentity,OnchainWallet,SingleKey,Transaction,Intent,identityDescriptor,timelockToSequence,type Contract,type OnchainProvider} from "@arkade-os/sdk";
+import {ExecutorContractHandler,DefaultVtxo,HDDescriptorProvider,InMemoryWalletRepository,DescriptorIdentity,OnchainWallet,SingleKey,Transaction,identityDescriptor,timelockToSequence,type Contract,type OnchainProvider} from "@arkade-os/sdk";
 import {newPhrase,deriveKeys} from "./keys";
 import {arkOnly} from "./ark";
+import {tradeCryptoFixture,renewalConsent} from "../../test/trade-fixture";
+import {reservationEntity} from "./escrow-reservations";
+import {signDisputeRefresh} from "./trade";
 import {boardingRecoveryInputs,knownBoardingInputs,prepareBoardingRecovery} from "./boarding-recovery";
 import type {RecoveryRecord} from "./recovery";
 import {bitcoinRecoveryPackages,executeSavedExit} from "./bitcoin-recovery";
@@ -64,64 +67,51 @@ test("boarding recovery rejects missing/foreign HD locators, changed scripts/amo
 test("SDK baseline boarding descriptor signs the same exact verified CSV path as rotated descriptors",async()=>{
  const f=await fixture(true);try{await verifyExitGraph(await f.prepare());}finally{f.close();}
 });
-test("cancelled rounds retain old missing locators, reuse exact known bindings, and any uncancelled round blocks the input",async()=>{
- const f=await fixture(),records=new Map<string,{record:RecoveryRecord}>();try{
-  const coin={txid:Uint8Array.from(Buffer.from(f.input.txid,"hex")),index:0,witnessUtxo:{script:f.script.pkScript,amount:42000n},tapLeafScript:[f.script.forfeit()]};
-  const psbt=(tx:Transaction)=>Buffer.from(tx.toPSBT()).toString("base64");
-  const deletion={type:"delete" as const,expire_at:0},cancel={kind:"boarding-abort",intent:{message:deletion,proof:psbt(await f.signer.sign(Intent.create(deletion,[coin]),[1]))}};
-  async function add(valid_at:number,locator?:string,cancelled=true){
-   const message={type:"register" as const,onchain_output_indexes:[],cosigners_public_keys:[hex(await SingleKey.fromRandomBytes().xOnlyPublicKey())],valid_at,expire_at:0};
-   const proof=await f.signer.sign(Intent.create(message,[coin],[{script:f.script.pkScript,amount:42000n}]),[1]);
-   const entity=`financial:${proof.id}:boarding`,payload={stage:"boarding",request:{kind:"boarding-register",intent:{message,proof:psbt(proof)}},cancel,
-    deposits:[{tapTree:f.input.tapTree,...(locator?{signingDescriptor:locator}:{})}],destination:f.feeWallet.address};
-   const record:RecoveryRecord={domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload};records.set(entity,{record});
-   if(cancelled){const terminal=`financial:${proof.id}:boarding-aborted`;records.set(terminal,{record:{...record,entity:terminal,payload:{stage:"boarding-aborted",arkTxid:proof.id}}});}
-   return record;
-  }
-  const old=await add(0);
-  // Public locator metadata cannot replace the signed intent's input binding.
-  Object.assign((old.payload.deposits as Record<string,unknown>[])[0],{txid:"ff".repeat(32),vout:2,value:1});
-  const before=JSON.stringify(old);
-  assert.match([...boardingRecoveryInputs(records,f.feeWallet.address).values()][0].blocked!,/no saved HD/);
-  assert.equal([...boardingRecoveryInputs(records,f.feeWallet.address,[f.input]).values()][0].blocked,undefined);
-  assert.throws(()=>boardingRecoveryInputs(records,f.feeWallet.address,[{...f.input,value:42001}]),/discovery differs/);
-  await add(1,f.input.signingDescriptor);
-  const known=[...boardingRecoveryInputs(records,f.feeWallet.address).values()];assert.equal(known.length,1);assert.equal(known[0].blocked,undefined);assert.equal(known[0].signingDescriptor,f.input.signingDescriptor);
-  assert.equal(known[0].txid,f.input.txid);assert.equal(known[0].vout,0);assert.equal(known[0].value,42000);
-  assert.equal(JSON.stringify(old),before);
-  await add(2,f.input.signingDescriptor,false);
-  assert.match([...boardingRecoveryInputs(records,f.feeWallet.address).values()][0].blocked!,/retained boarding operation/);
-  assert.match([...boardingRecoveryInputs(records,f.feeWallet.address,[f.input],true).values()][0].blocked!,/retained boarding operation/);
- }finally{f.close();}
-});
-test("a restored escrow registration protects only its exact boarding outpoint from a Bitcoin sweep",async()=>{
+test("SDK discovery joins identical deposit bindings, blocks missing keys and rejects conflicting outpoints",async()=>{
  const f=await fixture();
  try{
-  const coin={txid:Uint8Array.from(Buffer.from(f.input.txid,"hex")),index:0,
-   witnessUtxo:{script:f.script.pkScript,amount:42000n},tapLeafScript:[f.script.forfeit()]};
-  const message={type:"register" as const,onchain_output_indexes:[],cosigners_public_keys:[],valid_at:0,expire_at:0};
-  const proof=await f.signer.sign(Intent.create(message,[coin],[{script:f.script.pkScript,amount:41900n}]),[1]);
-  const record:RecoveryRecord={domain:"arket.recovery.v2",network:"mutinynet",entity:`trade-bitcoin-payout:${proof.id}`,revision:1,parent:null,
-   payload:{kind:"trade-bitcoin-payout",id:proof.id,intent:{intentTxId:proof.id,intentVtxos:[{txid:f.input.txid,vout:0}],
-    registerProof:Buffer.from(proof.toPSBT()).toString("base64")}}};
+  const missing={...f.input,signingDescriptor:undefined},point=`${f.input.txid}:0`;
+  const discover=(inputs:Parameters<typeof boardingRecoveryInputs>[1])=>boardingRecoveryInputs(new Map(),inputs,true);
+  assert.match(discover([missing]).get(point)!.blocked!,/signing key/);
+  const known=discover([missing,f.input]);
+  assert.equal(known.size,1);assert.deepEqual(known.get(point),f.input);
+  assert.equal(missing.signingDescriptor,undefined);
+  for(const change of [{value:42001},{tapTree:"00"},{script:"00"},{signingDescriptor:"another"}])
+   assert.throws(()=>discover([f.input,{...f.input,...change}]),/conflicting bindings/);
+ }finally{f.close();}
+});
+test("a restored renewal sponsor protects only its exact outpoint from a Bitcoin sweep",async t=>{
+ const market=await tradeCryptoFixture();
+ t.after(market.close);
+ const f=await fixture();
+ try{
+  const {txid,vout,value,script}=f.input;
+  const refresh=await signDisputeRefresh(market.buyer,market.buyerMember,market.trade,{signer:f.signer,script,feeSats:100,
+    coin:{txid,vout,value,tapTree:f.script.encode(),proofTapLeafScript:f.script.forfeit(),
+      forfeitTapLeafScript:f.script.forfeit(),status:{confirmed:true}}});
+  const signed=renewalConsent(market,"buyer","renew_escrow",{generation:market.data.generation,locks:market.data.locks,refresh});
+  const record:RecoveryRecord={domain:"arket.recovery.v2",network:"mutinynet",entity:reservationEntity(signed.command)!,revision:1,parent:null,
+    payload:{protocol:"arket.market.v1",kind:"trade-command",member:market.buyerMember,signed}};
   const records=new Map([[record.entity,{record}]]),other={...f.input,txid:"cc".repeat(32)};
-  const prepared=boardingRecoveryInputs(records,f.feeWallet.address,[f.input,other],true);
-  assert.match(prepared.get(`${f.input.txid}:0`)!.blocked!,/retained boarding operation/);
-  assert.equal(prepared.get(`${other.txid}:0`)!.blocked,undefined);
+  const discovered=boardingRecoveryInputs(records,[f.input,other],true);
+  const deposits=await bitcoinRecoveryPackages([],records,f.keys.bitcoin,[],discovered);
+  assert.match(deposits.selections.get(`${f.input.txid}:0`)!.output.blocked!,/exact escrow registration/);
+  assert.equal(deposits.selections.get(`${other.txid}:0`)!.output.blocked,undefined);
+  assert.throws(()=>deposits.selections.get(`${f.input.txid}:0`)!.checkRecords(),/exact escrow registration/);
   const material=await f.prepare();
   const review=await bitcoinRecoveryPackages([material],records,f.keys.bitcoin,[],new Map());
   assert.match(review.packages[0].blocked!,/exact escrow registration/);
   const selection=review.selections.get(material.outpoint)!;
   assert.deepEqual([...selection.targets],[`${f.input.txid}:0`]);
-  assert.throws(()=>selection.checkRecords([]),/exact escrow registration/);
+  assert.throws(()=>selection.checkRecords(),/exact escrow registration/);
 
   const laterRecords=new Map<string,{record:RecoveryRecord}>();
   const beforeReservation=await bitcoinRecoveryPackages([material],laterRecords,f.keys.bitcoin,[],new Map());
   const reviewed=beforeReservation.selections.get(material.outpoint)!;
   assert.equal(beforeReservation.packages[0].blocked,undefined);
-  assert.doesNotThrow(()=>reviewed.checkRecords([]));
+  assert.doesNotThrow(()=>reviewed.checkRecords());
   laterRecords.set(record.entity,{record});
-  assert.throws(()=>reviewed.checkRecords([]),/exact escrow registration/);
+  assert.throws(()=>reviewed.checkRecords(),/exact escrow registration/);
  }finally{f.close();}
 });
 const contractFor=(script:DefaultVtxo.Script,descriptor?:string):Contract=>({type:"boarding",script:hex(script.pkScript),address:"",state:"active",createdAt:1,
@@ -143,22 +133,26 @@ test("known SDK boarding contracts use bounded Bitcoin reads offline and exclude
   assert.equal(reads,5);assert.equal(found.length,5);assert.ok(found.every(value=>value.signingDescriptor===f.input.signingDescriptor));
  }finally{f.close();}
 });
-test("unjournaled input preparation needs complete history; an exact saved boarding sweep retains its barrier after restore",async()=>{
+test("deposit recovery needs complete history; an exact saved boarding sweep retains its barrier after restore",async()=>{
  const f=await fixture(),records=new Map<string,{record:RecoveryRecord}>();try{
-  assert.match([...boardingRecoveryInputs(records,f.feeWallet.address,[f.input]).values()][0].blocked!,/Verify both recovery backups/);
-  assert.equal([...boardingRecoveryInputs(records,f.feeWallet.address,[f.input],true).values()][0].blocked,undefined);
+  assert.match([...boardingRecoveryInputs(records,[f.input],false).values()][0].blocked!,/Verify both recovery backups/);
+  assert.equal([...boardingRecoveryInputs(records,[f.input],true).values()][0].blocked,undefined);
   const material=await f.prepare();assert.equal(material.source,"boarding");
   const entity=`exit:${material.outpoint}`;records.set(entity,{record:{domain:"arket.recovery.v2",network:"mutinynet",revision:1,parent:null,entity,payload:material}});
-  assert.equal([...boardingRecoveryInputs(records,f.feeWallet.address,[f.input]).values()][0].blocked,undefined);
+  assert.equal([...boardingRecoveryInputs(records,[f.input],false).values()][0].blocked,undefined);
   assert.throws(()=>readExitPackage({...material,kind:"escrow"}),/source differs/);
  }finally{f.close();}
 });
 test("backed-up boarding sweep resumes exact bytes after phrase restore and lost accepted broadcast with no Ark/coordinator",async()=>{
- const f=await fixture(),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
+ const f=await fixture(),a=await relayFixture(),b=await relayFixture();
+ let replicas=new RecoveryReplicas([a.url,b.url],f.keys.recovery);
  try{
   const material=await f.prepare(),saved=await queueRecovery(f.keys.accountID,f.keys.recovery,`exit:${material.outpoint}`,material);
   await replicas.checkpoint(saved.event,saved.parts);
-  const restored=deriveKeys(f.phrase),records=await replicas.read(restored.recovery),exact=records.get(saved.entity)!;
+  replicas.close();
+  const restored=deriveKeys(f.phrase);
+  replicas=new RecoveryReplicas([a.url,b.url],restored.recovery);
+  const records=await replicas.read(),exact=records.get(saved.entity)!;
   assert.equal(exact.event.id,saved.event.id);assert.equal(exact.record.payload.package,material.package);
   const wallet=await OnchainWallet.create(restored.bitcoin,"mutinynet",f.provider),run=()=>executeSavedExit({account:restored.accountID,key:restored.recovery,replicas,records,material:exact.record.payload as typeof material,feeWallet:wallet,provider:f.provider,abort:new AbortController(),feeRate:2,maxFee:0,authority:async()=>{},progress:()=>{}});
   b.records.delete(saved.event.id);b.rejectWrites=true;

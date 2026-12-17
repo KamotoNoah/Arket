@@ -1,4 +1,3 @@
-import {vaultDatabase,removeVault} from "./vault";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -13,12 +12,15 @@ import {
   escrowKey,
   deviceKey,
 } from "./keys";
-import { decryptPhrase, encryptPhrase, exportDeviceVaultKey, openDeviceVault, vaultDeviceBinding, saveSessionCapsule, takeSessionCapsule, clearSessionCapsule } from "./vault";
+import {
+  decryptPhrase, encryptPhrase, exportDeviceVaultKey, openDeviceVault, vaultDeviceBinding,
+  saveSessionCapsule, takeSessionCapsule, clearSessionCapsule, vaultDatabase, installVault, loadVault, removeVault,
+} from "./vault";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { hex } from "../protocol";
 import "fake-indexeddb/auto";
 import {IDBFactory} from "fake-indexeddb";
-import { completeDiscovery, loadWalletSettings, installVault, loadVault, saveReplicas, loadReplicas,reservationRestorePending,deviceScope } from "./storage";
+import { saveWalletFlag, loadWalletSettings, saveReplicas, deviceScope } from "./storage";
 
 test("device access opens the existing password vault and is bound to its exact installation",async()=>{
   const password="fixture-wallet-password",phrase=newPhrase(),account="ba".repeat(32);
@@ -40,25 +42,45 @@ test("device access opens the existing password vault and is bound to its exact 
 test("phrase discovery progress is atomic with the vault and cannot replace saved recovery locations", async () => {
   const envelope = await encryptPhrase(newPhrase(), "fixture-long-password", "11".repeat(32));
   const relays = ["wss://saved-a.example", "wss://saved-b.example"];
-  await installVault(envelope, true);
-  assert.equal(await reservationRestorePending(),true);
-  await assert.rejects(installVault(envelope,true,true),/vault already exists/);
-  assert.equal(await reservationRestorePending(),true);
+  assert.deepEqual(await installVault(envelope,"restore"),{discoveryRequired:true,marketRecoveryRequired:true});
+  assert.equal((await loadWalletSettings()).marketRecoveryRequired,true);
+  await assert.rejects(installVault(envelope,"ordinary"),/vault already exists/);
+  assert.equal((await loadWalletSettings()).marketRecoveryRequired,true);
   await saveReplicas(relays);
   assert.equal((await loadWalletSettings()).discoveryRequired, true);
-  await assert.rejects(installVault(envelope, false), /vault already exists/);
+  await assert.rejects(installVault(envelope,"new"), /vault already exists/);
   assert.equal((await loadWalletSettings()).discoveryRequired, true);
-  assert.deepEqual(await loadReplicas(), relays);
+  assert.deepEqual((await loadWalletSettings()).replicas, relays);
   assert.equal((await loadVault())?.accountID, envelope.accountID);
-  await assert.rejects(completeDiscovery("12".repeat(32)));
+  await assert.rejects(saveWalletFlag("12".repeat(32),"discoveryPending",false));
   assert.equal((await loadWalletSettings()).discoveryRequired, true);
-  await completeDiscovery(envelope.accountID);
+  await saveWalletFlag(envelope.accountID,"discoveryPending",false);
   assert.equal((await loadWalletSettings()).discoveryRequired, false);
-  assert.deepEqual(await loadReplicas(), relays);
-  await assert.rejects(reservationRestorePending("12".repeat(32)));
-  assert.equal(await reservationRestorePending(),true,"another session cannot clear this account's admission");
-  await reservationRestorePending(envelope.accountID);
-  assert.equal(await reservationRestorePending(),false);
+  assert.deepEqual((await loadWalletSettings()).replicas, relays);
+  await assert.rejects(saveWalletFlag("12".repeat(32),"reservationRestorePending",false));
+  assert.equal((await loadWalletSettings()).marketRecoveryRequired,true,"another session cannot clear this account's admission");
+  await saveWalletFlag(envelope.accountID,"reservationRestorePending",false);
+  assert.equal((await loadWalletSettings()).marketRecoveryRequired,false);
+});
+
+test("receiving and offline renewal persist only for the installed wallet",async()=>{
+  const previous=globalThis.indexedDB;
+  globalThis.indexedDB=new IDBFactory();
+  try{
+    const id="14".repeat(32);
+    assert.deepEqual(await installVault(await encryptPhrase(newPhrase(),"fixture-long-password",id),"new"),
+      {discoveryRequired:false,marketRecoveryRequired:false});
+    const initial=await loadWalletSettings();
+    assert.equal(initial.receivingEnabled,undefined);
+    assert.equal(initial.delegationEnabled,true);
+    for(const key of ["receiving","delegation"] as const){
+      await saveWalletFlag(id,key,false);
+      await assert.rejects(saveWalletFlag("15".repeat(32),key,true));
+    }
+    const saved=await loadWalletSettings();
+    assert.equal(saved.receivingEnabled,false);
+    assert.equal(saved.delegationEnabled,false);
+  }finally{globalThis.indexedDB=previous;}
 });
 
 test("trade device identity survives a same-profile reload and differs in fresh storage",async()=>{
@@ -84,9 +106,9 @@ test("ordinary import is explicit, durable and cannot replace an existing Arket 
   globalThis.indexedDB=new IDBFactory();
   try{
   const envelope=await encryptPhrase(newPhrase(),"fixture-long-password","22".repeat(32));
-  await installVault(envelope,true,true);
+  await installVault(envelope,"ordinary");
   assert.equal((await loadWalletSettings()).discoveryRequired,true);
-  assert.equal(await reservationRestorePending(),false);
+  assert.equal((await loadWalletSettings()).marketRecoveryRequired,false);
   assert.equal((await loadVault())?.accountID,envelope.accountID);
   }finally{globalThis.indexedDB=previous;}
 });
@@ -184,25 +206,34 @@ test("vault uses fresh authenticated encryption and refuses wrong passwords or a
 });
 
 test("committing recovery service replacement retains all original locations",async()=>{
-  const original=await loadReplicas();
-  const next=[original![0],"wss://replacement.example/"];
-  await saveReplicas(next);
-  assert.deepEqual(await loadReplicas(),next);
-  assert.deepEqual(await loadReplicas("recoveryLocations"),[...new Set([...original!,...next])]);
+  const previous=globalThis.indexedDB;
+  globalThis.indexedDB=new IDBFactory();
+  try{
+    const first=["wss://a.example/","wss://b.example/"];
+    const next=[first[0],"wss://replacement.example/"];
+    const all=[...first,next[1]];
+    assert.deepEqual(await saveReplicas(first),first);
+    assert.deepEqual(await saveReplicas(next),all);
+    const saved=await loadWalletSettings();
+    assert.deepEqual(saved.replicas,next);
+    assert.deepEqual(saved.recoveryLocations,all);
+    assert.deepEqual(await saveReplicas(first),all);
+    assert.deepEqual((await loadWalletSettings()).replicas,first);
+  }finally{globalThis.indexedDB=previous;}
 });
 
 for(const mode of ['success','different account','aborted commit'] as const)test(`logout removes only the expected saved sign-in: ${mode}`,async t=>{
  const original=indexedDB;globalThis.indexedDB=new IDBFactory();
  try{
   const account='45'.repeat(32),envelope=await encryptPhrase(newPhrase(),'fixture-long-password',account);
-  await installVault(envelope,true);await saveReplicas(['wss://saved.example/','wss://another.example/']);const device=await deviceScope(account);
+  await installVault(envelope,"restore");await saveReplicas(['wss://saved.example/','wss://another.example/']);const device=await deviceScope(account);
   const db=await vaultDatabase();await new Promise<void>((resolve,reject)=>{const tx=db.transaction('vault','readwrite');tx.objectStore('vault').put({ciphertext:'retained exact attempt'},'secret:pending');tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});db.close();
   if(mode==='aborted commit'){
    const del=IDBObjectStore.prototype.delete;t.mock.method(IDBObjectStore.prototype,'delete',function(this:IDBObjectStore,...args:Parameters<typeof del>){const request=del.apply(this,args);if(args[0]==='walletDiscovery')this.transaction.abort();return request;});
   }
   if(mode==='success'){await removeVault(account);assert.equal(await loadVault(),undefined);}
   else{await assert.rejects(removeVault(mode==='different account'?'46'.repeat(32):account));assert.equal((await loadVault())?.accountID,account);}
-  t.mock.restoreAll();assert.equal(await deviceScope(account),device);assert.deepEqual(await loadReplicas(),['wss://saved.example/','wss://another.example/']);
+  t.mock.restoreAll();assert.equal(await deviceScope(account),device);assert.deepEqual((await loadWalletSettings()).replicas,['wss://saved.example/','wss://another.example/']);
   const check=await vaultDatabase();const secret=await new Promise(resolve=>{const request=check.transaction('vault').objectStore('vault').get('secret:pending');request.onsuccess=()=>resolve(request.result);});check.close();assert.deepEqual(secret,{ciphertext:'retained exact attempt'});
  }finally{t.mock.restoreAll();globalThis.indexedDB=original;}
 });

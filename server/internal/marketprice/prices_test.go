@@ -2,6 +2,7 @@ package marketprice
 
 import (
 	"arket/server/internal/market"
+	"arket/server/internal/wire"
 	"context"
 	"fmt"
 	"io"
@@ -110,7 +111,7 @@ func TestCacheAverageAndFallback(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
-	cache := &Cache{ready: make(chan struct{}), quotes: map[string]market.RateQuote{}}
+	cache := &Cache{ready: make(chan struct{}), quotes: map[string]wire.ExchangeRate{}}
 	cache.refresh(t.Context(), client, feeds, Settings{Interval: time.Minute, OutlierBps: DefaultOutlierBps})
 	close(cache.ready)
 	authority, err := market.NewAuthority("")

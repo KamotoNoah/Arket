@@ -15,6 +15,14 @@ import (
 	"arket/server/internal/wire"
 )
 
+// ClearCancellation restores the prior state after a decline, retraction or
+// renewal. The original signed proposal remains in its command receipt.
+func ClearCancellation(t *wire.Trade, d *TradeDetails) {
+	t.State = wire.TradeState(d.CancellationState)
+	d.Cancellation = nil
+	d.CancellationState = ""
+}
+
 // ApplyRecordedCommand advances commands that require no new provider work.
 // The caller authenticates the command first and commits through the store's
 // revision and receipt checks. This only changes its proposed trade snapshot.
@@ -42,11 +50,9 @@ func ApplyRecordedCommand(t *wire.Trade, d *TradeDetails, signed wire.SignedTrad
 			(c.Action == "retract") != (c.Actor == d.Cancellation.Command.Actor) {
 			return errors.New("only a pending request can be declined by its peer or retracted by its author.")
 		}
-		t.State = wire.TradeState(d.CancellationState)
-		d.Cancellation = nil
-		d.CancellationState = ""
+		ClearCancellation(t, d)
 	case "evidence":
-		if d.StatementDeadline > 0 && now >= d.StatementDeadline {
+		if now >= d.StatementDeadline {
 			return errors.New("the 24-hour statement window has closed.")
 		}
 		allChat := p.ChatDisclosure == "all" && slices.Equal(p.ChatIDs, d.DisputeTranscript)
@@ -188,7 +194,7 @@ func (a *Authority) ApproveObservedPayout(ctx context.Context, t *wire.Trade, d 
 	if d.PaymentReadyAt > 0 || d.TimingProof != nil {
 		return errors.New("this trade already has its payment window.")
 	}
-	timing, err := a.SignTiming(ctx, t.Id, d.Generation, d.PaymentWindow(d.PaymentMethod), readyAt, d.PaymentMethod)
+	timing, err := a.SignTiming(ctx, t.Id, *d, readyAt)
 	if err != nil {
 		return errors.New("the payment window could not be authenticated. Retry this saved operation.")
 	}
@@ -258,13 +264,17 @@ func DisputeWindowOpen(d TradeDetails, now int64) bool {
 }
 
 // CheckLockedTrade rechecks policy against the actual row and clock after
-// receipt replay and revision checks. No observation or network I/O runs here.
+// receipt replay. Both the signed command and the proposal built from earlier
+// observations must refer to the locked revision.
 func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c wire.TradeCommand, chat bool, lockedAt int64) wire.Failure {
+	if !chat && c.Action != "draft" && (current.Revision != c.ExpectedRevision || current.Revision != next.Revision) {
+		return wire.Failure{Code: "revision_changed", Message: "Trade changed. Refresh before continuing the saved financial operation."}
+	}
 	if currentDetails.Rollover != nil && c.Action != "draft" {
 		return wire.Failure{Code: "renewal_pending", Message: "The deposit renewal is awaiting Ark confirmation."}
 	}
 
-	if c.Action == "evidence" && currentDetails.StatementDeadline > 0 && lockedAt >= currentDetails.StatementDeadline {
+	if c.Action == "evidence" && lockedAt >= currentDetails.StatementDeadline {
 		return wire.Failure{Code: "statement_closed", Message: "The 24-hour statement window has closed."}
 	}
 	if c.Action == "ruling" {
@@ -300,8 +310,7 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 	} else if chat && current.State != "matched" && (current.State != "cancelling" || currentDetails.CancellationState != "matched" || currentDetails.PaymentReadyAt != 0) &&
 		(lockedAt >= currentDetails.ChatDeadline() || VerifyTiming(current.Id, currentDetails, currentDetails.Arbiter) != nil) {
 		return wire.Failure{Code: "chat_closed", Message: "The chat deadline passed. You can still report, confirm or get help with payment."}
-	} else if (c.Action == "paid" || c.Action == "release") && (current.TradeWindow == nil ||
-		currentDetails.Window < MinWindow || int64(*current.TradeWindow) != currentDetails.Window ||
+	} else if (c.Action == "paid" || c.Action == "release") && (!currentDetails.matchesOfferWindow(current.TradeWindow) ||
 		VerifyMatch(current.Id, currentDetails, currentDetails.Arbiter) != nil ||
 		VerifyTiming(current.Id, currentDetails, currentDetails.Arbiter) != nil) {
 		// The exact signed terms and the one authenticated readiness proof
@@ -340,7 +349,7 @@ func CommitLockedTrade(
 		if err != nil {
 			return wire.Failure{}, err
 		}
-		if (!next.Fixture && d.Deadline <= lockedAt) || observedExpiry.Unix() < max(d.Deadline, d.ChatDeadline())+d.ReserveSeconds() {
+		if (!next.Fixture && d.Deadline <= lockedAt) || observedExpiry.Unix() < max(d.Deadline, d.ChatDeadline())+d.Reserve {
 			return wire.Failure{Code: "trade_window", Message: "The locked funds do not cover the full payment window."}, nil
 		}
 	}
@@ -475,45 +484,41 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 	t.MinimumSats = &p.Minimum
 	t.MaximumSats = &p.Principal
 	t.MaximumFiatMinor = &p.Fiat
-	if len(p.PaymentOptions) != len(p.PaymentMethods) || p.PaymentOptions[0].Seconds != p.Window {
-		return t, d, wire.Failure{Code: "trade_window", Message: "Review each payment method and its window."}
-	}
-	for i, opt := range p.PaymentOptions {
-		if opt.Method != p.PaymentMethods[i] || !draftOptionAllowed(opt, p.Currency, p.SWIFT) {
+	for _, opt := range p.PaymentOptions {
+		if !draftOptionAllowed(opt, p.Currency, p.SWIFT) {
 			return t, d, wire.Failure{Code: "trade_window", Message: "Payment option differs from the advertised policy."}
 		}
 	}
-	window := int(p.Window)
+	window := int(p.PaymentOptions[0].Seconds)
 	t.TradeWindow = &window
 	mf, tf, _ := Fees(sats)
 	t.MakerFeeSats = strconv.FormatInt(mf, 10)
 	t.TakerFeeSats = strconv.FormatInt(tf, 10)
 	t.MakerBondSats = strconv.FormatInt(Bond(t, "maker_bond"), 10)
 	t.TakerBondSats = t.MakerBondSats
-	d = TradeDetails{ContractDescription: p.ContractDescription, MinimumFiat: p.MinimumFiat, Window: int64(window), Rate: *p.Rate, PaymentMethod: p.PaymentMethod, Generation: p.Generation, Maker: *p.Person, Operator: operator, Arbiter: arbiter, FeeAddress: fee, Delay: deployment.ExitDelay, Locks: []Lock{}}
-	if p.SWIFT != nil && !slices.Contains(p.PaymentMethods, "swift") {
+	d = TradeDetails{ContractDescription: p.ContractDescription, MinimumFiat: p.MinimumFiat, Rate: *p.Rate, PaymentMethod: p.PaymentOptions[0].Method, Generation: p.Generation, Maker: *p.Person, Operator: operator, Arbiter: arbiter, FeeAddress: fee, Delay: deployment.ExitDelay, Locks: []Lock{}}
+	if p.SWIFT != nil && !slices.ContainsFunc(p.PaymentOptions, func(opt PaymentOption) bool { return opt.Method == "swift" }) {
 		return t, d, wire.Failure{Code: "trade_window", Message: "A SWIFT profile requires the SWIFT method."}
 	}
-	if p.Reserve != ConfiguredEscrowReserve() && !(p.Reserve == 0 && ConfiguredEscrowReserve() == EscrowReserve) {
+	if p.Reserve != ConfiguredEscrowReserve() {
 		return t, d, wire.Failure{Code: "trade_window", Message: "Refresh the offer and review its updated coverage."}
 	}
 	d.Reserve = p.Reserve
 	d.PaymentOptions = p.PaymentOptions
 	d.SWIFT = p.SWIFT
-	d.PaymentMethods = p.PaymentMethods
 	now := time.Now().Unix()
 	if p.LatestMatchAt <= now || p.LatestMatchAt > now+p.PublicDuration+offerLimits.DraftLifetime+120 {
 		return t, d, wire.Failure{Code: "trade_terms", Message: "Review the listing deadline and publish again."}
 	}
 	d.LatestMatchAt = p.LatestMatchAt
 	d.PublicDuration = p.PublicDuration
-	if p.DirectFunding == nil || !draftFundingWindowAllowed(p.PaymentMethods, p.DirectFunding.FundingWindow) {
+	if p.DirectFunding == nil || !draftFundingWindowAllowed(p.PaymentOptions, p.DirectFunding.FundingWindow) {
 		return t, d, wire.Failure{Code: "funding_window", Message: "Choose a funding window supported by all selected payment methods."}
 	}
 	if !validPairingTerms(p) {
 		return t, d, wire.Failure{Code: "pairing_terms", Message: "Review the automatic funding limit for this offer."}
 	}
-	d.DirectFunding = p.DirectFunding
+	d.DirectFunding = *p.DirectFunding
 	d.PremiumBps = p.PremiumBps
 
 	return t, d, wire.Failure{}

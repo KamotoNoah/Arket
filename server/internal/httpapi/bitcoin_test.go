@@ -5,6 +5,7 @@ import (
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
 	"arket/server/test/walletfixture"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -48,7 +49,8 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
  import {coordinatorRecovery} from './web/src/wallet/coordinator-recovery.ts';
  import {hex,NETWORK,COORDINATOR} from './web/src/protocol.ts';
  import {sha256} from '@noble/hashes/sha2.js';
- const f=await bitcoinDisputeFixture();
+ const arbiterSecret=crypto.getRandomValues(new Uint8Array(32));
+ const f=await bitcoinDisputeFixture("buyer","buyer",undefined,0,arbiterSecret);
  try{
  f.data.bitcoinRecoveryRuling=f.data.ruling.command.command_id; f.trade.details=JSON.stringify(f.data);
  const secret=escrowKey(f.buyer,f.trade.id,f.data.generation);
@@ -64,7 +66,7 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
  const saved=await queueRecovery(f.buyer.accountID,f.buyer.recovery,'command:'+command.command_id,{protocol:'arket.market.v1',kind:'trade-command',member:f.buyerMember,signed});
  signed.recovery=coordinatorRecovery(f.buyer,f.data.arbiter,{trade_id:f.trade.id,generation:f.data.generation,operation_id:command.command_id,phase:'bitcoin',request_digest:hex(sha256(tradeCommandBytes(command)))},saved);
  const finish={...command,command_id:crypto.randomUUID(),expected_revision:String(Number(f.trade.revision)+1),action:'handoff_bitcoin',payload:JSON.stringify({bitcoinHandoff:{operation:f.parent.id,groups:[{parent:f.value.parent,child:f.child.hex}]}})};
- process.stdout.write(JSON.stringify({trade:f.trade,signed,weak:weakSigned.hex,finish:{command:finish,signature:signTrade(tradeCommandBytes(finish),f.buyer,f.trade.id)},parent:f.value.parent,secret:hex(f.arbiterSecret),checkpoint:f.checkpointTapscript,roots:{[f.root.id]:f.root.hex,[f.coin.id]:f.coin.hex}}));
+ process.stdout.write(JSON.stringify({trade:f.trade,signed,weak:weakSigned.hex,finish:{command:finish,signature:signTrade(tradeCommandBytes(finish),f.buyer,f.trade.id)},parent:f.value.parent,secret:hex(arbiterSecret),checkpoint:f.checkpointTapscript,roots:{[f.root.id]:f.root.hex,[f.coin.id]:f.coin.hex}}));
  }finally{f.close();}`)
 	raw, err := command.Output()
 	if err != nil {
@@ -100,7 +102,7 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 		t.Fatal(err)
 	}
 	reader := &disputeBitcoinReader{values: make(map[string]bitcoin.TransactionObservation)}
-	api := &API{Store: db, Hub: &Hub{}, Fixture: true, TradeAuthority: authority, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}, Bitcoin: reader}
+	api := &API{Store: db, Hub: &Hub{}, Fixture: true, TradeAuthority: authority, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}, Bitcoin: reader}
 	session := authSession{Actors: []string{f.Signed.Command.Actor}}
 	var payload market.TradePayload
 	if json.Unmarshal([]byte(f.Signed.Command.Payload), &payload) != nil {
@@ -110,11 +112,22 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 	ancestors := *capped.Ancestors
 	capped.Ancestors = &ancestors
 	ancestors.FeeSats = 100_000 - capped.FeeSats
-	if err := market.ValidateBitcoinSettlement(f.Trade, d, capped); err != nil {
+	sign, err := authority.PrepareBitcoinSettlement(t.Context(), f.Trade, d, &capped)
+	if err != nil {
 		t.Fatal("exact combined fee limit rejected", err)
 	}
+	replaced := capped
+	replaced.Parent += "\n"
+	if err := sign(&market.TradeDetails{Bitcoin: &replaced}); err == nil {
+		t.Fatal("signed a different parent after approval")
+	}
+	uninvited := d
+	uninvited.BitcoinRecoveryRuling = ""
+	if _, err := authority.PrepareBitcoinSettlement(t.Context(), f.Trade, uninvited, &capped); err == nil {
+		t.Fatal("accepted Bitcoin settlement without an invitation for the selected ruling")
+	}
 	ancestors.FeeSats++
-	if market.ValidateBitcoinSettlement(f.Trade, d, capped) == nil {
+	if _, err := authority.PrepareBitcoinSettlement(t.Context(), f.Trade, d, &capped); err == nil {
 		t.Fatal("combined fees above the exit limit accepted")
 	}
 	changed := *payload.Bitcoin
@@ -127,7 +140,7 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if market.ValidateBitcoinSettlement(f.Trade, d, changed) == nil {
+	if _, err := authority.PrepareBitcoinSettlement(t.Context(), f.Trade, d, &changed); err == nil {
 		t.Fatal("changed Bitcoin settlement leaf version accepted")
 	}
 	weak := *payload.Bitcoin
@@ -142,7 +155,7 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 	if bitcoin.VerifyTransaction(f.Weak, roots) != nil {
 		t.Fatal("weakened SDK fee fixture must remain VM-valid")
 	}
-	if market.ValidateBitcoinSettlement(f.Trade, d, weak) == nil {
+	if _, err := authority.PrepareBitcoinSettlement(t.Context(), f.Trade, d, &weak); err == nil {
 		t.Fatal("fee authorization admitted an input-unbound signature")
 	}
 	if _, failure := api.applyTradeCall(context.Background(), session, f.Signed); failure == nil || failure.Code != "trade_state" {
@@ -178,6 +191,10 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 	signed, _ := market.ReadDetails(receipt.Trade)
 	if signed.Bitcoin == nil || signed.Bitcoin.Parent == payload.Bitcoin.Parent || receipt.Trade.State != "adjudicating" {
 		t.Fatal("arbiter share was not committed")
+	}
+	publicSettlement, err := json.Marshal(signed.Bitcoin)
+	if err != nil || bytes.Contains(publicSettlement, []byte(f.Signed.Recovery.Account)) {
+		t.Fatal("Bitcoin settlement exposed the recovery account", err)
 	}
 	if replay, failure := api.applyTradeCall(context.Background(), session, f.Signed); failure != nil || string(replay.Body) != string(result.Body) {
 		t.Fatal("exact signing replay lost its original SQL receipt")

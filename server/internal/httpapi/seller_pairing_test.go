@@ -51,7 +51,7 @@ func testSellerPairing(t *testing.T, conflict bool) {
 	}
 	authority.CheckpointScript = f.Checkpoint
 	reader := &tradeIndexer{filterPoints: true}
-	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	server := httptest.NewServer(api.testHandler(nil))
 	defer server.Close()
 	maker, taker := newBrowser(t, server), newBrowser(t, server)
@@ -107,7 +107,11 @@ func testSellerPairing(t *testing.T, conflict bool) {
 		}
 		release := holdTradeInput(t, db, f.Trade.Id, checkpoint.UnsignedTx.TxIn[0].PreviousOutPoint.String())
 		blocked := tradeSigned(maker, f.Trade, "pair_bond", p)
+		// A conflicting reservation must be refused without calling the signer.
+		original := authority.Identity
+		authority.Identity = resumeOnlyIdentity{original}
 		first := maker.call(t, "command", blocked, 409, &reason)
+		authority.Identity = original
 		release()
 		if reason.Code != "financial_inputs_reserved" {
 			t.Fatal("expected a definitive input conflict", reason.Code)
@@ -203,12 +207,12 @@ func testSellerPairing(t *testing.T, conflict bool) {
 		writerKey := market.TradeWriterKey(maker.actor, peer.Id, d.Generation)
 		otherKey := market.TradeWriterKey(maker.actor, peer.Id, "different-generation")
 		for _, key := range []string{writerKey, otherKey} {
-			if _, err := db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.wallet_writers(key,device,fence,expires_at,active_operation)
-				VALUES($1,'device',1,now(),$2)`, key, f.Operation); err != nil {
+			if _, err := db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.wallet_writers(key,device,fence,expires_at)
+				VALUES($1,'device',1,now())`, key); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.writer_operations(key,account_key,operation_id,phase,device,digest,fence,dispatched,effect_started,effect_result)
-				VALUES($1,$2,$3,'submit','device','digest',1,true,true,$4)`, key, maker.actor, f.Operation, []byte("provider reply")); err != nil {
+			if _, err := db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.writer_operations(key,account_key,operation_id,phase,digest,effect_started,effect_result,input_points)
+				VALUES($1,$2,$3,'submit','digest',true,$4, ARRAY(SELECT point FROM arket_v1.trade_bitcoin_inputs WHERE operation_id=$3))`, key, maker.actor, f.Operation, []byte("provider reply")); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -243,8 +247,8 @@ func testSellerPairing(t *testing.T, conflict bool) {
 		}
 		var reserved int
 		for _, key := range []string{writerKey, otherKey} {
-			var idle, completed bool
-			if err := db.Pool.QueryRow(t.Context(), `SELECT active_operation='', completed FROM arket_v1.wallet_writers JOIN arket_v1.writer_operations USING(key) WHERE key=$1`, key).Scan(&idle, &completed); err != nil || idle != (key == writerKey) || completed != idle {
+			var completed bool
+			if err := db.Pool.QueryRow(t.Context(), `SELECT completed FROM arket_v1.writer_operations WHERE key=$1 AND phase='submit'`, key).Scan(&completed); err != nil || completed != (key == writerKey) {
 				t.Fatal("wrong writer retired", err)
 			}
 		}
@@ -253,9 +257,17 @@ func testSellerPairing(t *testing.T, conflict bool) {
 			Generation string `json:"generation"`
 			TradeId    string `json:"trade_id"`
 		}{maker.actor, d.Generation, peer.Id}}
-		result, err := db.Writer(t.Context(), stale)
-		if err != nil || result.Status != 409 || json.Unmarshal(result.Body, &reason) != nil || reason.Code != "pairing_inputs" {
-			t.Fatal("delayed writer re-armed retired sale", err)
+		result, found, err := db.WriterResult(t.Context(), stale)
+		if err != nil || !found || result.Status != 409 || json.Unmarshal(result.Body, &reason) != nil || reason.Code != "pairing_inputs" {
+			t.Fatal("retired sale lost its exact dispatch refusal", err)
+		}
+		checkpoint, err := market.ParsePSBT(f.Payout.CheckpointTxs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		point := checkpoint.UnsignedTx.TxIn[0].PreviousOutPoint.String()
+		if late, err := db.ExecuteWriter(t.Context(), stale, fixtureDispatch(stale), nil, nil, point); err != nil || late.Status != 409 {
+			t.Fatal("delayed writer re-armed retired sale", err, late.Status)
 		}
 		if err := db.Pool.QueryRow(t.Context(), `SELECT count(*) FROM arket_v1.trade_bitcoin_inputs WHERE operation_id=$1`, f.Operation).Scan(&reserved); err != nil || reserved != 0 {
 			t.Fatal("unused inputs remained reserved", reserved, err)

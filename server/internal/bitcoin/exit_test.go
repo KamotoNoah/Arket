@@ -134,7 +134,7 @@ func TestExitGraphVerifiesEveryAncestorAndSignedSweep(t *testing.T) {
 	pkg := map[string]any{"version": 1, "mode": "graph", "network": "mutinynet", "feeRate": 1, "sweepAddress": address.String(), "vtxos": []map[string]any{{"outpoint": point, "value": 99000}}, "steps": steps}
 	roots := map[string]string{root.TxHash().String(): raw(root)}
 	encoded := func() string { data, _ := json.Marshal(pkg); return string(data) }
-	if err := VerifyExitGraph(encoded(), roots); err != nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mutinynet"); err != nil {
 		t.Fatal("valid graph refused", err)
 	}
 	if err := VerifyGraphForNetwork(encoded(), roots, false, "mainnet"); err == nil {
@@ -152,61 +152,61 @@ func TestExitGraphVerifiesEveryAncestorAndSignedSweep(t *testing.T) {
 	if err := VerifyGraphForNetwork(encoded(), roots, false, "mainnet"); err != nil {
 		t.Fatal("valid mainnet graph refused", err)
 	}
-	if err := VerifyExitGraph(encoded(), roots); err == nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mutinynet"); err == nil {
 		t.Fatal("mainnet package accepted in Mutinynet")
 	}
 	pkg["network"], pkg["sweepAddress"] = "mutinynet", address.String()
 	pkg["steps"] = steps[:1]
-	if err := VerifyEscrowGraph(encoded(), roots); err != nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, true, "mutinynet"); err != nil {
 		t.Fatal("preserving the exact terminal output failed", err)
 	}
-	if err := VerifyExitGraph(encoded(), roots); err == nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mutinynet"); err == nil {
 		t.Fatal("preserved escrow misclassified as a completed wallet sweep")
 	}
 	pkg["steps"] = []map[string]any{}
 	pkg["vtxos"] = []map[string]any{{"outpoint": root.TxHash().String() + ":0", "value": 100000}}
-	if err := VerifyEscrowGraph(encoded(), roots); err != nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, true, "mutinynet"); err != nil {
 		t.Fatal("already on-chain output cannot be preserved", err)
 	}
 	pkg["vtxos"] = []map[string]any{{"outpoint": point, "value": 99000}}
 	// A valid signed principal spend disguised as an ancestor is still refused.
 	pkg["steps"] = append(steps[:1:1], map[string]any{"kind": "bump", "parentTxid": sweep.TxHash().String(), "parentHex": raw(sweep), "forVtxos": []string{point}})
-	if err := VerifyEscrowGraph(encoded(), roots); err == nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, true, "mutinynet"); err == nil {
 		t.Fatal("a preserved output was spent by a disguised ancestor")
 	}
 	pkg["steps"] = steps
-	if err := VerifyEscrowGraph(encoded(), roots); err == nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, true, "mutinynet"); err == nil {
 		t.Fatal("escrow preservation accepted a terminal sweep")
 	}
-	if err := VerifyExitGraph(encoded(), nil); err == nil {
+	if err := VerifyGraphForNetwork(encoded(), nil, false, "mutinynet"); err == nil {
 		t.Fatal("missing root accepted")
 	}
 	parent.TxIn[0].Witness[0][0] ^= 1
 	steps[0]["parentHex"] = raw(parent)
 	pkg["steps"] = steps[:1]
-	if err := VerifyEscrowGraph(encoded(), roots); err == nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, true, "mutinynet"); err == nil {
 		t.Fatal("escrow preservation accepted a bad ancestor signature")
 	}
 	pkg["steps"] = steps
-	if err := VerifyExitGraph(encoded(), roots); err == nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mutinynet"); err == nil {
 		t.Fatal("bad ancestor signature accepted")
 	}
 	parent.TxIn[0].Witness[0][0] ^= 1
 	steps[0]["parentHex"] = raw(parent)
 	sweep.TxIn[0].Witness[0][0] ^= 1
 	steps[1]["hex"] = raw(sweep)
-	if err := VerifyExitGraph(encoded(), roots); err == nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mutinynet"); err == nil {
 		t.Fatal("bad sweep signature accepted")
 	}
 	sweep.TxIn[0].Witness[0][0] ^= 1
 	steps[1]["hex"] = raw(sweep)
 	steps[1]["delay"] = map[string]any{"type": "blocks", "value": 0}
-	if err := VerifyExitGraph(encoded(), roots); err == nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mutinynet"); err == nil {
 		t.Fatal("wrong maturity accepted")
 	}
 	steps[1]["delay"] = map[string]any{"type": "blocks", "value": 1}
 	pkg["steps"] = steps[1:]
-	if err := VerifyExitGraph(encoded(), roots); err == nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mutinynet"); err == nil {
 		t.Fatal("missing ancestor accepted")
 	}
 	// A combined claim is ONE transaction over the complete bound set. Verify
@@ -240,21 +240,21 @@ func TestExitGraphVerifiesEveryAncestorAndSignedSweep(t *testing.T) {
 	steps[0]["forVtxos"] = []string{point, secondPoint}
 	steps[1]["txid"], steps[1]["hex"] = combined.TxHash().String(), raw(combined)
 	pkg["steps"] = steps
-	if err := VerifyExitGraph(encoded(), roots); err != nil {
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mutinynet"); err != nil {
 		t.Fatal("valid atomic multi-input sweep refused", err)
 	}
 	pkg["vtxos"] = targets[:1]
-	if VerifyExitGraph(encoded(), roots) == nil {
+	if VerifyGraphForNetwork(encoded(), roots, false, "mutinynet") == nil {
 		t.Fatal("an unbound second input was accepted")
 	}
 	pkg["vtxos"] = []map[string]any{targets[0], targets[0]}
-	if VerifyExitGraph(encoded(), roots) == nil {
+	if VerifyGraphForNetwork(encoded(), roots, false, "mutinynet") == nil {
 		t.Fatal("a duplicated fragment was accepted")
 	}
 	pkg["vtxos"] = targets
 	combined.TxIn[1].Witness[0][0] ^= 1
 	steps[1]["hex"] = raw(combined)
-	if VerifyExitGraph(encoded(), roots) == nil {
+	if VerifyGraphForNetwork(encoded(), roots, false, "mutinynet") == nil {
 		t.Fatal("an invalid second signature was accepted")
 	}
 }

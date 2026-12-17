@@ -1,8 +1,7 @@
-import { bytesToHex } from "@noble/hashes/utils.js";
 import { useEffect, useState, type CSSProperties } from "react";
 import { createPersona, type AnimalPersona } from "./animals/identity.mjs";
-import { composeSvg, hallmarkSvg, portraitArt, svgLayer } from "./animals/art.mjs";
-import { PALETTES, PORTRAIT_COUNT } from "./animals/catalog.mjs";
+import { composeSvg, portraitArt, svgLayer } from "./animals/art.mjs";
+import { PALETTES } from "./animals/catalog.mjs";
 import { createPortraitLoader } from "./animals/pack.mjs";
 import { moodPortraitIndex, pose, shortName, turn, type Facing, type Mood } from "./animals/moods";
 import packUrl from "../assets/animals-quality-v1.arkid?url";
@@ -10,8 +9,6 @@ import packUrl from "../assets/animals-quality-v1.arkid?url";
 const portrait = createPortraitLoader(packUrl);
 const svgSrc = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 const layer = (content: string) => `url("${svgSrc(svgLayer(content))}")`;
-
-export const freshPersonaAppearance = () => bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
 
 // Only the two small SVG layers depend on the identity. Original animal
 // images share the same 48 URLs across every trade, list and expression.
@@ -26,67 +23,23 @@ function faceArt(persona: AnimalPersona, from?: AnimalPersona) {
     } as CSSProperties,
   };
 }
-// Share in-flight work too, e.g. when a trade row and its room mount together.
-function cached<K, V>(limit: number, load: (key: K) => Promise<V>) {
-  type Entry = { pending: Promise<V>; value?: V };
-  const entries = new Map<K, Entry>();
-  return {
-    peek: (key: K) => entries.get(key)?.value,
-    get(key: K) {
-      const found = entries.get(key);
-      if (found) return found.pending;
-      const entry: Entry = { pending: load(key) };
-      if (entries.size >= limit) entries.delete(entries.keys().next().value!);
-      entries.set(key, entry);
-      entry.pending.then(
-        (value) => {
-          entry.value = value;
-        },
-        () => {
-          if (entries.get(key) === entry) entries.delete(key);
-        },
-      );
-      return entry.pending;
-    },
-  };
-}
-const faces = cached(128, (key: string) => createPersona(key).then(faceArt));
 
 type Face = ReturnType<typeof faceArt>;
+const faces = new Map<string, Face>();
 
-function useFace(key: string, preview = false) {
-  const [{ current, previous }, setFace] = useState<{ current?: Face; previous?: Face }>(
-    () => ({ current: faces.peek(key) }),
-  );
-  useEffect(() => {
-    let live = true;
-    void faces.get(key).then(
-      (value) => {
-        if (!live) return;
-        const blend = preview && !matchMedia("(prefers-reduced-motion: reduce)").matches;
-        setFace(old => old.current === value ? old : {
-          current: value,
-          previous: blend ? old.current : undefined,
-        });
-      },
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [key, preview]);
-  const ready = current?.persona.identifier === key;
-  return {
-    face: ready ? current : preview ? undefined : faces.peek(key),
-    previous: preview ? (ready ? previous : current) : undefined,
-    finish: () => setFace({ current }),
-  };
+function faceFor(key: string) {
+  const cached = faces.get(key);
+  if (cached) return cached;
+  const face = faceArt(createPersona(key));
+  if (faces.size >= 128) faces.delete(faces.keys().next().value!);
+  faces.set(key, face);
+  return face;
 }
 
 // Rasterize the same bundled artwork for system notification icons. Only the
 // pixels cross the native bridge, never the persona key or an image URL.
 export async function personaIcon(key: string) {
-  const { persona } = await faces.get(key);
+  const { persona } = faceFor(key);
   const image = new Image();
   image.src = svgSrc(composeSvg(persona, await portrait(persona.portraitIndex)));
   await image.decode();
@@ -99,12 +52,26 @@ export async function personaIcon(key: string) {
 }
 
 type Drawing = { index: number; src: string };
-const drawings = cached(PORTRAIT_COUNT, async (index: number): Promise<Drawing> => {
-  const image = new Image();
-  image.src = `data:image/webp;base64,${await portrait(index)}`;
-  await image.decode();
-  return { index, src: image.src };
-});
+// Only the pack's 48 portraits need async loading. Share decoding work
+// when a list and a trade room display the same animal at once.
+const drawings = new Map<number, Drawing>();
+const decoding = new Map<number, Promise<Drawing>>();
+function drawing(index: number): Promise<Drawing> {
+  const ready = drawings.get(index);
+  if (ready) return Promise.resolve(ready);
+  const pending = decoding.get(index);
+  if (pending) return pending;
+  const load = portrait(index).then(async data => {
+    const image = new Image();
+    image.src = `data:image/webp;base64,${data}`;
+    await image.decode();
+    const result = { index, src: image.src };
+    drawings.set(index, result);
+    return result;
+  }).finally(() => decoding.delete(index));
+  decoding.set(index, load);
+  return load;
+}
 
 function expressionStyle(index: number, facing?: Facing, other?: Drawing) {
   const eye = pose(index, facing);
@@ -124,12 +91,12 @@ function expressionStyle(index: number, facing?: Facing, other?: Drawing) {
 // Finish an in-flight turn before reading the latest mood, so bursts of
 // updates cannot leave a stack of half-visible faces.
 function Expression({ index, facing }: { index: number; facing?: Facing }) {
-  const [current, setCurrent] = useState(() => drawings.peek(index));
+  const [current, setCurrent] = useState(() => drawings.get(index));
   const [previous, setPrevious] = useState<Drawing>();
   useEffect(() => {
     if (current?.index === index || previous) return;
     let live = true;
-    void drawings.get(index).then(
+    void drawing(index).then(
       (next) => {
         if (!live) return;
         if (current && !matchMedia("(prefers-reduced-motion: reduce)").matches) setPrevious(current);
@@ -188,53 +155,44 @@ export function Persona({
   const visual = appearance ?? publicKey;
   // A regeneration belongs to one editable preview. Actual trade and
   // list identities never blend, even when React reuses the row.
-  const { face, previous, finish } = useFace(visual, preview);
-  const prior = previous?.persona;
-  const priorDrawing = prior && drawings.peek(moodPortraitIndex(prior.portraitIndex, prior.expressionIndex, mood));
-  const person = face?.persona;
-  const style = person && priorDrawing ? faceArt(person, prior).style : (face ?? previous)?.style;
+  const [{ face, previous }, setFace] = useState<{ face: Face; previous?: Face }>(
+    () => ({ face: faceFor(visual) }),
+  );
+  if (face.persona.identifier !== visual) {
+    const blend = preview && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    setFace({ face: faceFor(visual), previous: blend ? face : undefined });
+  }
+  const prior = preview ? previous?.persona : undefined;
+  const priorDrawing = prior && drawings.get(moodPortraitIndex(prior.portraitIndex, prior.expressionIndex, mood));
+  const person = face.persona;
+  const style = priorDrawing ? faceArt(person, prior).style : face.style;
   return (
     <span
       className={tint ? "identity is-tinted" : "identity"}
       style={
         {
-          ...(person ? { "--persona-tint": PALETTES[person.paletteIndex].accent } : undefined),
+          "--persona-tint": PALETTES[person.paletteIndex].accent,
           ...(size ? { "--portrait-size": `${size}px` } : undefined),
         } as CSSProperties
       }
     >
       <span className="identity-portrait" style={style} aria-hidden="true">
         {priorDrawing && previous && (
-          <span key={"from-" + visual} className={person ? "persona-impression is-fading" : "persona-impression"}
-            onAnimationEnd={finish}
+          <span key={"from-" + visual} className="persona-impression"
+            onAnimationEnd={() => setFace({ face })}
             style={{ ...previous.style, ...expressionStyle(priorDrawing.index, facing), backgroundImage: `url("${priorDrawing.src}")` }}/>
         )}
-        {person && (
-          <Expression
-            key={visual}
-            facing={facing}
-            index={moodPortraitIndex(person.portraitIndex, person.expressionIndex, mood)}
-          />
-        )}
+        <Expression
+          key={visual}
+          facing={facing}
+          index={moodPortraitIndex(person.portraitIndex, person.expressionIndex, mood)}
+        />
       </span>
       {name && (
-        <span className="identity-name" title={person?.name}>
-          {person ? (name === "short" ? shortName(person.name) : person.name) : "Loading name..."}
+        <span className="identity-name" title={person.name}>
+          {name === "short" ? shortName(person.name) : person.name}
         </span>
       )}
     </span>
-  );
-}
-
-// The same identifier-derived print, presented on its own as a receipt seal.
-export function PersonaHallmark({ publicKey, label }: { publicKey: string; label: string }) {
-  const { face } = useFace(publicKey);
-  return (
-    <span
-      className="persona-seal"
-      role="img"
-      aria-label={label}
-      dangerouslySetInnerHTML={{ __html: face ? hallmarkSvg(face.persona, 40) : "" }}
-    />
   );
 }

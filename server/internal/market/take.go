@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"arket/server/internal/deployment"
@@ -15,42 +16,18 @@ import (
 	btcwire "github.com/btcsuite/btcd/wire"
 )
 
-// takeContribution reconstructs the candidate's scripts from the offer and
-// signed review. The candidate is a spend-validation view, never a public match.
-func takeContribution(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade, TradeDetails, TradePayload, error) {
-	candidate, d, p, err := TakeCandidate(offer, signed)
-	if err != nil || p.Payout == nil || p.Take == nil || !ValidKey(p.Take.AccountBinding) ||
-		p.Take.Rail != "ark" || p.Take.ReturnAddress != p.Person.Address ||
-		string(p.Take.Role) != Role(candidate, signed.Command.Actor) || !ValidKey(p.Operation) {
-		return candidate, d, p, errors.New("invalid signed take contribution")
-	}
-	d.Locks = p.Locks
-	targets, err := takeContributionTargets(candidate, d)
-	if err != nil || len(d.Locks) != len(targets) {
-		return offer, d, p, errors.New("take contribution count differs")
-	}
-	for i, target := range targets {
-		lock := d.Locks[i]
-		if lock.Role != target.Role || lock.Txid != p.Operation || lock.Vout != uint32(i) ||
-			lock.Value != target.Value || lock.Script != target.Script {
-			return offer, d, p, errors.New("take contribution outpoint, value or script differs")
-		}
-	}
-	return candidate, d, p, nil
-}
-
-// These targets depend on the signed candidate, not on an Ark transaction
-// ID. A Bitcoin batch can use the same targets when its outputs are observed.
-func takeContributionTargets(candidate wire.Trade, d TradeDetails) ([]Lock, error) {
+// The taker contributes one bond output. A seller includes the principal
+// in that same output. The script and value are independent of the outpoint.
+func takeContributionTarget(candidate wire.Trade, d TradeDetails) (Lock, error) {
 	value := LockValue(candidate, d, "taker_bond")
 	pk, err := ContractScript(candidate, d, "taker_bond")
 	if err != nil || value <= 0 {
-		return nil, errors.New("take contribution target is unavailable")
+		return Lock{}, errors.New("take contribution target is unavailable")
 	}
-	return []Lock{{Role: "taker_bond", Value: value, Script: hex.EncodeToString(pk)}}, nil
+	return Lock{Role: "taker_bond", Value: value, Script: hex.EncodeToString(pk)}, nil
 }
 
-func TakeCandidate(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade, TradeDetails, TradePayload, error) {
+func takeCandidate(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade, TradeDetails, TradePayload, error) {
 	d, err := ReadDetails(offer)
 	c := signed.Command
 	p, payloadErr := DecodeTradePayload(c.Payload)
@@ -58,13 +35,12 @@ func TakeCandidate(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade
 		c.Action != "match" || c.TradeId != offer.Id || c.Actor == offer.Maker ||
 		p.Generation != d.Generation ||
 		p.Person == nil || p.Person.Actor != c.Actor || !ValidPerson(*p.Person, d.Operator) ||
-		p.Person.Key == d.Maker.Key || p.Person.Key == d.Arbiter || p.Person.Key == d.Operator ||
+		strings.EqualFold(p.Person.Key, d.Maker.Key) || strings.EqualFold(p.Person.Key, d.Arbiter) || strings.EqualFold(p.Person.Key, d.Operator) ||
 		p.Rate == nil || p.Rate.Currency != offer.FiatCurrency || VerifyRate(*p.Rate, d.Arbiter, false) != nil ||
 		p.Policy != offer.PolicyId || !sameEconomics(p.Economics, offer.Economics) || p.Currency != offer.FiatCurrency ||
-		d.DirectFunding == nil || p.DirectFunding == nil || *d.DirectFunding != *p.DirectFunding ||
-		!ValidFundingWindow(d.DirectFunding.FundingWindow) ||
-		p.Window != d.Window || p.PremiumBps != d.PremiumBps || p.PublicDuration != d.PublicDuration ||
-		p.LatestMatchAt != d.LatestMatchAt || p.Reserve != d.Reserve || !slices.Equal(p.PaymentOptions, d.PaymentOptions) || !equalSWIFT(p.SWIFT, d.SWIFT) || !slices.Equal(p.PaymentMethods, d.PaymentMethods) || !slices.Contains(d.PaymentMethods, p.PaymentMethod) {
+		p.DirectFunding == nil || d.DirectFunding != *p.DirectFunding || !d.ValidFundingTerms() ||
+		p.PremiumBps != d.PremiumBps || p.PublicDuration != d.PublicDuration ||
+		p.LatestMatchAt != d.LatestMatchAt || p.Reserve != d.Reserve || !slices.Equal(p.PaymentOptions, d.PaymentOptions) || !equalSWIFT(p.SWIFT, d.SWIFT) {
 		return offer, d, p, errors.New("invalid signed take contribution")
 	}
 	// The taker signs the maker's draft signature when instructions are present.
@@ -80,6 +56,9 @@ func TakeCandidate(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade
 		return offer, d, p, errors.New("the taker must accept the maker instructions")
 	}
 	d.AcceptedRate, d.PaymentMethod = p.Rate, p.PaymentMethod
+	if d.SelectedPayment().Seconds == 0 {
+		return offer, d, p, errors.New("invalid signed take contribution")
+	}
 	PutDetails(&offer, d)
 	candidate, err := SelectAmount(offer, p.Fiat)
 	if err != nil || candidate.PrincipalSats != p.Principal {
@@ -95,19 +74,18 @@ func TakeAccountBinding(account, tradeID, generation string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func takeObservationDigest(c wire.TradeCommand, proof wire.TakeObservation) [32]byte {
+func takeObservationBytes(c wire.TradeCommand, proof wire.TakeObservation) []byte {
 	// The command digest already commits to the network, coordinator,
 	// generation, listing revision, payer account/role and exact outpoints.
 	body, _ := json.Marshal([]string{"arket.take-observation.v1", TradeDigest(c),
 		strconv.FormatInt(proof.ObservedAt, 10), strconv.FormatInt(proof.UsableUntil, 10)})
-	return sha256.Sum256(body)
+	return body
 }
 
 func (a *Authority) signTakeObservation(ctx context.Context, c wire.TradeCommand, observedAt, usableUntil int64) (wire.TakeObservation, error) {
 	proof := wire.TakeObservation{ObservedAt: observedAt, UsableUntil: usableUntil}
-	digest := takeObservationDigest(c, proof)
 	var err error
-	proof.Signature, err = a.Identity.SignMessage(ctx, digest[:])
+	proof.Signature, err = a.signMessage(ctx, takeObservationBytes(c, proof))
 	return proof, err
 }
 
@@ -115,15 +93,21 @@ func (a *Authority) signTakeObservation(ctx context.Context, c wire.TradeCommand
 // payer, on the payer + arbiter + Ark signer leaf. The signed review carries
 // the complete payer-side return before its funding is disclosed.
 func (a *Authority) ValidateTakeReturn(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade, TradeDetails, TradePayload, error) {
-	t, d, p, err := takeContribution(offer, signed)
-	if err != nil || d.Arbiter != a.PublicKey {
+	t, d, p, err := takeCandidate(offer, signed)
+	if err != nil || d.Arbiter != a.PublicKey || p.Payout == nil || p.Take == nil ||
+		!ValidKey(p.Take.AccountBinding) || p.Take.Rail != "ark" || p.Take.ReturnAddress != p.Person.Address ||
+		string(p.Take.Role) != Role(t, signed.Command.Actor) {
 		return t, d, p, errors.New("take return has no authenticated contribution")
 	}
+	d.Locks = p.Locks
 	outputs, err := takeReturnOutputs(t, d)
 	if err != nil {
 		return t, d, p, err
 	}
-	executor := Role(t, signed.Command.Actor)
+	if d.Locks[0].Txid != p.Operation {
+		return t, d, p, errors.New("take operation differs from contribution")
+	}
+	executor := string(p.Take.Role)
 	// The public trade may already hold the winner's paired escrow. Verify
 	// this payer's separate return without changing the terms used to match.
 	spend := d
@@ -133,9 +117,9 @@ func (a *Authority) ValidateTakeReturn(offer wire.Trade, signed wire.SignedTrade
 }
 
 func takeReturnOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
-	targets, err := takeContributionTargets(t, d)
+	target, err := takeContributionTarget(t, d)
 	if err != nil || d.Taker == nil || len(d.Locks) != 1 || !ValidKey(d.Locks[0].Txid) || d.Locks[0].Vout != 0 ||
-		d.Locks[0].Role != targets[0].Role || d.Locks[0].Script != targets[0].Script || d.Locks[0].Value != targets[0].Value {
+		d.Locks[0].Role != target.Role || d.Locks[0].Script != target.Script || d.Locks[0].Value != target.Value {
 		return nil, errors.New("take return requires the exact contribution")
 	}
 	pk, err := AddressScript(d.Taker.Address, d.Operator)
@@ -174,7 +158,7 @@ func (r TakeReview) Eligibility(current wire.Trade, d TradeDetails, expectedRevi
 		current.Id != r.Candidate.Id || d.Generation == "" || d.Generation != r.Terms.Generation ||
 		d.Operator == "" || d.Operator != r.Terms.Operator || d.Arbiter != r.Terms.Arbiter ||
 		d.LatestMatchAt != r.Terms.LatestMatchAt ||
-		d.DirectFunding == nil || r.Terms.DirectFunding == nil || *d.DirectFunding != *r.Terms.DirectFunding ||
+		!d.ValidFundingTerms() || d.DirectFunding != r.Terms.DirectFunding ||
 		r.Terms.AcceptedRate == nil {
 		return TakeUncertain
 	}
@@ -194,12 +178,17 @@ func (r TakeReview) Eligibility(current wire.Trade, d TradeDetails, expectedRevi
 	return TakeEligible
 }
 
-func (d TradeDetails) TakeCoverageUntil(at int64) int64 {
-	return at + d.DirectFunding.FundingWindow + d.CoverageWindow(d.PaymentMethod) + d.ReserveSeconds()
+func (d *TradeDetails) TakeCoverageUntil(at int64) int64 {
+	option := d.SelectedPayment()
+	if !d.ValidFundingTerms() || option.Seconds == 0 {
+		return 0
+	}
+	return at + d.DirectFunding.FundingWindow + option.Coverage() + d.Reserve
 }
 
-func TakeCoversMatch(d TradeDetails, expiry, at int64) bool {
-	return d.DirectFunding != nil && expiry >= d.TakeCoverageUntil(at)
+func (d *TradeDetails) takeCoversMatch(expiry, at int64) bool {
+	until := d.TakeCoverageUntil(at)
+	return until > 0 && expiry >= until
 }
 
 // A swept output cannot cover a match. A missing observation cannot justify
@@ -214,7 +203,7 @@ func (r TakeReview) fundedEligibility(current wire.Trade, d TradeDetails, expect
 		return TakeUncertain
 	}
 	decision := r.Eligibility(current, d, expectedRevision, at)
-	if decision == TakeEligible && (funding.swept || !TakeCoversMatch(r.Terms, funding.expiry.Unix(), at.Unix())) {
+	if decision == TakeEligible && (funding.swept || !r.Terms.takeCoversMatch(funding.expiry.Unix(), at.Unix())) {
 		return TakeExpired
 	}
 	return decision
@@ -246,7 +235,7 @@ func (f FundedTake) Commit(ctx context.Context, current wire.Trade, listed Trade
 	c := consent.Command
 	invalid := wire.Failure{Code: "trade_state", Message: "The match is missing its signed funding proof."}
 	if f.Authority == nil || f.Authority.PublicKey != listed.Arbiter || c.Action != "match" || c.TradeId != current.Id ||
-		next.Taker == nil || *next.Taker != c.Actor || r.Terms.Window < MinWindow || next.TradeWindow == nil || int64(*next.TradeWindow) != r.Terms.Window {
+		next.Taker == nil || *next.Taker != c.Actor || !r.Terms.matchesOfferWindow(next.TradeWindow) {
 		return current, invalid
 	}
 	expiry := f.MakerExpiry
@@ -269,7 +258,7 @@ func (f FundedTake) Commit(ctx context.Context, current wire.Trade, listed Trade
 		// listing still have to qualify at the real admission instant above.
 		observedAt += f.FixtureOnlyClockOffset
 		d.MatchedAt += f.FixtureOnlyClockOffset
-		if OfferExpired(listed, d.MatchedAt) || d.MatchedAt > d.LatestMatchAt || !TakeCoversMatch(d, expiry.Unix(), d.MatchedAt) {
+		if OfferExpired(listed, d.MatchedAt) || d.MatchedAt > d.LatestMatchAt || !d.takeCoversMatch(expiry.Unix(), d.MatchedAt) {
 			return current, invalid
 		}
 	}

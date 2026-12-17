@@ -1,6 +1,7 @@
+import {installed,mobileShell} from "../installed";
 import {scheduleSound,type Sound} from "./sounds";
 
-export type FeedbackCue="selection"|"commit"|"send"|"success"|"reject";
+type FeedbackCue="selection"|"commit"|"send"|"success"|"reject";
 let audio:AudioContext|undefined;
 
 // A peer can act before we press a trade button. Unlock Web Audio on a real
@@ -31,25 +32,14 @@ function playSound(sound:Sound){
 
 const vibration={tick:6,press:12,confirm:[9,52,16],reject:[16,40,8]};
 type Haptic=keyof typeof vibration;
-const mobile=globalThis as typeof globalThis & {
-  arketAndroidShell?:boolean;
-  arketMobileShell?:boolean;
-  __TAURI__?:{core:{invoke:(command:string,args:{kind:Haptic})=>Promise<void>}};
-};
-let haptics:boolean|undefined;
 let lastHaptic=-Infinity;
 export function feedbackHaptic(kind:Haptic,spacing=80){
   const now=performance.now();
   if(document.visibilityState!=="visible"||!document.hasFocus()||now-lastHaptic<spacing)return;
-  if(haptics===undefined){
-    try{haptics=JSON.parse(localStorage.getItem("arket.feedback.v1")??"null")?.haptics!==false;}
-    catch{haptics=true;}
-  }
-  if(!haptics)return;
   lastHaptic=now;
   try{
-    if(mobile.arketAndroidShell||mobile.arketMobileShell){
-      void mobile.__TAURI__?.core.invoke("trade_haptic",{kind}).catch(()=>{});
+    if(mobileShell){
+      void installed?.invoke("trade_haptic",{kind}).catch(()=>{});
     }else navigator.vibrate?.(vibration[kind]);
   }catch{}
 }

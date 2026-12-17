@@ -6,8 +6,9 @@ import type {Stage,StageDetail} from "./tap";
 // bounded WebSocket protocol headers for frame timing.
 // Hosts are never recorded: an endpoint is the app's own origin, a path family
 // or a session-local alias.
-export const buckets = [16, 50, 100, 200, 500, 1000, 5000, 20000] as const;
-export const rowLimit = 2048, stageLimit = 240, requestLimit = 300, slowLimit = 200;
+const buckets = [16, 50, 100, 200, 500, 1000, 5000, 20000] as const;
+export const rowLimit = 2048;
+const stageLimit = 240, requestLimit = 300, slowLimit = 200;
 type Metric = { count:number; total:number; max:number; histogram:number[] };
 export class Counters {
   private rows = new Map<string,Metric>();
@@ -36,7 +37,7 @@ const families:[RegExp,string][] = [
   [/^\/v1\/batch\/events(?:\/|$)/,'batch-events'],[/^\/v1\/batch\//,'batch'],
   [/^\/v1\/intent(?:\/|$)/,'intent'],[/^\/v1\/pending(?:\/|$)/,'pending'],
   [/^\/vtxos?(?:\/|$)/,'vtxos'],
-  [/^\/(?:v1\/)?delegate(?:\/|$)/,'delegate'],
+  [/^\/v1\/delegation(?:\/|$)/,'delegation'],
   [/^\/swap(?:-pairs)?(?:\/|$)/,'swap'],[/^\/quote(?:\/|$)/,'quote'],
   [/\/address\/[^/]+\/utxo(?:\/|$)/,'address-utxos'],[/\/address\/[^/]+\/txs(?:\/|$)/,'address-transactions'],
   [/\/tx\/[a-f0-9]{64}\/status$/,'tx-status'],[/\/tx\/[a-f0-9]{64}\/(?:hex|raw)$/,'tx-raw'],
@@ -46,7 +47,7 @@ const familyRole:Record<string,string> = {
   info:'provider',vtxos:'provider','virtual-transactions':'provider',subscription:'provider',indexer:'provider','tx-submit':'provider','tx-finalize':'provider',
   'batch-events':'provider',batch:'provider',intent:'provider',pending:'provider',
   'address-utxos':'chain','address-transactions':'chain','tx-status':'chain','tx-raw':'chain',fees:'chain','chain-head':'chain','chain-request':'chain',
-  delegate:'delegate',swap:'swap',quote:'swap',
+  delegation:'executor',swap:'swap',quote:'swap',
 };
 export function endpointClassifier(base:string) {
   const aliases=new Map<string,string>(),appHost=new URL(base).host;
@@ -72,8 +73,8 @@ const words=(list:string)=>new Set(list.split(' '));
 const detailWords=new Map([
   ['op',words('configuration rates challenge authenticate authorize snapshot listing trade command take receipt writer execute chat changes telegram admin arbiter')],
   ['outcome',words('ok refused deadline aborted ended closed failed retry recovery amount paymentPending busy pending standing')],
-  ['kind',words('accepted other')],['family',words('ordinary metadata delegate')],
-  ['step',words('writer create send recovery withdrawal restore delegation inspect renew conversion recoverOrdinary unlock protect reveal configure connect discover restoreReservations retryBackups retryDelegation receiveBitcoin resumePayment prepareExits prepareTradeExit exportExits bitcoinRecovery bitcoinDispute bitcoinDisputeDelivery bitcoinDisputeState payLightning receiveLightning tradeStart reviewTrade tradeEvidence tradeChat tradeAction.pause tradeAction.resume tradeAction.discard tradeAction.publish tradeAction.match tradeAction.lock tradeAction.paid tradeAction.release tradeAction.withdraw tradeAction.cancel_early tradeAction.return_cancelled tradeAction.cancel tradeAction.decline tradeAction.retract tradeAction.refund tradeAction.dispute tradeAction.accept_ruling tradeAction.sync')],
+  ['kind',words('accepted other')],
+  ['step',words('writer create send recovery withdrawal restore delegation inspect renew conversion recoverOrdinary unlock protect reveal configure connect discover restoreReservations retryBackups retryDelegation receiveBitcoin checkPayment prepareExits prepareTradeExit exportExits bitcoinRecovery bitcoinDispute payLightning receiveLightning tradeStart reviewTrade tradeEvidence tradeChat tradeAction.pause tradeAction.resume tradeAction.discard tradeAction.publish tradeAction.match tradeAction.lock tradeAction.paid tradeAction.release tradeAction.withdraw tradeAction.cancel_early tradeAction.return_cancelled tradeAction.cancel tradeAction.decline tradeAction.retract tradeAction.refund tradeAction.dispute tradeAction.accept_ruling tradeAction.sync')],
 ]);
 const stageNames=words('trade.acceptToMatch trade.matchToChat trade.releaseToReceipt trade.takeConfirm trade.takerChatRendered command relay.ready relay.lost service.wrap service.prepare service.verify service.request service.replyRead service.cursor session.adopt.lock session.adopt.identity session.adopt.records session.adopt session.sdk session.firstSnapshot session.connect session.discovery session.accountRecovery sdk.wallet sdk.connect sdk.discovery');
 const numericDetails=words('ms ok bytes route status publishMs firstChunkMs lastChunkMs verifyMs reqBytes replyBytes frames chunks routes deferred retry events more forced queueMs runMs writeFailures');
@@ -87,8 +88,8 @@ export function safeDetail(detail?:StageDetail):StageDetail|undefined {
   }
   return Object.keys(out).length?out:undefined;
 }
-export type Slow={at:number;ms:number;key:string;detail?:StageDetail};
-export type NetworkInfo={type?:string;effectiveType?:string;rttMs?:number;downlinkMbps?:number;saveData?:boolean};
+type Slow={at:number;ms:number;key:string;detail?:StageDetail};
+type NetworkInfo={type?:string;effectiveType?:string;rttMs?:number;downlinkMbps?:number;saveData?:boolean};
 type ConnectionLike={type?:string;effectiveType?:string;rtt?:number;downlink?:number;saveData?:boolean;
   addEventListener?:(type:'change',listener:()=>void)=>void;removeEventListener?:(type:'change',listener:()=>void)=>void};
 export function networkInfo(info:ConnectionLike|undefined):NetworkInfo|undefined {

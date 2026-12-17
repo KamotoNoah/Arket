@@ -38,7 +38,7 @@ try{
   browser=await chromium.launch({executablePath:process.env.ARKET_CHROMIUM});
   for(const [name,release] of Object.entries(profiles)){
     const other=name==="mainnet"?profiles.mutinynet:profiles.mainnet;
-    for(const scenario of ["wrong origin","foreign descriptor","wrong network","offline","wrong key","wrong coordinator","redirect","valid"]){
+    for(const scenario of ["wrong origin","foreign descriptor","wrong network","offline","wrong key","wrong coordinator","missing coordinator","redirect","valid"]){
       const page=await browser.newPage();
       let descriptors=0,workers=0;
       page.on("worker",()=>workers++);
@@ -59,6 +59,7 @@ try{
           if(scenario==="wrong network")descriptor.network=other.network;
           if(scenario==="wrong key")descriptor.service=other.service;
           if(scenario==="wrong coordinator")descriptor.coordinator=other.coordinator;
+          if(scenario==="missing coordinator")delete descriptor.coordinator;
           return route.fulfill({json:descriptor});
         }
         try{

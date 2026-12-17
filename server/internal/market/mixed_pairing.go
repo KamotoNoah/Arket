@@ -38,7 +38,7 @@ func (a *Authority) SignSellerPairing(ctx context.Context, p SellerPairing) (Sub
 // wallet's source transactions, signing metadata or change.
 func (a *Authority) SellerPairing(t wire.Trade, d TradeDetails, p TradePayload) (SellerPairing, error) {
 	var empty SellerPairing
-	if t.MakerRole != "seller" || d.Arbiter != a.PublicKey || d.Outcome != "pairing" || d.DirectFunding == nil ||
+	if t.MakerRole != "seller" || d.Arbiter != a.PublicKey || d.Outcome != "pairing" || !d.ValidFundingTerms() ||
 		p.Payout == nil || p.SecurePrincipal != t.PrincipalSats || p.PairingConsent == nil || p.PairingConsent.Recovery != nil || p.PairingConsent.TakeObservation != nil ||
 		len(p.Payout.CheckpointTxs) < 2 || len(p.Payout.CheckpointTxs) > 100 {
 		return empty, errors.New("missing seller funding")
@@ -110,7 +110,7 @@ func pairingWalletLeaf(d TradeDetails, leaf, control, pkScript []byte) ([]byte, 
 		return nil, errors.New("invalid wallet leaf")
 	}
 	owner := hex.EncodeToString(schnorr.SerializePubKey(closure.PubKeys[0]))
-	if owner == d.Operator || owner == d.Arbiter || owner == d.Taker.Key || !bytes.Equal(schnorr.SerializePubKey(closure.PubKeys[1]), mustKeyBytes(d.Operator)) {
+	if owner == d.Operator || owner == d.Arbiter || strings.EqualFold(owner, d.Taker.Key) || !bytes.Equal(schnorr.SerializePubKey(closure.PubKeys[1]), mustKeyBytes(d.Operator)) {
 		return nil, errors.New("wallet signing keys differ")
 	}
 	cb, err := txscript.ParseControlBlock(control)

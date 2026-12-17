@@ -27,6 +27,7 @@ async function fixture(){
   d.makerBondPaired=true;d.pairingConsent=pairingConsent;
   trade.details=JSON.stringify(d);
   const refresh=await signDisputeRefresh(f.seller,f.sellerMember,trade);
+  d.statementDeadline=Math.floor(Date.now()/1000)+86400;
   d.dispute=renewalConsent(f,"seller","dispute",{generation:d.generation,previousState:"matched",locks:d.locks,refresh});
   trade.state="disputed";trade.details=JSON.stringify(d);
   const command={method:"caseChat" as const,trade};

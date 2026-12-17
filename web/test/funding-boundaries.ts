@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {quotedOfferRange} from "../src/trade/catalog";
 import {details, makerTimeoutSplit, payoutAmounts, selectTradeAmount} from "../src/trade/model";
 import {ESCROW_RESERVE} from "../src/trade/payment-timing";
+import {labOfferPolicy} from "../src/dev/offer-policy";
 import {contributionCoverage} from "../src/wallet/contribution-coverage";
 import {tradeCryptoFixture} from "./trade-fixture";
 
@@ -54,11 +55,12 @@ export async function fundingBoundaries() {
     }
     const coverage=[];
     const now=1800000000, window=6*3600, listed=12*3600, funding=9000;
-    const terms={...base, publicDuration:listed, directFunding:{fundingWindow:funding},paymentMethod:"wise",
-      paymentMethods:["wise"],paymentOptions:[{method:"wise",class:"instant" as const,seconds:window}],
+    const terms={...base, publicDuration:listed, latestMatchAt:now+listed, directFunding:{fundingWindow:funding},paymentMethod:"wise",
+      paymentOptions:[{method:"wise",class:"instant" as const,seconds:window}],
       reserve:ESCROW_RESERVE,draftExpiresAt:now+60,publicUntil:now+60};
     for (const action of ["take","publish"] as const) {
-      const assess=contributionCoverage(terms,22000,action,1100,[]);
+      assert.throws(()=>contributionCoverage(terms,window+1,action,1100,labOfferPolicy),/payment window/);
+      const assess=contributionCoverage(terms,window,action,1100,labOfferPolicy);
       const threshold=now+window+ESCROW_RESERVE+funding+(action==="publish"?listed:0);
       for (const delta of [-1,0,1]) {
         const expiry=threshold+delta, coin={txid:"01".repeat(32),vout:0,value:1100,expiresAt:new Date(expiry*1000)};

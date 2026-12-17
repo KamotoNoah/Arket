@@ -102,7 +102,7 @@ func main() {
 		if _, err := marketconfig.Load(os.Args[1]); err != nil {
 			panic(err)
 		}
-	} else if err := market.ConfigurePaymentTiming(market.EscrowReserve/3600, []market.SWIFTProfile{{Currency: "EUR", Route: "Fixture EUR corridor", Hours: 120}}); err != nil {
+	} else if err := market.ConfigurePaymentTiming(market.EscrowReserve/3600, []apiwire.SWIFTProfile{{Currency: "EUR", Route: "Fixture EUR corridor", Hours: 120}}); err != nil {
 		panic(err)
 	}
 	var coordinator tree.CoordinatorSession
@@ -179,7 +179,7 @@ func main() {
 			_ = tx.Serialize(&raw)
 			out.Raw = hex.EncodeToString(raw.Bytes())
 			out.Txid = tx.TxHash().String()
-		case "expire", "lease":
+		case "expire":
 			// Test-only lease control, scoped to this fresh database/account.
 			if req.Writer != nil && req.Writer.Key == req.Key {
 				// An idle trade writer has no operation row yet. Address its
@@ -191,11 +191,7 @@ func main() {
 				out.Error = "fixture lease control unavailable"
 				break
 			}
-			expires := time.Unix(0, 0)
-			if req.Kind == "lease" && req.Amount <= 86400 {
-				expires = time.Now().Add(time.Duration(req.Amount) * time.Second)
-			}
-			_, err = db.Pool.Exec(context.Background(), `UPDATE arket_v1.wallet_writers SET expires_at=$2 WHERE key=$1 OR key IN (SELECT key FROM arket_v1.writer_operations WHERE account_key=$1)`, req.Key, expires)
+			_, err = db.Pool.Exec(context.Background(), `UPDATE arket_v1.wallet_writers SET expires_at=$2 WHERE key=$1 OR key IN (SELECT key FROM arket_v1.writer_operations WHERE account_key=$1)`, req.Key, time.Unix(0, 0))
 			db.Pool.Close()
 			if err != nil {
 				out.Error = "fixture lease expiry failed"
@@ -497,15 +493,8 @@ func (f fixtureTransport) GetVtxos(ctx context.Context, opts ...indexer.GetVtxos
 	if err != nil {
 		return nil, err
 	}
-	data, _ := json.Marshal(options)
-	req, _ := http.NewRequestWithContext(ctx, "POST", f.endpoint+"/fixture/vtxos", bytes.NewReader(data))
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
 	var result indexer.VtxosResponse
-	err = json.NewDecoder(response.Body).Decode(&result)
+	err = f.call(ctx, "/fixture/vtxos", options, &result)
 	return &result, err
 }
 func (f fixtureTransport) call(ctx context.Context, path string, data any, result any) error {
@@ -532,32 +521,35 @@ func (f fixtureTransport) GetVirtualTxs(ctx context.Context, ids []string, _ ...
 	err := f.call(ctx, "/fixture/virtual", map[string]any{"ids": ids}, &result)
 	return &result, err
 }
+
+type fixtureArkTx struct {
+	ArkTxid             string   `json:"arkTxid"`
+	FinalArkTx          string   `json:"finalArkTx"`
+	SignedCheckpointTxs []string `json:"signedCheckpointTxs"`
+}
+
 func (f fixtureTransport) SubmitTx(ctx context.Context, tx string, cps []string) (string, string, []string, error) {
-	var result struct {
-		ArkTxid             string   `json:"arkTxid"`
-		FinalArkTx          string   `json:"finalArkTx"`
-		SignedCheckpointTxs []string `json:"signedCheckpointTxs"`
-	}
-	err := f.call(ctx, "/offchain", map[string]any{"phase": "submit", "signedArkTx": tx, "checkpointTxs": cps}, &result)
+	var result fixtureArkTx
+	err := f.call(ctx, "/v1/tx/submit", map[string]any{"signedArkTx": tx, "checkpointTxs": cps}, &result)
 	return result.ArkTxid, result.FinalArkTx, result.SignedCheckpointTxs, err
 }
 func (f fixtureTransport) FinalizeTx(ctx context.Context, id string, cps []string) error {
 	var result struct{}
-	return f.call(ctx, "/offchain", map[string]any{"phase": "finalize", "arkTxid": id, "finalCheckpointTxs": cps}, &result)
+	return f.call(ctx, "/v1/tx/finalize", map[string]any{"arkTxid": id, "finalCheckpointTxs": cps}, &result)
 }
-func (f fixtureTransport) PendingOffchainTx(ctx context.Context, id, proof string) (string, []string, error) {
+func (f fixtureTransport) pending(ctx context.Context, proof string) ([]fixtureArkTx, error) {
 	var result struct {
-		Pending []struct {
-			ArkTxid             string
-			FinalArkTx          string
-			SignedCheckpointTxs []string
-		} `json:"pendingTxs"`
+		Pending []fixtureArkTx `json:"pendingTxs"`
 	}
 	err := f.call(ctx, "/v1/txs/pending", map[string]any{"proof": proof, "message": `{"type":"get-pending-tx","expire_at":0}`}, &result)
+	return result.Pending, err
+}
+func (f fixtureTransport) PendingOffchainTx(ctx context.Context, id, proof string) (string, []string, error) {
+	pending, err := f.pending(ctx, proof)
 	if err != nil {
 		return "", nil, err
 	}
-	for _, tx := range result.Pending {
+	for _, tx := range pending {
 		if tx.ArkTxid == id {
 			return tx.FinalArkTx, tx.SignedCheckpointTxs, nil
 		}
@@ -565,11 +557,8 @@ func (f fixtureTransport) PendingOffchainTx(ctx context.Context, id, proof strin
 	return "", nil, nil
 }
 func (f fixtureTransport) HasPending(ctx context.Context, proof string) (bool, error) {
-	var result struct {
-		Pending []json.RawMessage `json:"pendingTxs"`
-	}
-	err := f.call(ctx, "/v1/txs/pending", map[string]any{"proof": proof, "message": `{"type":"get-pending-tx","expire_at":0}`}, &result)
-	return len(result.Pending) > 0, err
+	pending, err := f.pending(ctx, proof)
+	return len(pending) > 0, err
 }
 func (f fixtureTransport) GetInfo(ctx context.Context) (*client.Info, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", f.endpoint+"/v1/info", nil)
@@ -803,7 +792,7 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 		return "", "fixture database unavailable"
 	}
 	fixtureStore = db
-	if db.Migrate(ctx) != nil {
+	if db.InitializeSchema(ctx) != nil {
 		return "", "fixture schema unavailable"
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -819,7 +808,7 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 		clockOffset, _ = strconv.ParseInt(raw, 10, 64)
 	}
 	api := &httpapi.API{Store: db, Hub: &httpapi.Hub{}, Fixture: true, BitcoinDisputesAcceptance: bitcoinDisputes, FixtureOnlyClockOffset: clockOffset, Offchain: transport, Ark: &ark.Observer{Indexer: transport},
-		WalletNetwork: &httpapi.WalletNetwork{Signer: signer, ArkURL: origin + "/ark", BitcoinURL: origin + "/bitcoin/api", BoardingEnabled: true, LightningEnabled: true, Fixture: true}}
+		WalletNetwork: &apiwire.WalletNetwork{Signer: signer, ArkURL: origin + "/ark", BitcoinURL: origin + "/bitcoin/api", BoardingEnabled: true, LightningEnabled: true, Fixture: true}}
 	if telegramEnabled {
 		api.TelegramUsername = func() string { return "ArketFixtureBot" }
 	}

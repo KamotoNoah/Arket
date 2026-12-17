@@ -1,9 +1,8 @@
 import { WebSocketServer, type WebSocket } from "ws";
-import { EventEmitter } from "node:events";
+import {EventEmitter,once} from "node:events";
 import { matchFilter } from "nostr-tools/filter";
 import type { Filter } from "nostr-tools/filter";
 import { verifyEvent, type Event } from "nostr-tools/pure";
-import { once } from "node:events";
 import type {Socket} from "node:net";
 
 export async function relayFixture(options:{stallHandshake?:boolean}={}) {
@@ -45,7 +44,6 @@ export async function relayFixture(options:{stallHandshake?:boolean}={}) {
     rejectAuth: false,
     authAttempts:0,
     auths: [] as {connection:number;event:Event}[],
-    recipientReads: [] as {connection:number;recipients:string[]}[],
     // Stored but never acknowledged: the coordinator-committed transport whose
     // OK reply is lost. Retries must resend the identical event bytes.
     loseAcks: false,
@@ -114,9 +112,8 @@ export async function relayFixture(options:{stallHandshake?:boolean}={}) {
         // One request may carry several filters; a relay matches any of them.
         const request = message.slice(2) as Filter[];
         for (const filter of request) fixture.reads.push(filter);
-        const recipients=request.flatMap(filter=>filter["#p"]??[]);
-        fixture.recipientReads.push({connection,recipients});
-        if(fixture.requireAuth&&request.some(filter=>filter.kinds?.includes(1059))&&(!authenticated||recipients.length!==1||recipients[0]!==authenticated)){
+        if(fixture.requireAuth&&request.some(filter=>filter.kinds?.includes(78)&&
+          (!authenticated||filter.authors?.length!==1||filter.authors[0]!==authenticated))){
           socket.send(JSON.stringify(["CLOSED",message[1],fixture.authRequiredReason]));return;
         }
         let own = pending.get(socket);

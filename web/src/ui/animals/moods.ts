@@ -4,7 +4,7 @@
 // financial meaning and never changes who a persona identifies.
 export type Mood = "attentive" | "curious" | "serene";
 
-export const MOOD_EXPRESSION = { attentive: 0, curious: 1, serene: 2 } as const;
+const MOOD_EXPRESSION = { attentive: 0, curious: 1, serene: 2 } as const;
 
 /** Portrait index for the same animal in another mood. */
 export function moodPortraitIndex(portraitIndex: number, expressionIndex: number, mood?: Mood) {

@@ -1,17 +1,14 @@
 import {walletSnapshotWriter} from "./storage";
-import {toAtomicDecimal} from "@arkade-os/swap";
+import {toAtomicDecimal,InMemoryAssetSwapRepository,type CorridorSwapRecord} from "@arkade-os/swap";
 import type {WalletActivity} from "./activity";
 import {activitySign,celebratable,markPaymentSeen,mergeActivityPage} from "./activity-presentation";
 import {fixtureSwap} from "../../test/swap-record";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {ArkAddress,TxType,Transaction,type Wallet,type ArkTransaction} from "@arkade-os/sdk";
+import {TxType,type Wallet,type ArkTransaction} from "@arkade-os/sdk";
 import {arkHistory,walletActivity,activityPage,walletActivityReader,observeWallet} from "./activity";
-import type {FinancialOperation} from "./financial";
 import "fake-indexeddb/auto";
 import {emptyArkBalance} from "../../test/ark-fixture";
-import {InMemoryAssetSwapRepository,type CorridorSwapRecord} from "@arkade-os/swap";
-import {saveRecovery,saveDispatch,type SavedRecord} from "./recovery-store";
 import {lightningAttemptStatus} from "./types";
 
 test("activity signs distinguish settled payments and observed trade movements from plans or locked funds",()=>{
@@ -329,19 +326,17 @@ test("a fresh history request survives in-flight hints and failed reads without 
   assert.deepEqual(ages,[0,30000,0,0],"failed fresh work and overlapping hints need one provider-backed retry");
 });
 test("wallet activity pages are bounded, stable and independent of navigation; provider observation is not settlement",()=>{
-  const records={operations:[]};
-  const rows=walletActivity(Array.from({length:125},(_,i)=>tx(String(i),i+1)),records);
+  const rows=walletActivity(Array.from({length:125},(_,i)=>tx(String(i),i+1)));
   const a=activityPage(rows),b=activityPage(rows,a.next,a.items.map(row=>row.id)),c=activityPage(rows,b.next,[...a.items,...b.items].map(row=>row.id));
   assert.equal(a.items.length,50);assert.equal(b.items.length,50);assert.equal(c.items.length,25);assert.equal(c.next,undefined);
   assert.equal(new Set([...a.items,...b.items,...c.items].map(row=>row.id)).size,125);
   assert.ok(a.items.every(row=>row.status==="observed"));
-  assert.equal(activityPage([...rows,...walletActivity([tx("new",999)],records)],a.next,a.items.map(row=>row.id)).items[0].id,b.items[0].id);
+  assert.equal(activityPage([...rows,...walletActivity([tx("new",999)])],a.next,a.items.map(row=>row.id)).items[0].id,b.items[0].id);
 });
 
 test("SDK exit history identifies a withdrawal without claiming Bitcoin confirmation",()=>{
   const commitment="ae".repeat(32);
-  const [row]=walletActivity([{...tx(""),key:{arkTxid:"",boardingTxid:"",commitmentTxid:commitment},tag:"exit",type:TxType.TxSent,amount:20000}],
-    {operations:[]});
+  const [row]=walletActivity([{...tx(""),key:{arkTxid:"",boardingTxid:"",commitmentTxid:commitment},tag:"exit",type:TxType.TxSent,amount:20000}]);
   assert.equal(row.id,commitment);assert.equal(row.txid,commitment);
   assert.equal(row.kind,"Bitcoin withdrawal");assert.equal(row.amount,20000);assert.equal(row.status,"observed");
 });
@@ -374,63 +369,31 @@ test("More entries reconcile independently of the head; new gaps remain pageable
   assert.equal(current.items.length,235);assert.equal(new Set(current.items.map(row=>row.id)).size,235);
   assert.deepEqual(current.items.slice(0,ids.length).map(row=>row.id),ids);
 });
-function displayedPayment(){
-  const transaction=new Transaction();transaction.addInput({txid:"01".repeat(32),index:0});
-  transaction.addOutput({script:Uint8Array.from([0x51,0x20,...new Uint8Array(32).fill(2)]),amount:1000n});
-  const submit={stage:"submit" as const,request:{signedArkTx:btoa(String.fromCharCode(...transaction.toPSBT())),checkpointTxs:[]},payment:{destination:"display",owned:[]}};
-  const operation:FinancialOperation={id:transaction.id,status:"uncertain",backupPending:false,submitDigest:undefined,finalizeDigest:undefined,
-    exitTargets:[],stages:new Map([["submit",submit]])};
-  const saved:SavedRecord={entity:`financial:${operation.id}:submit`,digest:"display-only",pending:1,dispatch:{state:"prepared"},
-    event:{id:operation.id,pubkey:"",sig:"",kind:78,tags:[],created_at:1,content:"display-only"}};
-  return {operation,submit,saved};
-}
-test("Activity reuses unchanged projections/metadata while commits, audit phases, SDK snapshots remain fresh",async()=>{
-  const account=crypto.randomUUID(),f=displayedPayment();await saveRecovery(account,f.saved);
-  let reads=0,parses=0,sdk=0;const get=IDBObjectStore.prototype.get,encoded=f.submit.request.signedArkTx;
-  Object.defineProperty(f.submit.request,"signedArkTx",{get(){parses++;return encoded;}});
-  IDBObjectStore.prototype.get=function(key){if(this.name==="records")reads++;return get.call(this,key);};
-  const source={async getTransactionHistory(){sdk++;return [tx("external")];}} as unknown as Wallet;
-  const history=arkHistory(source);
-  const reader=walletActivityReader(account,history,()=>({operations:[f.operation]}));
-  const request={account,ids:[f.operation.id]};
-  const row=async()=>(await reader.read(request)).items.find(row=>row.id===f.operation.id)!;
+test("Activity excludes trade transfers and tracks exact observations without reading signed requests",async t=>{
+  const operations=Array.from({length:1000},(_,i)=>({id:String(i),status:"uncertain" as "uncertain"|"observed"}));
+  const transactions=[...operations.map(op=>tx(op.id)),tx("external")];
+  let reads=0;
+  const source={async getTransactionHistory(){reads++;return transactions;}} as unknown as Wallet;
+  const reader=walletActivityReader("fixture",arkHistory(source),()=>({operations}));
+  const request={account:"fixture",ids:[],tradeTxids:["0","independent"]};
+  t.mock.method(IDBObjectStore.prototype,"get",()=>{throw Error("Activity must not read a saved payment.");});
   try{
-    assert.equal((await row()).status,"prepared");const baseline={reads,parses};
-    await Promise.all([row(),row()]);assert.deepEqual({reads,parses},baseline);assert.equal(sdk,1);
-    await saveDispatch(account,f.saved.entity,f.saved.event.id,{state:"attempted"});const committedReads=reads;
-    assert.equal((await row()).status,"submitted");assert.equal(reads,committedReads);
-    await saveRecovery(account,{...f.saved,pending:0});assert.equal((await row()).status,"submitted","audit cannot erase dispatch evidence");
-    f.operation.status="observed";f.operation.backupPending=true;assert.equal((await row()).status,"observed");
-    f.operation.backupPending=false;assert.equal((await row()).status,"completed");
-    f.operation.stages.set("submit",{...f.submit});await row();assert.ok(parses>baseline.parses,"audit phases replace cached projection facts");
-    await reader.read({...request,refresh:true});assert.equal(sdk,2,"explicit SDK refresh remains effective");
-
-  }finally{reader.close();IDBObjectStore.prototype.get=get;}
-});
-test("an Activity metadata read cannot overwrite a newer committed dispatch; failures retry and accounts stay isolated",async()=>{
-  const account=crypto.randomUUID(),f=displayedPayment();await saveRecovery(account,f.saved);
-  const history=()=>arkHistory({async getTransactionHistory(){return [];}} as unknown as Wallet);
-  const reader=walletActivityReader(account,history(),()=>({operations:[f.operation]}));
-  const request={account,ids:[f.operation.id]},get=IDBObjectStore.prototype.get;
-  let entered!:()=>void,release!:()=>void,first=true;
-  const held=new Promise<void>(resolve=>{entered=resolve;});
-  IDBObjectStore.prototype.get=function(key){
-    const result=get.call(this,key);
-    if(first&&key===f.saved.entity){first=false;Object.defineProperty(result,"onsuccess",{set(callback){
-      result.addEventListener("success",()=>{entered();release=()=>callback.call(result,new Event("success"));});
-    }});}return result;
-  };
-  try{
-    const pending=reader.read(request);await held;
-    await saveDispatch(account,f.saved.entity,f.saved.event.id,{state:"attempted"});release();
-    assert.equal((await pending).items[0].status,"submitted");assert.equal((await reader.read(request)).items[0].status,"submitted");
-    const other=crypto.randomUUID();await saveRecovery(other,{...f.saved,event:{...f.saved.event,created_at:9}});
-    const restored=walletActivityReader(other,history(),()=>({operations:[f.operation]}));
-    let fail=true;IDBObjectStore.prototype.get=function(key){if(fail&&key===f.saved.entity){fail=false;throw new Error("read unavailable");}return get.call(this,key);};
-    try{await assert.rejects(restored.read({...request,account:other}),/read unavailable/);
-      const row=(await restored.read({...request,account:other})).items[0];assert.equal(row.status,"prepared");assert.equal(row.createdAt,9000);
-    }finally{restored.close();}
-  }finally{release?.();reader.close();IDBObjectStore.prototype.get=get;}
+    const first=await reader.read(request);
+    assert.deepEqual(first.items.map(row=>row.txid),["external"]);
+    assert.deepEqual(first.observedTransactions,[{id:"0",createdAt:1}]);
+    const other={id:"independent",status:"uncertain" as "uncertain"|"observed"};
+    operations.push(other);
+    const pending=await reader.read(request);
+    assert.deepEqual(pending.observedTransactions,first.observedTransactions);
+    other.status="observed";
+    const next=await reader.read(request);
+    assert.deepEqual(next.observedTransactions,[{id:"0",createdAt:1},{id:"independent"}]);
+    assert.equal(next.items[0],pending.items[0]);
+    await reader.read(request);assert.equal(reads,1);
+    await reader.read({...request,refresh:true});assert.equal(reads,2);
+    operations.pop();operations.shift();
+    assert.ok((await reader.read(request)).items.some(row=>row.txid==="0"));
+  }finally{reader.close();}
 });
 test("closing an Activity session during SDK history lookup never reads another session's journal",async()=>{
   let release!:(rows:ArkTransaction[])=>void,reads=0;
@@ -440,29 +403,6 @@ test("closing an Activity session during SDK history lookup never reads another 
   });
   const pending=reader.read({account:"old",ids:[]});reader.close();release([]);
   await assert.rejects(pending,/Wallet session changed/);assert.equal(reads,0);
-});
-
-test("journal Activity reads amounts without encoding discarded addresses",()=>{
-  const tx=new Transaction();tx.addInput({txid:"01".repeat(32),index:0});
-  tx.addOutput({script:Uint8Array.from([0x51,0x20,...new Uint8Array(32).fill(2)]),amount:1000n});
-  const request={signedArkTx:btoa(String.fromCharCode(...tx.toPSBT())),checkpointTxs:[]};
-  const operations=Array.from({length:1000},(_,i)=>({id:String(i),status:"uncertain",backupPending:false,submitDigest:undefined,finalizeDigest:undefined,exitTargets:[],stages:new Map([["submit",{
-    stage:"submit",request,payment:{destination:"fixture",owned:[]},
-  }]])} as FinancialOperation));
-  const original=ArkAddress.prototype.encode;let encodes=0;
-  ArkAddress.prototype.encode=function(){encodes++;return original.call(this);};
-  try{
-    const started=performance.now();
-    const rows=walletActivity([],{operations});
-    console.info(JSON.stringify({fixture:"journal activity amounts",entries:rows.length,encodes,elapsedMs:performance.now()-started,liveNetwork:false}));
-    assert.equal(rows.length,1000);assert.ok(rows.every(row=>row.amount===1000));assert.equal(encodes,0);
-    for(const output of [{amount:1n},{script:Uint8Array.of(0x51)}]){
-      const altered=Transaction.fromPSBT(tx.toPSBT());altered.updateOutput(0,output,true);
-      const bad={...request,signedArkTx:btoa(String.fromCharCode(...altered.toPSBT()))};
-      const op={...operations[0],stages:new Map([["submit",{stage:"submit" as const,request:bad,payment:{destination:"fixture",owned:[]}}]])};
-      assert.throws(()=>walletActivity([],{operations:[op]}),/supported Bitcoin recipient/);
-    }
-  }finally{ArkAddress.prototype.encode=original;}
 });
 
 test("one SDK observer coalesces hints and detaches late balance/history callbacks on close",async()=>{
@@ -503,7 +443,7 @@ test("verified trade display changes wake Activity without an unrelated SDK prot
  const input={txid:"b".repeat(64),vout:0,script:"51",spender:"c".repeat(64)};
  const wallet={getContractManager:async()=>({onContractEvent:()=>()=>{}}),getTransactionHistory:async()=>[],
   walletRepository:{async getVtxosForScriptPage(){return {items:[{address:"watch",vtxo:{...input,isSpent:true,spentBy:input.spender}}]};}}} as unknown as Wallet;
- const observer=observeWallet(wallet,"display",()=>({operations:[]}),()=>{},()=>{},()=>{hints++;},undefined,true,()=>{notices++;});
+ const observer=observeWallet(wallet,"display",()=>({operations:[]}),()=>{},()=>{},()=>{hints++;},undefined,()=>{notices++;});
  try{
   await observer.read({account:"display",ids:[],tradeTxids:["a".repeat(64)],tradeSpends:[{id:"a".repeat(64),trade:"fixture",inputs:[input]}]});
   for(let i=0;i<20;i++)await new Promise<void>(resolve=>setImmediate(resolve));
@@ -543,14 +483,14 @@ for(const fail of [false,true])test(`closed SDK observation suppresses a delayed
 
 
 test("unchanged Activity rows retain their render identity while changed or removed fields update",()=>{
-  const rows=pendingRows(1000).map(row=>({...row,backupPending:true}));
+  const rows=pendingRows(1000).map(row=>({...row,fee:10}));
   const current={items:rows};
   const same=mergeActivityPage(current,{items:rows.slice(0,50).map(row=>({...row})),updates:rows.slice(50).map(row=>({...row})),removed:[]});
   assert.ok(same.items.every((row,i)=>row===rows[i]));
-  const {backupPending:_,...withoutBackup}=rows[600];
+  const {fee:_,...withoutFee}=rows[600];
   const changed={...rows[700],status:"completed" as const};
-  const updated=mergeActivityPage(same,{items:[],updates:[withoutBackup,changed],removed:[]});
-  assert.equal(updated.items[0],rows[0]);assert.equal(updated.items[600].backupPending,undefined);
+  const updated=mergeActivityPage(same,{items:[],updates:[withoutFee,changed],removed:[]});
+  assert.equal(updated.items[0],rows[0]);assert.equal(updated.items[600].fee,undefined);
   assert.equal(updated.items[700].status,"completed");assert.notEqual(updated.items[600],rows[600]);
 });
 

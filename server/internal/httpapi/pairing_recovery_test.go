@@ -25,7 +25,7 @@ func (p *pendingExecutionTransport) PendingOffchainTx(_ context.Context, operati
 }
 
 func TestRecoverOrSubmitKeepsCheckpointAuthorityUntilFinalize(t *testing.T) {
-	id, raw, _ := executionPayload(t)
+	id, raw, _ := executionPayload(t, 0)
 	var saved market.Submission
 	if err := json.Unmarshal([]byte(raw), &saved); err != nil {
 		t.Fatal(err)

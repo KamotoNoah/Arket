@@ -38,6 +38,22 @@ func TestSellerFundingLimit(t *testing.T) {
 	}
 }
 
+func TestLockedRevisionBindsCommandAndProposal(t *testing.T) {
+	current := wire.Trade{Revision: "8", State: "listed"}
+	for _, tc := range []struct{ command, proposal, want string }{
+		{"8", "8", ""},
+		{"7", "8", "revision_changed"},
+		{"8", "7", "revision_changed"},
+	} {
+		next := current
+		next.Revision, next.State = tc.proposal, "withdrawing"
+		c := wire.TradeCommand{Action: "withdraw", ExpectedRevision: tc.command}
+		if f := CheckLockedTrade(current, next, TradeDetails{}, c, false, 0); f.Code != tc.want {
+			t.Errorf("command %s, proposal %s: got %q, want %q", tc.command, tc.proposal, f.Code, tc.want)
+		}
+	}
+}
+
 func TestGenericSigningCannotCommitMatch(t *testing.T) {
 	current := wire.Trade{Id: "71000000-0000-4000-8000-000000000001", State: "listed"}
 	command := wire.TradeCommand{Action: "match", TradeId: current.Id}
@@ -73,11 +89,8 @@ func TestTradeLifecycleVectors(t *testing.T) {
 	}
 	const id = "9f801546-fa54-460f-bfbe-b2db4c85cbe7"
 	const start = 1795346749
-	const window = 3600
-	proof, err := a.SignMatch(t.Context(), id, TradeDetails{Window: MinWindow, MatchedAt: start})
-	if err != nil {
-		t.Fatal(err)
-	}
+	const window = MinFundingWindow
+	matched := signedWindow(t, a, id, start)
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			taker := "taker"
@@ -88,10 +101,13 @@ func TestTradeLifecycleVectors(t *testing.T) {
 			if c.MakerRole != "" {
 				trade.MakerRole = c.MakerRole
 			}
-			d := TradeDetails{Arbiter: a.PublicKey, MatchProof: &proof, MatchedAt: start, Window: MinWindow,
-				FundingDeadline: start + window, DirectFunding: &wire.DirectFundingTerms{FundingWindow: window},
-				Taker: &Participant{Actor: taker}, TakerConsent: &wire.SignedTradeCommand{}, MakerBondPaired: c.Paired,
-				Locks: []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}}}
+			d := matched
+			d.DirectFunding.FundingWindow = window
+			d.FundingDeadline = start + window
+			d.Taker = &Participant{Actor: taker}
+			d.TakerConsent = &wire.SignedTradeCommand{}
+			d.MakerBondPaired = c.Paired
+			d.Locks = []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}}
 			if c.Pending {
 				d.Funding = map[string]Funding{"maker": {}}
 			}
@@ -165,6 +181,7 @@ func TestRecordedCommandsPreserveConsentAndState(t *testing.T) {
 	}
 	trade.State = "disputed"
 	d.Dispute = &wire.SignedTradeCommand{Command: wire.TradeCommand{CommandId: "open"}}
+	d.StatementDeadline = 300 + 86400
 	d.DisputeTranscript = []string{"first", "second"}
 	p := TradePayload{Dispute: "open", ChatDisclosure: "all", ChatIDs: []string{"second", "first"}, Ciphers: []string{strings.Repeat("x", 80)}}
 	if err := apply("evidence", taker, p); err == nil || len(d.Evidence) != 0 {
@@ -184,7 +201,7 @@ func TestCommitLockedTradeGuardsInProcess(t *testing.T) {
 	current := wire.Trade{Id: "71000000-0000-4000-8000-000000000001", State: "matched", Maker: "maker", Taker: &taker, MakerRole: "seller"}
 	currentDetails := TradeDetails{
 		Generation:      "71000000-0000-4000-8000-000000000002",
-		DirectFunding:   &wire.DirectFundingTerms{FundingWindow: 3600},
+		DirectFunding:   wire.DirectFundingTerms{FundingWindow: MinFundingWindow},
 		Locks:           []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}},
 		MakerBondPaired: true,
 	}
@@ -200,7 +217,11 @@ func TestCommitLockedTradeGuardsInProcess(t *testing.T) {
 
 	// Publication whose observed expiry cannot cover the minimum public timer pauses the offer.
 	pubTrade := wire.Trade{Id: current.Id, State: "listed", Maker: "maker", MakerRole: "seller"}
-	pubDetails := TradeDetails{PublicDuration: 3600, Window: MinWindow}
+	pubDetails := TradeDetails{Reserve: EscrowReserve, PublicDuration: 3600, LatestMatchAt: 1700003600, DirectFunding: wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow},
+		PaymentMethod: "wise", PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: MinWindow}}}
+	if PublicationDeadline(pubDetails, 1700000000, 1700000000+30*86400) != pubDetails.LatestMatchAt {
+		t.Fatal("publication fixture must be eligible with a long-lived deposit")
+	}
 	PutDetails(&pubTrade, pubDetails)
 	failure, err := CommitLockedTrade(pubTrade, pubDetails, wire.TradeCommand{Action: "publish", Actor: "maker"}, &pubTrade, time.Unix(1700000100, 0), nil, 1700000000)
 	if err != nil || failure.Code != "" || pubTrade.State != "paused" {
@@ -317,13 +338,24 @@ func TestDisputeStatementWindowAtCommit(t *testing.T) {
 	if RulingStatementsValid(d, TradePayload{EvidenceIDs: []string{}, NoStatementsAt: deadline}, deadline) {
 		t.Fatal("accepted an unreviewed timeout")
 	}
-	legacy := d
-	legacy.StatementDeadline = 0
-	if StatementsPending(legacy, opened) || RulingStatementsValid(legacy, TradePayload{Reviewed: true, EvidenceIDs: []string{}, NoStatementsAt: deadline}, deadline) {
-		t.Fatal("changed legacy rules for cases without a deadline")
-	}
 	statement := wire.SignedTradeCommand{Command: wire.TradeCommand{Action: "evidence", CommandId: "first", Actor: "maker"}}
 	p := TradePayload{Dispute: "open", ChatDisclosure: "none", Ciphers: []string{strings.Repeat("a", 100)}}
+	d.StatementDeadline = 0
+	check(deadline, statement.Command, "statement_closed")
+	if ApplyRecordedCommand(&next, &d, statement, p, opened) == nil {
+		t.Fatal("admitted a statement without a deadline")
+	}
+	for _, ids := range [][]string{{}, {"first"}, {"first", "second"}} {
+		if validStatementRecord(d, TradePayload{Reviewed: true, EvidenceIDs: ids}, deadline) {
+			t.Fatal("accepted review without a deadline")
+		}
+	}
+	d.StatementDeadline = deadline
+	for _, ids := range [][]string{{""}, {"first", "first"}, {"second", "first"}, {"first", "second", "third"}} {
+		if validStatementRecord(d, TradePayload{Reviewed: true, EvidenceIDs: ids}, deadline) {
+			t.Fatal("accepted invalid checkpoint evidence IDs")
+		}
+	}
 	check(deadline-1, statement.Command, "")
 	check(deadline, statement.Command, "statement_closed")
 	if ApplyRecordedCommand(&next, &d, statement, p, deadline) == nil || len(d.Evidence) != 0 {
@@ -336,10 +368,6 @@ func TestDisputeStatementWindowAtCommit(t *testing.T) {
 	check(deadline, ruling([]string{}, deadline), "trade_state")
 	check(deadline, ruling([]string{"first"}, deadline), "trade_state")
 	check(deadline, ruling([]string{"first"}, 0), "")
-	legacy.Evidence = d.Evidence
-	if !RulingStatementsValid(legacy, TradePayload{Reviewed: true, EvidenceIDs: []string{"first"}}, opened) {
-		t.Fatal("blocked legacy review of one statement")
-	}
 	statement.Command.Actor, statement.Command.CommandId = "outsider", "second"
 	if ApplyRecordedCommand(&next, &d, statement, p, deadline-1) == nil {
 		t.Fatal("outsider submitted a statement")

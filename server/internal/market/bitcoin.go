@@ -31,7 +31,6 @@ type BitcoinSettlement struct {
 	Progress    *BitcoinProgress         `json:"progress,omitempty"`
 	Handoff     string                   `json:"handoff,omitempty"`
 	Ancestors   *BitcoinAncestorFees     `json:"ancestors,omitempty"`
-	Wallet      string                   `json:"wallet"`
 	Operation   string                   `json:"operation"`
 	Digest      string                   `json:"digest"`
 	Generation  string                   `json:"generation"`
@@ -131,9 +130,8 @@ func bitcoinAwardOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error)
 	return outputs, nil
 }
 
-// Verify the designated peer's exact PSBT before the SDK arbiter identity adds
-// its share. This recomputes the same original CSV leaf and every output.
-func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement) error {
+// Recompute the CSV leaf and every output before recording the parent ID.
+func (p *BitcoinSettlement) prepare(t wire.Trade, d TradeDetails) error {
 	invalid := errors.New("Bitcoin settlement differs from the exact ruling, inputs or approved fee")
 	if p.Progress != nil || p.Handoff != "" || !p.withinFeeLimit() || !ValidKey(p.Ancestors.Budget.ID) || len(p.Ancestors.Children) > 128 {
 		return invalid
@@ -145,7 +143,7 @@ func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement
 		}
 		seenChildren[id] = true
 	}
-	if d.Ruling == nil || !RulingUsesBitcoin(t, d) || !d.MakerBondPaired || !validEscrows(t, d, d.Locks) ||
+	if d.Ruling == nil || d.BitcoinRecoveryRuling != d.Ruling.Command.CommandId || !RulingUsesBitcoin(t, d) || !d.MakerBondPaired || !validEscrows(t, d, d.Locks) ||
 		p.Generation != d.Generation || p.Ruling != RulingDigest(*d.Ruling) || math.IsNaN(p.FeeRate) || math.IsInf(p.FeeRate, 0) || p.FeeRate < 1 || p.FeeRate > 1000 || len(p.FeeRoots) < 1 || len(p.FeeRoots) > 99 {
 		return invalid
 	}
@@ -236,7 +234,8 @@ func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement
 	roots := make(map[string]string)
 	var parent bytes.Buffer
 	_ = tx.Serialize(&parent)
-	roots[tx.TxHash().String()] = hex.EncodeToString(parent.Bytes())
+	operation := tx.TxID()
+	roots[operation] = hex.EncodeToString(parent.Bytes())
 	var total int64
 	used := make(map[string]bool)
 	for _, input := range child.TxIn[1:] {
@@ -271,14 +270,28 @@ func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement
 	if vsize(child) > 1000 || p.FeeSats < int64(math.Ceil(p.FeeRate*float64(vsize(tx)+vsize(child)))) {
 		return invalid
 	}
+	p.Operation = operation
 	return nil
 }
 
-func (a *Authority) SignBitcoinSettlement(ctx context.Context, p *BitcoinSettlement) error {
-	signed, err := a.Identity.SignTransaction(ctx, p.Parent, nil)
-	if err != nil {
-		return err
+// PrepareBitcoinSettlement binds the deferred signature to the verified PSBT.
+// The store invokes it only after locking the trade and reserving the inputs.
+func (a *Authority) PrepareBitcoinSettlement(ctx context.Context, t wire.Trade, d TradeDetails, p *BitcoinSettlement) (func(*TradeDetails) error, error) {
+	if p == nil || d.Arbiter != a.PublicKey {
+		return nil, errors.New("missing Bitcoin settlement or wrong arbiter")
 	}
-	p.Parent = signed
-	return nil
+	if err := p.prepare(t, d); err != nil {
+		return nil, err
+	}
+	parent := p.Parent
+	return func(next *TradeDetails) error {
+		if next.Bitcoin == nil || next.Bitcoin.Parent != parent {
+			return errors.New("Bitcoin settlement changed after approval")
+		}
+		signed, err := a.Identity.SignTransaction(ctx, parent, nil)
+		if err == nil {
+			next.Bitcoin.Parent = signed
+		}
+		return err
+	}, nil
 }

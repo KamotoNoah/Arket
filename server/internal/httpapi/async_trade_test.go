@@ -47,7 +47,7 @@ func TestPayoutPreparationIsImmutableAndReceiptSurvivesRestart(t *testing.T) {
 			d, _ := market.ReadDetails(fixture.Trade)
 			d.Preparation = nil
 			authority.CheckpointScript = fixture.Checkpoint
-			api := &API{Store: db, Hub: &Hub{}, Fixture: true, TradeAuthority: authority, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+			api := &API{Store: db, Hub: &Hub{}, Fixture: true, TradeAuthority: authority, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 			transport := &executionTransport{}
 			api.Offchain = transport
 			server := httptest.NewServer(api.testHandler(nil))

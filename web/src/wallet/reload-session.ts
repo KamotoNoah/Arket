@@ -59,7 +59,7 @@ export async function invalidateSavedSession(){
   if(localStorage.getItem(reloadKey)!==null)throw new Error("Could not clear saved wallet sign-in.");
   await clearSessionCapsule();
 }
-export const validTicket=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{64}$/.test(value);
+const validTicket=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{64}$/.test(value);
 export const reloadTicket=()=>bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
 
 type SessionCapsule={ticket:string;capsule:ReloadCapsule};

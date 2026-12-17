@@ -1,11 +1,16 @@
 import {readFile,writeFile,mkdir,cp,rm,readdir,realpath} from 'node:fs/promises';
 import {resolve,relative,dirname,isAbsolute} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
 const source=await realpath(process.argv[2]),destination=resolve('patches');
 const output=resolve('.local/sdk-pack/output');await mkdir(output,{recursive:true});
-const expected=process.argv.includes('--verify')?await readFile(resolve(destination,'sdk-durable-attempts.sha256'),'utf8'):undefined;
-for(const [directory,version] of [['sdk','0.5.22-arket.1'],['swap','0.1.24-arket.1']]){
+const {dependencies}=JSON.parse(await readFile('package.json','utf8'));
+const verify=process.argv.includes('--verify');
+let sdkVersion;
+for(const directory of ['sdk','swap']){
+  const name='@arkade-os/'+directory;
+  const match=/^file:patches\/(arkade-os-(sdk|swap)-(\d+\.\d+\.\d+-arket\.\d+)\.tgz)$/.exec(dependencies[name]);
+  if(match?.[2]!==directory)throw new Error('Expected a pinned local archive for '+name);
+  const [,file,,version]=match;
   const root=resolve(source,'packages',directory),stage=resolve('.local/sdk-pack',directory);
   await rm(stage,{recursive:true,force:true});await mkdir(stage,{recursive:true});
   await cp(resolve(root,'dist'),resolve(stage,'dist'),{recursive:true});
@@ -20,17 +25,16 @@ for(const [directory,version] of [['sdk','0.5.22-arket.1'],['swap','0.1.24-arket
   }
   const pkg=JSON.parse(await readFile(resolve(root,'package.json'),'utf8'));
   pkg.version=version;
-  if(pkg.dependencies?.['@arkade-os/sdk'])pkg.dependencies['@arkade-os/sdk']='0.5.22-arket.1';
+  if(directory==='sdk')sdkVersion=version;
+  else pkg.dependencies['@arkade-os/sdk']=sdkVersion;
   delete pkg.scripts;
   await writeFile(resolve(stage,'package.json'),JSON.stringify(pkg,null,2)+'\n');
   await cp(resolve(root,'README.md'),resolve(stage,'README.md'));
   // This upstream revision declares MIT in its manifests and ships no LICENSE file.
   await cp(resolve('web/public/licenses/arkade-typescript.txt'),resolve(stage,'LICENSE'));
   execFileSync('npm',['pack','--ignore-scripts','--pack-destination',output],{cwd:stage,stdio:['ignore','ignore','inherit']});
+  const built=resolve(output,file),pinned=resolve(destination,file);
+  if(!verify)await cp(built,pinned);
+  else if(!(await readFile(built)).equals(await readFile(pinned)))
+    throw new Error('SDK patch build differs from '+file);
 }
-const files=['arkade-os-sdk-0.5.22-arket.1.tgz','arkade-os-swap-0.1.24-arket.1.tgz'];
-const hashes=await Promise.all(files.map(async file=>createHash('sha256').update(await readFile(resolve(output,file))).digest('hex')+'  '+file));
-const manifest=hashes.join('\n')+'\n';
-if(expected!==undefined&&expected!==manifest)throw new Error('SDK patch build is not byte-for-byte reproducible.');
-for(const file of files)await cp(resolve(output,file),resolve(destination,file));
-await writeFile(resolve(destination,'sdk-durable-attempts.sha256'),manifest);

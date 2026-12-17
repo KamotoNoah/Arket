@@ -18,6 +18,12 @@ test("pure presentation rejects indirect runtime owners without rejecting model 
  assert.deepEqual(checkBoundaries(sources(common)),[]);
  assert.match(checkBoundaries(sources({...common,"web/src/trade/view.ts":'import "./model"'}))[0],/Pure trade presentation imports a runtime owner/);
 });
+test("the trade model verifies payments without loading the wallet signers",()=>{
+ for(const name of ["trade","contract-signing"]){
+  const modules={"web/src/trade/model.ts":'import "./verify"',"web/src/trade/verify.ts":`import "../wallet/${name}"`,[`web/src/wallet/${name}.ts`]:""};
+  assert.match(checkBoundaries(sources(modules))[0],/Pure trade model imports a live/);
+ }
+});
 test("reading trade deadlines on Home keeps the transaction SDK lazy",()=>{
  const modules={"web/src/trade/owned-trades.ts":'import "./lifecycle"',"web/src/trade/lifecycle.ts":'import type {Transaction} from "@arkade-os/sdk"'};
  assert.deepEqual(checkBoundaries(sources(modules)),[]);
@@ -43,9 +49,10 @@ test("TypeScript extension substitution and directory resolution preserve runtim
  assert.match(checkBoundaries(sources({"web/src/trade/owner.ts":"export * from '../../test/fixture.mjs'","web/test/fixture.mts":""}))[0],/production imports fixture/);
 });
 test("visual lab rejects transitive live loaders and transports, but shares type contracts",()=>{
- for(const target of ["web/src/wallet/client.ts","web/src/trade/storage.ts","web/src/service.ts"]){
-  const paths={"web/src/dev/trade-lab.tsx":"import '../wallet/ActivityView'","web/src/wallet/ActivityView.tsx":`import '${target==='web/src/service.ts'?'../service':target==='web/src/trade/storage.ts'?'../trade/storage':'./client'}'`,[target]:""};
+ for(const target of ["wallet/client","wallet/storage","wallet/vault","trade/storage","service"]){
+  const paths={"web/src/dev/trade-lab.tsx":"import '../wallet/ActivityView'",
+   "web/src/wallet/ActivityView.tsx":`import '../${target}'`,[`web/src/${target}.ts`]:""};
   assert.match(checkBoundaries(sources(paths)).join("\n"),/Visual lab imports a live owner/);
-  assert.deepEqual(checkBoundaries(sources({...paths,"web/src/wallet/ActivityView.tsx":`import type {} from './client'`})),[]);
+  assert.deepEqual(checkBoundaries(sources({...paths,"web/src/wallet/ActivityView.tsx":`import type {} from '../${target}'`})),[]);
  }
 });

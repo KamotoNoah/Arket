@@ -204,13 +204,11 @@ export async function retainTradeContext(
   accountID:string,
   recoveryKey:Uint8Array,
   guard:()=>void,
-  onRetained?:(tradeID:string)=>Promise<void>,
   project:(trade:Trade)=>Trade=checkpointTrade,
 ){
   if(!readDetails(trade).ruling)return;
   await queueRecovery(accountID,recoveryKey,`trade-context:${trade.id}`,{kind:"trade-context",trade:project(trade)},false,guard);
   guard();
-  await onRetained?.(trade.id);
 }
 
 // Unfinished post-observation retention (trade-context, Standing Claim, and
@@ -352,7 +350,6 @@ export function tradeRetention(options:{
         await handlers.flushBackups?.();
         return retained;
       },
-      undefined,
       handlers.status?status=>{if(handlers.current())handlers.status!(status);}:undefined,
     );
     attachedOutbox=box;

@@ -2,7 +2,8 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {receiveArkAddress, createWallet,unlockWallet,connectWallet,navigate,openDisclosure} from "./helpers";
+import {receiveArkAddress,createWallet,unlockWallet,connectWallet} from "./helpers";
+import {navigate,openDisclosure} from "../../scripts/live-browser";
 import {arkOnly} from "../src/wallet/ark";
 import {uiCapture} from "./ui-review";
 

@@ -11,8 +11,7 @@ import (
 	"arket/server/test/walletfixture"
 )
 
-// Exercise the real SDK receiving scripts, including the third leaf in a
-// delegated wallet and the distinct public key of a derived fee address.
+// Verify both SDK payout scripts and the distinct key of a derived fee address.
 func TestSignerRotationPreservesReceivers(t *testing.T) {
 	cmd := walletfixture.Command(t.Context(), `
 import {SingleKey} from "@arkade-os/sdk";
@@ -24,8 +23,7 @@ const retired=CHAIN.retiredSigners.at(-1).slice(2),active=CHAIN.signer.slice(2);
 const f=await tradeCryptoFixture("buyer",undefined,undefined,undefined,true,{async xOnlyPublicKey(){return unhex(retired)}});
 try{
  const {trade,data:d}=f;
- d.maker.payoutDelegate=hex(await SingleKey.fromRandomBytes().xOnlyPublicKey());
- d.maker.address=receivingAddress(d.maker.payoutKey,retired,d.maker.payoutDelegate);
+ d.maker.address=receivingAddress(d.maker.payoutKey,retired);
  d.feeIndex=1;
  d.feeKey=hex(await SingleKey.fromRandomBytes().xOnlyPublicKey());
  d.feeAddress=receivingAddress(d.feeKey,retired);
@@ -51,7 +49,7 @@ try{
 	}
 	d, err := ReadDetails(f.Trade)
 	if err != nil || !ValidPerson(d.Maker, d.Operator) {
-		t.Fatal("original delegated receiver", err)
+		t.Fatal("original receiver", err)
 	}
 	active := deployment.Signer[2:]
 	next, err := RenewalLocks(f.Trade, d, active)
@@ -73,7 +71,7 @@ try{
 		t.Fatal("reversed key order")
 	}
 	for _, change := range []func(*TradeDetails){
-		func(d *TradeDetails) { d.Maker.PayoutDelegate = "" },
+		func(d *TradeDetails) { d.Maker.Address = d.Taker.Address },
 		func(d *TradeDetails) { d.Maker.PayoutKey = d.Taker.PayoutKey },
 		func(d *TradeDetails) { d.FeeKey = d.Arbiter },
 		func(d *TradeDetails) { d.FeeIndex = nil },

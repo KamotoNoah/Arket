@@ -5,7 +5,7 @@ import {deriveKeys,newPhrase} from "./keys";
 import {automaticSaleFunding,offerPresets,getSecret,putSecret} from "./storage";
 import {validatePreset,type OfferPreset} from "../trade/presets";
 
-const sample:OfferPreset={id:"sample",name:"Weekend EUR",role:"seller",currency:"EUR",methods:["ach"],publicDuration:86400,range:true,minimum:"75.00",maximum:"80.00",premiumBps:-250,window:14400};
+const sample:OfferPreset={id:"sample",name:"Weekend EUR",role:"seller",currency:"EUR",paymentOptions:[{method:"wise",seconds:14400}],publicDuration:86400,range:true,minimum:"75.00",maximum:"80.00",premiumBps:-250,fundingWindow:9000};
 test("automatic sale funding is opt-in for each wallet and persists independently of templates",async()=>{
  const phrase=newPhrase(),keys=deriveKeys(phrase);
  assert.equal(await automaticSaleFunding(keys),false);
@@ -62,7 +62,7 @@ test("queued settings retain session guards and do not block another account",as
 test("offer templates retain only editable terms in authenticated account settings",async()=>{
  const a=deriveKeys(newPhrase()),b=deriveKeys(newPhrase());
  assert.deepEqual(await offerPresets(a),[]);
- await offerPresets(a,[{...sample,...{rate:"secret quote",persona:"never copied",command:"no authority"}}]);
+ await offerPresets(a,[{...sample,paymentOptions:[{...sample.paymentOptions[0],...{class:"slow",chatSeconds:25200,command:"never copy"}}],...{rate:"secret quote",persona:"never copied",command:"no authority"}}]);
  assert.deepEqual(await offerPresets(a),[sample]);assert.deepEqual(await offerPresets(b),[]);
  const raw=(await getSecret(a.accountID,"settings:offer-presets"))!;
  assert.ok(!new TextDecoder().decode(raw).includes("Weekend EUR"));
@@ -73,8 +73,9 @@ test("offer templates retain only editable terms in authenticated account settin
 });
 test("templates reject invalid amounts and unavailable catalog values, preserving saved settings",async()=>{
  const keys=deriveKeys(newPhrase());await offerPresets(keys,[sample]);
- for(const patch of [{methods:["retired"]},{currency:"NOPE"},{minimum:"0"},{maximum:"1"},{premiumBps:0.1},{window:3600},{rate:"anything",minimum:"garbage"}])await assert.rejects(offerPresets(keys,[{...sample,...patch}]),/saved offer|saved.*terms|amount|decimal|currency/i);
+ for(const patch of [{paymentOptions:[{method:"retired",seconds:14400}]},{paymentOptions:[]},{paymentOptions:[...sample.paymentOptions,...sample.paymentOptions]},{currency:"NOPE"},{minimum:"0"},{maximum:"1"},{premiumBps:0.1},{paymentOptions:[{method:"wise",seconds:3600}]},{paymentOptions:[{method:"wise",seconds:14401}]},{fundingWindow:3600},{rate:"anything",minimum:"garbage"}])await assert.rejects(offerPresets(keys,[{...sample,...patch}]),/saved offer|saved.*terms|amount|decimal|currency|funding window/i);
  assert.deepEqual(await offerPresets(keys),[sample]);
+ for(const patch of [{paymentOptions:undefined},{paymentOptions:[{method:"wise"}]},{fundingWindow:undefined}])assert.throws(()=>validatePreset({...sample,...patch} as OfferPreset),/saved/);
  const clean=validatePreset({...sample,name:"  Name  "});assert.equal(clean.name,"Name");
 });
 test("a session change during encryption cannot overwrite saved offer templates",async(t)=>{

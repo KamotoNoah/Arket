@@ -2,14 +2,15 @@ import "fake-indexeddb/auto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateSecretKey } from "nostr-tools/pure";
-import { Transaction,
-  SingleKey,type Wallet, type NormalizedExtendedVirtualCoin } from "@arkade-os/sdk";
+import {
+  Transaction,SingleKey,type Wallet,type NormalizedExtendedVirtualCoin,OnchainWallet,
+} from "@arkade-os/sdk";
 import { requireExitCoverage,mergeExitRoots,savedExit,savedExitMaterials,exitCollectionReader,verifyExitMaterial,verifyExitGraph } from "./exit";
 import { arkOnly } from "./ark";
-import {selectedInputs} from "./psbt";
-import { offchainFixture,encodePSBT,decodePSBT } from "../../test/offchain-fixture";
-import { queueRecovery,acknowledgeRecovery,saveRecovery,recoveryRecord,recoveryDigest } from "./recovery-store";
-import { recoveryEvent, recoveryHeads, RecoveryReplicas } from "./recovery";
+import {psbtString,financialPSBT,parseSubmit} from "./psbt";
+import {offchainFixture} from "../../test/offchain-fixture";
+import { queueRecovery,acknowledgeRecovery,saveRecovery,recoveryRecord } from "./recovery-store";
+import { recoveryDigest, recoveryBundle, recoveryHeads, RecoveryReplicas } from "./recovery";
 import { RecoveryOutbox } from "./recovery-outbox";
 import { ExitCollector, type ExitStatus } from "./exit-collector";
 import {escrowExitFixture} from "../../test/escrow-exit-fixture";
@@ -17,13 +18,17 @@ import {prepareEscrowExit} from "./escrow-exit";
 import { ownedExit } from "../../test/owned-exit-fixture";
 import { hex } from "../protocol";
 
-test("an empty current-market finalization cannot hide a later background exit package",async()=>{
+test("the exit reader finds the covered output without reading a financial transaction",async t=>{
   const sdk=await offchainFixture(),key=generateSecretKey(),account=crypto.randomUUID();
   try{
     const value=(await ownedExit(sdk)).value,[txid,vout]=value.outpoint.split(":");
-    await queueRecovery(account,key,`financial:${txid}:finalize`,{stage:"finalize",protocol:"arket.market.v1",request:{arkTxid:txid},exits:[]});
     const saved=await queueRecovery(account,key,`exit:${recoveryDigest(value)}`,value);
+    const get=IDBObjectStore.prototype.get;
+    const reads=t.mock.method(IDBObjectStore.prototype,"get",function(this:IDBObjectStore,...args:Parameters<typeof get>){
+      return get.apply(this,args);
+    });
     const found=await savedExit(account,key,txid,Number(vout));
+    assert.deepEqual(reads.mock.calls.map(call=>call.arguments[0]),[`exit:${value.outpoint}`]);
     assert.equal(found?.saved.event.id,saved.event.id);
     assert.deepEqual(found?.value,value);
   }finally{key.fill(0);}
@@ -33,7 +38,7 @@ test("independent background collections retain exact packages without forking t
   const sdk=await offchainFixture(),key=generateSecretKey(),account=crypto.randomUUID();
   const first=(await ownedExit(sdk)).value,second=(await ownedExit(sdk)).value;
   assert.notEqual(recoveryDigest(first),recoveryDigest(second));
-  const original=recoveryEvent(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:`exit:${first.outpoint}`,revision:1,parent:null,payload:first});
+  const original=recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:`exit:${first.outpoint}`,revision:1,parent:null,payload:first}).event;
   const collected=await queueRecovery(account,key,`exit:${recoveryDigest(second)}`,second);
   const archive=recoveryHeads(key,[collected.event,original]);
   assert.equal(archive.size,2);
@@ -42,9 +47,9 @@ test("independent background collections retain exact packages without forking t
   assert.equal(packages[0].package,first.package,"relay order cannot replace the original graph");
   const [txid,vout]=first.outpoint.split(":");
   assert.equal((await savedExit(account,key,txid,Number(vout)))?.value.package,second.package,"indexed collection is reused locally");
-  const bad=recoveryEvent(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:collected.entity,revision:1,parent:null,payload:{...second,value:second.value+1}});
+  const bad=recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:collected.entity,revision:1,parent:null,payload:{...second,value:second.value+1}}).event;
   assert.throws(()=>savedExitMaterials(recoveryHeads(key,[bad])),/identity/);
-  assert.throws(()=>recoveryHeads(key,[original,recoveryEvent(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:`exit:${first.outpoint}`,revision:1,parent:null,payload:second})]),/fork/);
+  assert.throws(()=>recoveryHeads(key,[original,recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:`exit:${first.outpoint}`,revision:1,parent:null,payload:second}).event]),/fork/);
 });
 
 
@@ -52,7 +57,7 @@ test("dispatch exit coverage binds original selected inputs locally and rejects 
   const sdk=await offchainFixture();
   const account=crypto.randomUUID(),key=generateSecretKey();
   const {value,destination}=await ownedExit(sdk);
-  const [input]=selectedInputs(sdk.request);
+  const [input]=parseSubmit(sdk.request).inputs;
   assert.equal(input.txid,sdk.root.id);
   assert.notEqual(input.txid,sdk.built.arkTx.getInput(0).txid && hex(sdk.built.arkTx.getInput(0).txid!));
   const entity=`exit:${value.outpoint}`;
@@ -68,15 +73,15 @@ test("dispatch exit coverage binds original selected inputs locally and rejects 
     await assert.rejects(requireExitCoverage(account,key,sdk.request,"another wallet"),/destination/);
     for(const change of [{value:value.value+1},{script:"5120"+"00".repeat(32)},{outpoint:`${input.txid}:1`}]){
       const payload={...value,...change};
-      const event=recoveryEvent(key,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload});
+      const event=recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload}).event;
       await saveRecovery(account,{entity,event,digest:recoveryDigest(payload),pending:0});
       await assert.rejects(requireExitCoverage(account,key,sdk.request,destination),/coverage differs/);
     }
     await saveRecovery(account,{...record,pending:0});
-    const corrupted=decodePSBT(sdk.request.signedArkTx);
+    const corrupted=financialPSBT(sdk.request.signedArkTx);
     const witness=corrupted.getInput(0).witnessUtxo!;
     corrupted.updateInput(0,{witnessUtxo:{...witness,amount:witness.amount+1n}},true);
-    await assert.rejects(requireExitCoverage(account,key,{...sdk.request,signedArkTx:encodePSBT(corrupted)},destination),/binding differs/);
+    await assert.rejects(requireExitCoverage(account,key,{...sdk.request,signedArkTx:psbtString(corrupted)},destination),/binding differs/);
     assert.equal((await recoveryRecord(account,entity))!.event.id,record.event.id);
     assert.equal(networkReads,0);
   } finally {globalThis.fetch=originalFetch;key.fill(0);}
@@ -84,7 +89,7 @@ test("dispatch exit coverage binds original selected inputs locally and rejects 
 
 test("measure complete local exit passes with 100 and 1000 saved outputs and concurrent unchanged hints",async t=>{
   const sdk=await offchainFixture(),account=crypto.randomUUID(),key=generateSecretKey();
-  const replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"]);
+  const replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"], key);
   const outbox=new RecoveryOutbox(account,replicas);
   // Only these two public wallet fields are used for already-covered outputs.
   const wallet={identity:sdk.identity,onchainProvider:arkOnly} as unknown as Wallet;
@@ -97,7 +102,7 @@ test("measure complete local exit passes with 100 and 1000 saved outputs and con
       const root=new Transaction({version:2});root.addInput({txid:"01".repeat(32),index:i});
       root.addOutput({script:sdk.script.pkScript,amount:150000n});
       const {value}=await ownedExit(sdk,root),entity=`exit:${value.outpoint}`;
-      const event=recoveryEvent(key,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload:value});
+      const event=recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload:value}).event;
       await saveRecovery(account,{entity,event,digest:recoveryDigest(value),pending:0});
       bytes+=event.content.length;
       coins.push({txid:root.id,vout:0,value:value.value,script:value.script,createdAt:new Date(),isUnrolled:false,
@@ -139,7 +144,7 @@ test("measure complete local exit passes with 100 and 1000 saved outputs and con
 test("exit cache invalidates changed record IDs/bindings and replacement sessions, but not replica flags or eligibility hints",async t=>{
   const sdk=await offchainFixture(),account=crypto.randomUUID(),key=generateSecretKey();
   const {value}=await ownedExit(sdk),entity=`exit:${value.outpoint}`;
-  const replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"]);
+  const replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"], key);
   // Do not run replication: this test exercises pending -> acknowledged locally.
   const outbox=new RecoveryOutbox(account,replicas);t.mock.method(outbox,"wake",()=>{});
   const wallet={identity:sdk.identity,onchainProvider:arkOnly} as unknown as Wallet;
@@ -164,7 +169,7 @@ test("exit cache invalidates changed record IDs/bindings and replacement session
     // Immutable verification never substitutes for fresh mutable eligibility.
     collector.update([{...coin,isPreconfirmed:true,isSpent:true}]);
     await collector.flush();assert.equal(reads,0);
-    const replacement=recoveryEvent(key,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload:value});
+    const replacement=recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload:value}).event;
     await saveRecovery(account,{entity,event:replacement,digest:recoveryDigest(value),pending:0});
     reads=0;await collector.flush();assert.equal(reads,1);assert.equal(status?.backedUp,1);
     reads=0;collector.update([{...coin,value:coin.value+1}]);await collector.flush();
@@ -181,7 +186,7 @@ test("exit cache invalidates changed record IDs/bindings and replacement session
     await collector.close();collector=make();reads=0;collector.update([coin]);await collector.flush();assert.equal(reads,1);
     await collector.close();
     const other=crypto.randomUUID(),otherKey=generateSecretKey();
-    const event=recoveryEvent(otherKey,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload:value});
+    const event=recoveryBundle(otherKey,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload:value}).event;
     await saveRecovery(other,{entity,event,digest:recoveryDigest(value),pending:0});
     collector=make(other,otherKey);reads=0;collector.update([coin]);await collector.flush();assert.equal(reads,1);
     await collector.close();otherKey.fill(0);
@@ -195,6 +200,8 @@ test("saved future roots merge only their exact broadcast witness completion",()
   root.addOutput({script:Uint8Array.from([0x51]),amount:1000n});
   const signed=root.clone();signed.updateInput(0,{finalScriptWitness:[new Uint8Array(64).fill(1)]},true);
   const unsigned=hex(root.unsignedTx),complete=signed.hex,id=root.id;
+  for(const invalid of [complete.toUpperCase(),complete+"0",complete.slice(0,-2)+"zz"])
+    assert.throws(()=>mergeExitRoots({},{[id]:invalid}));
   for(const copies of [[unsigned,complete],[complete,unsigned],[complete,complete]]){
     const roots:Record<string,string>={};
     for(const copy of copies)mergeExitRoots(roots,{[id]:copy});
@@ -219,14 +226,13 @@ test("bounded collection retains explicit escrow targets across trade hints and 
  const started=new Promise<void>(resolve=>entered=resolve),gate=new Promise<void>(resolve=>release=resolve);
  const reader={...f.reader,async getTxStatus(){statuses++;if(hold){hold=false;entered();await gate;}return {confirmed:true as const,blockTime:1,blockHeight:1};}};
  const wallet={...f.wallet,identity,onchainProvider:reader} as unknown as Wallet;
- const destination=(await import("@arkade-os/sdk")).OnchainWallet;
- const address=(await destination.create(identity,"mutinynet",reader)).address;
+ const address=(await OnchainWallet.create(identity,"mutinynet",reader)).address;
  const requests=[0,1,2].map(vout=>({...f.request,vout}));
  t.mock.method(Date,"now",()=>1800000000000);
  const original=[];
  for(const request of requests){const value=await prepareEscrowExit(wallet,request,reader,address);await verifyExitMaterial(value,undefined,reader);original.push(value);}
  assert.equal(f.calls.roots,3);assert.equal(statuses,3);
- const account=crypto.randomUUID(),key=generateSecretKey(),replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"]),outbox=new RecoveryOutbox(account,replicas);
+ const account=crypto.randomUUID(),key=generateSecretKey(),replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"], key),outbox=new RecoveryOutbox(account,replicas);
  t.mock.method(outbox,"wake",()=>{});let state:ExitStatus|undefined;
  const collector=new ExitCollector(wallet,account,key,outbox,()=>true,()=>true,value=>{state=value;});
  try{
@@ -280,7 +286,7 @@ test("closing a collector during a root read installs no graph in the replacemen
  const started=new Promise<void>(done=>{entered=done;}),gate=new Promise<void>(done=>{release=done;});
  const reader={...f.reader,async getRawTransaction(id:string){entered();await gate;return f.reader.getRawTransaction(id);}};
  const wallet={...f.wallet,identity,onchainProvider:reader} as unknown as Wallet;
- const account=crypto.randomUUID(),key=generateSecretKey(),replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"]),outbox=new RecoveryOutbox(account,replicas);
+ const account=crypto.randomUUID(),key=generateSecretKey(),replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"], key),outbox=new RecoveryOutbox(account,replicas);
  t.mock.method(outbox,"wake",()=>{});let publications=0;
  const collector=new ExitCollector(wallet,account,key,outbox,()=>true,()=>true,()=>{publications++;});
  try{

@@ -42,7 +42,7 @@ test("local configuration and signing files stay out of Git and native staging",
   for (const name of privateFiles) assert.equal(existsSync(join(stage, name)), false, name);
   for (const name of shared) assert.equal(readFileSync(join(stage, name), "utf8"), "fixture");
 });
-const identity = { network: "mutinynet", service: "a".repeat(64) };
+const identity = { network: "mutinynet", coordinator: "arket-local-v1", service: "a".repeat(64) };
 const tor = `wss://${"b".repeat(56)}.onion/relay`;
 const web = { ...identity, relays: ["/relay"] };
 const linux = { ...identity, relays: ["ws://127.0.0.1:8196/"], torRelays: [tor] };
@@ -75,6 +75,8 @@ test("coordinated builds require aligned Mutinynet identity and usable route opt
   for (const result of checks(android)) assert.equal(result.status, 0, result.stderr);
   for (const [descriptor, expectedError] of [
     [{ ...android, service: "c".repeat(64) }, /same network and coordinator/],
+    [{ ...android, coordinator: "wrong" }, /same network and coordinator/],
+    [{ ...android, coordinator: undefined }, /Expected a public/],
     [{ ...android, network: "bitcoin" }, /Mutinynet/],
     [{ ...android, relays: [] }, /requires Direct/],
     [{ ...android, relays: [tor] }, /requires Direct/],

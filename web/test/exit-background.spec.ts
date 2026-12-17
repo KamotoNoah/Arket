@@ -3,7 +3,8 @@ import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
 import {observeWallet,walletState} from "../../scripts/live-lightning";
-import {createWallet,connectWallet,navigate,unlockWallet,waitForExitCoverage,openDisclosure} from "./helpers";
+import {createWallet,connectWallet,unlockWallet,waitForExitCoverage} from "./helpers";
+import {navigate,openDisclosure} from "../../scripts/live-browser";
 
 for(const mode of ["replica failure","locked session","device status"] as const)
 test(`background exit capture needs no writer or audit and survives ${mode}`,async({browser})=>{
@@ -32,7 +33,7 @@ test(`background exit capture needs no writer or audit and survives ${mode}`,asy
     expect(a.records.size+b.records.size).toBe(0);expect(writers).toBe(0);
     const originalPath=[...byPath.keys()][0];
     if(mode==="device status"){
-      await navigate(page,"Settings");await openDisclosure(page,"Device and saved-operation details");
+      await navigate(page,"Settings");await openDisclosure(page,"Exit access details");
       const status=page.getByRole("button",{name:"Check device status",exact:true});
       await status.click();await expect(status).toBeEnabled();
       expect(writers).toBe(1);

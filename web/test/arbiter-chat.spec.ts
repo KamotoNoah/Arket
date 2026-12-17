@@ -1,14 +1,14 @@
 import { ArkAddress } from "@arkade-os/sdk";
 import { expect, test, type Locator } from "@playwright/test";
-import { reviewRuling } from "../../scripts/live-browser";
+import {
+  reviewRuling,confirmOffer,confirmTradeAction,navigate,openDisclosure,openSavedTrade,
+  prepareOfferReview,takeOffer,
+} from "../../scripts/live-browser";
 import type { Trade } from "../src/protocol";
 import { details } from "../src/trade/model";
 import { loginFixtureAdmin } from "./amber-fixture";
 import { boardingFixture } from "./boarding-fixture";
-import {
-  confirmOffer, confirmTradeAction, createConnectedWallet, navigate, openDisclosure, openSavedTrade,
-  prepareOfferReview, receiveArkAddress, setupParticipants, submitStatementWithoutChat, takeOffer,
-} from "./helpers";
+import {createConnectedWallet,receiveArkAddress,setupParticipants,submitStatementWithoutChat} from "./helpers";
 import { uiCapture, uiReflow } from "./ui-review";
 
 async function sendMessage(room: Locator, recipient: "buyer" | "seller" | "arbiter", text: string) {

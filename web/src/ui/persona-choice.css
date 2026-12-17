@@ -5,11 +5,9 @@
   inset: 0;
   background: center / contain no-repeat;
   transform: var(--pose) var(--facing);
-}
-.persona-impression.is-fading {
   animation: fade-impression 400ms ease-in-out both;
 }
-.persona-impression.is-fading + .identity-expression {
+.persona-impression + .identity-expression {
   animation: change-drawing 400ms ease-in-out both;
 }
 @keyframes fade-impression {
@@ -22,5 +20,5 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .persona-impression { display: none; }
-  .persona-impression.is-fading + .identity-expression { animation: none; }
+  .persona-impression + .identity-expression { animation: none; }
 }

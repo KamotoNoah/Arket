@@ -7,7 +7,7 @@ the initial poll. Fixtures use a fixed test price and skip public polling.
 
 The acceptance review shows the price after the offer premium and the
 observation time. The signature covers the network, coordinator, currency,
-reference price, timestamp and source label. Provider URLs stay on the server.
+reference price, timestamp and the source label `market`. Provider URLs stay on the server.
 
 ## Configuration
 

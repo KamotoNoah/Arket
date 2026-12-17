@@ -1,21 +1,39 @@
-# How does wallet renewal work?
+# How does renewal work?
 
-Each Ark output has an expiry date. Renewal moves the sats into a new output with a later expiry. Your wallet still controls them.
+Each Ark output has an expiry date. Renewal moves the sats into a new output with a later expiry and the same spending rules.
 
 ## I see a renewal in Activity
 
 For a completed renewal, open **Activity → Wallet payments** and choose **View receipt**. The amount shown is how many sats moved into fresh [Ark outputs](../how/ark.md).
 
-While your wallet is unlocked and connected, it can renew eligible funds automatically at zero cost. It can also refresh eligible funds during an approved trade if they expire too soon. If a payment is holding things up, [check that payment](balance.md#did-my-wallet-payment-go-through) first.
+Your unlocked, connected wallet can renew eligible funds automatically for free, including during a trade you approve. If a payment blocks renewal, [check that payment](balance.md#did-my-wallet-payment-go-through) first.
 
-## Can funds renew while Arket is closed?
+## Which funds can the renewal service cover?
 
-Yes, for eligible funds at addresses registered with the renewal service. Open **Settings → Wallet settings → Allow offline renewal**. Choose **Check offline renewal** if available.
+The service covers eligible funds at registered addresses. Turn on **Allow Arkade to renew funds** in **Settings → Wallet settings**. If registration fails, choose **Retry registration**.
 
-The service can renew those sats only back to your wallet. It never gets your keys. Each offline renewal can cost up to **1,000 sats**.
+The service can only renew funds back to your wallet. It never gets your keys. Each renewal through this service can cost up to **1,000 sats**.
 
 Turning this off stops new registrations. Addresses already registered keep their existing terms. Open Arket regularly so it can renew any funds the service doesn’t cover.
 
-## What about open trades?
+## What happens when escrow renews?
 
-Wallet renewal skips sats reserved for payments and trades. [Trade escrow renews separately](../how/behind-a-trade.md#what-happens-when-escrow-renews). You’ll see the exact cost before you approve an escrow renewal fee.
+Wallet renewal skips sats reserved for payments and trades. Trade escrow renews separately. The amounts, recipients and payment deadline stay the same. If you’ve already reported payment, **don’t pay again**.
+
+The buyer approves one free renewal. Either trader’s unlocked wallet can approve later free renewals automatically.
+
+If the provider requires a fee, choose **Review escrow renewal fee** or, during a dispute, **Review required escrow renewal**. Check the cost before approving. The fee comes from the approving trader’s wallet. The amounts in escrow stay intact.
+
+### Inspect: What happens to the signed payout?
+
+Renewal replaces both escrow outputs. Before the buyer reports payment, their unlocked wallet prepares a fresh payout automatically. Confirming **I’ve sent** authorizes the same payout after renewal. Once the seller receives the full payment, they can release the Bitcoin with Arket’s arbitrator and the Ark provider.
+
+![The payment window ends first. The renewal window opens 48 hours before the earliest Ark output expires.](../../../../public/assets/help/diagrams/escrow-clocks.svg)
+
+### Inspect: Why is my renewal pending?
+
+Arket can retry an approved renewal if the connection drops. If the batch may already be signed, Arket waits for confirmation from Ark. After a long outage, either trader may need to unlock their wallet to refresh the approval. Keep the original trade open.
+
+### Inspect: What if Ark changes its signing key?
+
+Open the latest Arket version and unlock your wallet. One trader can authorize the move while Ark still accepts the old key. The recipients, amounts and payment deadline stay the same. Wait for the trade to say it’s ready before sending money.

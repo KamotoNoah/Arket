@@ -1,33 +1,20 @@
-import {expect,test,type Page} from "@playwright/test";
-import {createServer,type ViteDevServer} from "vite";
+import {expect,type Page} from "@playwright/test";
+import {test} from "./module-test";
 
-let server:ViteDevServer,origin:string;
-test.beforeAll(async()=>{
-  server=await createServer({configFile:"web/vite.config.ts",mode:"native",
-    // Keep the native fixture's dependency cache separate from the running
-    // browser preview, which uses a different deployment and entry points.
-    cacheDir:"../node_modules/.vite-trade-notifications",
-    server:{host:"127.0.0.1",port:0,strictPort:false,hmr:false},
-    optimizeDeps:{entries:["test/trade-notifications-browser.tsx","src/wallet/worker.ts","src/wallet/lnurl-payer.worker.ts"]}});
-  await server.listen();
-  const address=server.httpServer!.address();
-  if(!address||typeof address==="string")throw Error("No notification fixture port.");
-  origin=`http://127.0.0.1:${address.port}`;
-});
-test.afterAll(async()=>{await server?.close();});
+test.use({native:true});
 
 type BrowserPermission=NotificationPermission|"unsupported";
 
 async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserPermission},offer=false,tor=false){
   // Serve the local fixture through Playwright so a host network change
   // cannot interrupt Chromium midway through importing the module graph.
-  await page.route(origin+"/**",async route=>route.fulfill({response:await route.fetch()}));
+  await page.route("/**",async route=>route.fulfill({response:await route.fetch()}));
   // On Tor the client starts its inspect worker at import, before our wallet
   // stubs run. Keep that bootstrap local too, without Vite worker sockets.
-  if(tor)await page.route(origin+"/src/wallet/worker.ts*",route=>route.fulfill({
+  if(tor)await page.route("/src/wallet/worker.ts*",route=>route.fulfill({
     contentType:"text/javascript",body:"self.onmessage=({data})=>postMessage({id:data.id,result:{}})",
   }));
-  await page.goto(origin+"/wasm_exec.js");
+  await page.goto("/wasm_exec.js");
   const probe=await page.evaluateHandle(async({shell,offer,tor})=>{
     const calls:{kind:string;portrait?:string;tag?:string}[]=[];
     let pending="",channel="enabled";
@@ -218,7 +205,7 @@ test("Android explains blocked alerts and checks both channels on return from se
 
 test("a native wake alone refreshes permission and retries a failed schedule once",async({page})=>{
   const probe=await mount(page,"android",true);
-  await probe.evaluate(p=>{p.noAlarms();p.channel("blocked");p.fundingClock(11,180);});
+  await probe.evaluate(p=>{p.noAlarms();p.channel("blocked");p.fundingClock(11);});
   await page.getByRole("button",{name:/^Trade updates/}).click();
   await expect(page.getByRole("dialog",{name:"Trade updates"})).toContainText("turned off in Android");
   const count=()=>probe.evaluate(p=>p.schedules.filter(s=>s.length>0).length);
@@ -234,36 +221,37 @@ test("a native wake alone refreshes permission and retries a failed schedule onc
 test("a scheduled funding reminder stays local, suppresses a duplicate and clears at expiry",async({page})=>{
   await page.clock.install();
   const probe=await mount(page,"android",true);
-  await probe.evaluate(p=>{p.view("hidden");p.fundingClock(11,180);});
+  const now=await probe.evaluate(p=>{p.view("hidden");return p.fundingClock(11);});
   const scheduled=()=>probe.evaluate(p=>p.schedules.at(-1));
   await expect.poll(scheduled).toEqual([{kind:"funding_due",at:expect.any(Number),until:expect.any(Number),tag:expect.stringMatching(/^[0-9a-f]{64}$/)}]);
   const [entry]=(await scheduled())!;
-  expect(entry.until-entry.at).toBe(120);
+  expect(entry.at).toBe(now+60);
+  expect(entry.until-entry.at).toBe(300);
   await page.clock.fastForward(65_000);
   await expect.poll(()=>probe.evaluate(p=>p.alerts().map(c=>c.kind))).toEqual(["accepted"]);
-  await page.clock.fastForward(120_000);
+  await page.clock.fastForward(300_000);
   await expect.poll(scheduled).toEqual([]);
 });
 
 test("if native scheduling fails the live funding reminder fires once and expires",async({page})=>{
   await page.clock.install();
   const probe=await mount(page,"android",true);
-  await probe.evaluate(p=>{p.noAlarms();p.view("hidden");p.fundingClock(11,180);});
+  await probe.evaluate(p=>{p.noAlarms();p.view("hidden");p.fundingClock(11);});
   const kinds=()=>probe.evaluate(p=>p.alerts().map(c=>c.kind));
   await expect.poll(kinds).toEqual(["accepted"]);
   await expect.poll(()=>probe.evaluate(p=>p.ready())).toBe(true);
   await page.clock.fastForward(65_000);
   await expect.poll(kinds).toEqual(["accepted","funding_due"]);
   await probe.evaluate(p=>p.emit(12,"chat"));
-  await page.clock.fastForward(120_000);
+  await page.clock.fastForward(300_000);
   await expect.poll(()=>probe.evaluate(p=>p.calls.at(-1)?.kind)).toBe("clear");
   expect(await kinds()).toEqual(["accepted","funding_due"]);
 });
 
-test("Tor mode uses the same local bridge without another connection",async({page})=>{
+test("Tor mode uses the same local bridge without another connection",async({page,baseURL})=>{
   const external:string[]=[];
   page.on("request",request=>{
-    if(new URL(request.url()).origin!==origin)external.push(request.url());
+    if(new URL(request.url()).origin!==baseURL)external.push(request.url());
   });
   page.on("websocket",socket=>external.push(socket.url()));
   const probe=await mount(page,"android",false,true);

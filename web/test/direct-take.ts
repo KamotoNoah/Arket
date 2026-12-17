@@ -1,4 +1,4 @@
-import {onchainAddress} from "../src/wallet/ark";
+import {fundingOwnership,onchainAddress,walletNetwork} from "../src/wallet/ark";
 import {sealStandingWindow} from "../src/wallet/standing-window";
 import {durableSdkIntents} from "../src/wallet/sdk-maintenance";
 import assert from "node:assert/strict";
@@ -9,20 +9,20 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {schnorr} from "@noble/curves/secp256k1.js";
 import {
   ArkAddress, combineTapscriptSigs, EsploraProvider, InMemoryContractRepository,
-  InMemoryIntentRepository, InMemoryWalletRepository, RestArkProvider, RestIndexerProvider, Wallet,
+  InMemoryBatchRegistrationRepository, InMemoryWalletRepository, RestOperatorProvider, RestIndexerProvider, Wallet,
   verifyTapscriptSignatures, type OffchainTxAttempt
 } from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {seedCommandRows} from "./command-rows";
 import {COORDINATOR, NETWORK, POLICY, hex, sessionActorBytes, type Receipt, type Trade} from "../src/protocol";
 import {CoordinatorChannel,channelSessionBytes,savedServiceAttempt,type ServiceConnection} from "../src/service";
-import {DEFAULT_FUNDING_WINDOW} from "../src/trade/terms";
+import {labOfferPolicy} from "../src/dev/offer-policy";
 import {ESCROW_RESERVE} from "../src/trade/payment-timing";
 import {
   checkpointTrade,
   details,
-  escrowAddress,
-  fundingTargets,
+  fundingRecipient,
+  fundingTarget,
   selectTradeAmount,
   takeAccountBinding,
   tradeCommandBytes,
@@ -36,7 +36,7 @@ import {
   type TradeCommand,
   type TradeMember,
 } from "../src/trade/model";
-import {psbtString, financialPSBT, verifySubmissionResponse, withholdCheckpoints} from "../src/wallet/psbt";
+import {psbtString, parseSubmit, financialPSBT, verifySubmissionResponse, withholdCheckpoints} from "../src/wallet/psbt";
 import type {ExchangeRate} from "../src/trade/catalog";
 import {rateBytes} from "../src/trade/rates";
 import {deriveKeys,newPhrase,signTrade,tradeChatPublicKey,type WalletKeys} from "../src/wallet/keys";
@@ -45,10 +45,9 @@ import {escrowContract} from "../src/wallet/contracts";
 import {coordinatorRecovery,openCoordinatorRecovery,readTradeWithMatchReceipt,restoreCoordinatorHistory,
   type StoredCoordinatorRecovery} from "../src/wallet/coordinator-recovery";
 import {queueRecovery} from "../src/wallet/recovery-store";
-import {FinancialJournal, finalizationObserved} from "../src/wallet/financial";
-import {WriterClient} from "../src/wallet/writer";
+import {FinancialJournal, finalizationObserved, finalRecord} from "../src/wallet/financial";
+import {WriterSession} from "../src/wallet/writer";
 import {pendingCommands,read,writeCommand,writeMember} from "../src/trade/storage";
-import {walletNetwork} from "../src/wallet/ark";
 import {tradeSession,type SavedCommand} from "../src/wallet/trade-runtime";
 import {RecoveryFailure} from "../src/wallet/types";
 
@@ -71,9 +70,9 @@ async function archiveConsent(keys:WalletKeys,member:TradeMember,signed:SignedTr
 
 async function profile(phrase:string,route:ServiceConnection,endpoint:string,bitcoin:string){
   const keys=deriveKeys(phrase),channel=new CoordinatorChannel(route),actor=keys.coordinationPublicKey;
-  const provider=new RestArkProvider(endpoint),indexer=new RestIndexerProvider(endpoint);
-  const intents=durableSdkIntents(new InMemoryIntentRepository());
-  const wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:keys.bitcoin,walletMode:"hd",settlementConfig:false,arkProvider:provider,indexerProvider:indexer,
+  const provider=new RestOperatorProvider(endpoint),indexer=new RestIndexerProvider(endpoint);
+  const intents=durableSdkIntents(new InMemoryBatchRegistrationRepository());
+  const wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:keys.bitcoin,walletMode:"hd",settlementConfig:false,operatorProvider:provider,indexerProvider:indexer,
     onchainProvider:new EsploraProvider(bitcoin),storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:intents}});
   channel.bindSession(actor,nonce=>hex(ed25519.sign(channelSessionBytes(nonce,actor,channel.publicKey),keys.coordination)),()=>{});
   async function grant(member:TradeMember){
@@ -82,7 +81,7 @@ async function profile(phrase:string,route:ServiceConnection,endpoint:string,bit
   async function person(member:TradeMember){
     const {raw,signer}=escrowSigner(keys,member);
     // Sign fields in a different order from the Go participant returned on readback.
-    try{return {bitcoinAddress:await onchainAddress(keys.bitcoin),actor:member.actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeChatPublicKey(keys,member.id),address:member.address,payoutKey:member.params.pubKey,...(member.type==="delegate"?{payoutDelegate:member.params.delegatePubKey}:{})};}
+    try{return {bitcoinAddress:await onchainAddress(keys.bitcoin),actor:member.actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeChatPublicKey(keys,member.id),address:member.address,payoutKey:member.params.pubKey};}
     finally{raw.fill(0);}
   }
   let closed=false;
@@ -111,24 +110,23 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     const member=await newTradeMember(maker.wallet,maker.keys,id,generation,arbiter);
     await maker.grant(member);
     const rate=await maker.channel.call<ExchangeRate>("rates",{currency:"USD"});
-    const directFunding={fundingWindow:DEFAULT_FUNDING_WINDOW};
-    const offerTerms={latestMatchAt:Math.floor(Date.now()/1000)+86400+1800,policy:POLICY,currency:"USD",paymentMethod:"ach",paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,rate,window:86400,reserve:ESCROW_RESERVE,directFunding};
+    const directFunding={fundingWindow:labOfferPolicy.fundingWindows.regular.default};
+    const offerTerms={latestMatchAt:Math.floor(Date.now()/1000)+86400+1800,policy:POLICY,currency:"USD",paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,rate,reserve:ESCROW_RESERVE,directFunding};
     async function makerCommand(action:TradeCommand["action"],revision:string,payload:unknown){
       const signed=await archiveConsent(maker.keys,member,consent(maker.keys,member,revision,action,payload));
       return (await maker.channel.call<Receipt>("command",signed)).trade;
     }
     const draftTerms={...offerTerms,makerRole,generation,minimum:"100000",minimumFiat:"10000",
       principal:"200000",fiat:"20000",person:await maker.person(member)};
-    await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,fundingWindow:DEFAULT_FUNDING_WINDOW+1}}),/funding window supported/);
+    await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,fundingWindow:directFunding.fundingWindow+1}}),/funding window supported/);
     await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:undefined}),/funding window supported/);
     await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,bitcoinTakes:true}}),{code:"trade_payload"});
     const draft=await makerCommand("draft","0",draftTerms);
     verifyTradeConsent(draft);
     assert.deepEqual(details(draft).directFunding,directFunding);
-    const makerAddress=escrowAddress(draft,"maker_bond");
-    const makerBond={role:"maker_bond",txid:await f.fundVirtual(ArkAddress.decode(makerAddress).pkScript,10000),vout:0,value:10000,
-      script:hex(ArkAddress.decode(makerAddress).pkScript)};
-    const newStanding=(actor:string)=>({window:sealStandingWindow(crypto.getRandomValues(new Uint8Array(32)),route.service,{purpose:"open",initial:{new:true}},id,actor)});
+    const makerScript=escrowContract(fundingTarget(draft,draft.maker).binding).pkScript;
+    const makerBond={role:"maker_bond",txid:await f.fundVirtual(makerScript,10000),vout:0,value:10000,script:hex(makerScript)};
+    const newStanding=(actor:string)=>sealStandingWindow(crypto.getRandomValues(new Uint8Array(32)),route.service,{purpose:"open",initial:{new:true}},id,actor);
     const makerStanding=newStanding(member.actor);
     const reserved=await makerCommand("funding",draft.revision,{operation:makerBond.txid,locks:[makerBond],standing:makerStanding});
     const listed=await makerCommand("publish",reserved.revision,{locks:[makerBond],standing:makerStanding});
@@ -151,31 +149,30 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
         reviewedRate.signature=hex(schnorr.sign(sha256(rateBytes(reviewedRate)),f.arbiterKey));
       }
       const standing=newStanding(owner.actor);
-      const reviewPayload={...offerTerms,rate:reviewedRate,person,generation,principal:selected.principal_sats,fiat};
-      const targets=fundingTargets(candidate,owner.actor).map((target,vout)=>({...target,vout}));
-      const expectedRoles=["taker_bond"];
-      assert.deepEqual(targets.map(target=>target.binding.role),expectedRoles);
-      const amount=targets.reduce((sum,target)=>sum+target.value,0);
+      const reviewPayload={...offerTerms,paymentMethod:"ach",rate:reviewedRate,person,generation,principal:selected.principal_sats,fiat};
+      const target=fundingTarget(candidate,owner.actor);
+      assert.equal(target.binding.role,"taker_bond");
+      assert.equal(target.vout,0);
+      const amount=target.value;
       assert.equal(amount,Number(selected.taker_bond_sats)+(makerRole==="buyer"?Number(selected.principal_sats):0));
       await f.fundVirtual(ArkAddress.decode(await p.wallet.getAddress()).pkScript,amount);
       await (await p.wallet.getContractManager()).refreshVtxos({after:0,includeInactive:true});
-      const journal=new FinancialJournal(p.keys.accountID,p.keys.recovery,undefined);
+      const journal=new FinancialJournal(p.keys.accountID,p.keys.recovery);
       const takeCall=<T>(phase:"prepare"|"return"|"status",signed:SignedTradeCommand)=>p.channel.call<T>("take",{phase,signed});
       let attempt:OffchainTxAttempt|undefined, signed:SignedTradeCommand|undefined, locks:LockedOutput[]|undefined;
       async function fund(){
-        return p.wallet.send({recipients:targets.map(({binding,value})=>{const script=escrowContract(binding);
-          return {address:escrowAddress(candidate,binding.role),amount:value,tapTree:script.encode()};
-        }) as [{address:string;amount:number;tapTree:Uint8Array}],maxChangeFee:0,attempt:{
+        return p.wallet.send({recipients:[fundingRecipient(target)],maxChangeFee:0,attempt:{
           async load(){return attempt;},
           async save(next){
             if(!signed){
               assert.equal(next.phase,"prepared");
-              const tx=financialPSBT(next.signedArkTx);
-              locks=targets.map(target=>({role:target.binding.role,txid:tx.id,vout:target.vout,value:target.value,
-                script:hex(escrowContract(target.binding).pkScript)}));
+              const request={signedArkTx:next.signedArkTx,checkpointTxs:next.checkpointTxs};
+              const parsed=parseSubmit(request),tx=parsed.tx;
+              locks=[{role:target.binding.role,txid:tx.id,vout:target.vout,value:target.value,
+                script:hex(escrowContract(target.binding).pkScript)}];
               const payout=await signTakeReturn(p.wallet,p.keys,owner,candidate,locks);
-              const phase=await journal.prepareFunding({signedArkTx:next.signedArkTx,checkpointTxs:next.checkpointTxs},
-                {targets,destination:owner.address,trade:{member:owner,snapshot:candidate,action:"take"}});
+              const phase=await journal.prepareFunding(request,
+                {...await fundingOwnership(p.wallet,parsed),destination:await onchainAddress(p.wallet.identity),member:owner,snapshot:candidate,standing});
               signed=await archiveConsent(p.keys,owner,consent(p.keys,owner,listed.revision,"match",
                 {...reviewPayload,take,standing,locks,operation:tx.id,payout}),[phase]);
               const {recovery:_,...missing}=signed;
@@ -228,7 +225,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     const shortCoverage=f.coins.find(coin=>coin.outpoint.txid===firstLock.txid&&coin.outpoint.vout===firstLock.vout)!;
     const originalExpiry=shortCoverage.expiresAt;
     try{
-      shortCoverage.expiresAt=String(Math.floor(Date.now()/1000)+directFunding.fundingWindow+offerTerms.window+offerTerms.reserve-1);
+      shortCoverage.expiresAt=String(Math.floor(Date.now()/1000)+directFunding.fundingWindow+offerTerms.paymentOptions[0].seconds+offerTerms.reserve-1);
       await assert.rejects(attempts[0].p.channel.call("command",attempts[0].signed),{code:"take_expired"});
       assert.equal((await f.trade(id)).state,"listed");
     }finally{shortCoverage.expiresAt=originalExpiry;}
@@ -269,10 +266,10 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     assert.equal(current.state,"matched");
     verifyTradeConsent(checkpointTrade(current));
     const committed=details(current);
-    verifyTakeObservation(committed.takerConsent!,arbiter,directFunding.fundingWindow,offerTerms.window,committed.matchedAt!);
+    verifyTakeObservation(committed.takerConsent!,arbiter,directFunding.fundingWindow,offerTerms.paymentOptions[0].seconds,committed.matchedAt!,offerTerms.reserve);
     await assert.rejects(attempts.find(entry=>entry!==win)!.p.channel.call("take",{phase:"status",signed:win.signed}),{code:"trade_signature"});
     const wrongProof={...committed.takerConsent!,command:attempts.find(entry=>entry!==win)!.signed.command};
-    assert.throws(()=>verifyTakeObservation(wrongProof,arbiter,directFunding.fundingWindow,offerTerms.window,committed.matchedAt!));
+    assert.throws(()=>verifyTakeObservation(wrongProof,arbiter,directFunding.fundingWindow,offerTerms.paymentOptions[0].seconds,committed.matchedAt!,offerTerms.reserve));
     const tampered=details(current);
     tampered.fundingDeadline!++;
     assert.throws(()=>verifyTradeConsent(checkpointTrade({...current,details:JSON.stringify(tampered)})),/changed its funding deadline/);
@@ -289,7 +286,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     Object.assign(walletNetwork,{arbiter,signer:f.info.signerPubkey,feeAddress});
     const session=tradeSession({
       keys:win.p.keys,sessionActor:win.p.keys.coordinationPublicKey,access:async()=>win.p.channel,
-      connection:{wallet:win.p.wallet},journal:new FinancialJournal(win.p.keys.accountID,win.p.keys.recovery,undefined),
+      connection:{wallet:win.p.wallet},journal:new FinancialJournal(win.p.keys.accountID,win.p.keys.recovery),
       standing:{},capture(){},refresh:async()=>{},
     } as unknown as Parameters<typeof tradeSession>[0]);
     try{
@@ -360,7 +357,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     assert.deepEqual(JSON.parse(accepted.payload),await f.commandResult(win.signed.command));
     assert.equal((await f.trade(id)).revision,current.revision);
     await assert.rejects(win.takeCall("return",win.signed),/only a losing take/i);
-    const winningArchive=new class extends WriterClient{protected override async channel(){return win.p.channel;}}(win.p.keys);
+    const winningArchive=new WriterSession(win.p.keys,{access:async()=>win.p.channel});
     try{
       const page=await winningArchive.archive();
       const archived=page.records.find(record=>record.recovery.operation_id===win.signed.command.command_id);
@@ -394,7 +391,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     const restored=await profile(phrases[attempts.indexOf(loser)+1],route,endpoint,f.bitcoinURL);
     profiles.push(restored);
     const returnCall=<T>(signed:SignedTradeCommand)=>restored.channel.call<T>("take",{phase:"return",signed});
-    const writer=new class extends WriterClient{protected override async channel(){return restored.channel;}}(restored.keys);
+    const writer=new WriterSession(restored.keys,{access:async()=>restored.channel});
     try {
       const page=await writer.archive();
       assert.equal(page.records.length,1);
@@ -455,7 +452,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
         }
         await assert.rejects(returnCall(exact),{code:"take_batch_required"});
         const before=f.calls.register;
-        const journal=new FinancialJournal(restored.keys.accountID,restored.keys.recovery,undefined);
+        const journal=new FinancialJournal(restored.keys.accountID,restored.keys.recovery);
         const session=tradeSession({
           keys:restored.keys,sessionActor:restored.keys.coordinationPublicKey,access:async()=>restored.channel,
           connection:{wallet:restored.wallet},journal,standing:{reject:async()=>{}},progress(){},capture(){},refresh:async()=>{},
@@ -490,20 +487,24 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
         assert.deepEqual(approved.getInput(i).tapScriptSig!.map(([sig])=>hex(sig.pubKey)).sort(),[payerKey,arbiter].sort());
       }
       const request=withholdCheckpoints(payout);
-      const journal=new FinancialJournal(restored.keys.accountID,restored.keys.recovery,undefined);
-      await journal.prepare(approved.id,{stage:"submit",protocol:"arket.market.v1",request});
+      const journal=new FinancialJournal(restored.keys.accountID,restored.keys.recovery);
+      const funding=await journal.saved(loser.attempt.id,"submit");
+      assert.ok(funding?.stage==="submit"&&funding.funding);
+      await journal.preparePayment(request,{destination:await onchainAddress(restored.wallet.identity),
+        member:recoveredOwner,snapshot:checkpointTrade(funding.funding.snapshot),pendingProof:payout.pendingProof,
+          checkpointTxs:payout.checkpointTxs,takeFunding:loser.attempt.id});
       const response=await restored.provider.submitTx(request.signedArkTx,request.checkpointTxs);
       const operator=f.info.signerPubkey.slice(2);
-      const checkpoints=verifySubmissionResponse(request,response,operator).map(({server,local})=>{
+      const checkpoints=verifySubmissionResponse(parseSubmit(request),response,operator).pairs.map(({server,local})=>{
         const retained=payout.checkpointTxs.map(financialPSBT).find(cp=>cp.id===local.id)!;
         return psbtString(combineTapscriptSigs(server,retained));
       });
       const final={arkTxid:approved.id,finalCheckpointTxs:checkpoints};
-      await journal.prepare(approved.id,{stage:"finalize",protocol:"arket.market.v1",request:final,response});
+      await journal.prepare(approved.id,finalRecord(final,response));
       f.loseArkFinalizeReply();
       await assert.rejects(restored.provider.finalizeTx(final.arkTxid,final.finalCheckpointTxs),{name:"ProviderUnavailableError"});
       assert.equal(f.calls.errors.at(-1),"fixture lost Ark finalize reply");
-      const restarted=new FinancialJournal(restored.keys.accountID,restored.keys.recovery,undefined);
+      const restarted=new FinancialJournal(restored.keys.accountID,restored.keys.recovery);
       const retained=await restarted.saved(approved.id,"finalize");
       assert.ok(retained?.stage==="finalize");
       assert.deepEqual(retained.request,final);

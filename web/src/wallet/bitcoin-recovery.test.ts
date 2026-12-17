@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {OnchainWallet,SingleKey,Transaction,type OnchainProvider} from "@arkade-os/sdk";
 import {generateSecretKey} from "nostr-tools/pure";
-import {settledArkIssue,sweepSpendIssue,bitcoinRecoveryProvider,executeSavedExit,validateBitcoinRecords,prepareFeeSponsorship,feeChild} from "./bitcoin-recovery";
+import {settledArkIssue,sweepSpendIssue,bitcoinRecoveryProvider,executeSavedExit,prepareFeeSponsorship,feeChild} from "./bitcoin-recovery";
+import {validateBitcoinRecords} from "./bitcoin-journal";
 import {arkOnly} from "./ark";
 import {hex} from "../protocol";
 import {prepareEscrowExit} from "./escrow-exit";
@@ -13,15 +14,15 @@ import {escrowExitFixture} from "../../test/escrow-exit-fixture";
 import {offchainFixture} from "../../test/offchain-fixture";
 import {ownedExit} from "../../test/owned-exit-fixture";
 import {relayFixture} from "../../test/relay-fixture";
-import {RecoveryReplicas,type RecoveryHead,decodeRecovery} from "./recovery";
-import {localRecovery,saveRecovery,recoveryDigest,queueRecovery} from "./recovery-store";
+import {recoveryDigest,RecoveryReplicas,type RecoveryHead,decodeRecovery} from "./recovery";
+import {localRecovery,saveRecovery,queueRecovery} from "./recovery-store";
 await import(new URL("../../public/wasm_exec.js",import.meta.url).href);
 const runtime=globalThis as typeof globalThis & {Go:new()=>{importObject:WebAssembly.Imports;run(instance:WebAssembly.Instance):Promise<void>}};
 const go=new runtime.Go();void go.run((await WebAssembly.instantiate(await readFile(new URL("../../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
 const tx=(raw:string)=>Transaction.fromRaw(Uint8Array.from(Buffer.from(raw,"hex")));
 
-async function fixture(escrow=true,unpublished:boolean|"psbt"|"missing"=false,anchorRoot=false,rootVersion=3){
- const owner=SingleKey.fromRandomBytes(),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
+async function fixture(escrow=true,unpublished:boolean|"missing"=false,anchorRoot=false,rootVersion=3){
+ const owner=SingleKey.fromRandomBytes(),a=await relayFixture(),b=await relayFixture();
  const status=new Set<string>(),raws=new Map<string,Transaction>(),spent=new Map<string,string>(),broadcasts:string[][]=[];
  const unconfirmed=new Set<string>();
  let chainTime=1_000_000,lose=false,blocked=false;
@@ -44,20 +45,17 @@ async function fixture(escrow=true,unpublished:boolean|"psbt"|"missing"=false,an
  const fund=new Transaction({version:2});fund.addInput({txid:"07".repeat(32),index:0});fund.addOutput({script:feeWallet.onchainP2TR.script!,amount:100000n});raws.set(fund.id,fund);status.add(fund.id);
  const sdk=await offchainFixture(),ordinary=await ownedExit(sdk),f=await escrowExitFixture(owner,{},!!unpublished,anchorRoot,rootVersion);
  const material=escrow?await prepareEscrowExit(f.wallet,f.request,f.reader,feeWallet.address):ordinary.value;
- if(typeof unpublished==="string")material.roots[f.root.id]=hex(f.root.unsignedTx);
+ if(unpublished==="missing")material.roots[f.root.id]=hex(f.root.unsignedTx);
  if(!escrow){feeWallet=await OnchainWallet.create(sdk.identity,"mutinynet",provider);raws.clear();status.clear();}
  for(const [id,raw]of Object.entries(material.roots)){raws.set(id,tx(raw));status.add(id);}
  if(unpublished){status.delete(f.root.id);raws.set(f.rootParent.id,f.rootParent);status.add(f.rootParent.id);}
  const key=generateSecretKey(),account=crypto.randomUUID(),events:unknown[]=[];
+ const replicas=new RecoveryReplicas([a.url,b.url],key);
  let signatures=0;const sign=feeWallet.bumpAnchor;feeWallet.bumpAnchor=async function(...args){signatures++;return sign.apply(this,args);};
  const records=new Map<string,RecoveryHead>();
  if(unpublished){
   const saved=await queueRecovery(account,key,`exit:${material.outpoint}`,material),record=decodeRecovery(key,saved.event,saved.parts);
   records.set(record.entity,{event:saved.event,parts:saved.parts,record:{...record,payload:material}});
-  if(unpublished==="psbt"){
-   const saved=await queueRecovery(account,key,`financial:${f.root.id}:boarding-finalize`,{stage:"boarding-finalize",request:{kind:"boarding-finalize",signedCommitmentTx:f.rootSource}});
-   records.set(saved.entity,{event:saved.event,parts:saved.parts,record:decodeRecovery(key,saved.event,saved.parts)});
-  }
  }
  const options=(accountOverride=account)=>({account:accountOverride,key,replicas,material,feeWallet,provider,abort:new AbortController(),feeRate:10,maxFee:20000,authority:async()=>{},records,progress:()=>{}});
  const run=(abort=new AbortController(),authority=async()=>{},maxFee=10000,feeRate=1)=>executeSavedExit({account,key,replicas,material,feeWallet,provider,abort,feeRate,maxFee,authority,records,progress:event=>events.push(event)});
@@ -79,7 +77,7 @@ test("replica outage and phrase archive restore retry the exact saved fee child 
  const f=await fixture();try{
   f.b.rejectWrites=true;await assert.rejects(f.run());assert.equal(f.broadcasts.length,0);assert.equal(f.signatures,1);
   const records=await localRecovery(f.account),id=records[0].event.id,restoredAccount=crypto.randomUUID();
-  f.b.rejectWrites=false;const heads=await f.replicas.read(f.key);
+  f.b.rejectWrites=false;const heads=await f.replicas.read();
   assert.equal(heads.size,1);assert.equal([...heads.values()][0].event.id,id);
   validateBitcoinRecords(heads,readExitPackage(f.material).sweepAddress);
   for(const [entity,{event,record,parts}]of heads)await saveRecovery(restoredAccount,{entity,event,parts,digest:recoveryDigest(record.payload),pending:1});
@@ -127,7 +125,8 @@ test("an exact settled Ark output blocks recovery while an unavailable indexer p
  try{
   const material=f.material,[txid,index]=material.outpoint.split(":"),settledBy="ab".repeat(32);
   const reply=t.mock.method(globalThis,"fetch",async()=>Response.json({vtxos:[{outpoint:{txid,vout:Number(index)},script:material.script,amount:String(material.value),isSpent:true,settledBy}]}));
-  const check=()=>settledArkIssue(material,"https://ark.invalid",new AbortController().signal,f.provider);
+  const sweep=readExitPackage(material).steps.find(step=>step.kind==="sweep")!;
+  const check=()=>settledArkIssue(material,sweep.txid,"https://ark.invalid",new AbortController().signal,f.provider);
   assert.equal((await check())?.txid,settledBy);
   reply.mock.mockImplementation(async()=>new Response(null,{status:503}));
   assert.equal(await check(),undefined);
@@ -142,7 +141,8 @@ test("a spent flag without a transaction ID reconciles only the exact saved swee
   f.provider.getTxOutspends=async id=>(await read(id)).map((spend,i)=>
    id===parent && i===Number(index) && (unknown||spend.spent) ? {spent:true} : spend);
   unknown=true;
-  assert.match((await sweepSpendIssue(f.material,f.provider))!.message,/could not identify/);
+  const sweep=readExitPackage(f.material).steps.find(step=>step.kind==="sweep")!;
+  assert.match((await sweepSpendIssue(f.material,sweep.txid,f.provider))!.message,/could not identify/);
   await assert.rejects(f.run(),/could not identify/);
   assert.equal(f.broadcasts.length,0);
   unknown=false;
@@ -201,16 +201,7 @@ test("unpublished signed root uses the existing SDK executor and keeps the escro
  }finally{await f.close();}
 });
 
-test("unpublished unsigned root finalizes only its exact retained SDK PSBT; an incomplete source stays paused",async()=>{
- const f=await fixture(true,"psbt");try{
-  // An unrelated incomplete historical source is retained, not repaired or
-  // interpreted as permission. Only the exact fully signed root can be used.
-  const previous=[...f.records],isolated=await queueRecovery(f.account,f.key,`financial:${"ab".repeat(32)}:boarding-finalize`,{stage:"boarding-finalize"});
-  f.records.clear();f.records.set(isolated.entity,{event:isolated.event,parts:isolated.parts,record:decodeRecovery(f.key,isolated.event,isolated.parts)});
-  for(const [entity,head]of previous)f.records.set(entity,head);
-  const before=JSON.stringify([...f.records.values()]);
-  await f.run();assert.deepEqual(f.broadcasts[0],[f.source.root.hex]);assert.equal(JSON.stringify([...f.records.values()]),before);
- }finally{await f.close();}
+test("an unpublished root without an exact signed source stays paused",async()=>{
  const incomplete=await fixture(true,"missing");try{
   await assert.rejects(incomplete.run(),/fully signed source is unavailable/);assert.equal(incomplete.broadcasts.length,0);
   assert.equal((await localRecovery(incomplete.account)).length,1);
@@ -221,7 +212,7 @@ test("root backup failure and phrase recovery retain exact bytes, then reconcile
  const f=await fixture(true,true);try{
   f.b.rejectWrites=true;await assert.rejects(f.run());assert.equal(f.broadcasts.length,0);
   const saved=(await localRecovery(f.account))[0],id=saved.event.id;
-  f.b.rejectWrites=false;const recovered=await f.replicas.read(f.key),account=crypto.randomUUID();
+  f.b.rejectWrites=false;const recovered=await f.replicas.read(),account=crypto.randomUUID();
   validateBitcoinRecords(recovered,readExitPackage(f.material).sweepAddress);
   for(const [entity,{event,record,parts}]of recovered)await saveRecovery(account,{entity,event,parts,digest:recoveryDigest(record.payload),pending:1});
   const material=recovered.get(`exit:${f.material.outpoint}`)!.record.payload as ExitMaterial;
@@ -287,7 +278,7 @@ test("sponsorship replica failure, phrase restore and a lost accepted reply reta
   const checkpoint=f.replicas.checkpoint.bind(f.replicas);
   f.replicas.checkpoint=async(event,parts)=>{if(decodeRecovery(f.key,event,parts).payload.kind==="bitcoin-broadcast")f.b.rejectWrites=true;return checkpoint(event,parts);};
   await assert.rejects(prepareFeeSponsorship(f.options(),f.source.root.id));assert.equal(f.signatures,1);assert.equal(f.broadcasts.length,0);
-  f.replicas.checkpoint=checkpoint;f.b.rejectWrites=false;const recovered=await f.replicas.read(f.key),account=crypto.randomUUID();
+  f.replicas.checkpoint=checkpoint;f.b.rejectWrites=false;const recovered=await f.replicas.read(),account=crypto.randomUUID();
   for(const [entity,{event,record,parts}]of recovered)await saveRecovery(account,{entity,event,parts,digest:recoveryDigest(record.payload),pending:1});
   const material=recovered.get(`exit:${f.material.outpoint}`)!.record.payload as ExitMaterial;
   const options={...f.options(account),material,records:recovered};
@@ -361,7 +352,7 @@ test("sponsorship rejects altered SDK parents, foreign fee inputs and foreign ch
 test("prepared recoveries reserve fee inputs through the existing journal before SDK selection",async()=>{
  const f=await fixture(true,true,true);try{
   const {sponsorships: first} = await prepareFeeSponsorship(f.options(), f.source.root.id);
-  const account=crypto.randomUUID(),recovered=await f.replicas.read(f.key);
+  const account=crypto.randomUUID(),recovered=await f.replicas.read();
   for(const [entity,{event,record,parts}]of recovered)await saveRecovery(account,{entity,event,parts,digest:recoveryDigest(record.payload),pending:1});
   const restored={...f.options(account),material:recovered.get(`exit:${f.material.outpoint}`)!.record.payload as ExitMaterial,records:recovered};
   const second=await escrowExitFixture(f.owner,{},true,true);
@@ -405,7 +396,7 @@ test("one exact fee budget counts different graphs and failed checkpoints after 
   // The scope is fixed before the first journaled reservation.
   const account=f.account,options={...f.options(account),feeRate:1,feeBudget:scope};
   f.b.rejectWrites=true;await assert.rejects(feeChild(options,step.parentHex));
-  f.b.rejectWrites=false;const heads=await f.replicas.read(f.key),restored=crypto.randomUUID();
+  f.b.rejectWrites=false;const heads=await f.replicas.read(),restored=crypto.randomUUID();
   for(const [entity,head]of heads)await saveRecovery(restored,{entity,event:head.event,parts:head.parts,digest:recoveryDigest(head.record.payload),pending:1});
   const saved=await feeChild({...options,account:restored},step.parentHex);assert.equal(saved.fee,scope.limit);
   f.raws.set(step.parentTxid,tx(step.parentHex));f.status.add(step.parentTxid);

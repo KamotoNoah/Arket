@@ -1,23 +1,19 @@
 import {financialPSBT} from "../web/src/wallet/psbt";
 import {contributionRoles} from "../web/src/trade/terms";
 import {CoordinatorChannel,fetchServiceConnection} from "../web/src/service";
-import {confirmOffer,enterRestorePhrase,prepareOfferReview} from "./live-browser";
+import {confirmOffer,enterRestorePhrase,prepareOfferReview,navigate,confirmTradeAction,openDisclosure,openSavedTrade} from "./live-browser";
 import {createInterface} from "node:readline";
 import {mkdir} from "node:fs/promises";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {chromium,expect,type Page,type BrowserContext} from "@playwright/test";
-import {details,participant,binding,lockValue,rulingSigner,approverRoles,payouts,validateTradePolicy,verifyDispute,verifyTradeConsent} from "../web/src/trade/model";
+import {details,participant,binding,lockValue,rulingSigner,approverRoles,payouts,validateTradePolicy,verifyDispute,verifyRuling,verifyTradeConsent} from "../web/src/trade/model";
 import type {Trade} from "../web/src/protocol";
 import {normalizePhrase,deriveKeys} from "../web/src/wallet/keys";
 import {walletNetwork} from "../web/src/wallet/ark";
-import {verifyRuling} from "../web/src/wallet/dispute";
-import {verifyBitcoinAuthorization} from "../web/src/wallet/bitcoin-dispute";
-import {bitcoinRecoveryProvider} from "../web/src/wallet/bitcoin-recovery";
-import {RestIndexerProvider,Transaction,sequenceToTimelock} from "@arkade-os/sdk";
+import {canSpendOffchain,RestIndexerProvider} from "@arkade-os/sdk";
 import type {Allocation} from "../web/src/trade/terms";
 import {observeWallet,walletState,serviceRead} from "./live-lightning";
-import {walletScreen,confirmTradeAction,openDisclosure,openSavedTrade} from "./live-browser";
 
 type Outcome="release"|"cancel"|"dispute-buyer"|"dispute-seller";
 type Output=(value:Record<string,unknown>)=>void;
@@ -45,6 +41,12 @@ export function tradeOptions(args:string[]){
 
 // The same normal UI journey runs against disposable SDK/operator fixtures and
 // the pinned Mutinynet application. No financial command bypasses its controls.
+// The private snapshot only includes trades granted to the current session.
+export async function waitForTradeAccess(page:Page){
+  await expect(page.locator("[data-application]")).toHaveAttribute("data-coordinator-connected","true",{timeout:30000});
+  await expect(page.locator("[data-application]")).toHaveAttribute("data-owned-trades-ready","true",{timeout:120000});
+}
+
 export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string;arkURL:string;makerRole:"buyer"|"seller";outcome:Outcome;resume?:boolean;adminLogin?:(page:Page)=>Promise<void>;stopAfterRuling?:boolean;stopBeforeReview?:boolean;pairOnly?:boolean;allocation?:Allocation},output:Output){
   const {url,makerRole,outcome,resume=false,stopAfterRuling=false,stopBeforeReview=false}=options,pages=[buyer,seller];
   if((stopBeforeReview||stopAfterRuling)&&!outcome.startsWith("dispute-"))fail("Dispute preparation requires a dispute outcome.");
@@ -52,11 +54,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
   const samples:unknown[]=[];let execution:"fresh"|"recovery"="fresh";
   let arbiterBrowser:Awaited<ReturnType<typeof chromium.launch>>|undefined;
   try{
-  // Wait for the existing observer and persona grants before inspecting trades.
-  for(const page of pages){
-    await expect(page.locator("[data-application]")).toHaveAttribute("data-coordinator-connected","true",{timeout:30000});
-    await expect(page.locator("[data-application]")).toHaveAttribute("data-owned-trades-ready","true",{timeout:120000});
-  }
+  await Promise.all(pages.map(waitForTradeAccess));
   const totals=async()=>{
     const values=(await Promise.all(pages.map(p=>p.locator("[data-application]").evaluate(element=>["data-wallet-timings","data-ui-timings"].map(name=>JSON.parse(element.getAttribute(name)??"{}") as Record<string,number>))))).flat();
     const keys=[...new Set(values.flatMap(value=>Object.keys(value)))];
@@ -195,7 +193,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
         await buyer.getByLabel("Statement for the platform").fill('No fiat changed hands. Please review the payment agreement in the conversation.');
         await step('dispute statement',buyer,'Send my statement',()=>expect(buyer.getByRole('heading',{name:"The platform is reviewing the case",exact:true})).toBeVisible({timeout:30000}));
       }
-      if(details(disputed).statementDeadline&&!details(disputed).evidence?.[participant(disputed,"seller").actor]){
+      if(!details(disputed).evidence?.[participant(disputed,"seller").actor]){
         await seller.getByLabel("Statement for the platform").fill("Please review the agreed payment and the seller’s deposit.");
         await seller.getByRole("radio",{name:/Share no chat/}).check();
         await step('seller dispute statement',seller,'Send my statement',()=>expect(seller.getByRole('heading',{name:"The platform is reviewing the case",exact:true})).toBeVisible({timeout:30000}));
@@ -262,14 +260,13 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
   }
   if(outcome==='release'&&(await snapshot()).state==="payment_sent")await step(unfinished.length?"saved release recovery":"seller release",seller,"Release Bitcoin",()=>expect(room.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","completed",{timeout:180000}));
   await expect(room.locator("[data-trade-id]")).toHaveAttribute("data-trade-state",terminal,{timeout:180000});
-  if(outcome==='release')await expect(buyer.getByText("Your Bitcoin is ready to spend.",{exact:true})).toBeVisible();
+  if(outcome==='release')await expect(buyer.locator(".trade-actions .receipt").getByText("Your Bitcoin is ready to spend. Your fee came out of the deposit.",{exact:true})).toBeVisible();
   const completed=await snapshot(),d=details(completed);
   if(!d.preparation||!d.released)fail("Missing exact payout preparation.");
   const operation=financialPSBT(d.released.signedArkTx).id;
   if(d.preparation.response.arkTxid!==operation)fail("Payout preparation covers another operation.");
 
   output({phase:"independent SDK output observation",status:"checking"});
-  const {canSpendOffchain}=await import("@arkade-os/sdk");
   const indexer=new RestIndexerProvider(options.arkURL);
   const expected=payouts(completed),{vtxos,page}=await indexer.getVtxos({outpoints:expected.map((_,vout)=>({txid:operation,vout}))});
   if(page&&page.current<page.total||vtxos.length!==expected.length||new Set(vtxos.map(coin=>coin.vout)).size!==expected.length||expected.some((out,vout)=>!vtxos.some(coin=>coin.txid===operation&&coin.vout===vout&&BigInt(coin.value)===out.amount&&coin.script===Buffer.from(out.script).toString("hex")&&canSpendOffchain(coin,{timestamp:new Date()}))))
@@ -281,61 +278,13 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
     const expected=startingBalances[i]+(i===0?buyerAmount:sellerAmount)-remainingContribution(completed,i===0?'buyer':'seller');
     try{await expect.poll(async()=>Number((await walletState(page)).availableSats),{timeout:30000}).toBe(expected);}
     catch(error){const state=await walletState(page);output({status:"balance did not converge",role:i===0?"buyer":"seller",expected,available:state.availableSats,total:state.totalSats,reserved:state.reservedSats,connected:state.connected});throw error;}
-    await walletScreen(page,"Home");await expect(page.locator('[data-wallet-balance]')).toContainText(expected.toLocaleString('en-US'));
+    await navigate(page,"Home");await expect(page.locator('[data-wallet-balance]')).toContainText(expected.toLocaleString('en-US'));
   }
   output({status:"financial outcome observed",makerRole,outcome,tradeState:terminal,resumed:!!unfinished.length,fundedFromDraft:draft.state==="draft",trade:id,totalMs:+(performance.now()-started).toFixed(2),buyerPayoutSats:buyerAmount,sellerPayoutSats:sellerAmount,
     independentValidationArkRequests:1,finalBalanceUIWaitMs:+(performance.now()-balanceWait).toFixed(2),
     buyerAvailableSats:Number((await walletState(buyer)).availableSats),
     samples,intervalsOverlapBetweenBrowsers:true,feedbackIsDOMCommit:true});
   }finally{await arbiterBrowser?.close();}
-}
-
-// UI acceptance driver only. The worker's SDK/recovery owner constructs,
-// persists, signs, retries and broadcasts. Only the designated peer is needed.
-export async function runBitcoinDisputeJourney(page:Page,trade:Trade,options:{bitcoinURL:string;timeoutMs?:number},output:Output){
-  const id=trade.id,started=Date.now();verifyRuling(trade);
-  await expect.poll(async()=>!!(await walletState(page))?.connected,{timeout:60000}).toBe(true);
-  await walletScreen(page,"Market");
-  await expect(page.locator("[data-application]")).toHaveAttribute("data-owned-trades-ready","true",{timeout:120000});
-  if(!(await walletState(page)).bitcoinDisputesAcceptance)fail("Bitcoin dispute execution requires the isolated acceptance runtime.");
-  await openSavedTrade(page,id);if(await page.getByRole("button",{name:"Review unilateral exit"}).isVisible())await page.getByRole("button",{name:"Review unilateral exit"}).click();
-  let current=(await walletState(page)).bitcoinDispute;
-  if(current?.trade!==id||!current.packageID){
-    await page.getByRole("button",{name:/^(Choose unilateral exit and review fees|Resume fee review)$/}).click();
-    await expect.poll(async()=>(await walletState(page)).bitcoinDispute?.phase,{timeout:60000}).toMatch(/^(review|ready)$/);
-    current=(await walletState(page)).bitcoinDispute;
-    if(current?.phase==="review"){
-      const review=current.review!;
-      output({phase:"Bitcoin exact fee review",trade:id,awards:review.awards,payoutFeeSats:review.feeSats,ancestorFeeSats:review.ancestorFeeSats,totalFeeSats:review.totalFeeSats});
-      await page.getByRole("dialog",{name:"Review unilateral exit",exact:true}).getByRole("button",{name:"Approve and send to coordinator",exact:true}).click();
-    }
-  }
-  await expect.poll(async()=>(await walletState(page)).bitcoinDispute?.packageID,{timeout:60000}).toBeTruthy();
-  const accepted=await serviceRead<Trade>(page,"trade",{id}),authorization=verifyBitcoinAuthorization(accepted);
-  if(!authorization.ancestors)fail("The exact reviewed Bitcoin ancestor fees are missing.");
-  output({phase:"Bitcoin exact authorization retained",trade:id,operation:authorization.operation,command:authorization.consent.command.command_id,
-    payoutFeeSats:authorization.feeSats,ancestorFeeSats:authorization.ancestors.feeSats,ancestorFeeChildren:authorization.ancestors.children.length});
-  await expect.poll(async()=>!!details(await serviceRead<Trade>(page,"trade",{id})).bitcoin?.handoff,{timeout:60000}).toBe(true);
-  output({phase:"Coordinator accepted Bitcoin handoff",operation:authorization.operation});
-  await expect.poll(async()=>(await serviceRead<Trade>(page,"trade",{id})).state,{timeout:options.timeoutMs??4*3600000,intervals:[15000]}).toBe("resolved");
-  const completed=await serviceRead<Trade>(page,"trade",{id}),saved=verifyBitcoinAuthorization(completed);
-  if(completed.state!=="resolved"||saved.operation!==authorization.operation||saved.consent.command.command_id!==authorization.consent.command.command_id||saved.child!==authorization.child||saved.observed?.length!==2)
-    fail("Independent market completion differs from the exact Bitcoin authorization.");
-  const parent=Transaction.fromPSBT(Uint8Array.from(Buffer.from(saved.parent,"base64"))),child=Transaction.fromRaw(Uint8Array.from(Buffer.from(saved.child,"hex")));
-  const provider=bitcoinRecoveryProvider(options.bitcoinURL,new AbortController());
-  const payoutStatus=await provider.getTxStatus(parent.id),childStatus=await provider.getTxStatus(child.id);
-  if(!payoutStatus.confirmed||!childStatus.confirmed||!saved.observed.some(value=>value.txid===parent.id&&value.height===payoutStatus.blockHeight)||!saved.observed.some(value=>value.txid===child.id&&value.height===childStatus.blockHeight))
-    fail("Bitcoin provider confirmation does not match the independently committed outcome.");
-  const csv=[];
-  for(let i=0;i<parent.inputsLength;i++){
-    const input=parent.getInput(i),delay=sequenceToTimelock(input.sequence!),source=await provider.getTxStatus(Buffer.from(input.txid!).toString("hex"));
-    if(!source.confirmed||delay.type!=="seconds"||!source.blockTime||!payoutStatus.blockTime||BigInt(payoutStatus.blockTime-source.blockTime)<delay.value)
-      fail("Real Bitcoin CSV confirmation does not satisfy the original input delay.");
-    csv.push({input:i,requiredSeconds:Number(delay.value),observedMtpAgeSeconds:payoutStatus.blockTime-source.blockTime});
-  }
-  output({status:"Bitcoin dispute independently confirmed",trade:id,executor:details(completed).executor,operation:parent.id,feeChild:child.id,
-    payoutFeeSats:saved.feeSats,ancestorFeeSats:saved.ancestors!.feeSats,inputs:parent.inputsLength,feeInputs:child.inputsLength-1,csv,elapsedMs:Date.now()-started});
-  return completed;
 }
 
 async function main(){
@@ -385,10 +334,10 @@ async function main(){
       await expect.poll(async()=>(await walletState(page)).marketRecoveryRequired===false,{timeout:120000}).toBe(true);
       const retained=await walletState(page);
       const unresolved=retained.financialRecovery?.unresolved??0;
-      output({phase:"wallet preflight",role,pending:unresolved,pendingKind:retained.financialRecovery?.pending?.kind,ordinaryPending:!!retained.ordinaryCheckNeeded});
+      output({phase:"wallet preflight",role,pendingTrades:unresolved,ordinaryPending:!!retained.ordinaryCheckNeeded});
       if(!opt.resume&&(unresolved||retained.ordinaryCheckNeeded||retained.ordinaryOutcomeUnknown))
         fail("A retained wallet operation needs reconciliation before a new trade.");
-      await walletScreen(page,"Market");
+      await navigate(page,"Market");
     }
     if((await walletState(pages[0])).accountID===(await walletState(pages[1])).accountID)fail("Use two distinct participant wallets.");
     measure=true;

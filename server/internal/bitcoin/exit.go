@@ -16,22 +16,10 @@ import (
 	"github.com/btcsuite/btcd/wire"
 )
 
-// SDK 0.4.79 prepares exits but has no public complete-graph verifier. Use
-// btcd's script engine, including Taproot control blocks and key-path signatures.
-// This is offline material verification, never a Bitcoin maturity/spend-status check.
-func VerifyExitGraph(encoded string, roots map[string]string) error {
-	return VerifyGraphForNetwork(encoded, roots, false, "mutinynet")
-}
-
-// Escrow recovery transports only existing signed ancestors. The exact terminal
-// output stays unspent with its original script: a timeout grants no refund or
-// arbiter-only spend. Settlement is a separate, explicitly authorized action.
-func VerifyEscrowGraph(encoded string, roots map[string]string) error {
-	return VerifyGraphForNetwork(encoded, roots, true, "mutinynet")
-}
-
-// VerifyGraphForNetwork binds both the package label and destination script to
-// the wallet's trusted deployment. The package never selects the network.
+// VerifyGraphForNetwork checks every signed ancestor against the wallet's
+// trusted deployment using btcd's script engine. For escrow, the terminal
+// output retains its original script and stays unspent. This offline check
+// says nothing about current spend status or maturity.
 func VerifyGraphForNetwork(encoded string, roots map[string]string, preserveEscrow bool, network string) error {
 	var pkg struct {
 		Version      int     `json:"version"`

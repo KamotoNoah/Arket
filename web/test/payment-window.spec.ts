@@ -1,8 +1,9 @@
 import { test, expect, type Page } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
+import { details } from "../src/trade/model";
 import { boardingFixture } from "./boarding-fixture";
-import { confirmOffer,prepareOfferReview, confirmTradeAction } from "../../scripts/live-browser";
-import {receiveArkAddress,navigate,openSettingsSection,openSavedTrade,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
+import {confirmOffer,prepareOfferReview,confirmTradeAction,navigate,openSettingsSection,openSavedTrade} from "../../scripts/live-browser";
+import {receiveArkAddress,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
 
 // The payment-and-confirmation policy through the real browser → Go stack:
 // matching fixes the amount and the agreed four-hour-or-longer duration but
@@ -11,12 +12,6 @@ import {receiveArkAddress,navigate,openSettingsSection,openSavedTrade,unlockWall
 // configuration never move it; and the agreed time passing never blocks a
 // valid payment report or the seller's exact release.
 const delivery = (page: Page) => page.locator("[data-trade-id]");
-const timing = (trade: { details?: string }) => JSON.parse(trade.details!) as {
-  window?: number; paymentReadyAt?: number; deadline?: number;
-  timingProof?: { window: number; readyAt: number; deadline: number; signature: string };
-  matchedAt?: number;
-};
-
 test("payment window: funding starts the one clock, it survives reload, and late reporting and release still work", async ({ browser }) => {
   test.setTimeout(420000);
   const f = await boardingFixture();
@@ -67,8 +62,9 @@ test("payment window: funding starts the one clock, it survives reload, and late
     await confirmTradeAction(taker, /^Lock [\d,]+ sats (and|&) (accept offer|take trade)$/);
     // Matched: the amount and duration are fixed, no payment clock exists yet.
     await expect(room).toHaveAttribute("data-trade-state", "matched", { timeout: 30000 });
-    const matched = timing(await f.trade(id));
-    expect(matched.window).toBeGreaterThanOrEqual(4 * 3600);
+    const matched = details(await f.trade(id));
+    const duration=matched.paymentOptions.find(option=>option.method===matched.paymentMethod)?.seconds;
+    expect(duration).toBeGreaterThanOrEqual(4 * 3600);
     expect(matched.matchedAt).toBeGreaterThan(0);
     expect(matched.paymentReadyAt ?? 0).toBe(0);
     expect(matched.deadline ?? 0).toBe(0);
@@ -79,18 +75,22 @@ test("payment window: funding starts the one clock, it survives reload, and late
     await confirmTradeAction(maker, "Lock 100,000 sats");
     await expect(maker.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
     await expect(room).toHaveAttribute("data-trade-state", "funded", { timeout: 30000 });
-    const funded = timing(await f.trade(id));
+    const funded = details(await f.trade(id));
     expect(funded.paymentReadyAt!).toBeGreaterThan(0);
-    expect(funded.deadline).toBe(funded.paymentReadyAt! + funded.window!);
-    expect(funded.timingProof).toMatchObject({ window: funded.window, readyAt: funded.paymentReadyAt, deadline: funded.deadline });
-    expect(funded.timingProof!.signature).toMatch(/^[0-9a-f]{128}$/);
+    expect(funded.paymentMethod).toBe(matched.paymentMethod);
+    expect(funded.paymentOptions).toEqual(matched.paymentOptions);
+    expect(funded.deadline).toBe(funded.paymentReadyAt! + duration!);
+    expect(funded.timingProof).toEqual({
+      method: funded.paymentMethod, window: duration, readyAt: funded.paymentReadyAt,
+      deadline: funded.deadline, signature: expect.stringMatching(/^[0-9a-f]{128}$/),
+    });
     // The one shared deadline is visible beside the peers.
     await expect(maker.locator(".trade-deadline")).toHaveCount(1);
     // Reload and reconnect: the authenticated clock is the same one.
     await maker.reload(); await unlockWallet(maker);
     await openSavedTrade(maker, id);
-    await expect.poll(async () => timing(await f.trade(id)).paymentReadyAt).toBe(funded.paymentReadyAt);
-    const again = timing(await f.trade(id));
+    await expect.poll(async () => details(await f.trade(id)).paymentReadyAt).toBe(funded.paymentReadyAt);
+    const again = details(await f.trade(id));
     expect(again.deadline).toBe(funded.deadline);
     expect(again.timingProof!.signature).toBe(funded.timingProof!.signature);
     // The buyer reports the payment; the seller releases the exact normal
@@ -148,7 +148,7 @@ test("payment window: an elapsed chat window keeps reporting and release availab
     await confirmTradeAction(maker, "Lock 100,000 sats");
     await expect(maker.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
     await expect(room).toHaveAttribute("data-trade-state", "funded", { timeout: 30000 });
-    const funded = timing(await f.trade(id));
+    const funded = details(await f.trade(id));
     expect(funded.timingProof).toBeDefined();
     await taker.getByRole("button", { name: /^I've sent / }).click();
     await taker.getByRole("button",{name:"Confirm payment sent",exact:true}).click();

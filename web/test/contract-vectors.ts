@@ -12,7 +12,7 @@ async function program(entry: string) {
   const { artifact, diagnostics } = await compile({entry, files: {[entry]:source}});
   assert.deepEqual(diagnostics, []);
   assert(arkade.isCompilerArtifact(artifact));
-  return arkade.programFromArtifact(artifact);
+  return arkade.programFromArtifact(artifact, {singleOperatorKey: true});
 }
 
 export async function contractVectors() {

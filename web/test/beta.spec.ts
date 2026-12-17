@@ -1,5 +1,5 @@
 import {test,expect} from "@playwright/test";
-import {createWallet,unlockWallet,navigate,openDisclosure,openSettingsSection} from "./helpers";
+import {createWallet,unlockWallet} from "./helpers";
 import {spawn,execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {mkdtemp,readFile,rm} from "node:fs/promises";
@@ -9,7 +9,7 @@ import {request as httpRequest} from "node:http";
 import {resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {once} from "node:events";
-import {walletIdle} from "../../scripts/live-browser";
+import {navigate,openDisclosure,openSettingsSection,walletIdle} from "../../scripts/live-browser";
 
 test("keyboard navigation restores route scroll and retains recovery configuration",async({page})=>{
  await page.goto("/");

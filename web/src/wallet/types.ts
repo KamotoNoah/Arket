@@ -18,8 +18,8 @@ export function lightningRecordIssue(record:Pick<CorridorSwapRecord,"recovery"|"
 }
 
 // RPC/display classification only. Pending observation grants no retry or
-// dispatch authority. SDK state owns new ordinary work; the journal and writer
-// still govern marketplace and retained protected operations.
+// dispatch authority. The SDK owns ordinary payments. The trade journal and
+// scoped writer govern marketplace transactions.
 export class FinancialPending extends Error {
   readonly code="financial_pending";
 }
@@ -46,7 +46,7 @@ export class WalletRefusal extends Error {}
 // changes, using the original approval and the normal financial queue.
 export class TradeFundsUnavailable extends WalletRefusal {}
 
-export type PublishIssue =
+type PublishIssue =
   | {kind:"balance";shortfall:number}
   | {kind:"recovery"}
   | {kind:"wallet"}
@@ -61,7 +61,7 @@ export class RenewalPaused extends Error {
 }
 
 export type RecoveryIssue = {kind:"check_failed"|"bitcoin_unavailable"|"unavailable"|"incomplete"|"invalid"|"unresolved"|"authority";service?:string};
-export type LightningRecoveryIssue = "attempt_missing" | "record_changed";
+type LightningRecoveryIssue = "attempt_missing" | "record_changed";
 const recoveryMessages:Record<RecoveryIssue["kind"],string>={
   check_failed:"The wallet could not finish the backup check. Reload Arket and check the backups again. Actions that depend on this check remain paused.",
   bitcoin_unavailable:"Arket could not check saved transactions with the Bitcoin service. Retry the backup check when the service is reachable.",
@@ -100,7 +100,6 @@ export type WalletState = {
   belowMinimum?: {sats:string;minimum:string};
   connected: boolean;
   ordinaryCheckNeeded?:boolean;
-  inputBindingsKnown?:boolean;
   ordinaryOutcomeUnknown?:boolean;
   standing?:{count:number;tier:string};
   marketRecoveryRequired?:boolean;
@@ -109,7 +108,7 @@ export type WalletState = {
   lightningEnabled?:boolean;
   bitcoinDisputesAcceptance?:boolean;
   bitcoinDispute?:{trade:string;ruling:string;phase:"preparing"|"funding"|"review"|"ready";stage:string;
-    funding?:import("./bitcoin-dispute-execution").ExitFunding;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string};
+    funding?:import("./bitcoin-exit-funding").ExitFunding;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string};
   receivingEnabled?:boolean;
   delegationEnabled?:boolean;
   automaticSaleFunding?:boolean;
@@ -127,7 +126,6 @@ export type WalletState = {
   relays?: string[];
   // Delivery state per case. "incomplete" means bounded catch-up could not
   // prove it reached every stored wrap; it is neither success nor a failure.
-  relayDeliveries?: Record<string, { status: "pending" | "saved" | "failed" | "incomplete"; note?: string; at: number }>;
   recoveryLocations?:string[];
   recoveryIssue?:RecoveryIssue;
   recoveryVerified?: boolean;
@@ -145,22 +143,21 @@ export type WalletState = {
   savedTradeExit?: string;
   bitcoinRecovery?:{packages:{outpoint:string;kind:string;value:number;needsPreparation?:true;sweepAddress?:string;sweepTxid?:string;spendCheckTxid?:string;sweepFee?:number;blocked?:string;feeParents?:string[];sponsorships?:import("./bitcoin-recovery").FeeSponsorship[]}[];feeBalance?:{confirmed:number;pending:number;reserved:number;pendingTxids?:string[]};feeAddress?:string;feeRate?:number;outpoint?:string;
     partialDeposits?:boolean;transactions?:{txid:string;status:"broadcast"|"confirmed"}[];quote?:{remaining:number;count:number;limit:number;retained:number};feeShortfall?:{outpoint:string;confirmed:number;topUp:number};phase:"review"|"running"|"waiting"|"done"|"paused";stage:string;error?:string};
-  renewal?:{phase:"checking"|"running"|"ready"|"paused";stage:string;error?:string;reason?:"provider"|"fee"|"recovery"|"outcome"};
-  withdrawal?:{review?:import("./withdrawal").WithdrawalReview;id?:string;address?:string;amount?:string;fee?:string;txid?:string;confirmed?:boolean;source?:"sdk";
+  renewal?:{phase:"running"|"ready"|"paused";stage:string;error?:string;reason?:"provider"|"fee"|"recovery"|"outcome"};
+  withdrawal?:{review?:import("./withdrawal").WithdrawalReview;id?:string;address?:string;amount?:string;fee?:string;txid?:string;confirmed?:boolean;
     phase:"review"|"running"|"broadcast"|"confirmed"|"paused";stage:string;error?:string};
   tradeProgress?:{id:string;stage:string;pending:boolean;funding?:boolean;trade?:import("../protocol").Trade;error?:string;
     takeRecovery?:"checking"|"returning"|"returned"|"refused";blocked?:"funds"|"wallet-payment"|"wallet-read"};
   tradeFeedback?:Record<string,Omit<NonNullable<WalletState["tradeProgress"]>,"trade">>;
   tradeSync?:{id:string;wake:number};
   timings?:typeof import("./timings").timings;
-  payment?: { id:string;address:string;amount:string;observed:boolean;backupPending:boolean };
+  payment?: { id:string;address:string;amount:string;observed:boolean };
   financialRecovery?: { unresolved: number; exitTargets: number; backupPending: number; observed: number;
-    pending?:{id:string;tradeID?:string;kind:"withdrawal"|"renewal"|"boarding"|"payment"|"trade"} };
+    pending?:{id:string;tradeID:string} };
   writer?: {
     owned: boolean;
     fence: string;
     expiresAt: string;
-    activeOperation: boolean;
     operationID?:string;
     leaseExpired: boolean;
   };
@@ -212,7 +209,7 @@ export type WalletCommand =
   | {method:"withdrawal";action:"review"|"send"|"check";address?:string;amount?:string;id?:string}
   | { method:"bitcoinRecovery";action:"review"|"quote"|"prepare"|"sponsor"|"execute"|"stop";relays:string[];outpoint?:string;maxFee?:string;parent?:string;sponsorships?:string[] }
   | { method: "send"; address:string; amount:string }
-  | { method: "resumePayment"; id:string }
+  | { method: "checkPayment"; id:string }
   | { method: "exportExits"; relays: string[] }
   | { method: "prepareTradeExit"; request: import("./contracts").EscrowExitRequest }
   | {method:"telegram";request:import("./telegram").TelegramRequest}
@@ -225,10 +222,8 @@ export type WalletCommand =
   | {method:"caseChat";trade:import("../protocol").Trade;after?:string;message?:{id:string;text:string}}
   | {method:"tradeChat";admissionOnly?:boolean;after?:string;trade:import("../protocol").Trade;text?:string}
   | {method:"tradeObserved";trade:import("../protocol").Trade}
-  | {method:"bitcoinDisputeDelivery";trade:import("../protocol").Trade;delivery:import("./bitcoin-dispute").BitcoinDisputeDelivery}
-  | {method:"bitcoinDisputeState";trade:string}
-  | {method:"bitcoinDispute";action:"review"|"approve"|"handoff"|"export";trade:import("../protocol").Trade;id?:string}
-  | { method: "writer"; action: "status" | "initialize" | "claim" | "release" | "reconcile" | "resume" | "cancel"; expectedOperation?:string }
+  | {method:"bitcoinDispute";action:"review"|"approve"|"handoff";trade:import("../protocol").Trade;id?:string}
+  | { method: "writer"; action: "status" | "claim" | "release" }
   | { method: "tradeIdentity"; tradeID: string }
   | {
       method: "authorize";
@@ -247,9 +242,6 @@ export type WalletReply = {
  offerPresets?:import("../trade/presets").OfferPreset[];
  tradeUpdateRead?:import("./storage").TradeUpdateRead;
  service?:import("../service").ServiceResponse;
-  bitcoinDispute?:import("./bitcoin-dispute").BitcoinDisputeSummary;
-  bitcoinPackage?:import("./bitcoin-dispute").BitcoinDisputePackage;
-  delivery?:{status:"none"|"pending"|"saved"};
   lightningDetails?:LightningDetails;
   destinations?:import("./destination").PaymentDestination[];
   state?: WalletState;

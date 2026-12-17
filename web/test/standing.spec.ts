@@ -7,8 +7,8 @@ import {financialPSBT} from "../src/wallet/psbt";
 import { boardingFixture } from "./boarding-fixture";
 import {expectStanding} from "./standing-helpers";
 import {observeWallet,walletState} from "../../scripts/live-lightning";
-import {receiveArkAddress, confirmOffer,prepareOfferReview, confirmTradeAction } from "./helpers";
-import { createWallet, connectWallet, navigate, openSavedTrade, restoreWallet, unlockWallet } from "./helpers";
+import {receiveArkAddress,createWallet,connectWallet,restoreWallet,unlockWallet} from "./helpers";
+import {confirmOffer,prepareOfferReview,confirmTradeAction,navigate,openSavedTrade} from "../../scripts/live-browser";
 
 // One mandatory reputation path through the real browser → TS worker → Go
 // coordinator stack: a first-timer and a repeat participant follow identical
@@ -45,13 +45,12 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
     // "no reputation" mode to hide in.
     for (const { page } of identities) await expectStanding(page,0);
     const standingCommands = new Map<string,Set<string>>();
-    const standingReceipts: string[] = [];
     const admittedTakes=new Map<string,unknown>();
     f.serviceHook(async(request,phase)=>{
       if(request.operation==="take"&&phase==="request"){
         const {phase:takePhase,signed}=JSON.parse(request.payload);
         if(takePhase==="prepare"){
-          const {window}=JSON.parse(signed.command.payload).standing;
+          const window=JSON.parse(signed.command.payload).standing;
           const proof=JSON.parse(decrypt(window.box,getConversationKey(f.arbiterKey,window.sender)));
           admittedTakes.set(signed.command.trade_id+":"+signed.command.actor,proof.initial);
         }
@@ -227,7 +226,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         req.onsuccess = () => { const db = req.result; const all = db.transaction("vault").objectStore("vault").getAllKeys(); all.onsuccess = () => resolve((all.result as string[]).map(String).filter(k => k.includes("standing"))); db.close(); };
         req.onerror = () => resolve(["idb-error"]);
       }));
-      throw new Error(`taker standing pending: rows=${standingRows.join(",")}; receipts=${standingReceipts.join(" | ")}; errors=${identities.map(i => i.errors.join(";")).join("/")}`, { cause: error });
+      throw new Error(`taker standing pending: rows=${standingRows.join(",")}; errors=${identities.map(i => i.errors.join(";")).join("/")}`, { cause: error });
     }
     expect(standingCommands.get(`0:${firstTrade}`)?.size).toBe(1);
     expect(standingCommands.get(`1:${firstTrade}`)?.size).toBe(1);

@@ -16,9 +16,10 @@ test('endpoint attribution reports roles and path families, never hosts, dynamic
     'https://example.org/api/address/bc1qxyz/utxo',
     'https://example.org/swap/arkade/lightning',
     'wss://relay.primal.net',
+    `https://executor.invalid/v1/delegation?address=${secret}`,
   ];
   const results=cases.map(classify);
-  assert.deepEqual(results,['provider/vtxos','relay-1/socket','origin-2/request','app/request','chain/tx-status','app/socket','provider/tx-submit','chain/address-utxos','swap/swap','relay-3/socket']);
+  assert.deepEqual(results,['provider/vtxos','relay-1/socket','origin-2/request','app/request','chain/tx-status','app/socket','provider/tx-submit','chain/address-utxos','swap/swap','relay-3/socket','executor/delegation']);
   const serialized=JSON.stringify(results);
   assert.ok(!serialized.includes(secret));
   assert.ok(!/arkade|ditto|primal|mempool|127\.0\.0\.1|example/.test(serialized),'no host name reaches a row key');

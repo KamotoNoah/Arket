@@ -6,28 +6,15 @@ import (
 	"slices"
 )
 
-const (
-	SEPAWindowCap  = 48 * 3600
-	SWIFTWindowCap = 7 * 24 * 3600
-	EscrowReserve  = 102 * 3600
-)
+const EscrowReserve = 102 * 3600
 
 var configuredEscrowReserve int64 = EscrowReserve
 
 func ConfiguredEscrowReserve() int64 { return configuredEscrowReserve }
 
-func (d TradeDetails) ReserveSeconds() int64 {
-	if d.Reserve == 0 {
-		return EscrowReserve
-	}
-	return d.Reserve
-}
+var swiftProfiles []wire.SWIFTProfile
 
-type SWIFTProfile = wire.SWIFTProfile
-
-var swiftProfiles []SWIFTProfile
-
-func ConfigurePaymentTiming(reserveHours int64, profiles []SWIFTProfile) error {
+func ConfigurePaymentTiming(reserveHours int64, profiles []wire.SWIFTProfile) error {
 	if reserveHours < EscrowReserve/3600 || reserveHours > 30*24 {
 		return errors.New("escrow reserve requires whole hours from 102 to 720")
 	}
@@ -43,75 +30,78 @@ func ConfigurePaymentTiming(reserveHours int64, profiles []SWIFTProfile) error {
 	return nil
 }
 
-func equalSWIFT(a, b *SWIFTProfile) bool {
+func equalSWIFT(a, b *wire.SWIFTProfile) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
 	return *a == *b
 }
 
-func SWIFTProfiles() []SWIFTProfile { return slices.Clone(swiftProfiles) }
+func SWIFTProfiles() []wire.SWIFTProfile { return slices.Clone(swiftProfiles) }
 
-func (d TradeDetails) PaymentWindow(method string) int64 {
-	for _, opt := range d.PaymentOptions {
-		if opt.Method == method {
-			return opt.Seconds
-		}
+// The row and match proof bind the first option, even when the taker
+// selects a different method for the payment clock.
+func (d TradeDetails) OfferWindow() int64 {
+	if len(d.PaymentOptions) == 0 || !d.PaymentOptions[0].validDuration(d.SWIFT) {
+		return 0
 	}
-	if method == "swift" && d.SWIFT != nil {
-		return int64(d.SWIFT.Hours) * 3600
-	}
-	return d.Window
+	return d.PaymentOptions[0].Seconds
 }
 
-func PaymentWindowCap(method string, window int64) int64 {
-	if method == "sepa" {
-		return max(SEPAWindowCap, window)
+func (d TradeDetails) matchesOfferWindow(row *int) bool {
+	return row != nil && *row > 0 && d.OfferWindow() == int64(*row)
+}
+
+func (d TradeDetails) SelectedPayment() PaymentOption {
+	for _, option := range d.PaymentOptions {
+		if option.Method == d.PaymentMethod && option.validDuration(d.SWIFT) {
+			return option
+		}
 	}
-	return window
+	return PaymentOption{}
+}
+
+// Stored durations are independent of the operator's current menu.
+func (option PaymentOption) validDuration(swift *wire.SWIFTProfile) bool {
+	if option.Seconds < MinWindow || option.Seconds > 168*3600 || option.Seconds%3600 != 0 {
+		return false
+	}
+	switch option.Method {
+	case "sepa":
+		return option.Seconds >= 48*3600
+	case "swift":
+		return swift != nil && swift.Hours >= 24 && swift.Hours <= 168 && option.Seconds == int64(swift.Hours)*3600
+	}
+	return true
 }
 
 // An omitted chat duration follows the payment deadline. Both traders sign
 // the chosen method and duration. The clock starts at payment readiness.
 func (d TradeDetails) ChatDeadline() int64 {
-	if d.PaymentReadyAt > 0 {
-		for _, opt := range d.PaymentOptions {
-			if opt.Method == d.PaymentMethod && opt.ChatSeconds > 0 {
-				return d.PaymentReadyAt + opt.ChatSeconds
-			}
-		}
+	if chat := d.SelectedPayment().ChatSeconds; d.PaymentReadyAt > 0 && chat > 0 {
+		return d.PaymentReadyAt + chat
 	}
 	return d.Deadline
 }
 
-// No method may consume the escrow reserve while either window is open.
-func (d TradeDetails) CoverageWindow(method string) int64 {
-	window := PaymentWindowCap(method, d.PaymentWindow(method))
-	for _, opt := range d.PaymentOptions {
-		if opt.Method == method {
-			return max(window, opt.ChatSeconds)
-		}
-	}
-	return window
+// No method may consume the escrow reserve while either clock is running.
+func (option PaymentOption) Coverage() int64 {
+	return max(option.Seconds, option.ChatSeconds)
 }
 
 func OfferCoverageWindow(d TradeDetails) int64 {
-	window := d.CoverageWindow(d.PaymentMethod)
-	for _, method := range d.PaymentMethods {
-		window = max(window, d.CoverageWindow(method))
+	var longest int64
+	for _, option := range d.PaymentOptions {
+		longest = max(longest, option.Coverage())
 	}
-	return window + d.ReserveSeconds()
+	return longest + d.Reserve
 }
 
 func SetEscrowFollowUp(d *TradeDetails, expires int64) {
 	d.EscrowExpiresAt = expires
-	d.FollowUpAt = expires - d.ReserveSeconds()
+	d.FollowUpAt = expires - d.Reserve
 	if d.Deadline > 0 && d.RefreshProof == nil && d.ReadinessProof == nil {
 		d.FollowUpAt = min(d.Deadline, d.FollowUpAt)
 	}
 	d.FollowUpFlaggedAt = 0
-}
-
-func ResolvePaymentTiming(method string, window, readyAt int64) (deadline, sendBy int64, err error) {
-	return readyAt + PaymentWindowCap(method, window), 0, nil
 }

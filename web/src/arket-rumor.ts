@@ -2,7 +2,7 @@
 import { getEventHash, type UnsignedEvent } from "nostr-tools/pure";
 
 export const ARKET_RUMOR_KIND = 58724;
-export type MessageType = "request" | "reply" | "hint" | "dispute";
+export type MessageType = "request" | "reply" | "hint";
 
 export function rumorTags(type: MessageType) {
   return [["t", `arket.v1/${type}`]];

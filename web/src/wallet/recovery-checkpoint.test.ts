@@ -5,14 +5,15 @@ import {setImmediate as settle} from "node:timers/promises";
 import {SimplePool} from "nostr-tools/pool";
 import {generateSecretKey, type Event} from "nostr-tools/pure";
 import {NETWORK} from "../protocol";
-import {onionRelayRoundTrip, WalletRelayPool} from "../relay-route";
+import {onionRelayRoundTrip} from "../relay-route";
 import {RecoveryReplicas, recoveryBundle} from "./recovery";
 import {RecoveryFailure} from "./types";
 
 function checkpointFixture(t:TestContext, bytes=0){
   t.mock.timers.enable({apis:["Date","setTimeout"],now:10000});
-  const replicas=new RecoveryReplicas(["wss://first.invalid/","wss://second.invalid/"]);
-  const key=generateSecretKey(),abort=new AbortController();
+  const key=generateSecretKey();
+  const replicas=new RecoveryReplicas(["wss://first.invalid/","wss://second.invalid/"], key);
+  const abort=new AbortController();
   t.after(()=>{replicas.close();key.fill(0);});
   const {event,parts=[]}=recoveryBundle(key,{domain:"arket.recovery.v2",network:NETWORK,
     entity:"bitcoin-preparation:fixture",revision:1,parent:null,
@@ -130,11 +131,19 @@ test("aborting a review during backoff prevents a queued retry from publishing",
   assert.equal(other.writes.length,1);
 });
 
+test("checkpoint readback rejects distinct records beyond its limit",async t=>{
+  const {event,other,checkpoint}=checkpointFixture(t);
+  other.stored.set("other",{...event,id:"ab".repeat(32)});
+  await assert.rejects(checkpoint(false),/exceeded the read limit/);
+});
+
 test("Android WSS onion backups get the onion dial, ACK and read budgets without enabling plain WS",async t=>{
   t.mock.timers.enable({apis:["Date","setTimeout"],now:10000});
   const onion="wss://"+"b".repeat(56)+".onion/relay",direct="wss://direct.invalid/relay";
-  const pool=new WalletRelayPool(),replicas=new RecoveryReplicas([onion,direct],pool);
-  t.after(()=>{replicas.close();pool.destroy();});
+  const key=generateSecretKey();
+  const replicas=new RecoveryReplicas([onion,direct],key);
+  const onionOnly=new RecoveryReplicas([onion,onion.replace("bbbb","cccc")],key);
+  t.after(()=>{replicas.close();onionOnly.close();key.fill(0);});
   const opened=new Map<string,{connectionTimeout?:number;publishTimeout:number}>();
   t.mock.method(SimplePool.prototype,"ensureRelay",async(url:string,options?:{connectionTimeout?:number})=>{
     const relay={connectionTimeout:options?.connectionTimeout,publishTimeout:4400,
@@ -145,10 +154,10 @@ test("Android WSS onion backups get the onion dial, ACK and read budgets without
     opened.set(url,relay);
     return relay;
   });
-  await assert.rejects(pool.ensureRelay(onion.replace("wss:","ws:")),/requires Tor mode/);
+  await assert.rejects(replicas.pool.ensureRelay(onion.replace("wss:","ws:")),/requires Tor mode/);
   assert.equal(opened.size,0);
-  const slow=replicas.readEvents(onion,{limit:1});
-  const normal=assert.rejects(replicas.readEvents(direct,{limit:1}),RecoveryFailure);
+  const slow=onionOnly.readHead("fixture");
+  const normal=assert.rejects(replicas.readHead("fixture"),RecoveryFailure);
   await settle();
   assert.equal(opened.get(onion)?.connectionTimeout,20000);
   assert.equal(opened.get(onion)?.publishTimeout,onionRelayRoundTrip);
@@ -156,5 +165,5 @@ test("Android WSS onion backups get the onion dial, ACK and read budgets without
   assert.equal(opened.get(direct)?.publishTimeout,4400);
   t.mock.timers.tick(6000);
   await normal;
-  assert.deepEqual(await slow,[]);
+  assert.equal(await slow,undefined);
 });

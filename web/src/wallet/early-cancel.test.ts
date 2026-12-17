@@ -8,20 +8,19 @@ import {
   earlyReturnSummary,
   earlyReturnTrade,
   payouts,
-  ownedPayouts,
   checkpointTrade,
   verifyTradeConsent,
   settlementPlan,
   validatePayoutBundle,
   validateDisputeRefresh,
   payoutTemplate,
+  verifyTradePayment,
 } from "../trade/model";
 import {signDisputeRefresh,signPayout} from "./trade";
-import {validatePayment} from "./payment";
 import {withholdCheckpoints, financialPSBT, psbtString} from "./psbt";
 import "fake-indexeddb/auto";
 import {FinancialJournal,financialOperations} from "./financial";
-import {RecoveryReplicas,decodeRecovery} from "./recovery";
+import {decodeRecovery} from "./recovery";
 import {localRecovery} from "./recovery-store";
 import {requireTradeIdle} from "./trade-runtime";
 
@@ -30,7 +29,7 @@ import {requireTradeIdle} from "./trade-runtime";
 for(const maker of ["buyer","seller"] as const)for(const binding of ["disjoint","overlap","unknown"] as const)
 test(`independent return admission keeps ${binding} pending-input exclusions: ${maker} maker`,async()=>{
  const peer=maker==="buyer"?"seller":"buyer",f=await earlyCancelFixture(maker,peer),member=f[`${maker}Member`];
- const journal=new FinancialJournal(f[maker].accountID,f[maker].recovery,undefined);
+ const journal=new FinancialJournal(f[maker].accountID,f[maker].recovery);
  try{
   let plan=settlementPlan(f.cancelled,{outcome:"early_refund",actor:f[`${peer}Member`].actor});
   if(binding==="overlap"){
@@ -38,7 +37,7 @@ test(`independent return admission keeps ${binding} pending-input exclusions: ${
    plan=settlementPlan(accepted,{outcome:"early_refund",actor:member.actor});
   }
   const d=details(plan),payout=d.released!;
-  await journal.preparePayment(withholdCheckpoints(payout),{destination:"fixture",owned:ownedPayouts(plan,maker),trade:{member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:binding==="overlap"?undefined:"recipient-approval"}});
+  await journal.preparePayment(withholdCheckpoints(payout),{destination:"fixture",member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:binding==="overlap"?undefined:"recipient-approval"});
   const op=[...journal.operations.values()][0];
   if(binding!=="unknown"){
    const response={arkTxid:op.id,finalArkTx:psbtString(await f.operator.sign(financialPSBT(payout.signedArkTx))),signedCheckpointTxs:await Promise.all(payout.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(financialPSBT(cp)))))};
@@ -61,15 +60,17 @@ test(`early cancellation: ${maker} maker, ${canceller} cancels, paired=${paired}
   const member=f[`${canceller}Member`],peer=canceller==="buyer"?"seller":"buyer";
   assert.equal(canCancelEarly(f.initial,member.actor),true);
   verifyTradeConsent(checkpointTrade(f.cancelled));
-  const dropped=details(f.cancelled);dropped.locks.pop();
-  assert.throws(()=>verifyTradeConsent({...f.cancelled,details:JSON.stringify(dropped)}),paired?/original contributions/:/observed take output/);
+  const withoutTaker=details(f.cancelled);withoutTaker.locks.pop();
+  assert.throws(()=>verifyTradeConsent({...f.cancelled,details:JSON.stringify(withoutTaker)}),/observed take output/);
+  const withoutMaker=details(f.cancelled);withoutMaker.locks.shift();
+  assert.throws(()=>verifyTradeConsent({...f.cancelled,details:JSON.stringify(withoutMaker)}),/original contributions/);
   const plan=earlyReturnTrade(f.cancelled,member.actor),d=details(plan),outputs=payouts(plan);
   const saleLocked=maker==="buyer"||paired;
   assert.deepEqual(outputs.map(o=>[o.owner,o.amount]),canceller==="buyer"?[["seller",2500n],[undefined,2500n]]:[["buyer",2500n],...(saleLocked?[["seller",100000n]]:[]),[undefined,2500n]]);
   const signed=await signPayout(f.wallet,f[canceller],member,plan,d.released!);
   validatePayoutBundle(plan,signed,payoutTemplate(f.wallet,plan),[d.arbiter,member.actor===d.maker.actor?d.maker.key:d.taker!.key]);
-  const payment={destination:"fixture",owned:ownedPayouts(plan,canceller),trade:{member,snapshot:checkpointTrade(plan),pendingProof:signed.pendingProof,checkpointTxs:signed.checkpointTxs}};
-  validatePayment(withholdCheckpoints(signed),payment);
+  const payment={destination:"fixture",member,snapshot:checkpointTrade(plan),pendingProof:signed.pendingProof,checkpointTxs:signed.checkpointTxs};
+  verifyTradePayment(withholdCheckpoints(signed),payment);
   assert.deepEqual(details(plan).locks.map(l=>l.role).sort(),(canceller===maker?["maker_bond"]:["taker_bond"]));
   // The innocent peer can return its own original deposit while the penalty
   // is unobserved. It never signs or spends the cancelling trader's inputs.
@@ -90,7 +91,7 @@ test(`early cancellation: ${maker} maker, ${canceller} cancels, paired=${paired}
   const tampered=structuredClone(d);tampered.earlyCancellation!.consent.command.payload=JSON.stringify({...JSON.parse(tampered.earlyCancellation!.consent.command.payload),previousState:"funded"});
   assert.throws(()=>verifyTradeConsent({...plan,details:JSON.stringify(tampered)}));
   const forged=financialPSBT(signed.signedArkTx);forged.updateOutput(0,{amount:2499n},true);
-  assert.throws(()=>validatePayment({...withholdCheckpoints(signed),signedArkTx:Buffer.from(forged.toPSBT()).toString("base64")},payment));
+  assert.throws(()=>verifyTradePayment({...withholdCheckpoints(signed),signedArkTx:Buffer.from(forged.toPSBT()).toString("base64")},payment));
  }finally{f.close();}
 });
 
@@ -118,15 +119,15 @@ test("an odd deposit gives the extra satoshi to the peer and does not tax princi
 });
 
 test("only an observed exact early return retires the interrupted buyer approval, including restore",async()=>{
- const f=await earlyCancelFixture("seller","seller",true),replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"]),account=crypto.randomUUID();
+ const f=await earlyCancelFixture("seller","seller",true),account=crypto.randomUUID();
  try{
-  const journal=new FinancialJournal(account,f.buyer.recovery,replicas),member=f.buyerMember;
-  const original={destination:"fixture",owned:ownedPayouts(f.initial,"buyer"),trade:{member,snapshot:checkpointTrade(f.initial),pendingProof:f.early.pendingProof,checkpointTxs:f.early.checkpointTxs,purpose:"recipient-approval" as const}};
+  const journal=new FinancialJournal(account,f.buyer.recovery),member=f.buyerMember;
+  const original={destination:"fixture",member,snapshot:checkpointTrade(f.initial),pendingProof:f.early.pendingProof,checkpointTxs:f.early.checkpointTxs,purpose:"recipient-approval" as const};
   const oldID=financialPSBT(f.early.signedArkTx).id;
   await journal.preparePayment(withholdCheckpoints(f.early),original);
   const accepted=await f.approve(f.cancelled,"buyer",f.proposal(f.cancelled,"buyer")),plan=earlyReturnTrade(accepted,member.actor);
   const payout=await signPayout(f.wallet,f.buyer,member,plan,details(plan).released!),id=financialPSBT(payout.signedArkTx).id;
-  await journal.preparePayment(withholdCheckpoints(payout),{destination:"fixture",owned:ownedPayouts(plan,"buyer"),trade:{member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs}});
+  await journal.preparePayment(withholdCheckpoints(payout),{destination:"fixture",member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs});
   await assert.rejects(journal.prepare(oldID,{stage:"superseded",replacement:id}),/exact observed/);
   const response={arkTxid:id,finalArkTx:psbtString(await f.operator.sign(financialPSBT(payout.signedArkTx))),signedCheckpointTxs:await Promise.all(payout.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(financialPSBT(cp)))))};
   await journal.prepare(id,{protocol:"arket.market.v1",stage:"finalize",request:{arkTxid:id,finalCheckpointTxs:response.signedCheckpointTxs},response});
@@ -141,7 +142,7 @@ test("only an observed exact early return retires the interrupted buyer approval
   // Removing the exact replacement's observed receipt cannot release the
   // old reservation on restore, even though the cancellation is authenticated.
   assert.throws(()=>financialOperations(new Map(rows.filter(row=>row.entity!==`financial:${id}:observed`).map(row=>[row.entity,{...row,record:decodeRecovery(f.buyer.recovery,row.event,row.parts)}]))),/exact observed/);
- }finally{replicas.close();f.close();}
+ }finally{f.close();}
 });
 
 

@@ -2,7 +2,8 @@ import {expect,test,type Page} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {confirmFundedTake,confirmOffer,createConnectedWallet,navigate,prepareOfferReview,receiveArkAddress,reviewFundedTake,setupParticipants} from "./helpers";
+import {createConnectedWallet,receiveArkAddress,setupParticipants} from "./helpers";
+import {confirmFundedTake,confirmOffer,navigate,prepareOfferReview,reviewFundedTake} from "../../scripts/live-browser";
 
 async function requestFunds(page:Page,amount:number){
   await page.getByRole("button",{name:`Receive ${amount.toLocaleString("en-US")} sats`,exact:true}).click();

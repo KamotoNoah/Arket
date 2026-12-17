@@ -45,7 +45,7 @@ func (b *browser) standingWindowKey() string {
 	return hex.EncodeToString(b.standingKey.Public().(ed25519.PublicKey))
 }
 
-func (b *browser) standingPresentation(trade, purpose string, initial *market.StandingPresentation) *market.StandingPresentation {
+func (b *browser) standingPresentation(trade, purpose string, initial *market.StandingPresentation) *market.StandingWindowEnvelope {
 	key := b.standingWindowKey()
 	signature := ed25519.Sign(b.standingKey, market.StandingWindowBytes(key, purpose, trade, b.actor, initial))
 	proof, err := json.Marshal(market.StandingWindowProof{Key: key, Purpose: purpose, Signature: hex.EncodeToString(signature), Initial: initial})
@@ -61,7 +61,7 @@ func (b *browser) standingPresentation(trade, purpose string, initial *market.St
 	if err != nil {
 		panic(err)
 	}
-	return &market.StandingPresentation{Window: &market.StandingWindowEnvelope{Sender: sender.Public().Hex(), Box: box}}
+	return &market.StandingWindowEnvelope{Sender: sender.Public().Hex(), Box: box}
 }
 
 func (b *browser) fixtureTakeOperation(trade string) string {
@@ -71,7 +71,7 @@ func (b *browser) fixtureTakeOperation(trade string) string {
 
 // fundFixtureTake supplies exact signed return material and synthetic provider
 // observations. The normal coordinator call admits standing and saves recovery.
-func (b *browser) fundFixtureTake(t *testing.T, trade wire.Trade, reader *tradeIndexer, fiat string, rate *market.RateQuote, batch ...bool) market.TradePayload {
+func (b *browser) fundFixtureTake(t *testing.T, trade wire.Trade, reader *tradeIndexer, fiat string, rate *wire.ExchangeRate, batch ...bool) market.TradePayload {
 	t.Helper()
 	d, err := market.ReadDetails(trade)
 	if err != nil {
@@ -103,8 +103,8 @@ func (b *browser) fundFixtureTake(t *testing.T, trade wire.Trade, reader *tradeI
 		t.Fatalf("build take return: %v: %s", err, raw)
 	}
 	p := market.TradePayload{Policy: trade.PolicyId, Currency: trade.FiatCurrency, Fiat: fiat, Rate: rate,
-		PaymentMethod: d.PaymentMethod, PaymentMethods: d.PaymentMethods, PaymentOptions: d.PaymentOptions, LatestMatchAt: d.LatestMatchAt, PublicDuration: d.PublicDuration,
-		Window: d.Window, PremiumBps: d.PremiumBps, DirectFunding: d.DirectFunding, Generation: d.Generation,
+		PaymentMethod: d.PaymentMethod, PaymentOptions: d.PaymentOptions, Reserve: d.Reserve, LatestMatchAt: d.LatestMatchAt, PublicDuration: d.PublicDuration,
+		PremiumBps: d.PremiumBps, DirectFunding: &d.DirectFunding, Generation: d.Generation,
 		Operation: operation, Standing: b.standingPresentation(trade.Id, "open", &market.StandingPresentation{New: true})}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatal(err)

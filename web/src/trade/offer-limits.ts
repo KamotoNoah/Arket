@@ -1,13 +1,22 @@
 import type {components} from "../api.gen";
+import {validEconomics,validFundingWindow} from "./terms";
+import {validEscrowReserve} from "./payment-timing";
+
+export type OfferTimingPolicy = Pick<components["schemas"]["WalletNetwork"],
+  "offerLimits"|"economics"|"escrowReserve"|"swiftProfiles"|"fundingWindows"|"paymentWindows">;
+
+// An incomplete market policy blocks new offers without preventing wallet access.
+export function offerPolicy({offerLimits,economics,escrowReserve,swiftProfiles,fundingWindows,paymentWindows}:OfferTimingPolicy):OfferTimingPolicy|undefined {
+  if (!validOfferLimits(offerLimits) || !validEconomics(economics) || !Array.isArray(paymentWindows) ||
+      !validEscrowReserve(escrowReserve)) return;
+  for (const speed of ["instant","regular","slow"] as const) {
+    const menu=fundingWindows?.[speed];
+    if (!Array.isArray(menu?.choices) || !menu.choices.includes(menu.default) || !menu.choices.every(validFundingWindow)) return;
+  }
+  return {offerLimits,economics,escrowReserve,swiftProfiles,fundingWindows,paymentWindows};
+}
 
 export type OfferLimits = components["schemas"]["OfferLimits"];
-
-// A coordinator predating offerLimits uses the original offer form.
-export const DEFAULT_OFFER_LIMITS: OfferLimits = {
-  currencies: [], methods: [], maxMethods: 4, maxFiatMinor: 1_000_000_000,
-  minPremiumBps: -1000, maxPremiumBps: 5000,
-  minListing: 10800, defaultListing: 86400, maxListing: 86400, draftLifetime: 1800,
-};
 
 export const allowed = (ids: readonly string[], id: string) => !ids.length || ids.includes(id);
 
@@ -17,7 +26,7 @@ export function validListingDuration(seconds: number) {
   return Number.isSafeInteger(seconds) && seconds >= 60 && seconds <= 7 * 86400 && seconds % 60 === 0;
 }
 
-export function validOfferLimits(l: OfferLimits = DEFAULT_OFFER_LIMITS) {
+export function validOfferLimits(l: OfferLimits) {
   return !!l && [l.minListing, l.maxListing, l.defaultListing, l.draftLifetime].every(validListingDuration) &&
     l.minListing <= l.defaultListing && l.defaultListing <= l.maxListing && l.draftLifetime <= 86400 &&
     [l.minPremiumBps, l.maxPremiumBps, l.maxMethods, l.maxFiatMinor].every(Number.isSafeInteger) &&

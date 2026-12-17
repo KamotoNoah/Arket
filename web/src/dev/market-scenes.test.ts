@@ -37,7 +37,7 @@ test("simulated pause, resume and withdrawal move the original offer across the 
 test("simulated actions retain the original payment window and elapsed deadline",()=>{
  const original=labFixture({scene:"expired",maker:"seller",viewer:"buyer"}).trade;
  const reported=labMove(original,"payment_sent"),before=details(original),after=details(reported);
- assert.equal(after.deadline,before.deadline);assert.equal(after.matchedAt,before.matchedAt);assert.equal(after.window,before.window);
+ assert.equal(after.deadline,before.deadline);assert.equal(after.matchedAt,before.matchedAt);assert.deepEqual(after.paymentOptions,before.paymentOptions);
  assert.ok(after.deadline!*1000<LAB_TIME);
 });
 
@@ -53,7 +53,7 @@ test("wallet lab uses the shared trade projection for locks and observed net rec
 test("mixed lab offer preserves the selected rail and starts its full clock at readiness",()=>{
  const offer=labFixture({scene:"mixed-offer",maker:"seller",viewer:"buyer"}).trade;
  const matched=labMove(offer,"matched"),terms=details(matched);
- assert.deepEqual(terms.paymentOptions?.map(({method,seconds})=>[method,seconds]),[["sepa-instant",21600],["sepa",172800],["swift",259200]]);
+ assert.deepEqual(terms.paymentOptions.map(({method,seconds})=>[method,seconds]),[["sepa-instant",21600],["sepa",172800],["swift",259200]]);
  assert.equal(terms.fundingDeadline,terms.matchedAt!+9000);
  assert.equal(terms.deadline,undefined);
  for(const option of terms.paymentOptions!){

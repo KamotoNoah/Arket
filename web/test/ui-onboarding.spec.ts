@@ -1,7 +1,10 @@
-import {receiveArkAddress, confirmOffer,prepareOfferReview} from "./helpers";
+import {
+  receiveArkAddress,createWallet,configureRecovery,restoreWallet,unlockWallet,password,connectWallet,
+  enableSpending,readRecoveryPhrase,
+} from "./helpers";
+import {confirmOffer,prepareOfferReview,navigate,openSettingsSection,enterRestorePhrase} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
-import {createWallet,configureRecovery,restoreWallet,unlockWallet,password,navigate,connectWallet,enableSpending,openSettingsSection,readRecoveryPhrase,enterRestorePhrase} from "./helpers";
 import {uiCapture,uiReflow} from "./ui-review";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
@@ -83,12 +86,13 @@ test("security guidance describes its focused field without becoming its name",a
     await page.getByLabel("I saved my recovery phrase").check();await page.getByRole("button",{name:"Continue",exact:true}).click();
     const passwordField=page.getByLabel("Choose a wallet password",{exact:true});
     await expect(passwordField).toHaveAccessibleName("Choose a wallet password");
-    await expect(passwordField).toHaveAccessibleDescription("At least 12 characters. This unlocks this browser. Your recovery phrase restores your wallet.");
+    const passwordHint="At least 12 characters. This password unlocks your wallet in this browser. Restore with your recovery phrase.";
+    await expect(passwordField).toHaveAccessibleDescription(passwordHint);
     await page.getByRole("button",{name:"Back",exact:true}).click();
     await page.getByRole("button",{name:"Back",exact:true}).click();
     await page.getByRole("button",{name:"Restore wallet",exact:true}).click();
     await enterRestorePhrase(page, draft);
-    await expect(passwordField).toHaveAccessibleDescription(/At least 12 characters.*recovery phrase restores your wallet/);
+    await expect(passwordField).toHaveAccessibleDescription(passwordHint);
     await page.goto(f.url+"/#arbiter");await page.reload();
     await expect(page.getByRole("button",{name:"Show Nostr Connect QR code"})).toBeVisible();
     await expect(page.locator('input[type="file"]')).toHaveCount(0);
@@ -211,8 +215,8 @@ test("wallet onboarding explains recovery, preserves recoverable inputs and isol
     const peer=await restored.newPage();await peer.goto(f.url);await restoreWallet(peer,phrase);await configureRecovery(peer,[a.url,b.url]);
     await openSettingsSection(peer,"advanced");
     await peer.getByRole("button",{name:"Check again",exact:true}).click();
-    await expect(peer.getByText("Another device may control these saved operations. Check before enabling this device.",{exact:true})).toBeVisible();
-    await expect(peer.getByRole("button",{name:"Enable saved-operation access",exact:true})).toHaveCount(0);
+    await expect(peer.getByText("Another device has exit access.",{exact:true})).toBeVisible();
+    await expect(peer.getByRole("button",{name:"Enable exit access",exact:true})).toHaveCount(0);
     await uiCapture(peer,"settings","another-device");
     await navigate(peer,"Home");
     const restoredNotice=peer.locator(".restore-arrival");
@@ -322,7 +326,7 @@ for (const [width, reducedMotion] of [[1440, "no-preference"], [390, "no-prefere
 
       await navigate(page, "Settings");
       await openSettingsSection(page,"advanced");
-      const disclosure = page.locator("summary").filter({hasText:"Device and saved-operation details"}).locator("..");
+      const disclosure = page.locator("summary").filter({hasText:"Exit access details"}).locator("..");
       const summary = disclosure.locator("summary");
       const content = disclosure.locator(".disclosure-content");
       const mountedContent = await content.elementHandle();

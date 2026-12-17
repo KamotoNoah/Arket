@@ -21,18 +21,6 @@ import (
 //go:embed schema.sql
 var schema string
 
-//go:embed telegram.sql
-var telegramSchema string
-
-//go:embed follow_up.sql
-var followUpSchema string
-
-//go:embed pending_takes.sql
-var pendingTakesSchema string
-
-//go:embed case_chat.sql
-var caseChatSchema string
-
 type Store struct {
 	Pool     *pgxpool.Pool
 	Treasury *market.Treasury
@@ -86,7 +74,7 @@ func (s *Store) CheckDeployment(ctx context.Context, network, coordinator string
 	return nil
 }
 
-func (s *Store) Migrate(ctx context.Context) error {
+func (s *Store) InitializeSchema(ctx context.Context) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -97,21 +85,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	// Initialize all required tables and indexes in one transaction. Opening
 	// an existing store checks the schema without modifying financial tables.
-	var initialized, hasCaseChat bool
-	if err = tx.QueryRow(ctx, `SELECT to_regclass('arket_v1.trades') IS NOT NULL, to_regclass('arket_v1.case_chat') IS NOT NULL`).Scan(&initialized, &hasCaseChat); err != nil {
+	var initialized bool
+	if err = tx.QueryRow(ctx, `SELECT to_regclass('arket_v1.trades') IS NOT NULL`).Scan(&initialized); err != nil {
 		return err
 	}
 	if !initialized {
-		for _, ddl := range []string{schema, pendingTakesSchema, telegramSchema, followUpSchema} {
-			if _, err = tx.Exec(ctx, ddl); err != nil {
-				return err
-			}
-		}
-	}
-	// Add the private message table to existing installations once. No
-	// financial record, frozen transcript or evidence is rewritten.
-	if !hasCaseChat {
-		if _, err = tx.Exec(ctx, caseChatSchema); err != nil {
+		if _, err = tx.Exec(ctx, schema); err != nil {
 			return err
 		}
 	}
@@ -133,22 +112,36 @@ SELECT arket_v1.escrow_follow_up_due(details) FROM arket_v1.trades LIMIT 0;
 SELECT point,trade_id,generation,operation_id FROM arket_v1.trade_bitcoin_inputs LIMIT 0;
 SELECT trade_id,due_at FROM arket_v1.bitcoin_handoffs LIMIT 0;
 SELECT transport_key FROM arket_v1.sessions LIMIT 0;
-SELECT serial,trade_id,actor,count FROM arket_v1.standing_spent LIMIT 0;
-SELECT trade_id,actor,count FROM arket_v1.standing_issued LIMIT 0;
+SELECT key,device,fence,expires_at FROM arket_v1.wallet_writers LIMIT 0;
+SELECT key,command_id,digest,status,result FROM arket_v1.writer_commands LIMIT 0;
+SELECT key,operation_id,phase,digest,completed,effect_started,effect_result,effect_timing,input_points,account_key FROM arket_v1.writer_operations LIMIT 0;
+SELECT serial FROM arket_v1.standing_spent LIMIT 0;
 SELECT window_key,count,revision,closed,close_actor,close_command,close_account,close_archive FROM arket_v1.standing_windows LIMIT 0;
 SELECT trade_id,actor,window_key,operation,writer_key,outcome FROM arket_v1.standing_window_trades LIMIT 0`)
 	if err != nil {
 		return fmt.Errorf("coordinator schema is incomplete: %w", err)
 	}
-	var availability, policy bool
+	var activeSubmit, availability, policy, publicationKey bool
 	if err = s.Pool.QueryRow(ctx, `SELECT
+ EXISTS (SELECT 1 FROM pg_index WHERE indrelid='arket_v1.writer_operations'::regclass AND indexrelid=to_regclass('arket_v1.writer_active_submit')
+   AND indisunique AND indisvalid AND indnkeyatts=1 AND pg_get_indexdef(indexrelid,1,true)='key'
+   AND pg_get_expr(indpred,indrelid)='((phase = ''submit''::text) AND (NOT completed))'),
  EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_state_check' AND convalidated AND pg_get_constraintdef(oid) LIKE '%''paused''%'),
  EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_policy_id_check' AND convalidated
-   AND pg_get_expr(conbin,conrelid)=format('(policy_id = %L::text)', $1::text))`, market.PolicyID).Scan(&availability, &policy); err != nil {
+   AND pg_get_expr(conbin,conrelid)=format('(policy_id = %L::text)', $1::text)),
+ EXISTS (SELECT 1 FROM pg_index WHERE indrelid='arket_v1.commands'::regclass AND indexrelid=to_regclass('arket_v1.commands_publication_key')
+   AND indisunique AND indisvalid AND indnkeyatts=1 AND pg_get_indexdef(indexrelid,1,true)='publication_key'
+   AND pg_get_expr(indpred,indrelid)='(publication_key IS NOT NULL)')`, market.PolicyID).Scan(&activeSubmit, &availability, &policy, &publicationKey); err != nil {
 		return err
+	}
+	if !activeSubmit {
+		return errors.New("missing unique writer_active_submit index for pending submissions")
 	}
 	if !policy {
 		return fmt.Errorf("incompatible trade policy: use a fresh database for %s", market.PolicyID)
+	}
+	if !publicationKey {
+		return errors.New("missing unique publication key index commands_publication_key")
 	}
 	if !availability {
 		return errors.New("trade state constraint does not support paused offers")
@@ -220,7 +213,7 @@ func listingSummary(t wire.Trade) (wire.Trade, error) {
 		MinimumFiat    *string
 		PremiumBps     *int
 		PublicUntil    *int64
-		PaymentMethods []string
+		PaymentOptions []market.PaymentOption
 		Maker          struct{ Appearance *string }
 	}
 	if t.Details != nil {
@@ -228,14 +221,11 @@ func listingSummary(t wire.Trade) (wire.Trade, error) {
 			return wire.Trade{}, err
 		}
 	}
-	if d.PaymentMethods == nil {
-		d.PaymentMethods = []string{}
-	}
 	return wire.Trade{Id: t.Id, Revision: t.Revision, State: t.State, MakerRole: t.MakerRole, Maker: t.Maker,
 		PrincipalSats: t.PrincipalSats, MinimumSats: t.MinimumSats, MaximumSats: t.MaximumSats, MaximumFiatMinor: t.MaximumFiatMinor,
 		FiatCurrency: t.FiatCurrency, FiatMinor: t.FiatMinor, PolicyId: t.PolicyId, Fixture: t.Fixture,
 		Economics: t.Economics, MakerBondSats: t.MakerBondSats, TakerBondSats: t.TakerBondSats, MakerFeeSats: t.MakerFeeSats, TakerFeeSats: t.TakerFeeSats,
-		ListingDisplay: &wire.ListingDisplay{MinimumFiat: d.MinimumFiat, PremiumBps: d.PremiumBps, PublicUntil: d.PublicUntil, Methods: d.PaymentMethods, Appearance: d.Maker.Appearance}}, nil
+		ListingDisplay: &wire.ListingDisplay{MinimumFiat: d.MinimumFiat, PremiumBps: d.PremiumBps, PublicUntil: d.PublicUntil, Methods: market.PaymentMethods(d.PaymentOptions), Appearance: d.Maker.Appearance}}, nil
 }
 
 // Only the seller who authorized a mixed pairing needs the private spend.
@@ -284,7 +274,7 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 	if listed {
 		from += " CROSS JOIN LATERAL (SELECT details::jsonb AS d OFFSET 0) AS listing"
 		columns = tradeFields + `,jsonb_build_object('minimumFiat',d->'minimumFiat','premiumBps',d->'premiumBps',
-            'publicUntil',d->'publicUntil','paymentMethods',d->'paymentMethods','maker',jsonb_build_object('appearance',d#>'{maker,appearance}'))::text`
+            'publicUntil',d->'publicUntil','paymentOptions',d->'paymentOptions','maker',jsonb_build_object('appearance',d#>'{maker,appearance}'))::text`
 		where = `state='listed' AND (coalesce((details::jsonb->>'publicUntil')::bigint,0)=0 OR (details::jsonb->>'publicUntil')::bigint>extract(epoch from clock_timestamp()))`
 		args = []any{after}
 		where += ` AND id > $1`

@@ -1,22 +1,25 @@
 import {contributionRoles} from "../trade/terms";
 import "fake-indexeddb/auto";
 import {IDBFactory} from "fake-indexeddb";
-import {test} from "node:test";
+import {test,type TestContext} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {OnchainWallet,Transaction,SingleKey,CSVMultisigTapscript} from "@arkade-os/sdk";
-import {bitcoinDisputeFixture} from "../../test/bitcoin-dispute-fixture";
-import {verifyBitcoinDispute,sealBitcoinDispute,openBitcoinDispute,observeBitcoinDispute,retainBitcoinDispute,bitcoinDisputeFeeBytes,bitcoinDisputeTemplate,DisputeDeliveryStorageError} from "./bitcoin-dispute";
-import {deriveKeys,newPhrase,signTrade,escrowKey} from "./keys";
+import {bitcoinDisputeFixture,observeBitcoinDispute} from "../../test/bitcoin-dispute-fixture";
+import {verifyBitcoinDispute,bitcoinDisputeFeeBytes,bitcoinDisputeTemplate} from "./bitcoin-dispute";
+import {checkpointBitcoinOutcome} from "./bitcoin-dispute-execution";
+import {deriveKeys,signTrade,escrowKey} from "./keys";
 import {localRecovery,queueRecovery,recoveryRecord,saveRecovery} from "./recovery-store";
-import {decodeRecovery,recoveryHeads,terminalRecoveryRecord,type RecoveryRecord} from "./recovery";
+import {
+  recoveryDigest,decodeRecovery,recoveryHeads,terminalRecoveryRecord,type RecoveryRecord,
+  RecoveryReplicas,recoveryBundle,
+} from "./recovery";
 import {financialPSBT, withholdCheckpoints} from "./psbt";
 import {localFinancialReservations} from "./financial";
-import {checkpointTrade,ownedPayouts,binding,participant} from "../trade/model";
+import {checkpointTrade,binding,participant,tradeCommandBytes} from "../trade/model";
 import {escrowContract} from "./contracts";
 
 import {feeChild} from "./bitcoin-recovery";
-import {RecoveryReplicas} from "./recovery";
 import {relayFixture} from "../../test/relay-fixture";
 import {escrowExitFixture} from "../../test/escrow-exit-fixture";
 import {prepareEscrowExit} from "./escrow-exit";
@@ -35,7 +38,6 @@ test(`Bitcoin percentage award: ${maker} maker, only ${executor} + arbiter sign,
   assert.deepEqual(summary.awards,[{owner:"buyer",sats:66000},{owner:"seller",sats:33000},{owner:"arbiter",sats:11000}]);
   assert.equal(f.parent.inputsLength,2);assert.equal(f.parent.outputsLength,4);
   assert.equal(Object.keys(f.data.rulingConsents!).length,1,"absent recipient need not consent or sign");
-  const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,executor==="buyer"?"seller":"buyer");
   const recipient=executor==="buyer"?"seller":"buyer",restored=deriveKeys(f.phrases[recipient]);
   try{
    const recoveredWallet=await OnchainWallet.create(restored.bitcoin,"mutinynet",arkOnly);
@@ -47,7 +49,7 @@ test(`Bitcoin percentage award: ${maker} maker, only ${executor} + arbiter sign,
    spend.addOutput({script:recoveredWallet.onchainP2TR.script!,amount:award.amount!-149n});
    const signed=await restored.bitcoin.sign(spend);signed.finalize();
    await verifyBitcoinRoot(signed.hex,{[f.parent.id]:f.value.parent},recoveredWallet.address);
-   assert.deepEqual((await openBitcoinDispute(f.trade,delivery,restored)).value,f.value);}
+  }
   finally{restored.recovery.fill(0);restored.coordination.fill(0);restored.lifecycles.fill(0);}
  }finally{f.close();}
 });
@@ -65,16 +67,6 @@ test("Bitcoin dispute rejects changed payouts, fees, quorum, input order, ancest
   ]){const changed=structuredClone(f.value);mutate(changed);
    changed.feeConsent.signature=signTrade(bitcoinDisputeFeeBytes(changed),f.buyer,f.trade.id);
    await assert.rejects(verifyBitcoinDispute(f.trade,changed));}
- }finally{f.close();}
-});
-test("authenticated Bitcoin delivery rejects wrong recipient, altered parts and changed ruling",async()=>{
- const f=await bitcoinDisputeFixture();try{
-  const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"seller");
-  await assert.rejects(openBitcoinDispute(f.trade,delivery,f.buyer),/authentication|recipient/);
-  const stranger=deriveKeys(newPhrase());try{await assert.rejects(openBitcoinDispute(f.trade,delivery,stranger));}finally{stranger.lifecycles.fill(0);stranger.recovery.fill(0);stranger.coordination.fill(0);}
-  for(const change of [{recipient:f.buyerMember.actor},{digest:"00".repeat(32)},{signature:"00".repeat(64)},{ciphers:[...delivery.ciphers,"extra"]}])
-   await assert.rejects(openBitcoinDispute(f.trade,{...delivery,...change},f.seller));
-  await assert.rejects(openBitcoinDispute({...f.trade,details:JSON.stringify({...f.data,generation:crypto.randomUUID()})},delivery,f.seller));
  }finally{f.close();}
 });
 test("Bitcoin dispute review detects a confirmed conflicting spend behind an unpublished escrow ancestor",async()=>{
@@ -143,86 +135,91 @@ test(`Bitcoin observation preserves pending ancestry without treating errors as 
   }else await assert.rejects(observeBitcoinDispute(f.trade,f.value,provider),/unavailable/);
  }finally{f.close();}
 });
-test("fresh recipient storage and signer restore a delivered award without erasing uncertain financial reservations",async()=>{
- let fixture:Awaited<ReturnType<typeof bitcoinDisputeFixture>>|undefined=await bitcoinDisputeFixture();
- const delivery=await sealBitcoinDispute(fixture.trade,fixture.value,fixture.arbiterSecret,"seller"),trade=structuredClone(fixture.trade),phrase=fixture.phrases.seller,
-  original=structuredClone(fixture.value),request=withholdCheckpoints(fixture.approved),payment={destination:"owned Bitcoin recovery",owned:ownedPayouts(trade,"seller"),
-   trade:{member:fixture.sellerMember,snapshot:checkpointTrade(trade),pendingProof:fixture.approved.pendingProof,checkpointTxs:fixture.approved.checkpointTxs}};
- await retainBitcoinDispute(trade,delivery,fixture.seller,()=>{});
- fixture.close();fixture=undefined; // No original signer/storage may make restoration pass.
+async function outcomeReplicas(t:TestContext,key:Uint8Array){
+ const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url],key);
+ t.after(async()=>{replicas.close();await a.close();await b.close();});
+ return replicas;
+}
+test("a fresh executor restores the signed award without erasing uncertain financial reservations",async t=>{
+ let fixture:Awaited<ReturnType<typeof bitcoinDisputeFixture>>|undefined=await bitcoinDisputeFixture("buyer","seller");
+ const writer=await outcomeReplicas(t,fixture.seller.recovery);
+ const trade=structuredClone(fixture.trade),phrase=fixture.phrases.seller,
+  original=structuredClone(fixture.value),request=withholdCheckpoints(fixture.approved),payment={destination:"owned Bitcoin recovery",
+   member:fixture.sellerMember,snapshot:checkpointTrade(trade),pendingProof:fixture.approved.pendingProof,checkpointTxs:fixture.approved.checkpointTxs};
+ const entity=`bitcoin-outcome:${trade.id}:${recoveryDigest(original)}`;
+ await checkpointBitcoinOutcome({keys:fixture.seller,replicas:writer,current:()=>{}},trade,original);
+ writer.close();fixture.close();fixture=undefined;
  const previousDB=indexedDB;globalThis.indexedDB=new IDBFactory();
- const restored=deriveKeys(phrase);try{
+ const restored=deriveKeys(phrase),replicas=new RecoveryReplicas(writer.relays,restored.recovery);try{
   assert.equal((await localRecovery(restored.accountID)).length,0);
-  const entity=`financial:${financialPSBT(request.signedArkTx).id}:submit`;
-  await queueRecovery(restored.accountID,restored.recovery,entity,{stage:"submit",protocol:"arket.market.v1",request,payment});
+  const financial=`financial:${financialPSBT(request.signedArkTx).id}:submit`;
+  await queueRecovery(restored.accountID,restored.recovery,financial,{stage:"submit",protocol:"arket.market.v1",request,payment});
   const before=await localFinancialReservations(restored.accountID,restored.recovery);assert.equal(before.length,1);
-  await retainBitcoinDispute(trade,delivery,restored,()=>{});
-  const saved=(await localRecovery(restored.accountID)).find(row=>row.entity.startsWith("bitcoin-outcome:"))!;
-  assert.equal(saved.background,1);
-  const record=decodeRecovery(restored.recovery,saved.event,saved.parts);
-  assert.deepEqual(record.payload.package,original);await verifyBitcoinDispute(trade,record.payload.package as typeof original);
-  await retainBitcoinDispute(trade,delivery,restored,()=>{});
-  assert.equal((await recoveryRecord(restored.accountID,saved.entity))!.event.id,saved.event.id,"retry preserves exact recovery bytes");
-  const after=await localFinancialReservations(restored.accountID,restored.recovery);assert.deepEqual(after,before);
-  // Restore only the exported encrypted record into yet another empty profile.
-  globalThis.indexedDB=new IDBFactory();await saveRecovery(restored.accountID,saved);
-  const next=deriveKeys(phrase);try{
-   const recovered=decodeRecovery(next.recovery,(await localRecovery(next.accountID))[0].event,saved.parts);
-   assert.deepEqual(recovered.payload.package,original);await verifyBitcoinDispute(trade,recovered.payload.package as typeof original);
-  }finally{next.recovery.fill(0);next.coordination.fill(0);next.lifecycles.fill(0);}
- }finally{globalThis.indexedDB=previousDB;restored.recovery.fill(0);restored.coordination.fill(0);restored.lifecycles.fill(0);}
+  const heads=await replicas.restore();
+  const outcome=heads.get(entity)!;
+  assert.deepEqual(outcome.record.payload.package,original);
+  await verifyBitcoinDispute(trade,outcome.record.payload.package as typeof original);
+  await saveRecovery(restored.accountID,{entity,event:outcome.event,parts:outcome.parts,digest:recoveryDigest(outcome.record.payload),pending:1,background:1});
+  await checkpointBitcoinOutcome({keys:restored,replicas,current:()=>{}},trade,original);
+  const saved=(await recoveryRecord(restored.accountID,entity))!;
+  assert.equal(saved.event.id,outcome.event.id,"retry preserves exact recovery bytes");
+  assert.equal(saved.pending,0);assert.equal(saved.background,1);
+  assert.deepEqual(await localFinancialReservations(restored.accountID,restored.recovery),before);
+ }finally{replicas.close();globalThis.indexedDB=previousDB;restored.recovery.fill(0);restored.coordination.fill(0);restored.lifecycles.fill(0);}
 });
-test("independent imports of the same award coalesce without becoming financial terminal receipts",async()=>{
- const f=await bitcoinDisputeFixture(),previous=indexedDB;try{
-  const a=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"seller"),b=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"seller");
-  assert.notDeepEqual(a.ciphers,b.ciphers);assert.equal(a.digest,b.digest);
-  await retainBitcoinDispute(f.trade,a,f.seller,()=>{});const first=(await localRecovery(f.seller.accountID))[0];
-  globalThis.indexedDB=new IDBFactory();await retainBitcoinDispute(f.trade,b,f.seller,()=>{});const second=(await localRecovery(f.seller.accountID))[0];
+test("independent checkpoints of the same award coalesce without becoming financial terminal receipts",async t=>{
+ const f=await bitcoinDisputeFixture(),replicas=await outcomeReplicas(t,f.buyer.recovery),previous=indexedDB;try{
+  const entity=`bitcoin-outcome:${f.trade.id}:${recoveryDigest(f.value)}`;
+  const checkpoint=async()=>{
+   await checkpointBitcoinOutcome({keys:f.buyer,replicas,current:()=>{}},f.trade,f.value);
+   return (await recoveryRecord(f.buyer.accountID,entity))!;
+  };
+  const first=await checkpoint();
+  globalThis.indexedDB=new IDBFactory();const second=await checkpoint();
   assert.notEqual(first.event.id,second.event.id);
-  const heads=recoveryHeads(f.seller.recovery,[first.event,...first.parts??[],second.event,...second.parts??[]]);
+  const heads=recoveryHeads(f.buyer.recovery,[first.event,...first.parts??[],second.event,...second.parts??[]]);
   assert.equal(heads.size,1);const head=heads.get(first.entity)!;
   assert.deepEqual(head.record.payload.package,f.value);assert.equal(terminalRecoveryRecord(head.record),false);
   const altered:RecoveryRecord={...head.record,payload:{...head.record.payload,package:{...f.value,feeSats:f.value.feeSats+1}}};
-  const {recoveryBundle}=await import("./recovery"),bad=recoveryBundle(f.seller.recovery,altered);
-  assert.throws(()=>recoveryHeads(f.seller.recovery,[first.event,...first.parts??[],bad.event,...bad.parts??[]]),/fork|conflict/i);
+  const bad=recoveryBundle(f.buyer.recovery,altered);
+  assert.throws(()=>recoveryHeads(f.buyer.recovery,[first.event,...first.parts??[],bad.event,...bad.parts??[]]),/fork|conflict/i);
  }finally{globalThis.indexedDB=previous;f.close();}
 });
-test("stale sessions and failed local storage cannot admit a Bitcoin delivery",async()=>{
- const f=await bitcoinDisputeFixture();try{
-  const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"seller");
-  await assert.rejects(retainBitcoinDispute(f.trade,delivery,f.seller,()=>{throw new Error("stale session");}),/stale session/);
-  assert.equal((await localRecovery(f.seller.accountID)).length,0);
-  const previous=indexedDB.open;indexedDB.open=()=>{throw new Error("storage unavailable");};
-  try{
-   await assert.rejects(retainBitcoinDispute(f.trade,delivery,f.seller,()=>{}),
-    error=>error instanceof DisputeDeliveryStorageError&&error.cause instanceof Error&&error.cause.message==="storage unavailable");
-  }finally{indexedDB.open=previous;}
+test("a stale session or failed local store cannot publish a Bitcoin outcome",async t=>{
+ const f=await bitcoinDisputeFixture(),replicas=await outcomeReplicas(t,f.buyer.recovery);try{
+  const checkpoint=(current:()=>void)=>checkpointBitcoinOutcome({keys:f.buyer,replicas,current},f.trade,f.value);
+  await assert.rejects(checkpoint(()=>{throw new Error("stale session");}),/stale session/);
+  assert.equal((await localRecovery(f.buyer.accountID)).length,0);
+  const open=t.mock.method(indexedDB,"open",()=>{throw new Error("storage unavailable");});
+  await assert.rejects(checkpoint(()=>{}),/storage unavailable/);
+  open.mock.restore();
+  assert.equal((await localRecovery(f.buyer.accountID)).length,0);
+  assert.equal((await replicas.read()).size,0);
  }finally{f.close();}
 });
-test("large signed ancestry is delivered in authenticated parts without truncation",async(t)=>{
+test("large signed ancestry is checkpointed in authenticated parts without truncation",async t=>{
  const f=await bitcoinDisputeFixture("seller","seller",contributionRoles.map(role=>({role,buyerBps:3333,sellerBps:3333,arbiterBps:3334})),1200);try{
+  const replicas=await outcomeReplicas(t,f.seller.recovery);
   assert.ok(new TextEncoder().encode(JSON.stringify(f.value)).length>200000);
-  const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"buyer");assert.ok(delivery.ciphers.length>1);
-  assert.deepEqual((await openBitcoinDispute(f.trade,delivery,f.buyer)).value,f.value);
-  await retainBitcoinDispute(f.trade,delivery,f.buyer,()=>{});
-  const saved=(await localRecovery(f.buyer.accountID))[0],record=decodeRecovery(f.buyer.recovery,saved.event,saved.parts);
-  assert.deepEqual(record.payload.package,f.value);
-  t.diagnostic(JSON.stringify({fixture:"1200 unrelated outputs in shared root",packageBytes:new TextEncoder().encode(JSON.stringify(f.value)).length,
-   deliveryBytes:new TextEncoder().encode(JSON.stringify(delivery)).length,recoveryEventBytes:new TextEncoder().encode(JSON.stringify([saved.event,...saved.parts??[]])).length,
-   deliveryParts:delivery.ciphers.length,recoveryParts:saved.parts?.length??0,liveNetwork:false}));
-  await assert.rejects(openBitcoinDispute(f.trade,{...delivery,ciphers:delivery.ciphers.slice(1)},f.buyer));
+  await checkpointBitcoinOutcome({keys:f.seller,replicas,current:()=>{}},f.trade,f.value);
+  const saved=(await recoveryRecord(f.seller.accountID,`bitcoin-outcome:${f.trade.id}:${recoveryDigest(f.value)}`))!;
+  assert.ok(saved.parts&&saved.parts.length>1);
+  assert.deepEqual(decodeRecovery(f.seller.recovery,saved.event,saved.parts).payload.package,f.value);
+  assert.deepEqual((await replicas.read()).get(saved.entity)?.record.payload.package,f.value);
+  assert.throws(()=>decodeRecovery(f.seller.recovery,saved.event,saved.parts!.slice(1)));
  }finally{f.close();}
 });
 test("single-recipient ruling conserves the pool and omits zero awards",async()=>{
  const f=await bitcoinDisputeFixture("seller","buyer",contributionRoles.map(role=>({role,buyerBps:0,sellerBps:0,arbiterBps:10000})));try{
-  assert.deepEqual((await verifyBitcoinDispute(f.trade,f.value)).awards,[{owner:"arbiter",sats:110000}]);
-  const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"seller");assert.equal((await openBitcoinDispute(f.trade,delivery,f.seller)).summary.poolSats,110000);
+  const summary=await verifyBitcoinDispute(f.trade,f.value);
+  assert.deepEqual(summary.awards,[{owner:"arbiter",sats:110000}]);
+  assert.equal(summary.poolSats,110000);
  }finally{f.close();}
 });
-test("delivered signed fee children reserve sponsor inputs and cannot be replaced through another graph",async()=>{
- const f=await bitcoinDisputeFixture(),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
+test("checkpointed signed fee children reserve sponsor inputs and cannot be replaced through another graph",async()=>{
+ const f=await bitcoinDisputeFixture(),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url],f.buyer.recovery);
  try{
-  const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"buyer");await retainBitcoinDispute(f.trade,delivery,f.buyer,()=>{});
+  await checkpointBitcoinOutcome({keys:f.buyer,replicas,current:()=>{}},f.trade,f.value);
   const feeWallet=await OnchainWallet.create(f.buyer.bitcoin,"mutinynet",arkOnly);
   let extra=false;
   const coin=new Transaction();coin.addInput({txid:"04".repeat(32),index:0});coin.addOutput({script:feeWallet.onchainP2TR.script!,amount:10000n});
@@ -268,15 +265,15 @@ test("signed old policy terms and unrelated archive fields cannot acquire curren
  const f=await bitcoinDisputeFixture();try{
   await assert.rejects(verifyBitcoinDispute(f.trade,{...f.value,history:["unrelated checkpoint"]} as typeof f.value),/unrelated data/);
   const command={...f.data.makerConsent.command,payload:JSON.stringify({...JSON.parse(f.data.makerConsent.command.payload),policy:"unsupported-policy"})};
-  f.data.makerConsent={command,signature:signTrade((await import("../trade/model")).tradeCommandBytes(command),f.buyer,f.trade.id)};
+  f.data.makerConsent={command,signature:signTrade(tradeCommandBytes(command),f.buyer,f.trade.id)};
   f.trade.details=JSON.stringify(f.data);
   await assert.rejects(verifyBitcoinDispute(f.trade,f.value),/signed settlement policy/);
  }finally{f.close();}
 });
-test("a delivery admitted during SDK fee selection stops conflicting disclosure",async()=>{
- const f=await bitcoinDisputeFixture(),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);try{
-  const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"buyer"),feeWallet=await OnchainWallet.create(f.buyer.bitcoin,"mutinynet",arkOnly);
-  feeWallet.getCoins=async()=>{await retainBitcoinDispute(f.trade,delivery,f.buyer,()=>{});return [{txid:f.coin.id,vout:0,value:10000,status:{confirmed:true}}];};
+test("an outcome checkpointed during SDK fee selection stops conflicting disclosure",async()=>{
+ const f=await bitcoinDisputeFixture(),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url],f.buyer.recovery);try{
+  const feeWallet=await OnchainWallet.create(f.buyer.bitcoin,"mutinynet",arkOnly);
+  feeWallet.getCoins=async()=>{await checkpointBitcoinOutcome({keys:f.buyer,replicas,current:()=>{}},f.trade,f.value);return [{txid:f.coin.id,vout:0,value:10000,status:{confirmed:true}}];};
   const source=await escrowExitFixture(),material=await prepareEscrowExit(source.wallet,source.request,source.reader,feeWallet.address),step=readExitPackage(material).steps[0];
   if(step.kind!=="bump")throw new Error("expected signed SDK ancestor");
   const provider={...arkOnly,async getTxOutspends(){return Array.from({length:10},()=>({spent:false}));},

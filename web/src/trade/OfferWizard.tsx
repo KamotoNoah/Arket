@@ -1,28 +1,28 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId,type KeyboardEvent} from "react";
-import {makerFundingPolicy,methodAvailable,type SWIFTProfile} from "./payment-timing";
-import type {OfferTimingPolicy} from "./client";
+import {makerFundingPolicy,offerPaymentSchedule,methodAvailable,type SWIFTProfile} from "./payment-timing";
 import {formatWindow} from "../ui/time";
 import {ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
 import {MarketArrow,marketArrowPress} from "../ui/MarketArrow";
 import {Button,Dialog,Field,HelpTip,Notice} from "../ui/controls";
 import {PersonaChoice} from "./PersonaChoice";
-import {freshPersonaAppearance} from "../ui/Persona";
+import { freshPersonaAppearance } from "../ui/animals/identity.mjs";
 import {feedbackCue} from "../ui/feedback";
 import {fiat,sats} from "../protocol";
 import {depositSats,DEFAULT_ECONOMICS,percentText,tradeRange} from "./terms";
-import {allowed,DEFAULT_OFFER_LIMITS,listingPolicyIssue,premiumRange,type OfferLimits} from "./offer-limits";
+import {allowed,type OfferTimingPolicy,listingPolicyIssue,premiumRange,type OfferLimits} from "./offer-limits";
+import {freshRate} from "./rates";
 import {currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
 
-import {MethodAsset} from "./PaymentMethod";
+import {MethodAsset,premiumExplanation} from "./PaymentMethod";
 
 import {OfferPresets} from "./OfferPresets";
 import type {OfferPreset} from "./presets";
 
-export function CurrencyAsset({code}:{code:string}) {
+function CurrencyAsset({code}:{code:string}) {
  const flag=currencyInfo(code)?.flag;
  return flag?<img className="currency-asset" src={`/assets/currencies/${flag}.svg`} alt=""/>:<Coins className="currency-asset" aria-hidden="true"/>;
 }
-const timerHelp="The clock starts when the Bitcoin and both deposits are secured. It covers payment and confirmation. When time runs out, funds stay locked; you can still report or confirm payment.";
+const timerHelp="The clock starts when the Bitcoin and both deposits are secured. After the deadline, funds stay locked and you can still report or confirm payment.";
 function DurationPicker({label,hint,min,max,step,value,onChange,presets}:{label:string;hint?:string;min:number;max:number;step:number;value:number;presets:number[];onChange:(n:number)=>void}){
  const hintId=useId();
  return <fieldset className="duration-picker">
@@ -132,7 +132,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
  const [role,setRole]=useState<"buyer"|"seller">(initial?.role??"buyer");
  const [appearance,setAppearance]=useState(()=>initial?.appearance||freshPersonaAppearance());
  useEffect(()=>{if(open&&step>=REVIEW)void onPrepare?.().catch(()=>{});},[open,step>=REVIEW,account,onPrepare]);
- const [currency,setCurrency]=useState(initial?.currency??"USD"),[methods,setMethods]=useState<string[]>(initial?.paymentMethods??[]),
+ const [currency,setCurrency]=useState(initial?.currency??"USD"),[methods,setMethods]=useState<string[]>(initial?.paymentOptions.map(o=>o.method)??[]),
    [range,setRange]=useState(!!initial&&initial.minimumFiat!==initial.fiat),
    [minimum,setMinimum]=useState(initial?minorText(initial.minimumFiat,initial.currency):""),
    [maximum,setMaximum]=useState(initial?minorText(initial.fiat,initial.currency):"");
@@ -144,12 +144,11 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
  const [enteredPremium,setPremium]=useState(initial?String((initial.premiumBps??0)/100):undefined);
  const [chosenListing,setPublicDuration]=useState(initial?.publicDuration);
  const [methodOptions,setMethodOptions]=useState<OfferTimingPolicy>();
- const limits=methodOptions?.offerLimits??DEFAULT_OFFER_LIMITS;
- const fixedPremium=limits.minPremiumBps===limits.maxPremiumBps;
- const premium=enteredPremium??String(Math.min(limits.maxPremiumBps,Math.max(0,limits.minPremiumBps))/100);
- const publicDuration=Math.min(limits.maxListing,Math.max(limits.minListing,chosenListing??limits.defaultListing));
+ const limits=methodOptions?.offerLimits;
+ const fixedPremium=limits&&limits.minPremiumBps===limits.maxPremiumBps;
+ const premium=enteredPremium??(limits?String(Math.min(limits.maxPremiumBps,Math.max(0,limits.minPremiumBps))/100):"");
+ const publicDuration=limits?Math.min(limits.maxListing,Math.max(limits.minListing,chosenListing??limits.defaultListing)):0;
  const economics=(methodOptions?methodOptions.economics:initial?.economics)??DEFAULT_ECONOMICS;
- const policyFor=(id:string)=>methodOptions?.paymentWindows.find(option=>option.method===id);
  const fundingPolicy=makerFundingPolicy(methods,methodOptions);
  const [requestedFunding,setFundingWindow]=useState(initial?.fundingWindow);
  const fundingWindow=requestedFunding&&fundingPolicy?.choices.includes(requestedFunding)?requestedFunding:fundingPolicy?.default;
@@ -163,38 +162,12 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
      if(!live)return;
      setMethodOptions(policy);
      const current=policy.offerLimits;
-     if(!initial&&current?.currencies.length)setCurrency(code=>allowed(current.currencies,code)?code:current.currencies[0]);
+     if(!initial&&current.currencies.length)setCurrency(code=>allowed(current.currencies,code)?code:current.currencies[0]);
    }).catch(()=>{if(live)setPolicyError(true);});
    return()=>{live=false;};
  },[open,policyRetry,readPolicy]);
  const swift=methods.includes("swift")?methodOptions?.swiftProfiles?.find(profile=>profile.currency===currency):undefined;
- const groups=new Map<string,{methods:string[];min:number;max:number;default:number;chatSeconds?:number}>();
- for(const method of methods){
-   const policy=policyFor(method);
-   if(!policy)continue;
-   const category=method==="sepa"?"SEPA regular":method==="swift"?"SWIFT":{instant:"Instant",regular:"Regular",slow:"Slow"}[policy.class];
-   const fixed=method==="swift"&&swift?swift.hours*3600:undefined;
-   const min=fixed??policy.min,max=fixed??policy.ceil;
-   const key=[category,min,max,policy.default,policy.chatSeconds].join("/");
-   const group=groups.get(key)??{methods:[],min,max,default:fixed??policy.default,chatSeconds:policy.chatSeconds};
-   group.methods.push(method);
-   groups.set(key,group);
- }
- const paymentSeconds=new Map<string,number>();
- for(const group of groups.values()){
-   const chosen=group.methods.map(id=>secondsByMethod[id]).filter(n=>n>=group.min&&n<=group.max);
-   const seconds=chosen.length?Math.max(...chosen):group.default;
-   for(const method of group.methods)paymentSeconds.set(method,seconds);
- }
- const paymentOptions=methods.flatMap(method=>{
-   const policy=policyFor(method);
-   return policy?[{method,class:policy.class,seconds:paymentSeconds.get(method)!,chatSeconds:policy.chatSeconds}]:[];
- });
- const selectedWindow=paymentOptions[0]?.seconds;
- const windowValid=methods.length>0&&methods.length<=limits.maxMethods&&paymentOptions.length===methods.length&&paymentOptions.every(o=>{
-   const p=policyFor(o.method)!;
-   return o.method==="swift"?!!swift:o.seconds>=p.min&&o.seconds<=p.ceil&&Number.isInteger(o.seconds/3600);
- });
+ const {groups,paymentOptions}=offerPaymentSchedule(methods,secondsByMethod,methodOptions?.paymentWindows,swift);
  const [rate,setRate]=useState<ExchangeRate|undefined>(initial?.rate),[rateError,setRateError]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0),[validation,setValidation]=useState("");
  const rateRefresh=useRef(initial?0:-1);
  const heading=useRef<HTMLHeadingElement>(null),moved=useRef(false);
@@ -205,17 +178,20 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
  }},[step]);
  useEffect(()=>{
    if(!open||step<AMOUNT||(!revision&&step>=REVIEW))return;
-   if(rate?.currency===currency&&Date.now()-Date.parse(rate.as_of)<=15*60000&&Date.parse(rate.as_of)<=Date.now()+120000&&refresh===rateRefresh.current)return;
+   if(rate?.currency===currency&&freshRate(rate)&&refresh===rateRefresh.current)return;
    const abort=new AbortController();setLoading(true);setRateError("");
    readRate(currency,abort.signal).then(value=>{if(abort.signal.aborted)return;setRate(value);rateRefresh.current=refresh;}).catch(e=>{if(!abort.signal.aborted)setRateError(e.message);}).finally(()=>{if(!abort.signal.aborted)setLoading(false);});
    return ()=>abort.abort();
  // Keep the observed rate while editing payment terms. Review freezes it.
  },[open,currency,refresh,step>=AMOUNT&&step<REVIEW,revision,readRate]);
  let terms:OfferTerms|undefined,amountError="",premiumBps=0;
- try { premiumBps=parsePremium(premium);
+ if(methodOptions&&limits)try {
+   premiumBps=parsePremium(premium);
    const issue=listingPolicyIssue(limits,currency,methods,premiumBps,publicDuration);
    if(issue)throw new Error(issue);
    if(!methods.length)throw new Error("Choose at least one payment method.");
+   if(!fundingWindow)throw new Error("Choose a supported maker funding window.");
+   if(paymentOptions.length!==methods.length)throw new Error("Choose a payment timer within the available hours.");
    if(!rate||rate.currency!==currency)throw new Error("Choose a currency and load its live rate.");
    if(!minimum.trim())throw new Error(range?"Enter the minimum amount.":"Enter an amount.");
    if(range&&!maximum.trim())throw new Error("Enter the maximum amount.");
@@ -227,8 +203,8 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
    if(!descriptionValid)throw new Error("Enter a plain-text contract description of up to 1,000 characters.");
    // A timing-only revision must never introduce a reserve or raise its limit.
    const reserveSale=automaticSaleFunding&&role==="seller"&&!range&&(!initial||initial.autoPairSellerMaxSats===maxSats);
-   terms={economics:methodOptions?.economics,contractDescription:contractDescription||undefined,role,minimum:minSats,principal:maxSats,minimumFiat:min,fiat:max,currency,paymentMethod:methods[0],paymentMethods:methods,publicDuration,appearance,rate,premiumBps,
-     window:selectedWindow,paymentOptions,fundingWindow,swift,reserve:methodOptions?.escrowReserve,
+   terms={economics:methodOptions.economics,contractDescription:contractDescription||undefined,role,minimum:minSats,principal:maxSats,minimumFiat:min,fiat:max,currency,publicDuration,appearance,rate,premiumBps,
+     paymentOptions,fundingWindow,swift,reserve:methodOptions.escrowReserve,
      autoPairSellerMaxSats:reserveSale?maxSats:undefined};
  } catch(e){amountError=e instanceof Error?e.message:"Check your amount.";}
  function goTo(next:number){setValidation("");moved.current=true;setStep(next);feedbackCue("selection");}
@@ -236,26 +212,27 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
  function next(){
    if(step===AMOUNT&&!methodOptions)return;
    if((step>=AMOUNT&&step<=PAYMENT)&&!terms){setValidation(amountError);return;}
-   if(step>=PAYMENT&&!windowValid){setValidation("Choose a chat timer within the available hours.");return;}
-   if(reviewEdit&&terms&&windowValid){setReviewEdit(false);goTo(REVIEW);}
+   if(reviewEdit&&terms){setReviewEdit(false);goTo(REVIEW);}
    else goTo(step+1);
  }
  function applyPreset(value:OfferPreset){
+   if(!limits)throw new Error("Wait for the market settings to load.");
    const premiumValue=value.premiumBps/100;
-   const issue=listingPolicyIssue(limits,value.currency,value.methods,value.premiumBps,value.publicDuration);
+   const methods=value.paymentOptions.map(o=>o.method);
+   const issue=listingPolicyIssue(limits,value.currency,methods,value.premiumBps,value.publicDuration);
    if(issue)throw new Error(`This template needs updating. ${issue}`);
-   if(value.methods.some(id=>!methodAvailable(id,value.currency,methodOptions?.swiftProfiles)))
+   if(methods.some(id=>!methodAvailable(id,value.currency,methodOptions?.swiftProfiles)))
      throw new Error("This template includes a payment method unavailable for its currency.");
-   setSecondsByMethod(Object.fromEntries((value.paymentOptions??[]).map(o=>[o.method,o.seconds])));
-   setRole(value.role);setCurrency(value.currency);setMethods(value.methods);setPublicDuration(value.publicDuration);
+   setSecondsByMethod(Object.fromEntries(value.paymentOptions.map(o=>[o.method,o.seconds])));
+   setRole(value.role);setCurrency(value.currency);setMethods(methods);setPublicDuration(value.publicDuration);
    setRange(value.range);setMinimum(value.minimum);setMaximum(value.maximum);setPremium(String(premiumValue));
    setFundingWindow(value.fundingWindow);
    setDescription("");
    if(rate?.currency!==value.currency)setRate(undefined);
    setAppearance(freshPersonaAppearance());setReviewEdit(false);goTo(SIDE);
  }
- const presetDraft=step===REVIEW&&terms&&windowValid&&selectedWindow!==undefined
-   ?{role,currency,methods,publicDuration,range,minimum,maximum,premiumBps,window:selectedWindow,fundingWindow,paymentOptions}
+ const presetDraft=step===REVIEW&&terms
+   ?{role,currency,publicDuration,range,minimum,maximum,premiumBps,fundingWindow:terms.fundingWindow,paymentOptions}
    :undefined;
  const listingSummary=<dl className="offer-review-timing">
                 <div><dt>Offer listed for</dt><dd>{formatWindow(publicDuration)}</dd></div>
@@ -264,8 +241,8 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
  const paymentSummary=<dl className="offer-review-timing">
                 {Array.from(groups,([key,group])=><div key={key}>
                   <dt>{group.methods.map(id=>paymentMethod(id)?.name??id).join(" · ")}{group.methods.includes("swift")&&swift&&` · ${swift.route}`}</dt>
-                  <dd>{formatWindow(paymentSeconds.get(group.methods[0])!)}
-                    {group.chatSeconds!==undefined&&group.chatSeconds!==paymentSeconds.get(group.methods[0])&&` · Chat ${formatWindow(group.chatSeconds)}`}
+                  <dd>{formatWindow(group.seconds)}
+                    {group.chatSeconds!==undefined&&group.chatSeconds!==group.seconds&&` · Chat ${formatWindow(group.chatSeconds)}`}
                   </dd>
                 </div>)}
               </dl>;
@@ -278,7 +255,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
     description={
       step>=REVIEW&&terms
         ? `Next, review your ${sats(String(depositSats(BigInt(terms.principal),economics)))}-sat deposit. Nothing is locked yet.`
-        : "Choose your terms."
+        : undefined
     }
     footer={
       <div className="offer-wizard-actions">
@@ -294,8 +271,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
           disabled={
             creating || (revision&&(loading||!!rateError)) ||
             (step===AMOUNT&&(!methodOptions||!rate||loading||!!rateError||!methods.length)) ||
-            (step>=REVIEW&&(!terms||!windowValid)) ||
-            (step===TIMING&&!fundingWindow) || (step===PAYMENT&&!windowValid)
+            (step>=REVIEW&&!terms)
           }
         >
           {revision&&step===REVIEW?(creating?"Saving offer…":"Save revised draft"):step===REVIEW?(creating?"Preparing your offer…":"Create offer draft"):reviewEdit?"Review changes":"Continue"}
@@ -310,7 +286,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
       onSubmit={event=>{
         event.preventDefault();
         if(step<REVIEW)next();
-        else if(terms&&windowValid&&!creating&&(!revision||!loading&&!rateError))void onCreate(terms);
+        else if(terms&&!creating&&(!revision||!loading&&!rateError))void onCreate(terms);
       }}
     >
       <section
@@ -340,7 +316,8 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
             ))}
           </fieldset>
         )}
-        {step===AMOUNT&&(
+        {step!==SIDE&&!limits&&!policyError&&<p role="status">Loading market settings…</p>}
+        {step===AMOUNT&&limits&&(
           <>
             <div className="offer-amount-mode" role="group" aria-label="Amount type">
               <Button aria-pressed={!range} onClick={()=>setRange(false)}>Fixed amount</Button>
@@ -360,10 +337,10 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
             {methodOptions?.economics&&<p className="caption">Trade range · {tradeRange(economics)} at your offer price</p>}
             <MethodPicker limits={limits} value={methods} currency={currency} swiftProfiles={methodOptions?.swiftProfiles} onChange={next=>{setMethods(next);setValidation("");}}/>
             <div className="offer-price-fields">
-              <Field label="Premium (%)">
+              <Field label="Premium (%)" help={premiumExplanation}>
                 <input inputMode="decimal" value={premium} readOnly={fixedPremium} onChange={event=>{setPremium(event.target.value);setValidation("");}} autoComplete="off" aria-describedby={`${formID}-premium`}/>
               </Field>
-              <p className="caption" id={`${formID}-premium`}>{fixedPremium?"This market uses a fixed premium.":`${premiumRange(limits)}. Positive is above the market price.`}</p>
+              <p className="caption" id={`${formID}-premium`}>{fixedPremium?"Fixed by the market":premiumRange(limits)}</p>
             </div>
             <div className="offer-rate" aria-live="polite">
               <div>
@@ -379,7 +356,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
             </div>
           </>
         )}
-        {step===TIMING&&(
+        {step===TIMING&&limits&&(
           <>
             {listingSummary}
             {fundingWindow&&<div className="caption">
@@ -405,19 +382,19 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
         )}
         {step===PAYMENT&&(
           <>
-            <p className="caption">This clock starts after the Bitcoin and both deposits are secured. <HelpTip label="chat timer">{timerHelp}</HelpTip></p>
+            <div className="help-label caption">Allow time for the seller to confirm receipt.<HelpTip label="chat timer">{timerHelp}</HelpTip></div>
             {paymentSummary}
             {Array.from(groups.values()).some(g=>g.min<g.max)&&<details className="offer-adjustment" open={reviewEdit&&!editDescription.current||undefined}>
               <summary>Change timing</summary>
             {Array.from(groups,([key,group])=>group.min<group.max&&<DurationPicker key={key} label={group.methods.map(id=>paymentMethod(id)?.name??id).join(" · ")}
               hint={group.methods.includes("swift")?swift?.route:undefined}
-              presets={[group.default]} min={group.min} max={group.max} step={3600} value={paymentSeconds.get(group.methods[0])!}
+              presets={[group.default]} min={group.min} max={group.max} step={3600} value={group.seconds}
               onChange={seconds=>setSecondsByMethod(old=>({...old,...Object.fromEntries(group.methods.map(id=>[id,seconds]))}))}/>)}
             </details>}
             <details className="offer-adjustment" open={!!description||editDescription.current||undefined}>
               <summary>Instructions for the taker (optional)</summary>
             <Field label="Public instructions"
-              hint={<>Public on your offer. Leave out private payment details. <span>{descriptionLength.toLocaleString("en-US")} / {CONTRACT_DESCRIPTION_LIMIT.toLocaleString("en-US")}</span></>}>
+              hint={<>Leave out private payment details. <span>{descriptionLength.toLocaleString("en-US")} / {CONTRACT_DESCRIPTION_LIMIT.toLocaleString("en-US")}</span></>}>
               <textarea ref={descriptionInput} rows={3} value={description}
                 aria-invalid={!descriptionValid||undefined}
                 onChange={event=>{setDescription(event.target.value);setValidation("");}} />

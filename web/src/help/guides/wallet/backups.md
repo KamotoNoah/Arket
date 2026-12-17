@@ -26,7 +26,7 @@ Let pending copies finish on the old device if you can. Your new phone needs to 
 
 **Import an ordinary wallet** skips trade recovery. Use it only for a compatible wallet you’ve never used in Arket.
 
-If another device controls a saved operation or unilateral exit, check **Settings → Advanced tools → Device access for saved operations**. Resolve any pending operation before switching devices.
+Continue unfinished trades from **Trades**. To switch devices for a unilateral exit, check **Settings → Advanced tools → Device access for unilateral exits**.
 
 ## I lost my phone or forgot my password
 

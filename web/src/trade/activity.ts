@@ -1,4 +1,5 @@
-import {makerPenalty,sellerFunded,details,roleOf,validateTradePolicy,participant,rulingBundle,rulingUsesBitcoin} from "./model";
+import {sellerFunded} from "./lifecycle";
+import {makerPenalty,details,roleOf,validateTradePolicy,participant,rulingBundle,rulingUsesBitcoin} from "./model";
 import {hex,type Trade} from "../protocol";
 import {ArkAddress} from "@arkade-os/sdk";
 import type {Payout,TradeDetails} from "./model";

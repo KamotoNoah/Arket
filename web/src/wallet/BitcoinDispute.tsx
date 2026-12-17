@@ -6,10 +6,9 @@ import {TradeSigningReview} from "../trade/SigningReview";
 import {Button,Dialog,Disclosure,Notice} from "../ui/controls";
 import {RecoveryFailure,type WalletState} from "./types";
 import {ReceiveCode} from "./ReceiveCode";
-import type {ExitFunding} from "./bitcoin-dispute-execution";
-import {closeOperatorDelivery,resumeOperatorDelivery} from "./operator-delivery";
+import type {ExitFunding} from "./bitcoin-exit-funding";
 
-function ExitStatus({trade,operator=false}:{trade:Trade;operator?:boolean}){
+export function ExitStatus({trade,operator=false}:{trade:Trade;operator?:boolean}){
  const d=details(trade);
  if(d.bitcoin?.handoff)return <HandoffStatus trade={trade} operator={operator}/>;
  const signer=d.executor==="buyer"||d.executor==="seller"?d.executor:undefined;
@@ -19,16 +18,7 @@ function ExitStatus({trade,operator=false}:{trade:Trade;operator?:boolean}){
   `Unilateral exit is open. ${eligible} can choose it in the trade and approve the network fees.`}</p>;
 }
 
-export function BitcoinDisputeInspection({trade}:{trade:Trade}){
- // Finish any deliveries already queued by earlier versions of the app.
- useEffect(()=>{
-   void resumeOperatorDelivery().catch(()=>{});
-   return ()=>closeOperatorDelivery();
- },[]);
- return <ExitStatus trade={trade} operator/>;
-}
-
-export function BitcoinDisputeImport({trade,execution}:{trade:Trade;
+export function BitcoinDispute({trade,execution}:{trade:Trade;
  execution?:{state:WalletState;action:typeof import("./client").wallet.bitcoinDispute;onTrade:(trade:Trade)=>void}}){
  return execution?.state.bitcoinDisputesAcceptance&&!details(trade).bitcoin?.handoff
   ?<BitcoinDisputeExecution trade={trade} {...execution}/>
@@ -59,7 +49,7 @@ function exitError(reason:unknown){
 }
 
 function FundingInstructions({funding,unchanged}:{funding:ExitFunding;unchanged:boolean}){
- const {address,topUp,pending,confirmed,totalFeeSats,feeRate,payoutAlreadyFunded}=funding;
+ const {address,topUp,pending,confirmed,totalFeeSats,feeRate}=funding;
  const network=NETWORK==="mutinynet"?"Mutinynet":"Mainnet";
  return <div className="exit-funding">
   <div className="caption">{network} · {feeRate} sat/vB</div>
@@ -67,14 +57,13 @@ function FundingInstructions({funding,unchanged}:{funding:ExitFunding;unchanged:
    <div><dt>Total network fees</dt><dd>{totalFeeSats.toLocaleString()} sats</dd></div>
    {confirmed>0&&<div><dt>Available for fees</dt><dd>{confirmed.toLocaleString()} sats</dd></div>}
   </dl>
-  {payoutAlreadyFunded&&<p>Your earlier payment is set aside for the payout fee. That fee is included in the total.</p>}
   {pending>0?<div role="status">
    <h3>Waiting for confirmation</h3>
    <p>Your wallet sees {pending.toLocaleString()} sats on the way. Wait for confirmation, then choose Check funding.</p>
   </div>:<>
    <div aria-live="polite">
     <h3>Send at least {topUp.toLocaleString()} sats</h3>
-    <p>One payment to your onchain address below covers {payoutAlreadyFunded?"the remaining fees":"all exit fees"}. Once it confirms, choose Check funding.</p>
+    <p>One payment to your onchain address below covers all exit fees. Once it confirms, choose Check funding.</p>
    </div>
    {unchanged&&<p role="status">No new payment found yet. If you just sent one, wait and check again.</p>}
   </>}

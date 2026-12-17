@@ -1,22 +1,12 @@
-import { test, expect } from "@playwright/test";
-import { createServer, type ViteDevServer } from "vite";
+import { expect } from "@playwright/test";
+import { test } from "./module-test";
 
-let server: ViteDevServer, origin: string;
-test.beforeAll(async () => {
-  server = await createServer({ configFile: "web/vite.config.ts", server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false } });
-  await server.listen();
-  const address = server.httpServer!.address();
-  if (!address || typeof address === "string") throw new Error("No isolated controls port");
-  origin = `http://127.0.0.1:${address.port}`;
-});
-test.afterAll(async () => { await server?.close(); });
-
-for (const touch of [false, true]) test(`help is readable, dismissible and keeps payment drafts (${touch ? "touch" : "keyboard and pointer"})`, async ({ browser }) => {
+for (const touch of [false, true]) test(`help is readable, dismissible and keeps payment drafts (${touch ? "touch" : "keyboard and pointer"})`, async ({ browser, moduleURL }) => {
   const context = await browser.newContext({ viewport: { width: touch ? 320 : 1440, height: 844 }, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" });
   try {
     const page = await context.newPage(), errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
-    await page.goto(origin + "/wasm_exec.js");
+    await page.goto(moduleURL);
     await page.evaluate(async () => { const { mountHelpControls } = await import(/* @vite-ignore */ "/test/" + "help-tip-browser.tsx"); mountHelpControls(); });
     const dialog = page.getByRole("dialog", { name: "Payment review" }), input = dialog.getByLabel("Amount", { exact: true }), help = dialog.getByRole("button", { name: "About Amount" });
     await expect(input).toBeFocused();

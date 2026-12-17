@@ -18,7 +18,8 @@ import type {OfferPreset} from "../trade/presets";
 import {BackupIndicator,BackupDetails} from "../wallet/BackupStatus";
 import type {BackupStatus} from "../wallet/backup-status";
 import {ActivityRow,ActivityReceipt,PaymentHistory} from "../wallet/ActivityView";
-import {marketDataset,labMove,labTrades,labDraft,labOfferPolicy} from "./market-scenes";
+import {marketDataset,labMove,labTrades,labDraft} from "./market-scenes";
+import {labOfferPolicy} from "./offer-policy";
 import "../ui/screens.css";
 import {Brand} from "../ui/Brand";
 import {TradeUpdates} from "../trade/TradeUpdates";
@@ -27,6 +28,7 @@ import {tradeSoundPlayer} from "../trade/update-sound";
 import type {TradeUpdate} from "../trade/update-view";
 import "./trade-lab.css";
 
+const readPolicy=async()=>labOfferPolicy;
 const initial=readSelection(location.search);
 // The lab workspace already picks the screen; only a standalone preview frame
 // needs its own switcher. Inside the lab the iframe shows the product screen.
@@ -37,12 +39,12 @@ function BackupPreview(){
  const phase:BackupStatus["phase"]=complete?"complete":initial.scenario==="loading"?"copying":initial.scenario==="failed"?"pending":initial.scenario==="empty"?"empty":initial.scenario==="unknown"?"unknown":initial.scenario==="stale"?"idle":"copying";
  const status:BackupStatus={phase,total:phase==="empty"?0:4,pending:["copying","pending"].includes(phase)?4:0,batch:["empty","unknown","idle"].includes(phase)?0:4,
   destinations:["wss://example.test/relay","wss://relay.primal.net/","wss://relay.ditto.pub/"].map((url,i)=>({url,copied:complete?4:i===0?4:0,checkedAt:i===0||complete?LAB_TIME:undefined}))};
- return <><header className="shell-topbar"><span className="brand"><Brand/></span><div className="account-controls"><BackupIndicator status={status} onRetry={()=>setNote("Sample retry queued; no transport started.")} onDetails={()=>setNote("Sample settings shown below.")}/><Button className="icon-button" aria-label="Sample lock control"><Lock aria-hidden="true"/></Button></div></header>
-  <section className="settings-section" aria-label="Sample backup status"><BackupDetails status={status} onRetry={()=>setNote("Sample retry queued; no transport started.")}/><Button onClick={()=>setComplete(true)}>Complete sample copying</Button>{note&&<p role="status">{note}</p>}</section></>;
+ return <><header className="shell-topbar"><span className="brand"><Brand/></span><div className="account-controls"><BackupIndicator status={status} onRetry={()=>setNote("Sample retry queued.")} onDetails={()=>setNote("Sample settings shown below.")}/><Button className="icon-button" aria-label="Sample lock control"><Lock aria-hidden="true"/></Button></div></header>
+  <section className="settings-section" aria-label="Sample backup status"><BackupDetails status={status} onRetry={()=>setNote("Sample retry queued.")}/><Button onClick={()=>setComplete(true)}>Complete sample copying</Button>{note&&<p role="status">{note}</p>}</section></>;
 }
 const samplePresetDraft:Omit<OfferPreset,"id"|"name">={
-  role:"seller",currency:"USD",methods:["ach"],publicDuration:86400,
-  range:true,minimum:"100",maximum:"200",premiumBps:250,window:86400,
+  role:"seller",currency:"USD",paymentOptions:[{method:"ach",seconds:86400}],publicDuration:86400,
+  range:true,minimum:"100",maximum:"200",premiumBps:250,fundingWindow:10800,
 };
 
 function TradePreview() {
@@ -81,8 +83,7 @@ function TradePreview() {
     tradeIdentity:async id=>({actor:actors[id]??fixture.actor,chatPublicKey:actors[id]??fixture.actor}),
     prepareMarketplace:async()=>{},prepareTrade:async()=>{},
     escrowRenewal:async()=>({}),
-    bitcoinDisputeDelivery:async()=>{throw new Error("Financial files cannot be imported in the visual lab.");},
-    bitcoinDisputeState:async()=>({status:"none"}),bitcoinDispute:async()=>({}),
+    bitcoinDispute:async()=>({}),
     tradeChat:async (current,after)=>{
       if(initial.scenario==="failed"&&initial.scene==="payment_sent")throw new Error("Sample conversation could not be authenticated.");
       if(initial.scene==="verifying")return new Promise<WalletReply>(()=>{});
@@ -171,6 +172,8 @@ function TradePreview() {
   const fundingRemaining=(roomTerms?.fundingDeadline??0)>clock/1000;
   const saleSecured=!!roomTerms?.makerBondPaired&&roomTerms.locks.length===2;
   const waitingForBuyer=trade?.maker_role==="buyer"||!!roomTerms?.makerBondPaired;
+  const advanceFunding=trade&&fundingRemaining&&["matched","funded","payment_sent","cancelling"].includes(trade.state);
+  const simulateFunding=trade?.state==="matched"&&(fundingRemaining||saleSecured)&&(trade.maker!==actorFor(trade)||waitingForBuyer);
   return <main className="lab-frame-page" data-lab-preview>
     {surface==="room"?<h1 className="lab-frame-caption">Visual preview · sample funds</h1>:<p className="lab-frame-caption">Visual preview · sample funds</p>}
     {initial.surface!=="room"&&<header className="page-title"><h1>{LAB_SURFACES[surface]}</h1>
@@ -183,22 +186,21 @@ function TradePreview() {
         onOpen={async()=>{open(labMove(fixture.trade,"payment_sent"));setUpdateUnread(false);}}/>
     </div></header>}
     {trade?<aside className="trade-detail" aria-label="Trade room" data-trade-panel>
-      {trade.state==="matched"&&(fundingRemaining||saleSecured)&&<div className="lab-step-controls" aria-label="Simulated funding events">
-        {(trade.maker!==actorFor(trade)||waitingForBuyer)&&<Button onClick={()=>{
-          onTrade(labMove(trade,"funded",clock));
-          soundUpdates([{action:"payout",state:"funded",source:"peer"}]);
-        }}>{waitingForBuyer?"Simulate buyer wallet returning":"Simulate seller funding"}</Button>}
-        {fundingRemaining&&<Button onClick={()=>setClock(roomTerms!.fundingDeadline!*1000)}>Advance to funding deadline</Button>}
-      </div>}
-      {trade.state!=="matched"&&["funded","payment_sent","cancelling"].includes(trade.state)&&fundingRemaining&&<Button onClick={()=>setClock(roomTerms!.fundingDeadline!*1000)}>Advance to funding deadline</Button>}
-      {roomTerms?.earlyCancellation?.makerTimeout&&trade.state==="refunding"&&<Button onClick={()=>{
-        const at=roomTerms.earlyCancellation!.penalty!.at*1000;
-        setClock(at);onTrade(labMove(trade,"bond-settled",at));
-      }}>Advance to bond settlement</Button>}
       <TradeNavigation trade={trade} actor={actorFor(trade)} backLabel={surface==="market"?"Back to Market":"Back to your trades"} onBack={()=>initial.surface==="room"?setNote("This is a visual preview. Use the state picker to open another moment."):setTrade(undefined)}/>
       <TradeRoom trade={trade} preferredMethod={preferredMethod} state={fixture.state} ownActor={actorFor(trade)} wallet={actions} readRate={readRate} availability={availability}
         available={initial.scenario!=="stale"} confirmed={initial.scenario!=="stale"&&initial.scene!=="verifying"} closeReview={closeReview} at={clock} chatRevision={0} receivedAt={0}
         onTrade={onTrade} onActor={()=>{}} onRecovery={()=>setNote("Open backup & recovery in your wallet.")} onWallet={()=>setNote("Preview only: no funds moved. Open Arket from the lab header to use your wallet.")}/>
+      {(advanceFunding||simulateFunding)&&<div className="lab-step-controls" aria-label="Simulated funding events">
+        {simulateFunding&&<Button onClick={()=>{
+          onTrade(labMove(trade,"funded",clock));
+          soundUpdates([{action:"payout",state:"funded",source:"peer"}]);
+        }}>{waitingForBuyer?"Simulate buyer wallet returning":"Simulate seller funding"}</Button>}
+        {advanceFunding&&<Button onClick={()=>setClock(roomTerms!.fundingDeadline!*1000)}>Advance to funding deadline</Button>}
+      </div>}
+      {roomTerms?.earlyCancellation?.makerTimeout&&trade.state==="refunding"&&<Button onClick={()=>{
+        const at=roomTerms.earlyCancellation!.penalty!.at*1000;
+        setClock(at);onTrade(labMove(trade,"bond-settled",at));
+      }}>Advance to bond settlement</Button>}
       {trade.state==="releasing"&&<div className="lab-step-controls">
         <Button onClick={()=>onTrade(labMove(trade,"completed",clock))}>Simulate Bitcoin arrival</Button>
       </div>}
@@ -225,7 +227,7 @@ function TradePreview() {
     </section>:<TradeList trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more} history={surface==="history"}/>
     }
     {creating&&<OfferWizard open account={fixture.actor} creating={false} error="" presetStore={presetStore}
-      readPolicy={labOfferPolicy} readRate={readRate} onClose={()=>setCreating(false)}
+      readPolicy={readPolicy} readRate={readRate} onClose={()=>setCreating(false)}
       onCreate={async terms=>{
         const draft=labDraft(terms,clock);
         soundUpdates([{action:"draft",state:draft.state,source:"you"}]);
@@ -263,7 +265,7 @@ function TradeLab() {
   const scenes=LAB_SCENES.filter(scene=>`${scene.group} ${scene.label} ${scene.description}`.toLowerCase().includes(query.toLowerCase()));
   return <main className="lab-workspace" data-trade-lab>
     <header className="lab-header">
-      <div><a className="brand" href="/"><Brand/></a><h1>Trade lab</h1><p>Explore the current trade UI. Visual fixtures only; no wallet access or payments.</p></div>
+      <div><a className="brand" href="/"><Brand/></a><h1>Trade lab</h1><p>Sample trades only. No wallet access or payments.</p></div>
       <a className="button" href="/">Open Arket <ExternalLink size={16} aria-hidden="true"/></a>
     </header>
     <div className="lab-controls" aria-label="Preview controls">
@@ -289,7 +291,7 @@ function TradeLab() {
         {!scenes.length&&<p className="lab-no-results">No matching states. Try another word.</p>}
       </nav>
       <section className="lab-preview" aria-label="Selected preview">
-        <header className="lab-preview-header"><div><h2>{selected.label}</h2><p>{selected.description} Buttons act only inside this preview.</p></div><a href={frameURL} target="_blank" rel="noreferrer">Open at full size <ExternalLink size={15} aria-hidden="true"/></a></header>
+        <header className="lab-preview-header"><div><h2>{selected.label}</h2><p>{selected.description}</p></div><a href={frameURL} target="_blank" rel="noreferrer">Open at full size <ExternalLink size={15} aria-hidden="true"/></a></header>
         <div className="lab-canvas"><iframe title="Interactive trade preview" key={frameURL} src={frameURL} width={dimensions.width} height={dimensions.height} sandbox="allow-scripts allow-same-origin"/></div>
         <footer className="lab-preview-footer"><span>Starting state: {selected.label} · {selection.viewer} · maker: {selection.maker}</span><span>{dimensions.width} × {dimensions.height}</span></footer>
       </section>

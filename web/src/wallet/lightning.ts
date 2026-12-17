@@ -1,7 +1,6 @@
 import {CHAIN,NETWORK} from "../deployment";
 import mainnetSolver from "./mainnet-solver.json" with { type: "json" };
 import {arkBalanceView} from "./ark";
-import { paymentAmount } from "../protocol";
 import {FinancialPending,WalletRefusal,lightningAttemptStatus,lightningRecordIssue,type WalletState, type WalletCommand} from "./types";
 import type { WalletKeys } from "./keys";
 import { ArkAddress, contractSigner, claimWithPreimageIdentity,
@@ -11,9 +10,11 @@ import { ArkAddress, contractSigner, claimWithPreimageIdentity,
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {lightningInvoice} from "./invoice";
-import {preimageForSwapRecord,verifyReceiveInvoice,MIN_CLAIM_WINDOW_SECONDS,rebuildRfqSwap,rfqSignerOf,rfqClaimSecretOf} from "@arkade-os/swap/protocol";
+import {readableRecord,recordOutcome,swapOf} from "@arkade-os/swap/advanced";
+import {preimageForSwapRecord,MIN_CLAIM_WINDOW_SECONDS,rebuildRfqSwap,rfqSignerOf,rfqClaimSecretOf} from "@arkade-os/swap/protocol";
 import {SwapRefusal,QuoteExpired,QuoteVerificationFailed,DiscoverySnapshotUnavailable,UnsupportedRoute,AmbiguousDestination,AmountMismatch,AmountEncodingUnsupported,createSwapClient,restoreSwapRecord,type SwapClient,type Quote,type SwapRecord,type CorridorSwapRecord,type SwapUpdate} from "@arkade-os/swap";
-import { hex, unhex } from "../protocol";
+import { hex, paymentAmount, unhex } from "../protocol";
+import {rawTx} from "./psbt";
 import { type RecoveryHead, type RecoveryRecord } from "./recovery";
 import { queueRecovery } from "./recovery-store";
 import { captureExitAncestors,signedExitAncestors,finalizeExitTransaction } from "./escrow-exit";
@@ -55,7 +56,7 @@ export function lightningQuoteError(error:unknown):{error:string;detail?:string}
   return {error:"The quotation could not be prepared. Try again or edit the payment. No payment was submitted.",detail:"quote_unavailable"};
 }
 
-export const CLAIM_MARGIN_SECONDS=60;
+const CLAIM_MARGIN_SECONDS=60;
 
 // Read the current SDK record through its public covenant/profile validators.
 // This is an ephemeral exit-policy view, never another persisted swap format.
@@ -92,17 +93,15 @@ export function lightningExitTerms(record:CorridorSwapRecord){
   const facts=lightningInvoice(invoice);
   if(facts.paymentHash!==record.lock.hash||hex(ripemd160(unhex(facts.paymentHash)))!==hex(script.options.preimageHash))
     throw new Error("Lightning Bitcoin recovery invoice hash differs.");
-  if(incoming){
-    verifyReceiveInvoice({invoice,decode:lightningInvoice,paymentHash:facts.paymentHash,
-      quote:{from_amount:fundAmount,valid_until:record.expiresAt} as Parameters<typeof verifyReceiveInvoice>[0]["quote"]});
-    if(record.profile.expectedAmount!==expectedAmount||typeof record.profile.payoutAddress!=="string"||
-      hex(ArkAddress.decode(record.profile.payoutAddress).pkScript)!==script.payoutScript||
-      record.refundLocktime-record.expiresAt<MIN_CLAIM_WINDOW_SECONDS)
-      throw new Error("Lightning Bitcoin recovery payout or claim window differs.");
-  }else if(facts.amountSats!==expectedAmount)throw new Error("Lightning Bitcoin refund invoice amount differs.");
+  if(facts.amountSats!==(incoming?fundAmount:expectedAmount))
+    throw new Error("Lightning Bitcoin recovery invoice amount differs.");
+  if(incoming&&(record.profile.expectedAmount!==expectedAmount||typeof record.profile.payoutAddress!=="string"||
+    hex(ArkAddress.decode(record.profile.payoutAddress).pkScript)!==script.payoutScript||
+    !Number.isSafeInteger(record.expiresAt)||record.refundLocktime-record.expiresAt<MIN_CLAIM_WINDOW_SECONDS))
+    throw new Error("Lightning Bitcoin recovery payout or claim window differs.");
   return {id:record.id,script,descriptor,incoming,paymentHash:facts.paymentHash,expectedAmount,fundAmount,claim:incoming?rfqClaimSecretOf(native):undefined};
 }
-export function requireClaimWindow(record:CorridorSwapRecord,now=Date.now()) {
+function requireClaimWindow(record:CorridorSwapRecord,now=Date.now()) {
   if(record.refundLocktime*1000-now<CLAIM_MARGIN_SECONDS*1000)
     throw new Error("Lightning refund deadline is too close. Keep the saved exit package; no new preimage will be disclosed.");
 }
@@ -135,7 +134,7 @@ export async function lightningExitPolicy(material:ExitMaterial,records:Map<stri
       throw new Error("Lightning Bitcoin recovery signer is not owned by this phrase.");
     const sweep=readExitPackage(material).steps.find(step=>step.kind==="sweep");
     if(!sweep)throw new Error("Lightning Bitcoin recovery is missing its exact sweep.");
-    const tx=Transaction.fromRaw(unhex(sweep.hex)),inputs=exitInputs(material);
+    const tx=rawTx(sweep.hex),inputs=exitInputs(material);
     const leaf=incoming?script.unilateralClaim():script.unilateralRefundWithoutReceiver();
     if(tx.inputsLength!==inputs.length||material.claim&&(!incoming||material.claim!==value.id))throw new Error("Lightning Bitcoin claim input set differs.");
     for(const [i,expected]of inputs.entries()){
@@ -163,10 +162,9 @@ export async function lightningExitPolicy(material:ExitMaterial,records:Map<stri
   }
 }
 
-// SDK 0.5.0 prepares one sweep per VTXO. completeUnroll builds multiple inputs
-// but drops HTLC extraWitness. This adapter uses public Transaction/estimator/
-// signer APIs for one fixed input set; it does no selection, signing crypto or
-// transport. Reuse the saved SDK leaves/witnesses; never rewrite those packages.
+// The SDK prepares one sweep per VTXO. Its multi-input completeUnroll omits
+// HTLC extraWitness. Reuse the saved leaves and witnesses for this fixed set
+// of inputs. The SDK handles fee estimation and signing.
 export async function prepareCombinedClaim(materials:ExitMaterial[],records:Map<string,{record:RecoveryRecord}>,identity:MnemonicIdentity,feeWallet:OnchainWallet,feeRate:number){
   if(materials.length<2||materials.length>100||!Number.isSafeInteger(feeRate)||feeRate<1)throw new Error("Lightning combined recovery needs 2–100 exact inputs and a fee estimate.");
   const ordered=[...materials].sort((a,b)=>a.outpoint.localeCompare(b.outpoint)),policies=[];
@@ -190,9 +188,9 @@ export async function prepareCombinedClaim(materials:ExitMaterial[],records:Map<
     for(const step of pkg.steps)if(step.kind==="bump"){
       const previous=transactions.get(step.parentTxid);
       if(previous&&previous.hex!==step.parentHex)throw new Error("Conflicting Lightning ancestors.");
-      transactions.set(step.parentTxid,Transaction.fromRaw(unhex(step.parentHex)));
+      transactions.set(step.parentTxid,rawTx(step.parentHex));
     }
-    const input=Transaction.fromRaw(unhex(sweep.hex)).getInput(0),witness=input.finalScriptWitness!;
+    const input=rawTx(sweep.hex).getInput(0),witness=input.finalScriptWitness!;
     templates.push({sweep,witness});
     tx.addInput({txid:input.txid,index:input.index,sequence:input.sequence,sighashType:0,tapLeafScript:[script.unilateralClaim()],
       witnessUtxo:{script:script.pkScript,amount:BigInt(material.value)}});
@@ -254,7 +252,7 @@ async function saveLightningRefund(wallet:Wallet,keys:WalletKeys,record:Corridor
 type LightningProgressIssue="provider"|"restored"|"attempt_missing"|"record_changed";
 // One display projection for live updates and lazy receipt inspection. Reading
 // a saved record never resumes the manager or grants financial authority.
-export function lightningView(record:CorridorSwapRecord,issue?:LightningProgressIssue):Pick<WalletState,"lightning"|"lightningSend">{
+function lightningView(record:CorridorSwapRecord,issue?:LightningProgressIssue):Pick<WalletState,"lightning"|"lightningSend">{
   const attemptStatus=lightningAttemptStatus(record);
   const recoveryIssue=lightningRecordIssue(record)??(
     issue==="attempt_missing"||issue==="record_changed"?issue:undefined);
@@ -527,15 +525,12 @@ export class ReceivingSession {
       let quote=this.quote;
       if(quote?.id!==command.id){
         const record=await connection.swaps.getSwapRecord(command.id);this.current(connection);
-        if(record?.family!=="rfq"||record.kind!=="lightning_send")throw new WalletRefusal("Review this Lightning invoice again.");
+        if(record?.family!=="rfq"||record.kind!=="lightning_send"||record.id!==command.id)throw new WalletRefusal("Review this Lightning invoice again.");
         if(record.attempts?.length||record.recovery||record.fundingTxid){
           await client.stop();this.current(connection);await client.start();return;
         }
-        // Accept persisted consent using the SDK's own public projection. No
-        // new RFQ or replacement terms; this local record predates any attempt.
-        const saved=(await client.swaps({family:"rfq"})).find(swap=>swap.id===`rfq:${command.id}`);this.current(connection);
-        if(!saved)throw new WalletRefusal("The saved quote is unavailable. Review the invoice again.");
-        quote={...saved,id:record.id};
+        if(!readableRecord(record))throw new WalletRefusal("The saved quote is unavailable. Review the invoice again.");
+        quote={...swapOf(record,recordOutcome(record)),id:record.id};
       }
       const approved=this.state.lightningSend;
       if(approved?.id!==quote.id||quote.route.take.instrument.kind!=="invoice"||approved.invoice!==quote.route.take.instrument.bolt11||

@@ -1,13 +1,14 @@
 import {loginFixtureAdmin} from "./amber-fixture";
-import {receiveArkAddress, reviewFundedTake,confirmFundedTake} from "./helpers";
-import {reviewRuling} from "../../scripts/live-browser";
-import {confirmOffer,prepareOfferReview,submitStatementWithoutChat} from "./helpers";
+import {receiveArkAddress,submitStatementWithoutChat,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
+import {
+  reviewFundedTake,confirmFundedTake,reviewRuling,confirmOffer,prepareOfferReview,navigate,
+  confirmTradeAction,openSavedTrade,
+} from "../../scripts/live-browser";
 import { test, expect } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
 import { relayFixture } from "./relay-fixture";
-import {navigate,confirmTradeAction,unlockWallet,openSavedTrade,createConnectedWallet,setupParticipants} from "./helpers";
-import { rulingSigner } from "../src/trade/model";
+import { details, rulingSigner } from "../src/trade/model";
 import { uiCapture } from "./ui-review";
 
 for (const makerRole of ["buyer", "seller"] as const) for (const outcome of ["release", "dispute"] as const)
@@ -121,7 +122,10 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     await expect(room).toHaveAttribute("data-trade-state","funded",{timeout:30000});
     const funded = await f.trade(id!);
     expect(funded).toMatchObject({ principal_sats: "123460", fiat_minor: "12346", maker_bond_sats: "10000", taker_bond_sats: "6173", maker_fee_sats: "618", taker_fee_sats: "1235" });
-    expect(JSON.parse(funded.details!)).toMatchObject({makerBondPaired:true,paymentMethods:["ach","wise"],paymentMethod:"wise"});
+    const fundedTerms=details(funded);
+    expect(fundedTerms).toMatchObject({makerBondPaired:true,paymentOptions:[{method:"ach"},{method:"wise"}],paymentMethod:"wise"});
+    expect(funded.trade_window).toBe(fundedTerms.paymentOptions[0].seconds);
+    expect(fundedTerms.deadline!-fundedTerms.paymentReadyAt!).toBe(fundedTerms.paymentOptions[1].seconds);
     if (outcome === "release") {
       await buyer.getByRole("button", { name: "I've sent 123.46 USD", exact: true }).click();
       await buyer.getByRole("button", { name: "Confirm payment sent", exact: true }).click();

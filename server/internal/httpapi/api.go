@@ -52,7 +52,7 @@ type API struct {
 		SubmitTx(context.Context, string, []string) (string, string, []string, error)
 		FinalizeTx(context.Context, string, []string) error
 	}
-	WalletNetwork   *WalletNetwork
+	WalletNetwork   *wire.WalletNetwork
 	TradeAuthority  *market.Authority
 	Standing        *market.StandingAuthority
 	feeMu           sync.Mutex
@@ -339,7 +339,7 @@ type snapshotInput struct {
 func (a *API) snapshotCall(ctx context.Context, session authSession, in snapshotInput) (wire.Snapshot, *applicationError) {
 	if in.Recent {
 		proof := in.Authorization
-		if proof == nil || proof.Command.Action != "archive" || proof.Command.Scope != nil || market.ValidateWriter(proof.Command) != nil || !market.Verify(proof.Command.Key, proof.CoordinationSignature, market.WriterBytes(proof.Command)) || !market.Verify(proof.Command.Device, proof.DeviceSignature, market.WriterBytes(proof.Command)) {
+		if proof == nil || proof.Command.Action != "archive" || authenticateWriter(*proof) != nil {
 			return wire.Snapshot{}, &applicationError{403, "recent_authorization", "Account read authorization is required."}
 		}
 		if len(in.Known) > 50 {

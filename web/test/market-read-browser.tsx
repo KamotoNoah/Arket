@@ -41,7 +41,7 @@ export async function disputeRenewalProbe(){
  const button=(name:string)=>[...host.querySelectorAll("button")].find(item=>item.textContent===name);
  try{
   await act(async()=>render(0));
-  const summary=[...host.querySelectorAll("summary")].find(item=>item.textContent==="Escrow renewal")!;
+  const summary=[...host.querySelectorAll("summary")].find(item=>item.textContent==="Escrow details")!;
   const retry=button("Check escrow renewal")!;
   const quiet=!retry.checkVisibility()&&!!host.querySelector("textarea")&&!host.textContent?.includes("If payment is still unresolved");
   await act(async()=>summary.click());
@@ -51,7 +51,7 @@ export async function disputeRenewalProbe(){
   await act(async()=>recovery.click());
   await until(()=>checks===3);
   await act(async()=>render(1));
-  return {quiet,actionable,recoveryOpened,checks,cleared:!button("Open backup & recovery")&&!host.textContent?.includes("Escrow renewal")};
+  return {quiet,actionable,recoveryOpened,checks,cleared:!button("Open backup & recovery")&&!host.textContent?.includes("Escrow details")};
  }finally{await act(async()=>root.unmount());host.remove();}
 }
 
@@ -60,10 +60,8 @@ export async function tradeFailureProbe(){
  const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
  const fixture=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"});
  const {state,actor}=fixture;
- const terms=details(fixture.trade);
- terms.directFunding={fundingWindow:5400};
- terms.fundingDeadline=terms.matchedAt!+5400;
- const trade={...fixture.trade,details:JSON.stringify(terms)};
+ const {trade}=fixture;
+ const terms=details(trade);
  const calls:string[]=[];
  const actions:TradeRoomActions={...wallet,prepareMarketplace:async()=>{},
   tradeAction:async({action})=>{calls.push(action);throw new Error("Financial trade: fixture refusal");},

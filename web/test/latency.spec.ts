@@ -2,7 +2,11 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,receiveArkAddress,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,reviewFundedTake,confirmFundedTake,openSavedTrade} from "./helpers";
+import {createWallet,receiveArkAddress} from "./helpers";
+import {
+  navigate,prepareOfferReview,confirmOffer,confirmTradeAction,reviewFundedTake,confirmFundedTake,
+  openSavedTrade,
+} from "../../scripts/live-browser";
 
 test("fresh publication and verified conversation reuse across trade switches",async({browser})=>{
   test.setTimeout(120000);

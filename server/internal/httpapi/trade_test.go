@@ -158,7 +158,7 @@ func TestWithdrawalReservesAgainstMatchAndRetainsExactReceipt(t *testing.T) {
 	d, _ := market.ReadDetails(fixture.Trade)
 	authority.CheckpointScript = fixture.Checkpoint
 	reader := &tradeIndexer{}
-	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	server := httptest.NewServer(api.testHandler(nil))
 	defer server.Close()
 	maker, taker := newBrowser(t, server), newBrowser(t, server)
@@ -246,22 +246,27 @@ func (f *tradeIndexer) GetVtxos(_ context.Context, opts ...indexer.GetVtxosOptio
 func (f *tradeIndexer) GetVirtualTxs(context.Context, []string, ...indexer.PageOption) (*indexer.VirtualTxsResponse, error) {
 	return &indexer.VirtualTxsResponse{}, nil
 }
+func fixturePaymentOptions(methods ...string) []market.PaymentOption {
+	var options []market.PaymentOption
+	for _, method := range methods {
+		options = append(options, market.PaymentOption{Method: method, Class: market.MethodSpeedClass(method), Seconds: 86400})
+	}
+	return options
+}
 func tradeSigned(b *browser, t wire.Trade, action wire.TradeCommandAction, payload any) wire.SignedTradeCommand {
 	if p, ok := payload.(market.TradePayload); ok {
 		if action == "draft" {
 			p.Policy = market.PolicyID
+			p.Reserve = market.ConfiguredEscrowReserve()
 			p.Currency = "USD"
-			if len(p.PaymentMethods) == 0 {
-				p.PaymentMethods = []string{"ach"}
+			if p.PaymentOptions == nil {
+				p.PaymentOptions = fixturePaymentOptions("ach")
 			}
 			if p.PublicDuration == 0 {
 				p.PublicDuration = 86400
 			}
-			if p.PaymentMethod == "" {
-				p.PaymentMethod = p.PaymentMethods[0]
-			}
 			response := b.invoke("rates", map[string]string{"currency": "USD"})
-			var quote market.RateQuote
+			var quote wire.ExchangeRate
 			if response.Status != 200 || json.Unmarshal([]byte(response.Payload), &quote) != nil {
 				panic("fixture rate unavailable")
 			}
@@ -274,12 +279,6 @@ func tradeSigned(b *browser, t wire.Trade, action wire.TradeCommandAction, paylo
 			}
 			amount, _ := strconv.ParseInt(p.Minimum, 10, 64)
 			p.MinimumFiat = strconv.FormatInt(amount/10, 10)
-			if p.Window == 0 {
-				p.Window = 86400 // the advertised standard-rail default
-			}
-			for _, method := range p.PaymentMethods {
-				p.PaymentOptions = append(p.PaymentOptions, market.PaymentOption{Method: method, Class: market.MethodSpeedClass(method), Seconds: p.Window})
-			}
 		}
 		if p.Standing == nil {
 			switch {
@@ -320,7 +319,7 @@ func signFixtureTrade(b *browser, t wire.Trade, action wire.TradeCommandAction, 
 	signed.Recovery = &recovery
 	return signed
 }
-func fundedBuyerListing(t *testing.T, network *WalletNetwork) (*API, *browser, *browser, *browser, wire.Trade, *tradeIndexer) {
+func fundedBuyerListing(t *testing.T, network *wire.WalletNetwork) (*API, *browser, *browser, *browser, wire.Trade, *tradeIndexer) {
 	t.Helper()
 	db, _ := setup(t)
 	authority, e := market.NewAuthority("")
@@ -420,14 +419,14 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 		t.Fatalf("preparing a take changed the public order book: %v %+v", err, book.Trades)
 	}
 	d, _ := market.ReadDetails(listed)
-	d.DirectFunding = nil
-	settleDetails(t, db, listed.Id, &d)
+	if _, err := db.Pool.Exec(t.Context(), `UPDATE arket_v1.trades SET details=(details::jsonb - 'directFunding')::text WHERE id=$1`, tradeUUID(listed.Id)); err != nil {
+		t.Fatal(err)
+	}
 	reads := reader.reads
 	refusal := a.invoke("command", ca)
 	if refusal.Status != 409 || reader.reads != reads {
 		t.Fatalf("offer without signed funding terms reached matching: %d %s", refusal.Status, refusal.Payload)
 	}
-	d.DirectFunding = pa.DirectFunding
 	settleDetails(t, db, listed.Id, &d)
 	wrong := pa
 	wrong.Principal = "123457"
@@ -527,7 +526,7 @@ func assertTakeReturn(t *testing.T, loser *browser, lost wire.SignedTradeCommand
 }
 
 func TestFundedTakeAfterSignerRetirement(t *testing.T) {
-	network := &WalletNetwork{Signer: "03" + deployment.RetiredSignerKeys()[0], Fixture: true}
+	network := &wire.WalletNetwork{Signer: "03" + deployment.RetiredSignerKeys()[0], Fixture: true}
 	api, _, a, b, listed, reader := fundedBuyerListing(t, network)
 	d, err := market.ReadDetails(listed)
 	if err != nil || !deployment.RetiredSigner(d.Operator) {
@@ -655,7 +654,7 @@ try{
 	// A fixture that skips the HTTP match still carries the coordinator's
 	// authenticated stamp: the authority signs its own match time exactly as
 	// the matched transition would, so later executions verify real proofs.
-	if d.MatchProof == nil && d.Window >= market.MinWindow && d.MatchedAt > 0 {
+	if d.MatchProof == nil && d.OfferWindow() >= market.MinWindow && d.MatchedAt > 0 {
 		proof, e := authority.SignMatch(context.Background(), f.Trade.Id, d)
 		if e != nil {
 			t.Fatal(e)
@@ -666,12 +665,12 @@ try{
 	// A funded fixture has already passed its verified payout transition, so
 	// it carries the coordinator's authenticated readiness clock exactly as
 	// the real transition would have committed it.
-	if d.TimingProof == nil && d.Window >= market.MinWindow && (state == "funded" || state == "payment_sent" || state == "cancelling") {
+	if d.TimingProof == nil && d.OfferWindow() >= market.MinWindow && (state == "funded" || state == "payment_sent" || state == "cancelling") {
 		readyAt := d.MatchedAt
 		if readyAt <= 0 {
 			readyAt = time.Now().Unix() - 60
 		}
-		timing, e := authority.SignTiming(context.Background(), f.Trade.Id, d.Generation, d.Window, readyAt, d.PaymentMethod)
+		timing, e := authority.SignTiming(context.Background(), f.Trade.Id, d, readyAt)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -679,7 +678,7 @@ try{
 		market.PutDetails(&f.Trade, d)
 	}
 	reader := &tradeIndexer{}
-	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	server := httptest.NewServer(api.testHandler(nil))
 	t.Cleanup(server.Close)
 	maker, taker := newBrowser(t, server), newBrowser(t, server)
@@ -2069,7 +2068,7 @@ try {
 					d.MatchProof = &mp
 				}
 				if d.TimingProof == nil {
-					tp, _ := f.authority.SignTiming(context.Background(), fixture.Trade.Id, d.Generation, d.Window, d.PaymentReadyAt, d.PaymentMethod)
+					tp, _ := f.authority.SignTiming(context.Background(), fixture.Trade.Id, d, d.PaymentReadyAt)
 					d.TimingProof = &tp
 				}
 				fixture.Trade.Maker = f.buyer.actor
@@ -2519,12 +2518,12 @@ try {
 					signedRenew := tradeSigned(opener, ruled, "renew_escrow", renew)
 					if mode == "accepted-dispatched" {
 						writer := market.TradeWriterKey(opener.actor, ruled.Id, ruledDetails.Generation)
-						if _, err := f.db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.wallet_writers(key,device,fence,expires_at,active_operation)
-							VALUES($1,$2,1,clock_timestamp(),$3)`, writer, opener.actor, retiredOperation); err != nil {
+						if _, err := f.db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.wallet_writers(key,device,fence,expires_at)
+							VALUES($1,$2,1,clock_timestamp())`, writer, opener.actor); err != nil {
 							t.Fatal(err)
 						}
-						if _, err := f.db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,device,fence,dispatched,effect_started)
-							VALUES($1,$2,'submit',$2,$3,1,true,true)`, writer, retiredOperation, opener.actor); err != nil {
+						if _, err := f.db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,effect_started,account_key,input_points)
+							VALUES($1,$2,'submit',$2,true,$3,ARRAY[$4::text])`, writer, retiredOperation, opener.actor, retiredPoint); err != nil {
 							t.Fatal(err)
 						}
 						refused := opener.call(t, "command", signedRenew, 409, nil)
@@ -2554,12 +2553,12 @@ try {
 					opener.call(t, "command", signedRenew, 200, &receipt)
 					if accepted {
 						// A delayed writer must be rejected before it can arm the old payout.
-						command := wire.WriterCommand{OperationId: retiredOperation, Action: "dispatch", Scope: &struct {
+						command := wire.WriterCommand{Key: opener.actor, Digest: randomToken(), OperationId: retiredOperation, Action: "dispatch", Phase: "submit", Scope: &struct {
 							Actor      string `json:"actor"`
 							Generation string `json:"generation"`
 							TradeId    string `json:"trade_id"`
 						}{Actor: opener.actor, Generation: ruledDetails.Generation, TradeId: ruled.Id}}
-						out, err := f.db.ExecuteWriter(t.Context(), command, nil, nil, func(context.Context) error {
+						out, err := f.db.ExecuteWriter(t.Context(), command, fixtureDispatch(command), func(context.Context) error {
 							t.Fatal("retired payout reached provider preflight")
 							return nil
 						}, func(context.Context) ([]byte, error) {
@@ -2570,7 +2569,7 @@ try {
 							t.Fatalf("retired payout dispatch: %d %s %v", out.Status, out.Body, err)
 						}
 						command.OperationId = strings.Repeat("88", 32)
-						out, err = f.db.ExecuteWriter(t.Context(), command, nil, nil, func(context.Context) error {
+						out, err = f.db.ExecuteWriter(t.Context(), command, fixtureDispatch(command), func(context.Context) error {
 							t.Fatal("another payout reached preflight on escrow reserved for renewal")
 							return nil
 						}, nil, retiredPoint)
@@ -2709,7 +2708,7 @@ func TestSweptMakerBondReturnsOnlyToOriginalWallet(t *testing.T) {
 		Script: lock.Script, ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
 	}}}
 	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority,
-		Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+		Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	server := httptest.NewServer(api.testHandler(nil))
 	defer server.Close()
 	maker, other := newBrowser(t, server), newBrowser(t, server)

@@ -1,4 +1,4 @@
-import {useEffect, useId, useRef, useState, type FormEvent} from "react";
+import {useEffect, useId, useRef, useState, type SubmitEvent} from "react";
 import {ArrowUpRight, Check, ChevronRight, Copy, Plus} from "lucide-react";
 import {currencies, currencyMinor, minorText, parsePremium, paymentMethod, paymentMethods} from "../trade/catalog";
 import {Button, Dialog, Field, Notice} from "../ui/controls";
@@ -39,7 +39,7 @@ function OfferFilter({rule, onApply, onRemove, onClose}: {
   const [error, setError] = useState("");
   const all = side === "either" && !currency && !method && !min.trim() && !max.trim();
 
-  function apply(event: FormEvent) {
+  function apply(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     try {
       const minMinor = low.trim() ? currencyMinor(low.trim(), currency) : undefined;
@@ -249,7 +249,7 @@ export default function TelegramSettings() {
     </div>}
     {!available ? <Notice tone="caution">Telegram alerts are unavailable on this platform. {retry}</Notice> :
       <>
-        {!linked && !pairing && <p>Get updates in a private Telegram chat, even when Arket is closed.</p>}
+        {!linked && !pairing && <p>Get alerts in a private Telegram chat.</p>}
         {pairing && (expired
           ? <Notice tone="caution">Your connection link has expired. {newLink}</Notice>
           : <div className="telegram-pairing">

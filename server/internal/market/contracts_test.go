@@ -15,7 +15,7 @@ func TestContractRequiresIndependentKeys(t *testing.T) {
 	trade := wire.Trade{MakerRole: "seller"}
 	for _, paired := range []bool{false, true} {
 		d := testEscrowParticipants(t)
-		d.DirectFunding = &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}
+		d.DirectFunding = wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}
 		d.LatestMatchAt, d.MakerBondPaired = 1800000000, paired
 		if _, err := Contract(trade, d, "maker_bond"); err != nil {
 			t.Fatal(err)
@@ -63,7 +63,7 @@ func TestCompiledContractParity(t *testing.T) {
 			Arbiter: vectors.Keys[2], Operator: vectors.Keys[3], Delay: c.Seconds, MakerBondPaired: c.Paired,
 		}
 		if c.PenaltyAt != 0 {
-			d.DirectFunding = &wire.DirectFundingTerms{FundingWindow: MinFundingWindow}
+			d.DirectFunding = wire.DirectFundingTerms{FundingWindow: MinFundingWindow}
 			d.LatestMatchAt = c.PenaltyAt - MinFundingWindow
 		}
 		tree, err := Contract(trade, d, "maker_bond")

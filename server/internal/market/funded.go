@@ -36,7 +36,6 @@ type Participant struct {
 	Chat           string `json:"chat"`
 	Address        string `json:"address"`
 	PayoutKey      string `json:"payoutKey"`
-	PayoutDelegate string `json:"payoutDelegate,omitempty"`
 	BitcoinAddress string `json:"bitcoinAddress"`
 	Appearance     string `json:"appearance,omitempty"`
 }
@@ -238,11 +237,10 @@ type TradeDetails struct {
 	ExpiryReturn            *MakerPenalty                      `json:"expiryReturn,omitempty"`
 	BitcoinRecoveryRuling   string                             `json:"bitcoinRecoveryRuling,omitempty"`
 	PaymentOptions          []PaymentOption                    `json:"paymentOptions"`
-	DirectFunding           *wire.DirectFundingTerms           `json:"directFunding,omitempty"`
+	DirectFunding           wire.DirectFundingTerms            `json:"directFunding"`
 	FundingDeadline         int64                              `json:"fundingDeadline,omitempty"`
-	Reserve                 int64                              `json:"reserve,omitempty"`
-	SWIFT                   *SWIFTProfile                      `json:"swift,omitempty"`
-	PaymentMethods          []string                           `json:"paymentMethods"`
+	Reserve                 int64                              `json:"reserve"`
+	SWIFT                   *wire.SWIFTProfile                 `json:"swift,omitempty"`
 	LatestMatchAt           int64                              `json:"latestMatchAt"`
 	PublicDuration          int64                              `json:"publicDuration"`
 	PublicUntil             int64                              `json:"publicUntil,omitempty"`
@@ -252,8 +250,8 @@ type TradeDetails struct {
 	PremiumBps              int64                              `json:"premiumBps,omitempty"`
 	ContractDescription     string                             `json:"contractDescription,omitempty"`
 	MinimumFiat             string                             `json:"minimumFiat"`
-	Rate                    RateQuote                          `json:"rate"`
-	AcceptedRate            *RateQuote                         `json:"acceptedRate,omitempty"`
+	Rate                    wire.ExchangeRate                  `json:"rate"`
+	AcceptedRate            *wire.ExchangeRate                 `json:"acceptedRate,omitempty"`
 	PaymentMethod           string                             `json:"paymentMethod"`
 	Approvers               string                             `json:"approvers,omitempty"`
 	RulingSelection         *RulingSelection                   `json:"rulingSelection,omitempty"`
@@ -266,7 +264,6 @@ type TradeDetails struct {
 	PriorRuling             *wire.SignedTradeCommand           `json:"priorRuling,omitempty"`
 	PriorRulingConsent      *wire.SignedTradeCommand           `json:"priorRulingConsent,omitempty"`
 	PriorRulingSelection    *RulingSelection                   `json:"priorRulingSelection,omitempty"`
-	RetiredCancellation     *wire.SignedTradeCommand           `json:"retiredCancellation,omitempty"`
 	RenewalHistory          []EscrowRenewalRecord              `json:"renewalHistory,omitempty"`
 	ReadinessProof          *DisputeRefreshProof               `json:"readinessProof,omitempty"`
 	ReadinessRenewal        *wire.SignedTradeCommand           `json:"readinessRenewal,omitempty"`
@@ -312,7 +309,6 @@ type TradeDetails struct {
 	TimingProof       *TimingProof `json:"timingProof,omitempty"`
 	MatchedAt         int64        `json:"matchedAt,omitempty"`
 	MatchProof        *MatchProof  `json:"matchProof,omitempty"`
-	Window            int64        `json:"window,omitempty"`
 }
 type TradePayload struct {
 	PayoutDigest     string                   `json:"payoutDigest,omitempty"`
@@ -327,15 +323,14 @@ type TradePayload struct {
 	DirectFunding    *wire.DirectFundingTerms `json:"directFunding,omitempty"`
 	Take             *wire.TakeTerms          `json:"take,omitempty"`
 	Reserve          int64                    `json:"reserve,omitempty"`
-	SWIFT            *SWIFTProfile            `json:"swift,omitempty"`
-	PaymentMethods   []string                 `json:"paymentMethods,omitempty"`
+	SWIFT            *wire.SWIFTProfile       `json:"swift,omitempty"`
 	LatestMatchAt    int64                    `json:"latestMatchAt"`
 	PublicDuration   int64                    `json:"publicDuration,omitempty"`
 	PremiumBps       int64                    `json:"premiumBps,omitempty"`
 	Bitcoin          *BitcoinSettlement       `json:"bitcoin,omitempty"`
 	BitcoinSelection bool                     `json:"bitcoinSelection,omitempty"`
 	MinimumFiat      string                   `json:"minimumFiat,omitempty"`
-	Rate             *RateQuote               `json:"rate,omitempty"`
+	Rate             *wire.ExchangeRate       `json:"rate,omitempty"`
 	Currency         string                   `json:"currency,omitempty"`
 	PaymentMethod    string                   `json:"paymentMethod,omitempty"`
 	Approvers        string                   `json:"approvers,omitempty"`
@@ -368,10 +363,9 @@ type TradePayload struct {
 	Ciphers          []string                 `json:"ciphers,omitempty"`
 	Cipher           string                   `json:"cipher,omitempty"`
 	Commitment       string                   `json:"commitment,omitempty"`
-	Standing         *StandingPresentation    `json:"standing,omitempty"`
+	Standing         *StandingWindowEnvelope  `json:"standing,omitempty"`
 	Count            int                      `json:"count,omitempty"`
 	Blinded          string                   `json:"blinded,omitempty"`
-	Window           int64                    `json:"window,omitempty"`
 
 	ContractDescription string `json:"contractDescription,omitempty"`
 	AcceptedDescription string `json:"acceptedDescription,omitempty"`
@@ -380,14 +374,18 @@ type TradePayload struct {
 // DecodeTradePayload admits a single signed object. Unknown fields could
 // otherwise silently change the meaning of the wallet's authorization.
 func DecodeTradePayload(payload string) (TradePayload, error) {
-	payload = strings.TrimSpace(payload)
-	decoder := json.NewDecoder(strings.NewReader(payload))
-	decoder.DisallowUnknownFields()
 	var p TradePayload
-	if !strings.HasPrefix(payload, "{") || decoder.Decode(&p) != nil || decoder.InputOffset() != int64(len(payload)) {
+	if !decodeSignedObject(payload, &p) {
 		return TradePayload{}, errors.New("invalid trade payload")
 	}
 	return p, nil
+}
+
+func decodeSignedObject(payload string, target any) bool {
+	payload = strings.TrimSpace(payload)
+	decoder := json.NewDecoder(strings.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	return strings.HasPrefix(payload, "{") && decoder.Decode(target) == nil && decoder.InputOffset() == int64(len(payload))
 }
 
 func TradeCommandBytes(c wire.TradeCommand) []byte {
@@ -494,7 +492,7 @@ func ValidPerson(p Participant, operator string) bool {
 	if p.Appearance != "" && (!ValidKey(p.Appearance)) {
 		return false
 	}
-	address, err := ReceivingAddress(p.PayoutKey, operator, p.PayoutDelegate)
+	address, err := ReceivingAddress(p.PayoutKey, operator)
 	return err == nil && address == p.Address
 }
 func AddressScript(address, operator string) ([]byte, error) {
@@ -538,7 +536,7 @@ func Contract(t wire.Trade, d TradeDetails, role string) (*script.TapscriptsVtxo
 		if e != nil {
 			return nil, e
 		}
-		if d.DirectFunding == nil || !ValidFundingWindow(d.DirectFunding.FundingWindow) || d.LatestMatchAt < 500000000 || d.LatestMatchAt > 0xffffffff-d.DirectFunding.FundingWindow {
+		if !d.ValidFundingTerms() {
 			return nil, errors.New("invalid publication bond maturity")
 		}
 		penaltyAt := arklib.AbsoluteLocktime(d.LatestMatchAt + d.DirectFunding.FundingWindow)
@@ -1023,6 +1021,28 @@ type Authority struct {
 func (a *Authority) signMessage(ctx context.Context, message []byte) (string, error) {
 	digest := sha256.Sum256(message)
 	return a.Identity.SignMessage(ctx, digest[:])
+}
+
+// Authority messages use BIP340 over the SHA-256 of the domain-specific
+// bytes. Trader commands use Ed25519 over their original bytes.
+func verifyAuthorityMessage(key, signature string, message []byte) bool {
+	if len(signature) != 2*schnorr.SignatureSize {
+		return false
+	}
+	public, err := Key(key)
+	if err != nil {
+		return false
+	}
+	raw, err := hex.DecodeString(signature)
+	if err != nil {
+		return false
+	}
+	sig, err := schnorr.ParseSignature(raw)
+	if err != nil {
+		return false
+	}
+	digest := sha256.Sum256(message)
+	return sig.Verify(digest[:], public)
 }
 
 func NewAuthority(path string) (*Authority, error) {

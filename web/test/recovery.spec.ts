@@ -1,14 +1,13 @@
-import {openDisclosure,openSettingsSection,enterRestorePhrase} from "./helpers";
+import {password,readRecoveryPhrase,createWallet,configureRecovery,unlockWallet} from "./helpers";
+import {openDisclosure,openSettingsSection,enterRestorePhrase,navigate} from "../../scripts/live-browser";
 import { expect, test } from "@playwright/test";
 import { relayFixture } from "./relay-fixture";
-import { password, openSettings,navigate,readRecoveryPhrase} from "./helpers";
 import { finalizeEvent } from "nostr-tools/pure";
 import { deriveKeys } from "../src/wallet/keys";
-import { decodeRecovery, recoveryEvent } from "../src/wallet/recovery";
+import { decodeRecovery, recoveryBundle, recoveryDigest } from "../src/wallet/recovery";
 import {boardingFixture} from "./boarding-fixture";
 
 test("failed recovery audit retains the existing exact backup retry owner",async({browser})=>{
- const {createWallet,configureRecovery}=await import("./helpers");
  const a=await relayFixture(),b=await relayFixture(),f=await boardingFixture({recoveryRelays:[a.url,b.url]}),context=await browser.newContext(),page=await context.newPage();
  try{
   await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
@@ -18,9 +17,8 @@ test("failed recovery audit retains the existing exact backup retry owner",async
   await page.getByRole("button",{name:"Check recovery backups",exact:true}).click();
   await expect(page.getByText("A recovery service is unavailable",{exact:true}).filter({visible:true})).toBeVisible();b.disconnectOnRead=false;
   const keys=deriveKeys(phrase),entity="fixture:retry-after-audit",payload={fixture:true};
-  const event=recoveryEvent(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload});
+  const event=recoveryBundle(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload}).event;
   keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);
-  const {recoveryDigest}=await import("../src/wallet/recovery-store");
   await page.evaluate(async({account,record})=>{
    const db=await new Promise<IDBDatabase>((resolve,reject)=>{const request=indexedDB.open(`arket.v3.mutinynet:arket-local-v1.recovery:${account}`);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
    try{await new Promise<void>((resolve,reject)=>{const tx=db.transaction("records","readwrite");tx.objectStore("records").put(record);tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});}finally{db.close();}
@@ -64,7 +62,7 @@ test("large archives join stale local heads and restore without accepting a miss
       await expect(
         target.locator('[data-backup-audit="complete"]'),
       ).toBeVisible();
-      await openSettings(target);
+      await navigate(target,"Settings");
     };
     await configure(page);
     expect(a.records.size).toBe(0);
@@ -73,18 +71,18 @@ test("large archives join stale local heads and restore without accepting a miss
     try {
       const identity = { domain: "arket.recovery.v2" as const, network: "mutinynet" as const,
         entity: "fixture:chain", revision: 1, parent: null, payload: { fixture: true } };
-      let previous = recoveryEvent(key, identity);
+      let previous = recoveryBundle(key, identity).event;
       a.records.set(previous.id, previous); b.records.set(previous.id, previous);
       await openSettingsSection(page,"recovery");
     await openDisclosure(page,"Advanced recovery service addresses");
       await page.getByRole("button", { name: "Check recovery backups" }).click();
       await expect(page.getByRole("button", { name: "Check recovery backups" })).toBeEnabled();
       for (let revision = 2; revision <= 4; revision++) {
-        const event = recoveryEvent(key, {
+        const event = recoveryBundle(key, {
           ...identity,
           revision,
           parent: previous.id,
-        });
+        }).event;
         a.records.set(event.id, event);
         b.records.set(event.id, event);
         previous = event;
@@ -92,11 +90,11 @@ test("large archives join stale local heads and restore without accepting a miss
       for (let i = 0; i < 210; i++) {
         const event = finalizeEvent(
           {
-            ...recoveryEvent(key, {
+            ...recoveryBundle(key, {
               ...identity,
               entity: `item:${i}`,
               payload: { fixture: i },
-            }),
+            }).event,
             created_at: 1_700_000_000 + Math.floor(i / 5),
           },
           key,
@@ -164,7 +162,6 @@ test("live remote changes invalidate verification without downloading history or
   const a = await relayFixture(); const b = await relayFixture();
   const context = await browser.newContext();
   try {
-    const { createWallet, configureRecovery } = await import("./helpers");
     const page = await context.newPage();
     await page.goto("/");
     const phrase = await createWallet(page);
@@ -176,8 +173,8 @@ test("live remote changes invalidate verification without downloading history or
     const publications = [a.writes.length, b.writes.length];
     const key = deriveKeys(phrase).recovery;
     try {
-      const event = recoveryEvent(key, { domain: "arket.recovery.v2", network: "mutinynet",
-        entity: "external:essential", revision: 1, parent: null, payload: { fixture: "remote" } });
+      const event = recoveryBundle(key, { domain: "arket.recovery.v2", network: "mutinynet",
+        entity: "external:essential", revision: 1, parent: null, payload: { fixture: "remote" } }).event;
       a.publish(event); b.publish(event);
     } finally { key.fill(0); }
     await openSettingsSection(page,"recovery");
@@ -194,8 +191,7 @@ test("live remote changes invalidate verification without downloading history or
 });
 
 for(const width of [1440,390])test(`unavailable recovery service replaces through complete exact history without resetting the wallet: ${width}`,async({browser})=>{
-  const {createWallet,configureRecovery,navigate,openDisclosure,unlockWallet}=await import("./helpers");
-  const {boardingFixture}=await import("./boarding-fixture"),{uiCapture,uiReflow}=await import("./ui-review");
+  const {uiCapture,uiReflow}=await import("./ui-review");
   const a=await relayFixture(),b=await relayFixture(),c=await relayFixture();
   const f=await boardingFixture({recoveryRelays:[a.url,b.url]});
   const context=await browser.newContext({viewport:{width,height:width===390?844:900}});
@@ -207,8 +203,8 @@ for(const width of [1440,390])test(`unavailable recovery service replaces throug
     });});
     await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
     const keys=deriveKeys(phrase);
-    const root=recoveryEvent(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity:"fixture:replacement",revision:1,parent:null,payload:{fixture:true}});
-    const head=recoveryEvent(keys.recovery,{...decodeRecovery(keys.recovery,root),revision:2,parent:root.id,payload:{fixture:"head"}});keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);
+    const root=recoveryBundle(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity:"fixture:replacement",revision:1,parent:null,payload:{fixture:true}}).event;
+    const head=recoveryBundle(keys.recovery,{...decodeRecovery(keys.recovery,root),revision:2,parent:root.id,payload:{fixture:"head"}}).event;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);
     for(const relay of [a,b]){relay.records.set(root.id,root);relay.records.set(head.id,head);}
     await openSettingsSection(page,"recovery");
     await openDisclosure(page,"Advanced recovery service addresses");

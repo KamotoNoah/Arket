@@ -66,9 +66,6 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 	case "prepare":
 		review := market.TakeReview{Candidate: candidate, Terms: d, ActiveSigner: operator}
 		window, refusal := a.privateStanding(c, payload.Standing)
-		if window != nil {
-			window.WriterKey = market.TradeWriterKey(recovery.Account, c.TradeId, d.Generation)
-		}
 		if refusal != "" {
 			return nil, &applicationError{409, "take_admission", refusal}
 		}
@@ -80,8 +77,7 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		if err != nil {
 			return nil, internalError(err)
 		}
-		receipt, err = a.Store.PrepareTake(ctx, c, review, receipt, window,
-			store.TakeWriterGrant{Signature: signed.Signature, Actor: c.Actor, Funding: payload.Operation, Return: returnTx.UnsignedTx.TxID()})
+		receipt, err = a.Store.PrepareTake(ctx, signed, review, receipt, *window, payload.Operation, returnTx.UnsignedTx.TxID())
 		if errors.Is(err, store.ErrTakeAdmission) {
 			if _, settlementErr := market.SettlementAmounts(candidate); settlementErr != nil {
 				return nil, &applicationError{409, "take_admission", settlementErr.Error()}

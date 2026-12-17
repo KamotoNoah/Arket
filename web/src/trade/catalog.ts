@@ -4,7 +4,7 @@ export const currencies=catalog.currencies;
 export const paymentMethods=catalog.methods;
 const currenciesByCode=new Map(currencies.map(currency=>[currency.code,currency]));
 export const currencyInfo=(code:string)=>currenciesByCode.get(code);
-export type PaymentMethodEntry=(typeof paymentMethods)[number];
+type PaymentMethodEntry=(typeof paymentMethods)[number];
 const methodsByID=new Map(paymentMethods.map(method=>[method.id,method]));
 export const paymentMethod=(id:string)=>methodsByID.get(id);
 export const paymentMethodAsset=(method:PaymentMethodEntry)=>`/assets/payment-methods/${method.asset}`;
@@ -35,7 +35,7 @@ export function validContractDescription(text: unknown): text is string {
     Array.from(text).length <= CONTRACT_DESCRIPTION_LIMIT;
 }
 
-export type OfferTerms={economics?:TradeEconomics;paymentOptions?:import("./payment-timing").PaymentOption[];contractDescription?:string;role:"buyer"|"seller";principal:string;minimum:string;fiat:string;minimumFiat:string;currency:string;paymentMethod:string;paymentMethods:string[];publicDuration:number;appearance:string;rate:ExchangeRate;premiumBps?:number;swift?:import("./payment-timing").SWIFTProfile;reserve?:number;window?:number;fundingWindow?:number;autoPairSellerMaxSats?:string};
+export type OfferTerms={economics?:TradeEconomics;paymentOptions:import("./payment-timing").PaymentOption[];contractDescription?:string;role:"buyer"|"seller";principal:string;minimum:string;fiat:string;minimumFiat:string;currency:string;publicDuration:number;appearance:string;rate:ExchangeRate;premiumBps?:number;swift?:import("./payment-timing").SWIFTProfile;reserve:number;fundingWindow:number;autoPairSellerMaxSats?:string};
 function premiumFactor(premiumBps:number):bigint {
  if(!Number.isInteger(premiumBps)||premiumBps < -9999||premiumBps > 99900)throw new Error("Choose a premium between -99.99% and 999%, with up to two decimal places.");
  return BigInt(10000+premiumBps);
@@ -94,8 +94,8 @@ export function quotedOfferRange(low:string,high:string,rate:ExchangeRate,premiu
  return first<=last?{minimum:String(first),maximum:String(last)}:undefined;
 }
 
-export function validPaymentMethods(values:unknown,maximum=4):values is string[]{
- return Array.isArray(values)&&values.length>0&&values.length<=maximum&&new Set(values).size===values.length&&values.every(id=>typeof id==="string"&&!!paymentMethod(id));
+export function validPaymentMethods(values:unknown):values is string[]{
+ return Array.isArray(values)&&values.length>0&&values.length<=4&&new Set(values).size===values.length&&values.every(id=>typeof id==="string"&&!!paymentMethod(id));
 }
 type DraftDisplay={discardedAt?:number;draftExpiresAt?:number;reserved:boolean};
 export function inactiveDraft(trade:{state:string;details?:string},now=Date.now(),parsed?:DraftDisplay):boolean {

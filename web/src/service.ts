@@ -286,7 +286,7 @@ export class CoordinatorChannel{
  private assembly=new ServiceAssembly();private stop?:ReturnType<typeof relayHints>;private closed=false;session?:string;
  constructor(readonly connection:ServiceConnection,readonly pool:SimplePool=new ServicePool({enablePing:false,enableReconnect:false}),private readonly ownsPool=true,torRoute?:(ready:boolean)=>void){
   if(releaseIdentity)requireReleaseIdentity(connection,releaseIdentity);
-  if(connection.network!==NETWORK||(connection.coordinator??"arket-local-v1")!==COORDINATOR||!/^[0-9a-f]{64}$/.test(connection.service)||connection.relays.length<1||connection.relays.length>3)throw new Error("Invalid service connection.");
+  if(connection.network!==NETWORK||connection.coordinator!==COORDINATOR||!/^[0-9a-f]{64}$/.test(connection.service)||connection.relays.length<1||connection.relays.length>3)throw new Error("Invalid service connection.");
   for(const url of connection.relays){
     verifyRelayDeployment(new URL(url));
     this.routes.set(url,{frames:0,gap:true});this.routeSince.set(url,performance.now());
@@ -637,8 +637,6 @@ class ServicePool extends WalletRelayPool {
 
 let currentChannel:Promise<CoordinatorChannel>|undefined;
 let currentPool:SimplePool|undefined;
-// The worker session owns the public pool. Consumers close subscriptions only;
-// authenticated trade routes keep their separate recipient connections.
 // Locking ends the authenticated channel and its subscriptions; the relay
 // sockets stay open for the next unlock and close with the worker.
 export function coordinatorPool(){return currentPool??=new ServicePool({enablePing:false,enableReconnect:false});}

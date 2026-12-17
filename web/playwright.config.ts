@@ -25,8 +25,7 @@ const memory = Math.min(totalmem(), process.constrainedMemory() || totalmem());
 // Leave capacity for PostgreSQL, the coordinator and the Playwright runner.
 const workersByMemory = Math.floor((memory - 1024 ** 3) / (2 * 1024 ** 3));
 const workers = Math.max(1, Math.min(8, workersByCPU, workersByMemory));
-const serial = process.env.ARKET_PARALLEL_BROWSER === "0" ||
-  !!(process.env.ARKET_UI_REVIEW || process.env.ARKET_UI_LIGHTNING || process.env.ARKET_TRADE_PROFILE);
+const serial = !!(process.env.ARKET_UI_REVIEW || process.env.ARKET_UI_LIGHTNING || process.env.ARKET_TRADE_PROFILE);
 // These cases use private fixtures or read-only visual scenes. Keep cases
 // that mutate the shared coordinator or share writable files serialized.
 const isolatedSpecs = ["async-trade", "bitcoin-dispute-product", "bitcoin-recovery", "boarding-recovery", "early-cancel",

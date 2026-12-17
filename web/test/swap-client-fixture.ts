@@ -1,20 +1,22 @@
-import {toAtomicDecimal} from "@arkade-os/swap";
+import {
+  toAtomicDecimal,createSwapClient,InMemoryAssetSwapRepository,type SwapClient,
+  type CorridorSwapRecord,type SwapRecord,
+} from "@arkade-os/swap";
 import assert from "node:assert/strict";
 import type {TestContext} from "node:test";
-import {Wallet,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,
+import {ArkAddress,Wallet,RestOperatorProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryBatchRegistrationRepository,
  MnemonicIdentity,SingleKey,HDDescriptorProvider,resolveDescriptorSigner,DefaultContractHandler,Transaction,identityDescriptor,
- type ArkadeInfo,type ExtendedContractVtxo} from "@arkade-os/sdk";
-import {createSwapClient,InMemoryAssetSwapRepository,type SwapClient,type CorridorSwapRecord,type SwapRecord} from "@arkade-os/swap";
+ type OperatorInfo,type ExtendedContractVtxo} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
 import {offchainFixture} from "./offchain-fixture";
 import {arkFixtureInfo} from "./ark-fixture";
 import {fixtureSwap} from "./swap-record";
-import {fixtureInvoice,lightningSolver,fixtureHtlc,fixtureHtlcParams} from "./lightning-fixture";
+import {fixtureInvoice,lightningClientOptions,lightningSolver,fixtureHtlc,fixtureHtlcParams} from "./lightning-fixture";
 import {newPhrase} from "../src/wallet/keys";
+import {financialPSBT} from "../src/wallet/psbt";
 import {hex} from "../src/protocol";
 import {arkOnly,arkBalanceView} from "../src/wallet/ark";
 import {InputExclusions} from "../src/wallet/input-exclusions";
-import {lightningInvoice} from "../src/wallet/invoice";
 
 export async function swapClientFixture(t:TestContext,interruption?:string,hd=false){
  const sdk=await offchainFixture(),phrase=hd?newPhrase():undefined,root=phrase?MnemonicIdentity.fromMnemonic(phrase,{isMainnet:false}):SingleKey.fromRandomBytes();
@@ -42,11 +44,10 @@ export async function swapClientFixture(t:TestContext,interruption?:string,hd=fa
   tapTree:script.encode(),contractScript:hex(script.pkScript),status:{confirmed:false},createdAt:new Date()} as ExtendedContractVtxo];
  const observed=()=>{
   if(!indexed)return coins;
-  const complete=sdk.calls.submit.filter(r=>sdk.finalized.has(Transaction.fromPSBT(Uint8Array.from(atob(r.signedArkTx),c=>c.charCodeAt(0))).id));
-  const attempts=complete.map(r=>Transaction.fromPSBT(Uint8Array.from(atob(r.signedArkTx),c=>c.charCodeAt(0))));
-  const checkpoints=complete.flatMap(r=>r.checkpointTxs.map(p=>Transaction.fromPSBT(Uint8Array.from(atob(p),c=>c.charCodeAt(0)))));
+  const complete=sdk.calls.submit.map(r=>({tx:financialPSBT(r.signedArkTx),checkpoints:r.checkpointTxs})).filter(r=>sdk.finalized.has(r.tx.id));
+  const checkpoints=complete.flatMap(r=>r.checkpoints.map(financialPSBT));
   return [...coins.map(c=>{const cp=checkpoints.find(p=>hex(p.getInput(0).txid!)===c.txid&&p.getInput(0).index===c.vout);return cp?{...c,isSpent:true,spentBy:cp.id}:c;}),
-   ...attempts.flatMap(tx=>Array.from({length:tx.outputsLength},(_,vout)=>({txid:tx.id,vout,script:hex(tx.getOutput(vout).script!),value:Number(tx.getOutput(vout).amount),
+   ...complete.flatMap(({tx})=>Array.from({length:tx.outputsLength},(_,vout)=>({txid:tx.id,vout,script:hex(tx.getOutput(vout).script!),value:Number(tx.getOutput(vout).amount),
     isSpent:false,isSwept:false,isUnrolled:false,isPreconfirmed:false,status:{confirmed:false},createdAt:new Date()})))];
  };
  let store=new InMemoryAssetSwapRepository();
@@ -54,29 +55,26 @@ export async function swapClientFixture(t:TestContext,interruption?:string,hd=fa
   const phase=record.family==="rfq"?record.attempts?.at(-1)?.transaction.phase:undefined;
   if(fail&&fail===phase){fail=undefined;throw new Error("fixture storage unavailable at "+phase);}await save(record);
  });};bindFailure();await store.saveSwapRecord(swap);
- const provider=new class extends RestArkProvider{
-  override async getInfo(){return {...arkFixtureInfo(),signerPubkey:"02"+hex(sdk.operatorKey),forfeitPubkey:"02"+hex(sdk.operatorKey),checkpointTapscript:hex(sdk.serverUnrollScript.script)} as unknown as ArkadeInfo;}
+ const provider=new class extends RestOperatorProvider{
+  override async getInfo(){return {...arkFixtureInfo(),signerPubkey:"02"+hex(sdk.operatorKey),forfeitPubkey:"02"+hex(sdk.operatorKey),checkpointTapscript:hex(sdk.serverUnrollScript.script)} as unknown as OperatorInfo;}
   override async submitTx(tx:string,cps:string[]){if(!active)throw new Error("fixture stale session");const r=await sdk.transport.submitTx(tx,cps);if(fail==="lost submit"){fail=undefined;throw new Error("fixture lost submit reply");}return r;}
   override async finalizeTx(id:string,cps:string[]){if(!active)throw new Error("fixture stale session");await sdk.transport.finalizeTx(id,cps);if(fail==="lost finalize"){fail=undefined;throw new Error("fixture lost finalize reply");}}
   override async getPendingTxs(intent:Parameters<typeof sdk.transport.getPendingTxs>[0]){if(!available)throw new Error("fixture provider unavailable");return sdk.transport.getPendingTxs(intent);}
  }("https://fixture.invalid");
  const indexer=new class extends RestIndexerProvider{
   override async getVtxos(options?:Parameters<RestIndexerProvider["getVtxos"]>[0]){if(!available)throw new Error("fixture indexer unavailable");const all=observed();return {vtxos:options?.outpoints?all.filter(c=>options.outpoints!.some(p=>p.txid===c.txid&&p.vout===c.vout)):options?.scripts?all.filter(c=>options.scripts!.includes(c.script)):all};}
-  override async getVirtualTxs(ids:string[]){return {txs:sdk.calls.finalize.flatMap(r=>r.finalCheckpointTxs).filter(raw=>ids.includes(Transaction.fromPSBT(Uint8Array.from(atob(raw),c=>c.charCodeAt(0))).id))};}
+  override async getVirtualTxs(ids:string[]){return {txs:sdk.calls.finalize.flatMap(r=>r.finalCheckpointTxs).filter(raw=>ids.includes(financialPSBT(raw).id))};}
   override async subscribeForScripts(){return "fixture";}
   override async unsubscribeForScripts(){}
   override async *getSubscription(){}
  }("https://fixture.invalid");
  let wallet:Wallet,client:SwapClient;
  const open=async()=>{
-  wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:phrase?MnemonicIdentity.fromMnemonic(phrase,{isMainnet:false}):SingleKey.fromHex(privateKey!),walletMode:hd?"hd":"static",settlementConfig:false,arkProvider:provider,indexerProvider:indexer,
+  wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:phrase?MnemonicIdentity.fromMnemonic(phrase,{isMainnet:false}):SingleKey.fromHex(privateKey!),walletMode:hd?"hd":"static",settlementConfig:false,operatorProvider:provider,indexerProvider:indexer,
    onchainProvider:{...arkOnly,async getChainTip(){maturityReads++;return {height:100,time:bitcoinTime,hash:"03".repeat(32)};}},
-   storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InputExclusions(()=>undefined,store).share(new InMemoryIntentRepository())}});
+   storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InputExclusions(()=>undefined,store).share(new InMemoryBatchRegistrationRepository())}});
   const view=new Proxy(wallet,{get(target,name){if(name==="getBalance")return ()=>arkBalanceView(target).getBalance();const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;}});
-  client=createSwapClient({wallet:view,repository:store,restoreFamilies:["rfq"],policy:{drive:"manual"},discovery:{network:"mutinynet",snapshot:[{
-   solver:"fixture-ln",source:"fixture",sourceType:"local",pair:"BTC/lightning:BTC",base_asset:{id:"btc",name:"Bitcoin",ticker:"BTC",decimals:8},quote_asset:{id:"btc",name:"Bitcoin",ticker:"BTC",decimals:8},quote_corridor:"lightning",
-   fee_bps:100,min_base_amount:"330",max_base_amount:"100000",min_quote_amount:toAtomicDecimal(1000n),max_quote_amount:"100000",discovery_pubkey:solver.pubkey,transports:{nostr:{relays:["wss://fixture.invalid"]}},
-  }]},transportFor:()=>Object.assign(solver.transport,{attestedResponder:solver.pubkey}),corridors:{lightning:{decode:lightningInvoice}}});
+  client=createSwapClient({wallet:view,repository:store,...lightningClientOptions(solver,1000)});
   await client.ready;
  };
  await open();
@@ -84,6 +82,13 @@ export async function swapClientFixture(t:TestContext,interruption?:string,hd=fa
  t.after(async()=>{await client?.[Symbol.asyncDispose]();await wallet?.dispose();await store[Symbol.asyncDispose]();preimage.fill(0);solver.secretKey.fill(0);});
  return {sdk,swap,provider,indexer,solver,get store(){return store;},get wallet(){return wallet;},get client(){return client;},poll,
   async start(){await client.start();},
+  async fundWallet(value:number){
+   const address=ArkAddress.decode(hd?(await wallet.getNewAddresses({forceNew:true}))[0].address:await wallet.getAddress());
+   const script=hex(address.pkScript);
+   coins=[{...coins[0],txid:"dd".repeat(32),value,script,contractScript:script}];
+   await wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});
+   return address;
+  },
   async reopen(records?:SwapRecord[]|false){
    await client[Symbol.asyncDispose]();const identity=wallet.identity;await wallet.dispose();
    if(records!==false){const saved:SwapRecord[]=[];if(records)saved.push(...records);else {let after:string|undefined;do{const page=await store.getSwapRecordsPage({limit:100,after});saved.push(...page.items);after=page.nextCursor;}while(after);}

@@ -60,23 +60,8 @@ const defaultForfeitScriptHex = deployment.ForfeitScript
 // Rulings are BIP340 signatures by the pinned arbiter, using the SDK's public
 // message signer. Persona commands remain Ed25519; the domains cannot alias.
 func VerifyArbiter(s wire.SignedTradeCommand, key string) bool {
-	if s.Command.Actor != key || !ValidateTradeCommand(s.Command) {
-		return false
-	}
-	pub, e := Key(key)
-	if e != nil {
-		return false
-	}
-	raw, e := hex.DecodeString(s.Signature)
-	if e != nil {
-		return false
-	}
-	sig, e := schnorr.ParseSignature(raw)
-	if e != nil {
-		return false
-	}
-	digest := sha256.Sum256(TradeCommandBytes(s.Command))
-	return sig.Verify(digest[:], pub)
+	return s.Command.Actor == key && ValidateTradeCommand(s.Command) &&
+		verifyAuthorityMessage(key, s.Signature, TradeCommandBytes(s.Command))
 }
 func EvidenceIDs(d TradeDetails) []string {
 	ids := []string{}
@@ -87,10 +72,9 @@ func EvidenceIDs(d TradeDetails) []string {
 	return ids
 }
 
-// StatementsPending applies only to disputes opened with a response window.
-// Each participant can close their own side by submitting one statement.
+// A ruling needs both traders’ statements unless the 24-hour window has closed.
 func StatementsPending(d TradeDetails, now int64) bool {
-	if d.StatementDeadline <= 0 || now >= d.StatementDeadline {
+	if now >= d.StatementDeadline {
 		return false
 	}
 	return d.Taker == nil || d.Maker.Actor == d.Taker.Actor ||
@@ -101,15 +85,16 @@ func StatementsPending(d TradeDetails, now int64) bool {
 // list still binds the review, including an explicit empty list and the exact
 // elapsed deadline if neither trader submitted a statement.
 func validStatementRecord(d TradeDetails, p TradePayload, now int64) bool {
-	if !p.Reviewed || p.EvidenceIDs == nil {
+	ids := p.EvidenceIDs
+	if d.StatementDeadline <= 0 || !p.Reviewed || ids == nil || len(d.Evidence) > 0 && !slices.Equal(ids, EvidenceIDs(d)) {
 		return false
 	}
-	if len(p.EvidenceIDs) == 0 {
-		return len(d.Evidence) == 0 && d.StatementDeadline > 0 &&
-			p.NoStatementsAt == d.StatementDeadline && now >= d.StatementDeadline
+	elapsed := now >= d.StatementDeadline
+	if len(ids) == 0 {
+		return elapsed && p.NoStatementsAt == d.StatementDeadline
 	}
-	return p.NoStatementsAt == 0 && (len(d.Evidence) == 0 || slices.Equal(p.EvidenceIDs, EvidenceIDs(d))) &&
-		(d.StatementDeadline <= now || len(p.EvidenceIDs) == 2 && p.EvidenceIDs[0] != p.EvidenceIDs[1])
+	return p.NoStatementsAt == 0 && ids[0] != "" &&
+		(len(ids) == 1 && elapsed || len(ids) == 2 && ids[0] < ids[1])
 }
 
 // RulingStatementsValid checks a new decision against the complete live case.
@@ -137,13 +122,6 @@ func Executor(d TradeDetails) string {
 	}
 	return "seller"
 }
-func PayoutPeer(d TradeDetails) string {
-	if Executor(d) == "buyer" {
-		return "seller"
-	}
-	return "buyer"
-}
-
 func RulingApproved(t wire.Trade, d TradeDetails, s Submission) error {
 	if !d.MakerBondPaired || !validEscrows(t, d, d.Locks) || d.Outcome != "dispute" || d.Ruling == nil || d.Dispute == nil || !VerifyArbiter(*d.Ruling, d.Arbiter) {
 		return errors.New("missing exact arbiter ruling")
@@ -306,20 +284,7 @@ func VerifyRulingSelection(t wire.Trade, d TradeDetails) error {
 	if !ok || d.RulingSelection.ConsentDigest != RulingDigest(claim) {
 		return invalid
 	}
-	key, err := Key(d.Arbiter)
-	if err != nil {
-		return invalid
-	}
-	raw, err := hex.DecodeString(d.RulingSelection.Signature)
-	if err != nil {
-		return invalid
-	}
-	signature, err := schnorr.ParseSignature(raw)
-	if err != nil {
-		return invalid
-	}
-	digest := sha256.Sum256(RulingSelectionBytes(t, d, *d.RulingSelection))
-	if !signature.Verify(digest[:], key) {
+	if !verifyAuthorityMessage(d.Arbiter, d.RulingSelection.Signature, RulingSelectionBytes(t, d, *d.RulingSelection)) {
 		return invalid
 	}
 	return nil
@@ -717,20 +682,7 @@ func verifyRefreshContinuation(t wire.Trade, d TradeDetails, openedLocks []Lock,
 			return errors.New("dispute refresh changes an escrow contribution")
 		}
 	}
-	key, err := Key(d.Arbiter)
-	if err != nil {
-		return err
-	}
-	raw, err := hex.DecodeString(p.Signature)
-	if err != nil {
-		return err
-	}
-	sig, err := schnorr.ParseSignature(raw)
-	if err != nil {
-		return err
-	}
-	digest := sha256.Sum256(DisputeRefreshProofBytes(t, d, *p))
-	if !sig.Verify(digest[:], key) {
+	if !verifyAuthorityMessage(d.Arbiter, p.Signature, DisputeRefreshProofBytes(t, d, *p)) {
 		return errors.New("dispute refresh proof signature is invalid")
 	}
 	return nil

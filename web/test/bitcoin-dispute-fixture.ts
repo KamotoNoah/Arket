@@ -1,16 +1,15 @@
-import {DefaultVtxo,type ExtendedVirtualCoin,OnchainWallet,P2A,SingleKey,Transaction,CSVMultisigTapscript,DefaultContractHandler,identityDescriptor} from "@arkade-os/sdk";
+import {DefaultVtxo,type OnchainProvider,type ExtendedVirtualCoin,OnchainWallet,P2A,SingleKey,Transaction,CSVMultisigTapscript,DefaultContractHandler,identityDescriptor} from "@arkade-os/sdk";
 import {disputeCryptoFixture,ruleFixture,signDirectFixture} from "./trade-fixture";
 import {deriveKeys,newPhrase,escrowKey,signTrade} from "../src/wallet/keys";
 import {binding, lockValue, rulingDigest, tradeCommandBytes, type TradeCommand, settlementPlan} from "../src/trade/model";
 import {escrowContract} from "../src/wallet/contracts";
 import {contributionRoles,type Allocation} from "../src/trade/terms";
 import {financialPSBT} from "../src/wallet/psbt";
-import {buildSellerPairing} from "../src/wallet/mixed-pairing";
-import {escrowSigner,signPayout} from "../src/wallet/trade";
+import {buildSellerPairing,escrowSigner,signPayout} from "../src/wallet/trade";
 import {sellerPairingConsent} from "./seller-pairing-fixture";
-import {bitcoinDisputeTemplate,bitcoinDisputeFeeBytes,type BitcoinDisputePackage} from "../src/wallet/bitcoin-dispute";
+import {bitcoinDisputeTemplate,bitcoinDisputeFeeBytes,verifyBitcoinDispute,type BitcoinDisputePackage} from "../src/wallet/bitcoin-dispute";
 import {assembleEscrowExit} from "../src/wallet/escrow-exit";
-import {hex,NETWORK,COORDINATOR,POLICY} from "../src/protocol";
+import {hex,NETWORK,COORDINATOR,type Trade} from "../src/protocol";
 import {arkOnly} from "../src/wallet/ark";
 
 // Random local signers + synthetic confirmed roots. No network or real funds.
@@ -24,8 +23,6 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
  if(maximum!==100000){f.trade.maximum_sats=String(maximum);f.trade.maximum_fiat_minor=String(maximum/10);f.trade.maker_bond_sats=String(maximum/20);
   f.data.locks.find(lock=>lock.role==="maker_bond")!.value=lockValue(f.trade,f.data,"maker_bond");}
  if(network){
-  f.data.directFunding={fundingWindow:10800};
-  f.data.fundingDeadline=f.data.matchedAt!+f.data.directFunding.fundingWindow;
   f.data.operator=network.operator;f.data.feeAddress=network.feeAddress;
   Object.assign(f.wallet,{serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(network.checkpointScript,"hex")))});
   for(const role of ["buyer","seller"] as const){
@@ -37,24 +34,16 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
   f.trade.details=JSON.stringify(f.data);
   for(const lock of f.data.locks)lock.script=hex(escrowContract(binding(f.trade,lock.role)).pkScript);
  }
- f.data.latestMatchAt=f.data.matchedAt!+f.data.publicDuration;
- const terms={latestMatchAt:f.data.latestMatchAt,policy:POLICY,currency:f.trade.fiat_currency,paymentMethods:f.data.paymentMethods,paymentOptions:f.data.paymentOptions,paymentMethod:f.data.paymentMethod,publicDuration:f.data.publicDuration,window:f.data.window};
- if(!network)for(const [person,action,role]of [[f.data.maker,"draft",maker],[f.data.taker!,"match",maker==="buyer"?"seller":"buyer"]] as const){
-  const command:TradeCommand={command_id:crypto.randomUUID(),actor:person.actor,trade_id:f.trade.id,expected_revision:"0",action,network:NETWORK,coordinator:COORDINATOR,
-   payload:JSON.stringify(action==="draft"?{...terms,person,makerRole:maker,principal:f.trade.maximum_sats,minimum:f.trade.minimum_sats,fiat:f.trade.maximum_fiat_minor,minimumFiat:f.data.minimumFiat,rate:f.data.rate,generation:f.data.generation}:
-    {...terms,person,principal:f.trade.principal_sats,fiat:f.trade.fiat_minor,rate:f.data.acceptedRate})};
-  const signed={command,signature:signTrade(tradeCommandBytes(command),f[role],f.trade.id)};
-  if(action==="draft")f.data.makerConsent=signed;else f.data.takerConsent=signed;
- }
  let root=new Transaction({version:3});root.addInput({txid:"01".repeat(32),index:0});
  const transactions=new Map<string,Transaction>();
- // A network fixture pairs the maker separately. Its first funding transaction
- // contains only the taker output, exactly as in a signed take.
- const initial=network?f.data.locks.filter(l=>l.role==="taker_bond"):f.data.locks;
+ // The signed take creates the taker bond at output zero. Network tests pair
+ // the maker separately, while shared-root cases add it to the same transaction.
+ const initial=f.data.locks.filter(lock=>lock.role==="taker_bond");
+ if(!network)initial.push(...f.data.locks.filter(lock=>lock.role==="maker_bond"));
  if(ancestry){
   const source=await OnchainWallet.create(f.operator,"mutinynet",arkOnly);
   root.addOutput({script:source.onchainP2TR.script!,amount:110000n});
-  const groups=ancestry==="shared"?[f.data.locks]:f.data.locks.map(lock=>[lock]);
+  const groups=ancestry==="shared"?[initial]:initial.map(lock=>[lock]);
   for(const [index,locks]of groups.entries()){
    const tx=new Transaction({version:3,lockTime:index+1});
    tx.addInput({txid:root.id,index:0,witnessUtxo:{script:source.onchainP2TR.script!,amount:110000n},tapInternalKey:await f.operator.xOnlyPublicKey()});
@@ -100,7 +89,7 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
   const identity=escrowSigner(f.seller,f.sellerMember);
   try{
    const payout=maker==="seller"
-     ?await buildSellerPairing(f.wallet,plan,identity.signer,[coin],[f.seller.bitcoin])
+     ?await buildSellerPairing(f.wallet,plan,identity.signer,[{coin,signer:f.seller.bitcoin}])
      :await signPayout(f.wallet,f.buyer,f.buyerMember,plan);
    const paired=financialPSBT(payout.signedArkTx);
    if(maker==="seller")f.data.pairingConsent=sellerPairingConsent(unpaired,f.seller,paired.id);
@@ -118,8 +107,8 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
     }
    }else roots[paired.id]=paired.hex;
   }finally{identity.raw.fill(0);}
-  await signDirectFixture(f);
  }
+ await signDirectFixture(f);
  const opening={...f.data.dispute!.command,payload:JSON.stringify({generation:f.data.generation,previousState:"payment_sent",locks:f.data.locks})};
  f.data.dispute={command:opening,signature:signTrade(tradeCommandBytes(opening),f.buyer,f.trade.id)};
  f.trade.details=JSON.stringify(f.data);
@@ -140,4 +129,73 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
   parent:parent.hex,child:childHex,feeSats:10000-Number(child.getOutput(0).amount),feeRate:1,feeAddress:sponsor.address,materials,feeRoots:{[coin.id]:coin.hex},feeConsent:{actor:f[`${executor}Member`].actor,signature:""}};
  value.feeConsent.signature=signTrade(bitcoinDisputeFeeBytes(value),f[executor],f.trade.id);
  return {...f,approved,phrases,arbiterSecret,value,parent,child,root,coin,close(){f.close();arbiterSecret.fill(0);}};
+}
+
+// Independent observation for the isolated Bitcoin fixtures. The coordinator
+// owns settlement in the app. These checks exercise the configured chain reader.
+export async function observeBitcoinDispute(trade:Trade,value:BitcoinDisputePackage,provider:OnchainProvider){
+ const {parent,child,ancestors}=await verifyBitcoinDispute(structuredClone(trade),structuredClone(value));
+ const status=async(id:string,expected:string)=>{
+  try{
+   const result=await provider.getTxStatus(id);
+   if(typeof result.confirmed!=="boolean"||result.confirmed&&(!Number.isSafeInteger(result.blockHeight)||result.blockHeight!<1))throw new Error("Bitcoin dispute confirmation is incomplete.");
+   if(hex(await provider.getRawTransaction(id))!==expected)throw new Error("Bitcoin dispute observed transaction differs from its exact package.");
+   return {present:true,confirmed:result.confirmed};
+  }catch(error){if((error as {status?:number}).status===404)return {present:false,confirmed:false};throw error;}
+ };
+ const [payout,fee]=await Promise.all([status(parent.id,parent.hex),status(child.id,child.hex)]);
+ const observation={parentPresent:payout.present,childPresent:fee.present,parentConfirmed:payout.confirmed,childConfirmed:fee.confirmed};
+ if(fee.present&&!payout.present)throw new Error("The saved Bitcoin fee child is present but its exact payout is unavailable. Retry observation.");
+ const spends=new Map<string,Awaited<ReturnType<OnchainProvider["getTxOutspends"]>>|null>();let allObserved=true;
+ for(const [tx,present,confirmed]of [[parent,payout.present,payout.confirmed],[child,fee.present,fee.confirmed]] as const)for(let index=0;index<tx.inputsLength;index++){
+  const input=tx.getInput(index),id=hex(input.txid!);
+  let observations=spends.get(id);if(observations===undefined){
+   // An unpublished ancestor has no outspends yet. The pinned provider gives
+   // 404 for its status but 500 for outspends; establish absence first, without
+   // interpreting that 500 as unspent or cancellation.
+   if(!present){
+    if(id===parent.id&&!payout.present){spends.set(id,null);allObserved=false;continue;}
+    try{await provider.getTxStatus(id);}
+    catch(error){if((error as {status?:number}).status!==404)throw error;spends.set(id,null);allObserved=false;continue;}
+   }
+   try{observations=await provider.getTxOutspends(id);spends.set(id,observations);}
+   catch(error){if(!present&&(error as {status?:number}).status===404){allObserved=false;continue;}throw error;}
+  }
+  if(observations===null){allObserved=false;continue;}
+  const observed=observations[input.index!];
+  // Some providers omit spender IDs. Independently fetched, exact confirmed
+  // transaction bytes already bind these inputs; mempool presence does not.
+  if(!observed||typeof observed.spent!=="boolean"||observed.spent&&!/^[a-f0-9]{64}$/.test(observed.txid??"")&&!(confirmed&&observed.txid===undefined))throw new Error("Bitcoin dispute input observation is incomplete.");
+  if(observed.spent&&observed.txid!==undefined&&observed.txid!==tx.id)return {state:"conflict",...observation};
+  if(observed.spent&&!present)throw new Error("Bitcoin inputs report the saved transaction but its exact bytes are unavailable. Retry observation.");
+  if(!observed.spent)allObserved=false;
+ }
+ if(!payout.present)for(const tx of ancestors.values())for(let index=0;index<tx.inputsLength;index++){
+  const input=tx.getInput(index),id=hex(input.txid!);
+  let observations=spends.get(id);
+  if(observations===undefined){
+   try{await provider.getTxStatus(id);}
+   catch(error){if((error as {status?:number}).status!==404)throw error;spends.set(id,null);continue;}
+   observations=await provider.getTxOutspends(id);
+   spends.set(id,observations);
+  }
+  if(!observations)continue;
+  const spend=observations[input.index!];
+  if(!spend||typeof spend.spent!=="boolean")
+   throw new Error("Bitcoin dispute ancestor observation is incomplete.");
+  if(!spend.spent)continue;
+  const spenderID=spend.txid;
+  if(!spenderID||!/^[a-f0-9]{64}$/.test(spenderID))throw new Error("Bitcoin dispute ancestor spender is missing.");
+  if(spenderID===tx.id)continue;
+  const confirmed=await provider.getTxStatus(spenderID);
+  if(typeof confirmed.confirmed!=="boolean"||confirmed.confirmed&&(!Number.isSafeInteger(confirmed.blockHeight)||confirmed.blockHeight!<1))
+   throw new Error("Bitcoin dispute ancestor confirmation is incomplete.");
+  if(!confirmed.confirmed)continue;
+  const spender=Transaction.fromRaw(await provider.getRawTransaction(spenderID));
+  if(spender.id!==spenderID||!Array.from({length:spender.inputsLength},(_,i)=>spender.getInput(i))
+   .some(prevout=>hex(prevout.txid!)===id&&prevout.index===input.index))
+   throw new Error("Bitcoin dispute ancestor spender does not match its reported input.");
+  return {state:"conflict",...observation};
+ }
+ return {state:payout.confirmed&&fee.confirmed&&allObserved?"confirmed":"pending",...observation};
 }

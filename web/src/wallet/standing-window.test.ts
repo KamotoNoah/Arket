@@ -4,12 +4,12 @@ import {RSABSSA} from "@cloudflare/blindrsa-ts";
 import {getPublicKey} from "nostr-tools/pure";
 import {decrypt,getConversationKey} from "nostr-tools/nip44";
 import {hex,unhex,type Receipt} from "../protocol";
-import {standingWindowState,type StandingWindowState,type WindowDeclaration} from "./standing-window";
+import {standingWindowState,type StandingWindowState,type StandingWindowEnvelope} from "./standing-window";
 
 const recipient=new Uint8Array(32);recipient[31]=1;
 const service=getPublicKey(recipient),actor="aa".repeat(32);
 const a="00000000-0000-4000-a000-000000000001",b="00000000-0000-4000-a000-000000000002";
-const open=({window}:WindowDeclaration)=>JSON.parse(decrypt(window.box,getConversationKey(recipient,window.sender)));
+const open=({box,sender}:StandingWindowEnvelope)=>JSON.parse(decrypt(box,getConversationKey(recipient,sender)));
 const receipt=(trade:string,standing?:Receipt["standing"]):Receipt=>({command_id:b,trade:{id:trade} as Receipt["trade"],standing});
 
 test("overlapping admissions reuse one private key and a lost close reply recovers its original pass",async()=>{
@@ -20,7 +20,8 @@ test("overlapping admissions reuse one private key and a lost close reply recove
  const owner=()=>standingWindowState({issuer,service:async()=>service,read:async()=>structuredClone(saved),write:async state=>{saved=structuredClone(state);}});
  let first=owner();
  const [declarationA,declarationB]=await Promise.all([first.admit(a,actor),first.admit(b,actor)]);
- assert.notEqual(declarationA.window.sender,declarationB.window.sender);
+ assert.deepEqual(Object.keys(declarationA).sort(),["box","sender"]);
+ assert.notEqual(declarationA.sender,declarationB.sender);
  assert.equal(open(declarationA).key,open(declarationB).key);
  assert.equal(await first.observe(a,actor,{count:0,revision:"2",ready:false,closed:false},open(declarationA).key),undefined);
  assert.equal(open(await first.admit(b,actor)).purpose,"join");
@@ -75,7 +76,7 @@ test("a delayed zero-count receipt cannot clear a renewed offer's claim",async()
  const next=open(await owner.admit(a,actor));
  const current=(await owner.observe(a,actor,status,next.key))!;
  await assert.rejects(owner.complete(a,receipt(a),oldClaim.payload),/another claim/);
- assert.equal((await owner.pendingClaim())?.box,current.payload.standing.window.box);
+ assert.equal((await owner.pendingClaim())?.box,current.payload.standing.box);
  await owner.complete(a,receipt(a),current.payload);
  assert.equal(await owner.pendingClaim(),undefined);
 });

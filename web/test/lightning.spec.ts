@@ -1,7 +1,11 @@
-import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {receiveArkAddress, confirmFundedTake,reviewFundedTake,takeOffer,openSavedTrade} from "./helpers";
-import {confirmOffer,prepareOfferReview,openSettingsSection,openBitcoinRecovery} from "./helpers";
-import {confirmTradeAction} from "./helpers";
+import {
+  chooseReceiveFormat,confirmFundedTake,reviewFundedTake,takeOffer,openSavedTrade,confirmOffer,
+  prepareOfferReview,openSettingsSection,confirmTradeAction,navigate,
+} from "../../scripts/live-browser";
+import {
+  receiveArkAddress,openBitcoinRecovery,createWallet as createTestWallet,unlockWallet,restoreWallet,
+  configureRecovery,waitForExitCoverage,
+} from "./helpers";
 import {ArkAddress,OnchainWallet,SingleKey,ArkadeContractHandler} from "@arkade-os/sdk";
 import {test,expect,type BrowserContext,type Page} from "@playwright/test";
 import {randomBytes,createHash} from "node:crypto";
@@ -14,7 +18,6 @@ import {lightningInvoice} from "../src/wallet/invoice";
 import {encodeLnurl} from "@arkade-os/lnurl-client/arkade";
 import {arkOnly} from "../src/wallet/ark";
 import {relayFixture} from "./relay-fixture";
-import {createWallet as createTestWallet,unlockWallet,navigate,restoreWallet,configureRecovery,waitForExitCoverage} from "./helpers";
 import {deriveKeys} from "../src/wallet/keys";
 import {recoveryHeads} from "../src/wallet/recovery";
 import {uiCapture,uiReflow} from "./ui-review";
@@ -261,7 +264,7 @@ test(`SDK Lightning ${direction} keeps an unknown attempt visible and continues 
   await expect.poll(()=>f.calls.submitArk).toBe(1);
   await expect(page.getByText(direction==="receive"?"The provider has not confirmed this payment yet. Its funds stay reserved. Other available funds can still be spent.":
    "Your payment record is saved. Check whether it completed before sending a replacement.",{exact:true})).toBeVisible();
-  if(direction==="send"&&!process.env.ARKET_UI_LIGHTNING_BEFORE){
+  if(direction==="send"){
    await expect(page.locator("[data-wallet-balance]")).toHaveText(/^0\s*sats$/);
    await expect(page.getByText("Your wallet is empty. Receive Bitcoin to fund it.",{exact:true})).toHaveCount(0);
   }
@@ -271,9 +274,8 @@ test(`SDK Lightning ${direction} keeps an unknown attempt visible and continues 
   const receipt=page.locator("[data-wallet-activity-id]").filter({hasText:direction==="receive"?"Lightning receive · 900 sats":"Lightning send · 1,000 sats"});
   await expect(receipt).toHaveCount(1);
   await capture(page,`${direction}-unknown-activity`);
-  await receipt.getByRole("button",{name:process.env.ARKET_UI_LIGHTNING_BEFORE?"Continue saved operation in wallet":"View Lightning details",exact:true}).click();
+  await receipt.getByRole("button",{name:"View Lightning details",exact:true}).click();
   await capture(page,`${direction}-activity-open-click`);
-  if(process.env.ARKET_UI_LIGHTNING_BEFORE)return;
   await expect(page.getByRole("dialog",{name:"Lightning details",exact:true})).toBeVisible();
   await capture(page,`${direction}-activity-details`);
   await page.keyboard.press("Escape");
@@ -309,7 +311,7 @@ test("LNURL receive credits the bound Ark wallet without backup or writer servic
  f.serviceHook(async(request,phase)=>{if(phase==="request"&&(request.operation==="writer"||request.operation==="execute")){writers++;return false;}});
  try{
   const page=await context.newPage();page.on("pageerror",e=>errors.push(e.name));await page.goto(f.url);await createWallet(page);await openReceive(page);
-  await capture(page,"receive-open");if(process.env.ARKET_UI_LIGHTNING_BEFORE)return;
+  await capture(page,"receive-open");
   const bill=await invoice(page);
   await page.getByRole("button",{name:"About Lightning receiving fee",exact:true}).click();
   await expect(page.getByRole("tooltip")).toContainText("included in the sender's payment");
@@ -465,7 +467,6 @@ test("completed SDK Lightning history survives reopening without restoring termi
     await capture(page,"completed-history");
   };
   await history();await page.reload();await unlockWallet(page);await history();
-  if(process.env.ARKET_UI_LIGHTNING_BEFORE)return;
   const receipt=page.locator("[data-wallet-activity-id]").filter({hasText:"Lightning receive · 900 sats"});
   await receipt.getByRole("button",{name:"View Lightning receipt",exact:true}).click();
   await expect(page.getByRole("dialog",{name:"Lightning receipt",exact:true})).toBeVisible();
@@ -775,7 +776,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   for(const p of [maker,page]){
    await p.goto(f.url);await createWallet(p);
    if(p===page&&competing==="Bitcoin exit"){
-    await configureRecovery(p,[f.a.url,f.b.url]);await openSettingsSection(p,"advanced");await p.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await configureRecovery(p,[f.a.url,f.b.url]);await openSettingsSection(p,"advanced");await p.getByRole("button",{name:"Enable exit access",exact:true}).click();
     await navigate(p,"Home");await p.getByRole("button",{name:"Receive",exact:true}).click();
     const own=receiveArkAddress((await p.locator("[data-receive-code]").textContent())!);await f.fundVirtual(ArkAddress.decode(own).pkScript,42000);
     await p.keyboard.press("Escape");await waitForExitCoverage(p,1);

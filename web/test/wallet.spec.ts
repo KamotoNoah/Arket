@@ -1,6 +1,6 @@
-import {openSavedTrade,enterRestorePhrase} from "./helpers";
+import {createWallet,unlockWallet,password,readRecoveryPhrase} from "./helpers";
+import {openSavedTrade,enterRestorePhrase,navigate,openSettingsSection,prepareOfferReview,confirmOffer} from "../../scripts/live-browser";
 import { expect, test } from "@playwright/test";
-import { createWallet, unlockWallet, password, navigate, readRecoveryPhrase ,openSettingsSection,prepareOfferReview,confirmOffer} from "./helpers";
 import { boardingFixture } from "./boarding-fixture";
 
 const savedSession=(page:import("@playwright/test").Page)=>page.evaluate(async()=>{

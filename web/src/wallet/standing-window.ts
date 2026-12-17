@@ -12,8 +12,10 @@ export class StandingClosurePending extends Error {
 
 type StandingWindowIntent={purpose:"open";initial:{new:true}|StandingPass}|{purpose:"join"|"close"};
 export type StandingWindowEnvelope={sender:string;box:string};
-export type WindowDeclaration={window:StandingWindowEnvelope};
-export type WindowClaim={count:number;blinded:string;standing:WindowDeclaration};
+export function validStandingEnvelope(value:StandingWindowEnvelope|undefined){
+  return typeof value?.sender==="string"&&/^[a-f0-9]{64}$/.test(value.sender)&&typeof value.box==="string"&&value.box.length>0;
+}
+type WindowClaim={count:number;blinded:string;standing:StandingWindowEnvelope};
 export type WindowStatus={count:number;revision:string;ready:boolean;closed:boolean;closure?:{
   archive:import("./coordinator-recovery").StoredCoordinatorRecovery;command:string;count:number;signature?:string;
 }};
@@ -49,7 +51,7 @@ export function standingWindowState(options:{
   let retryBox:string|undefined, attempts=0, readFailures=0;
   async function pendingClaim(){
     const closing=(await options.read())?.window?.closing;
-    return closing && {trade:closing.trade,box:closing.payload.standing.window.box};
+    return closing && {trade:closing.trade,box:closing.payload.standing.box};
   }
   let tail=Promise.resolve();
   const ordered=<T>(work:()=>Promise<T>)=>{
@@ -57,7 +59,7 @@ export function standingWindowState(options:{
   };
   const envelope=(secret:number[],service:string,intent:StandingWindowIntent,trade:string,actor:string)=>{
     const bytes=Uint8Array.from(secret);
-    try{return {window:sealStandingWindow(bytes,service,intent,trade,actor)};}
+    try{return sealStandingWindow(bytes,service,intent,trade,actor);}
     finally{bytes.fill(0);}
   };
   async function saveReplacement(closing:NonNullable<NonNullable<StandingWindowState["window"]>["closing"]>,grant:Receipt["standing"]){
@@ -115,7 +117,7 @@ export function standingWindowState(options:{
     },
     failClosure(trade:string,payload:WindowClaim){return ordered(async()=>{
       const state=await options.read(),closing=state?.window?.closing;
-      if(!state?.window||!closing||closing.trade!==trade||closing.payload.standing.window.box!==payload.standing.window.box)return;
+      if(!state?.window||!closing||closing.trade!==trade||closing.payload.standing.box!==payload.standing.box)return;
       // Call only after a definitive refusal of these exact signed bytes.
       state.window.closing=undefined;
       await options.write(state);
@@ -124,7 +126,7 @@ export function standingWindowState(options:{
       const w=(await options.read())?.window,closing=w?.closing;
       if(!closing||closing.trade!==trade||receipt.trade.id!==trade)throw new Error("The saved reputation receipt belongs to another trade.");
       // A zero-count receipt has no blind signature to distinguish offer cycles.
-      if(closing.payload.standing.window.box!==payload.standing.window.box)throw new Error("The saved reputation receipt belongs to another claim.");
+      if(closing.payload.standing.box!==payload.standing.box)throw new Error("The saved reputation receipt belongs to another claim.");
       await saveReplacement(closing,receipt.standing);
     });},
     recoverClosure(generation:string,checkpoint:StandingWindowState,grant:Receipt["standing"]){return ordered(async()=>{

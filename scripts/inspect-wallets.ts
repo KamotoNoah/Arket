@@ -29,9 +29,9 @@ try {
     const identity = sdk.MnemonicIdentity.fromMnemonic(line.value.trim(), { isMainnet: false });
     const walletRepository = new sdk.InMemoryWalletRepository();
     const contractRepository = new sdk.InMemoryContractRepository();
-    const intentRepository = new sdk.InMemoryIntentRepository();
-    const rawArk = new sdk.RestArkProvider(walletNetwork.url);
-    const arkProvider = new Proxy(rawArk, { get(target, property) {
+    const intentRepository = new sdk.InMemoryBatchRegistrationRepository();
+    const rawArk = new sdk.RestOperatorProvider(walletNetwork.url);
+    const operatorProvider = new Proxy(rawArk, { get(target, property) {
       const method = Reflect.get(target, property);
       if (typeof method !== "function") return method;
       if (property === "onServerInfoChanged") return method.bind(target);
@@ -74,7 +74,7 @@ try {
     const setupStart = readTotal();
     const wallet = await sdk.Wallet.create({
       identity,
-      arkProvider, indexerProvider: observed(new sdk.RestIndexerProvider(walletNetwork.url),"ark"),
+      operatorProvider, indexerProvider: observed(new sdk.RestIndexerProvider(walletNetwork.url),"ark"),
       onchainProvider, walletMode, settlementConfig: false,
       storage: { walletRepository, contractRepository, intentRepository },
     });
@@ -120,9 +120,9 @@ try {
         providerReadsByPhase: Object.fromEntries(phaseReads),
         availableSats: spendable.reduce((n, c) => n + BigInt(c.value), 0n).toString(),
         recoverableSats: balance.recoverable,
-        pendingRecoverySats: balance.pendingRecovery,
-        intentLockedSats: balance.intentLocked,
-        gatedSats: balance.gated,
+        deprecatedSignerLockedSats: balance.deprecatedSignerLocked,
+        pendingSettlementSats: balance.pendingSettlement,
+        contractLockedSats: balance.contractLocked,
         unrolledSats: balance.unrolled,
         boardingSats: balance.boarding.total,
         totalObservedSats: balance.total,

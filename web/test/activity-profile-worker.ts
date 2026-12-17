@@ -1,11 +1,10 @@
 /// <reference lib="webworker" />
-import {ContractManager,DefaultContractHandler,DefaultVtxo,InMemoryContractRepository,Transaction,IndexedDBWalletRepository,IndexedDBIntentRepository,type Wallet,type ExtendedVirtualCoin} from "@arkade-os/sdk";
+import {ContractManager,DefaultContractHandler,DefaultVtxo,InMemoryContractRepository,IndexedDBWalletRepository,IndexedDBBatchRegistrationRepository,type Wallet,type ExtendedVirtualCoin} from "@arkade-os/sdk";
 import {type AssetSwapRepository,type SwapRecord} from "@arkade-os/swap";
 import {fixtureSwap} from "./swap-record";
 import {deriveKeys} from "../src/wallet/keys";
 import {connectArk} from "../src/wallet/ark";
 import {observeWallet,type ActivityRequest} from "../src/wallet/activity";
-import {saveRecovery,saveDispatch,type SavedRecord} from "../src/wallet/recovery-store";
 import type {FinancialOperation} from "../src/wallet/financial";
 import {offchainFixture} from "./offchain-fixture";
 
@@ -19,14 +18,14 @@ IDBIndex.prototype.openCursor=function(...args:Parameters<typeof openIndexCursor
   if(this.objectStore.name==="vtxos")request.addEventListener("success",()=>{if(request.result)cursorRows++;});
   return request;
 };
-let observer:ReturnType<typeof observeWallet>,account:string,ids:string[]=[],operations:FinancialOperation[]=[];
+let observer:ReturnType<typeof observeWallet>,account:string,operations:Pick<FinancialOperation,"id"|"status">[]=[];
 let publishes=0,hints=0,failures=0,availableSats="0";
 let releaseHistory:(()=>void)|undefined,historyEntered=false;
 let sdkWallet:Wallet;
 let sdkSwaps:AssetSwapRepository;
 let contractSnapshots=0,contractRows=0,nativeReservationReads=0;
-const lockedInputs=IndexedDBIntentRepository.prototype.getLockedVtxoOutpoints;
-IndexedDBIntentRepository.prototype.getLockedVtxoOutpoints=function(){nativeReservationReads++;return lockedInputs.call(this);};
+const lockedInputs=IndexedDBBatchRegistrationRepository.prototype.getLockedVtxoOutpoints;
+IndexedDBBatchRegistrationRepository.prototype.getLockedVtxoOutpoints=function(){nativeReservationReads++;return lockedInputs.call(this);};
 let localReads=0,sdkReads=0,vtxoReads=0,vtxoValueRows=0,vtxoKeyRows=0,vtxoReadBytes=0,vtxoWrites=0,vtxoWriteBytes=0,swapPages=0,terminalSwapPages=0,reservationPages=0,reservationRecords=0,reservationBytes=0,bytes=0,rfqRecords=0,rfqBytes=0;
 function readRfq(records:SwapRecord[]){rfqRecords+=records.length;if(byteAccounting)rfqBytes+=new TextEncoder().encode(JSON.stringify(records)).length;}
 // Count full-row materialization separately from lightweight primary keys.
@@ -173,26 +172,8 @@ self.onmessage=async({data:{id,command}})=>{try{
       }
       return read.call(this);
     };
-    const records:SavedRecord[]=[];
-    for(let i=0;i<command.journal;i++){
-      const tx=new Transaction();tx.addInput({txid:"01".repeat(32),index:i});
-      tx.addOutput({script:Uint8Array.from([0x51,0x20,...new Uint8Array(32).fill(2)]),amount:1000n});
-      const encoded=btoa(String.fromCharCode(...tx.toPSBT())),entity=`financial:${tx.id}:submit`;
-      ids.push(tx.id);
-      operations.push({id:tx.id,status:"uncertain",backupPending:false,submitDigest:undefined,finalizeDigest:undefined,exitTargets:[],stages:new Map([["submit",{
-        stage:"submit",request:{signedArkTx:encoded,checkpointTxs:[]},payment:{destination:"fixture",owned:[]},
-      }]])});
-      records.push({entity,event:{id:tx.id,pubkey:"",sig:"",kind:78,tags:[],created_at:1800000000-i,content:"x".repeat(16384)},
-        digest:"fixture-display-only",pending:0,dispatch:{state:"prepared"}});
-    }
-    // Synthetic local display records only: never installed as authority, signed,
-    // submitted, audited or published. Real IndexedDB clone cost is measured.
-    if(records.length){
-      await saveRecovery(account,records[0]);
-      const db=await new Promise<IDBDatabase>(resolve=>{const open=indexedDB.open(`arket.v3.mutinynet:arket-local-v1.recovery:${account}`);open.onsuccess=()=>resolve(open.result);});
-      await new Promise<void>((resolve,reject)=>{const tx=db.transaction("records","readwrite");for(const record of records)tx.objectStore("records").put(record);
-        tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});db.close();
-    }
+    for(let i=0;i<command.tradeCount;i++)
+      operations.push({id:i.toString(16).padStart(64,"0"),status:"uncertain"});
     observer=observeWallet(wallet,account,()=>({operations}),snapshot=>{publishes++;availableSats=snapshot.availableSats;},()=>{failures++;},()=>{hints++;},swaps);
     await observer.refresh();
     keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);
@@ -248,18 +229,14 @@ self.onmessage=async({data:{id,command}})=>{try{
     const started=performance.now();await sdkWallet.getAddress();
     self.postMessage({id,result:{sdkAddressMs:performance.now()-started}});return;
   }
-  if(command.kind==="dispatch"){
-    const op=operations[command.index];await saveDispatch(account,`financial:${op.id}:submit`,op.id,{state:"attempted"});
-    self.postMessage({id,result:{ready:true}});return;
-  }
   if(command.kind==="complete")operations[command.index].status="observed";
   const before={cursorRows,contractSnapshots,contractRows,nativeReservationReads,localReads,sdkReads,vtxoReads,vtxoValueRows,vtxoKeyRows,vtxoReadBytes,vtxoWrites,vtxoWriteBytes,swapPages,terminalSwapPages,reservationPages,reservationRecords,reservationBytes,bytes,rfqRecords,rfqBytes},started=performance.now();
-  const page=await observer.read({account,before:command.before,ids:command.ids??[...(command.displayed?ids.slice(0,command.displayed):[]),...(command.txid?[`${command.txid}:RECEIVED`,`${command.txid}:SENT`]:[]),
+  const page=await observer.read({account,before:command.before,tradeTxids:operations.length?[operations[0].id]:[],ids:[...(command.ids??[]),...(command.txid?[`${command.txid}:RECEIVED`,`${command.txid}:SENT`]:[]),
     ...(command.rfqId?[`lightning-send:${command.rfqId}`]:[])],refresh:command.refresh} as ActivityRequest);
   self.postMessage({id,result:{elapsedMs:performance.now()-started,contractSnapshots:contractSnapshots-before.contractSnapshots,contractRows:contractRows-before.contractRows,nativeReservationReads:nativeReservationReads-before.nativeReservationReads,localReads:localReads-before.localReads,sdkReads:sdkReads-before.sdkReads,
     vtxoCursorRows:cursorRows-before.cursorRows,vtxoReads:vtxoReads-before.vtxoReads,vtxoValueRows:vtxoValueRows-before.vtxoValueRows,vtxoKeyRows:vtxoKeyRows-before.vtxoKeyRows,vtxoReadBytes:vtxoReadBytes-before.vtxoReadBytes,vtxoWrites:vtxoWrites-before.vtxoWrites,vtxoWriteBytes:vtxoWriteBytes-before.vtxoWriteBytes,
     swapPages:swapPages-before.swapPages,reservationPages:reservationPages-before.reservationPages,reservationRecords:reservationRecords-before.reservationRecords,reservationBytes:reservationBytes-before.reservationBytes,terminalSwapPages:terminalSwapPages-before.terminalSwapPages,
     lightningStatus:[...page.items,...page.updates].find(row=>row.id===`lightning-send:${command.rfqId}`)?.status,
-    recordBytes:bytes-before.bytes,rfqRecords:rfqRecords-before.rfqRecords,rfqBytes:rfqBytes-before.rfqBytes,items:page.items.length,updates:page.updates.length,next:page.next,firstStatus:[...page.items,...page.updates].find(row=>row.id===ids[0])?.status,
+    recordBytes:bytes-before.bytes,rfqRecords:rfqRecords-before.rfqRecords,rfqBytes:rfqBytes-before.rfqBytes,items:page.items.length,updates:page.updates.length,next:page.next,observedTrade:page.observedTransactions?.some(tx=>tx.id===operations[0]?.id),
     rowIDs:[...page.items,...page.updates].map(row=>row.id),publishes,hints,failures}});
 }catch(error){self.postMessage({id,error:String(error)});}};

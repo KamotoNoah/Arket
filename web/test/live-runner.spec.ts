@@ -1,11 +1,10 @@
-import {chooseReceiveFormat} from "../../scripts/live-browser";
+import {chooseReceiveFormat,openSettingsSection,navigate,confirmTradeAction} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {openSettingsSection,receiveArkAddress, createWallet,navigate,unlockWallet} from "./helpers";
+import {receiveArkAddress,createWallet,unlockWallet} from "./helpers";
 import {observeWallet,options,runWalletJourney,walletState} from "../../scripts/live-lightning";
-import {confirmTradeAction} from "../../scripts/live-browser";
 
 test("runner observes background SDK balances before any execution reply",async({browser})=>{
  const f=await boardingFixture(),context=await browser.newContext(),errors:string[]=[];

@@ -1,7 +1,10 @@
 import { PORTRAIT_COUNT } from "./catalog.mjs";
-import { PACK_SHA256 } from "./asset-version.mjs";
+import { bytesToHex } from "@noble/hashes/utils.js";
 
-export function parsePack(buffer) {
+const PACK_SHA256 =
+  "12657fef5d49a376ab0aa2b25ca26f64228fdb0018274f8bcccf3184912f3968";
+
+function parsePack(buffer) {
   if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 12)
     throw new Error("The portrait pack is truncated.");
   const view = new DataView(buffer);
@@ -42,39 +45,24 @@ function bytesToBase64(bytes) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
 }
-export function createPortraitLoader(
-  url,
-  fetcher = fetch,
-  expectedSha256 = PACK_SHA256,
-  { cacheStorage = globalThis.caches } = {},
-) {
+export function createPortraitLoader(url) {
   let pending;
   const cache = new Map();
   async function checked(buffer) {
-    if (expectedSha256) {
-      const hash = await crypto.subtle.digest("SHA-256", buffer);
-      const hex = [...new Uint8Array(hash)]
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-      if (hex !== expectedSha256)
-        throw new Error(
-          "The portrait library does not match this artwork version.",
-        );
-    }
+    const hash = await crypto.subtle.digest("SHA-256", buffer);
+    if (bytesToHex(new Uint8Array(hash)) !== PACK_SHA256)
+      throw new Error("The portrait library does not match this artwork version.");
     return parsePack(buffer);
   }
   async function loadVerifiedPack() {
     let persisted, cacheKey;
     // Public art only: the key contains the pack URL/hash, never an identifier,
     // name, fingerprint or selected animal. Storage failure must not block art.
-    if (cacheStorage && expectedSha256) {
+    if (globalThis.caches) {
       try {
-        persisted = await cacheStorage.open("ark-animals-public-art-v1");
-        const absolute = new URL(
-          url,
-          globalThis.location?.href || "http://127.0.0.1/",
-        );
-        absolute.searchParams.set("sha256", expectedSha256);
+        persisted = await caches.open("ark-animals-public-art-v1");
+        const absolute = new URL(url, location.href);
+        absolute.searchParams.set("sha256", PACK_SHA256);
         cacheKey = new Request(absolute.href);
         const saved = await persisted.match(cacheKey);
         if (saved) {
@@ -89,7 +77,7 @@ export function createPortraitLoader(
         persisted = undefined;
       }
     }
-    const response = await fetcher(url);
+    const response = await fetch(url);
     if (!response.ok)
       throw new Error(
         `The portrait library could not load (${response.status}). Try again.`,

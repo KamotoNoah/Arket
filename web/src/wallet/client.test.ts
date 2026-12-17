@@ -263,7 +263,7 @@ test("reconciliation crosses the worker boundary explicitly, never through error
     WorkerFixture.instances.at(-1)!.reply({state:{status:"unlocked",connected:true}});
     await opened;
     for(const pending of [undefined,"effect"] as const){
-      const call=wallet.resumePayment("fixture"),worker=WorkerFixture.instances.at(-1)!;
+      const call=wallet.checkPayment("fixture"),worker=WorkerFixture.instances.at(-1)!;
       const rejected=assert.rejects(call,error=>{
         assert.equal(reconciling(error),pending==="effect");
         assert.equal((error as Error).message,"Finalization outcome is uncertain; saved for observation.");
@@ -504,7 +504,6 @@ test("destination parsing coalesces and rejects replies from a locked session",a
 
 for(const kind of ["unavailable","incomplete","invalid","unresolved","authority"] as const)
 test(`explicit recovery classification crosses the worker RPC without blocking ordinary opening: ${kind}`,async()=>{
-  const {RecoveryFailure}=await import("./types");
   const view:WalletState={status:"unlocked",connected:true,sessionActor:"session",relays:["wss://a","wss://b"]};
   const active=await openingState(view);
   try{
@@ -517,7 +516,7 @@ test(`explicit recovery classification crosses the worker RPC without blocking o
 });
 
 
-test("delegate discovery cannot hold authenticated reservation restoration or force a duplicate retry",async()=>{
+test("wallet discovery cannot hold authenticated reservation restoration or force a duplicate retry",async()=>{
  const active=await openingState({connected:true,discoveryRequired:true,marketRecoveryRequired:true});
  try{
   const opening=wallet.prepare();
@@ -528,7 +527,7 @@ test("delegate discovery cannot hold authenticated reservation restoration or fo
   active.onmessage?.({data:{id:records.id,result:{state:{status:"unlocked",connected:true,sessionActor:"session",discoveryRequired:true,marketRecoveryRequired:false,availableSats:"5000"}}}});
   await tick();
   const available:WalletState={status:"unlocked",connected:true,sessionActor:"session",discoveryRequired:true,marketRecoveryRequired:false,availableSats:"5000"};
-  active.onmessage?.({data:{id:scan.id,error:"Financial delegated discovery is unavailable."}});
+  active.onmessage?.({data:{id:scan.id,error:"Financial wallet discovery is unavailable."}});
   await opening;
   assert.equal(active.messages.filter(message=>message.command.method==="restoreReservations").length,1);
   const retry=wallet.prepare();active.reply({state:available});await tick();
@@ -583,13 +582,13 @@ test("failed reservation admission stops contextual progress while discovery is 
 
 
 for(const available of [true,false])test(`logout terminates pending work before credential removal: lock ${available?'available':'held elsewhere'}`,async()=>{
- const nativeDB=globalThis.indexedDB,{IDBFactory}=await import('fake-indexeddb'),{encryptPhrase}=await import('./vault');
- const {installVault,loadVault}=await import('./storage');globalThis.indexedDB=new IDBFactory();
+ const nativeDB=globalThis.indexedDB,{IDBFactory}=await import('fake-indexeddb'),{encryptPhrase,installVault,loadVault}=await import('./vault');
+ globalThis.indexedDB=new IDBFactory();
  const lockDescriptor=Object.getOwnPropertyDescriptor(navigator,'locks');let release!:()=>void;const held=new Promise<void>(r=>release=r);
  lockWallet();const opened=wallet.inspect(),active=WorkerFixture.instances.at(-1)!,account='47'.repeat(32);
  active.reply({state:{status:'unlocked',connected:true,accountID:account,sessionActor:'logout-owner'}});await opened;
  try{
-  await installVault(await encryptPhrase('fixture hidden phrase','fixture-long-password',account));
+  await installVault(await encryptPhrase('fixture hidden phrase','fixture-long-password',account),'new');
   Object.defineProperty(navigator,'locks',{configurable:true,value:{request:async(name:string,options:LockOptions,run:(lock:unknown)=>Promise<void>)=>{
    assert.equal(name,`arket.v2.wallet.mutinynet:arket-local-v1:${account}`);
    assert.equal(active.terminated,true);

@@ -1,7 +1,8 @@
+import {ESCROW_RESERVE,selectedPayment} from "../src/trade/payment-timing";
 import {onchainAddress} from "../src/wallet/ark";
 import {rateBytes} from "../src/trade/rates";
 import {sha256} from "@noble/hashes/sha2.js";
-import {ArkAddress,SingleKey,Transaction,VtxoScript,CSVMultisigTapscript,MultisigTapscript,type Wallet} from "@arkade-os/sdk";
+import {ArkAddress,identityDescriptor,DelegateContractHandler,DefaultContractHandler,DelegateVtxo,contractSigner,SingleKey,VtxoScript,CSVMultisigTapscript,MultisigTapscript,type Wallet} from "@arkade-os/sdk";
 import {newPhrase,deriveKeys,escrowKey,tradeIdentity,signTrade} from "../src/wallet/keys";
 import {hex,unhex,NETWORK,COORDINATOR,POLICY,type Trade} from "../src/protocol";
 import {CHAIN} from "../src/deployment";
@@ -10,7 +11,7 @@ import {
   disputeRefreshTemplate,
   lockValue,
   details,
-  fundingTargets,
+  fundingTarget,
   selectTradeAmount,
   settlementPlan,
   takeAccountBinding,
@@ -33,11 +34,12 @@ import {
   type TradeMember,
   payoutTemplate,
 } from "../src/trade/model";
+import {offchainFixture,fixtureStanding} from "./offchain-fixture";
 import {escrowContract} from "../src/wallet/contracts";
 import {allocateContributions,contributionRoles,type Allocation} from "../src/trade/terms";
 import {signRenewalQueue} from "../src/trade/renewal-queue";
 import {escrowSigner as memberSigner,signDisputeRefresh, signPayout} from "../src/wallet/trade";
-import {psbtString} from "../src/wallet/psbt";
+import {financialPSBT,psbtString,withholdCheckpoints} from "../src/wallet/psbt";
 
 function fixtureAddress(owner:Uint8Array,operator:Uint8Array){
   const script=new VtxoScript([CSVMultisigTapscript.encode({pubkeys:[owner],timelock:{type:"seconds",value:BigInt(CHAIN.exitDelay)}}).script,
@@ -47,26 +49,32 @@ function fixtureAddress(owner:Uint8Array,operator:Uint8Array){
 
 // Cryptographic fixture only: public SDK construction/signing and random keys,
 // with synthetic outpoints. No provider mutation, Bitcoin, relay or funds.
-export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbiterKey?:string,owners={buyer:deriveKeys(newPhrase()),seller:deriveKeys(newPhrase())},arbiter=SingleKey.fromRandomBytes(),paired=true,operator=SingleKey.fromRandomBytes(),publication=false){
+export async function stampPaymentReady(arbiter:SingleKey,id:string,terms:TradeDetails,readyAt:number){
+  const {method,seconds:window}=selectedPayment(terms);
+  const proof={method,window,readyAt,deadline:readyAt+window};
+  const signature=hex(await arbiter.signMessage(sha256(timingProofBytes(id,terms.generation,proof))));
+  terms.paymentReadyAt=readyAt;
+  terms.deadline=proof.deadline;
+  terms.timingProof={...proof,signature};
+}
+
+export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbiterKey?:string,owners={buyer:deriveKeys(newPhrase()),seller:deriveKeys(newPhrase())},arbiter=SingleKey.fromRandomBytes(),paired=true,operator=SingleKey.fromRandomBytes()){
   const {buyer,seller}=owners;
   const op=await operator.xOnlyPublicKey(),id=crypto.randomUUID(),generation=crypto.randomUUID();
   async function person(keys:typeof buyer){const raw=escrowKey(keys,id,generation);try{return {actor:tradeIdentity(keys,id).actor,key:hex(await SingleKey.fromPrivateKey(raw).xOnlyPublicKey()),
     chat:tradeIdentity(keys,id).chatPublicKey,bitcoinAddress:await onchainAddress(keys.bitcoin),payoutKey:hex(await keys.bitcoin.xOnlyPublicKey()),address:fixtureAddress(await keys.bitcoin.xOnlyPublicKey(),op)};}finally{raw.fill(0);}}
   const bp=await person(buyer),sp=await person(seller),a=arbiterKey??hex(await arbiter.xOnlyPublicKey());
-  const rate={currency:"USD",rate:"100000",as_of:"2026-11-03T00:00:00Z",source:"Yadio",signature:""};
+  const rate:TradeDetails["rate"]={currency:"USD",rate:"100000",as_of:"2026-11-03T00:00:00Z",source:"market",signature:""};
   rate.signature=hex(await arbiter.signMessage(sha256(rateBytes(rate))));
   const matchedAt=Math.floor(Date.now()/1000),window=86400,paymentReadyAt=matchedAt+1;
-  const data:TradeDetails={...(!paired||publication?{latestMatchAt:matchedAt+86400+1800,directFunding:{fundingWindow:10800},fundingDeadline:matchedAt+10800}:{}),minimumFiat:"10000",window,matchedAt,paymentReadyAt,deadline:paymentReadyAt+window,paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:window}],publicDuration:86400,paymentMethod:"ach",rate,acceptedRate:rate,generation,maker:makerRole==="buyer"?bp:sp,taker:makerRole==="buyer"?sp:bp,
+  const data:TradeDetails={reserve:ESCROW_RESERVE,latestMatchAt:matchedAt+86400+1800,directFunding:{fundingWindow:10800},fundingDeadline:matchedAt+10800,minimumFiat:"10000",matchedAt,paymentReadyAt,deadline:paymentReadyAt+window,paymentOptions:[{method:"ach",class:"regular",seconds:window}],publicDuration:86400,paymentMethod:"ach",rate,acceptedRate:rate,generation,maker:makerRole==="buyer"?bp:sp,taker:makerRole==="buyer"?sp:bp,
     arbiter:a,operator:hex(op),feeAddress:fixtureAddress(unhex(a),op),delay:CHAIN.exitDelay,...(paired?{makerBondPaired:true as const}:{}),locks:[],makerConsent:{} as TradeDetails["makerConsent"]};
   // The fixture carries the same authenticated match stamp the coordinator
   // signs at the live matched transition; when the caller supplies an
   // external arbiter, that coordinator stamps its own trade instead.
   if(!arbiterKey){
     data.matchProof={window,matchedAt,signature:hex(await arbiter.signMessage(sha256(matchProofBytes(id,data))))};
-    // The fixture's trade is already funded, so it carries the coordinator's
-    // authenticated readiness clock exactly as the payout transition stamps it.
-    const timing={method:data.paymentMethod,window,readyAt:paymentReadyAt,deadline:data.deadline!};
-    data.timingProof={...timing,signature:hex(await arbiter.signMessage(sha256(timingProofBytes(id,generation,timing))))};
+    await stampPaymentReady(arbiter,id,data,paymentReadyAt);
   }
   const trade:Trade={id,revision:"5",state:"payment_sent",trade_window:window,maker_role:makerRole,maker:data.maker.actor,taker:data.taker!.actor,
     principal_sats:"100000",minimum_sats:"100000",maximum_sats:"100000",maximum_fiat_minor:"10000",fiat_currency:"USD",fiat_minor:"10000",policy_id:POLICY,maker_bond_sats:"5000",taker_bond_sats:"5000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:true,details:JSON.stringify(data)};
@@ -77,7 +85,7 @@ export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbi
   const member=(who:typeof bp):TradeMember=>({protocol:"arket.market.v1",coordinator:{network:NETWORK,authority:data.arbiter},id,generation,actor:who.actor,address:who.address,descriptor:"fixture not used for escrow signing",params:{}});
   const buyerMember=member(bp),sellerMember=member(sp);
   const checkpointTapscript=await fixtureCheckpointScript();
-  const wallet={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(checkpointTapscript.match(/../g)!,b=>parseInt(b,16))),
+  const wallet={serverUnrollScript:CSVMultisigTapscript.decode(unhex(checkpointTapscript)),
     arkProvider:{async getInfo(){throw new Error("Payout construction must use public SDK state, without fetching info.");}}} as unknown as Wallet;
   const plan=paired?settlementPlan(trade):settlementPlan(trade,{state:"matched",outcome:"refund"});
   const template=payoutTemplate(wallet,plan),early=await signPayout(wallet,buyer,buyerMember,plan);
@@ -92,14 +100,54 @@ export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbi
     close(){for(const keys of [buyer,seller]){keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}}};
 }
 
+// One signed, zero-fee SDK contribution. Smaller bonds leave room for a
+// test to add parked or spendable change to the same 150,000-sat input.
+export async function takeFundingFixture(
+  {delegated=false,account,buyerPhrase}:{delegated?:boolean;buyerPhrase?:string;account?:{member:TradeMember;wallet:Wallet;keys:ReturnType<typeof deriveKeys>}}={}
+) {
+  const market=await tradeCryptoFixture("seller",undefined,buyerPhrase?{buyer:deriveKeys(buyerPhrase),seller:deriveKeys(newPhrase())}:undefined);
+  try {
+    const member=account?.member??market.buyerMember;
+    const terms={...market.data,generation:member.generation,arbiter:member.coordinator.authority,
+      locks:[],makerBondPaired:undefined,payout:undefined,releaseConsent:undefined};
+    if(account){
+      const {signer,raw}=memberSigner(account.keys,member);
+      try{terms.taker={...terms.taker!,actor:member.actor,key:hex(await signer.xOnlyPublicKey()),address:member.address};}
+      finally{raw.fill(0);}
+    }
+    const trade={...market.trade,id:member.id,taker:member.actor};
+    let target=binding(trade,"taker_bond",terms);
+    const sdk=await offchainFixture(operator=>{
+      target={...target,keys:{...target.keys,operator}};
+      return escrowContract(target).pkScript;
+    },false,delegated,account?await contractSigner(account.wallet,member.descriptor):buyerPhrase?market.buyer.bitcoin:undefined,true);
+    const descriptor=account?member.descriptor:await identityDescriptor(sdk.identity);
+    const contract=sdk.script instanceof DelegateVtxo.Script
+      ? {type:"delegate" as const,descriptor,params:DelegateContractHandler.serializeParams(sdk.script.options)}
+      : {type:"default" as const,descriptor,params:DefaultContractHandler.serializeParams(sdk.script.options)};
+    function fundingFor(bond:number) {
+      const principal=String(bond*20),fiat=String(bond*2);
+      const snapshot={...trade,state:"listed" as const,principal_sats:principal,fiat_minor:fiat,
+        maximum_sats:principal,maximum_fiat_minor:fiat,maker_bond_sats:String(bond),taker_bond_sats:String(bond),
+        maker_fee_sats:String(bond/10),taker_fee_sats:String(bond/5),
+        details:JSON.stringify({...terms,operator:target.keys.operator})};
+      return {destination:member.address,contracts:{[hex(sdk.script.pkScript)]:contract},
+        member,snapshot,standing:fixtureStanding(snapshot.id,member.actor)};
+    }
+    const funding=fundingFor(150000);
+    const submit={stage:"submit",protocol:"arket.market.v1",request:sdk.request,funding} as const;
+    return {...sdk,funding,fundingFor,submit};
+  } finally {market.close();}
+}
+
 export async function signDirectFixture(f:Awaited<ReturnType<typeof tradeCryptoFixture>>){
   const {data:d,trade}=f, maker=trade.maker_role, taker=maker==="buyer"?"seller":"buyer";
-  const terms={policy:trade.policy_id,currency:trade.fiat_currency,paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,publicDuration:d.publicDuration,
-    paymentMethod:d.paymentMethod,window:d.window,latestMatchAt:d.latestMatchAt,directFunding:d.directFunding,generation:d.generation};
+  const terms={policy:trade.policy_id,economics:trade.economics,currency:trade.fiat_currency,paymentOptions:d.paymentOptions,reserve:d.reserve,publicDuration:d.publicDuration,
+    premiumBps:d.premiumBps,latestMatchAt:d.latestMatchAt,directFunding:d.directFunding,generation:d.generation};
   d.makerConsent=renewalConsent(f,maker,"draft",{...terms,person:d.maker,makerRole:maker,principal:trade.maximum_sats,minimum:trade.minimum_sats,
     fiat:trade.maximum_fiat_minor,minimumFiat:d.minimumFiat,rate:d.rate});
   const locks=d.locks.filter(lock=>lock.role==="taker_bond");
-  const take=renewalConsent(f,taker,"match",{...terms,person:d.taker,principal:trade.principal_sats,fiat:trade.fiat_minor,rate:d.acceptedRate,
+  const take=renewalConsent(f,taker,"match",{...terms,person:d.taker,paymentMethod:d.paymentMethod,principal:trade.principal_sats,fiat:trade.fiat_minor,rate:d.acceptedRate,
     locks,operation:locks[0].txid,take:{role:taker,rail:"ark",returnAddress:d.taker!.address,accountBinding:takeAccountBinding(trade.taker!,trade.id,d.generation)}});
   const observedAt=d.matchedAt!,usableUntil=observedAt+30*86400;
   const body=["arket.take-observation.v1",hex(sha256(tradeCommandBytes(take.command))),String(observedAt),String(usableUntil)];
@@ -109,7 +157,7 @@ export async function signDirectFixture(f:Awaited<ReturnType<typeof tradeCryptoF
 }
 
 export async function withdrawalCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbiterKey?:string){
-  const f=await tradeCryptoFixture(makerRole,arbiterKey,undefined,undefined,false,undefined,!!arbiterKey),maker=makerRole==="buyer"?f.buyer:f.seller;
+  const f=await tradeCryptoFixture(makerRole,arbiterKey,undefined,undefined,false),maker=makerRole==="buyer"?f.buyer:f.seller;
   delete f.data.fundingDeadline;
   f.data.outcome="withdrawal";f.data.taker=undefined;f.data.takerConsent=undefined;
   f.data.locks=f.data.locks.filter(lock=>lock.role==="maker_bond");delete f.data.payout;delete f.data.releaseConsent;
@@ -149,6 +197,7 @@ export async function disputeCryptoFixture(makerRole:"buyer"|"seller"="buyer",ex
  const refresh=await signDisputeRefresh(f.buyer,f.buyerMember,f.trade);
  const command:TradeCommand={command_id:crypto.randomUUID(),action:"dispute",actor:f.buyerMember.actor,trade_id:f.trade.id,expected_revision:f.trade.revision,
   network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({generation:f.data.generation,previousState:"payment_sent",locks:f.data.locks,refresh})};
+ f.data.statementDeadline=Math.floor(Date.now()/1000)+86400;
  f.data.dispute={command,signature:signTrade(tradeCommandBytes(command),f.buyer,f.trade.id)};
  f.data.outcome="dispute";f.trade.details=JSON.stringify(f.data);
  const allocation=contributionRoles.map(role=>({role,buyerBps:executor==="buyer"?10000:0,sellerBps:executor==="seller"?10000:0,arbiterBps:0}));
@@ -174,7 +223,7 @@ export async function ruleFixture(f:Awaited<ReturnType<typeof tradeCryptoFixture
  }
  delete f.data.executor;
  f.data.ruling=await arbiterCommand(f.arbiter,f.trade,"ruling",{generation:f.data.generation,dispute:f.data.dispute!.command.command_id,allocation,approvers,
-  feeSats:allocateContributions(f.trade,allocation).arbiter.toString(),penaltySats:"0",reviewed:true,evidenceIDs:f.data.priorRuling?JSON.parse(f.data.priorRuling.command.payload).evidenceIDs:[crypto.randomUUID()],bundles});
+  feeSats:allocateContributions(f.trade,allocation).arbiter.toString(),penaltySats:"0",reviewed:true,evidenceIDs:f.data.priorRuling?JSON.parse(f.data.priorRuling.command.payload).evidenceIDs:[crypto.randomUUID(),crypto.randomUUID()].sort(),bundles});
  f.trade.details=JSON.stringify(f.data);await approveFixtureRuling(f,executor,bitcoinSelection);
  return {template,approved:bundles[executor]!};
 }
@@ -182,18 +231,17 @@ export async function ruleFixture(f:Awaited<ReturnType<typeof tradeCryptoFixture
 // Exact public response/final-checkpoint material, built with the same SDK
 // signers as the browser executor. No provider or Bitcoin effect occurs here.
 export async function preparedPayoutFixture(f:Awaited<ReturnType<typeof tradeCryptoFixture>>,terminal=true){
- const d=details(f.trade),decode=(value:string)=>Transaction.fromPSBT(Uint8Array.from(atob(value),c=>c.charCodeAt(0)));
+ const d=details(f.trade);
  if(d.outcome==='dispute')d.released=rulingBundle(f.trade);
- else d.released={signedArkTx:psbtString(await f.arbiter.sign(decode(f.early.signedArkTx))),
-  checkpointTxs:await Promise.all(f.early.checkpointTxs.map(async cp=>psbtString(await f.arbiter.sign(decode(cp))))),
-  pendingProof:psbtString(await f.arbiter.sign(decode(f.early.pendingProof)))};
+ else d.released={signedArkTx:psbtString(await f.arbiter.sign(financialPSBT(f.early.signedArkTx))),
+  checkpointTxs:await Promise.all(f.early.checkpointTxs.map(async cp=>psbtString(await f.arbiter.sign(financialPSBT(cp))))),
+  pendingProof:psbtString(await f.arbiter.sign(financialPSBT(f.early.pendingProof)))};
  f.trade.details=JSON.stringify(d);
  const executor=d.outcome==='dispute'?d.executor!:'seller',signed=await signPayout(f.wallet,f[executor],f[`${executor}Member`],f.trade,d.released);
- const {withholdCheckpoints}=await import('../src/wallet/psbt');
- const request=withholdCheckpoints({signedArkTx:signed.signedArkTx,checkpointTxs:signed.checkpointTxs});
- d.preparation={response:{arkTxid:decode(signed.signedArkTx).id,finalArkTx:psbtString(await f.operator.sign(decode(signed.signedArkTx))),
-  signedCheckpointTxs:await Promise.all(request.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(decode(cp)))))},
-  checkpoints:await Promise.all(signed.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(decode(cp)))))};
+ const request=withholdCheckpoints(signed),arkTx=financialPSBT(signed.signedArkTx);
+ d.preparation={response:{arkTxid:arkTx.id,finalArkTx:psbtString(await f.operator.sign(arkTx)),
+  signedCheckpointTxs:await Promise.all(request.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(financialPSBT(cp)))))},
+  checkpoints:await Promise.all(signed.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(financialPSBT(cp)))))};
  f.trade.state=terminal?d.outcome==='dispute'?'resolved':d.outcome==='refund'?'refunded':'completed':d.outcome==='dispute'?'adjudicating':d.outcome==='refund'?'refunding':'releasing';
  f.trade.details=JSON.stringify(d);return {id:d.preparation.response.arkTxid,preparation:d.preparation};
 }
@@ -291,9 +339,8 @@ export async function takeReturnFixture(offer:Trade, actor:string, operation:str
     const person={actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeIdentity(keys,offer.id).chatPublicKey,bitcoinAddress:await onchainAddress(keys.bitcoin),payoutKey:hex(await keys.bitcoin.xOnlyPublicKey()),address:fixtureAddress(await keys.bitcoin.xOnlyPublicKey(),unhex(d.operator))};
     const selected=selectTradeAmount(offer,fiat,rate,d);
     const candidate={...selected,taker:actor,details:JSON.stringify({...details(selected),taker:person})};
-    const locks=fundingTargets(candidate,actor).map(({binding,value},vout)=>({
-      role:binding.role,txid:operation,vout,value,script:hex(escrowContract(binding).pkScript)
-    }));
+    const target=fundingTarget(candidate,actor);
+    const locks=[{role:target.binding.role,txid:operation,vout:target.vout,value:target.value,script:hex(escrowContract(target.binding).pkScript)}];
     const wallet={serverUnrollScript:CSVMultisigTapscript.decode(unhex(checkpoint))};
     const template=takeReturnTemplate(wallet,candidate,actor,locks);
     const payout={signedArkTx:psbtString(await signer.sign(template.arkTx)),

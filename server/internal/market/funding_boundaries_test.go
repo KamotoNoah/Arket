@@ -35,8 +35,8 @@ func TestWalletCoordinatorFundingBoundaries(t *testing.T) {
 	}
 	for _, c := range cases.Quotes {
 		minimum, maximum := "22000", strconv.FormatInt(c.Maximum, 10)
-		rate := RateQuote{Currency: "USD", Rate: c.Rate}
-		data, err := json.Marshal(TradeDetails{MinimumFiat: minimum, Rate: RateQuote{Currency: "USD", Rate: "1000000"}, AcceptedRate: &rate})
+		rate := wire.ExchangeRate{Currency: "USD", Rate: c.Rate}
+		data, err := json.Marshal(TradeDetails{MinimumFiat: minimum, Rate: wire.ExchangeRate{Currency: "USD", Rate: "1000000"}, AcceptedRate: &rate})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,8 +59,8 @@ func TestWalletCoordinatorFundingBoundaries(t *testing.T) {
 		}
 	}
 	for _, c := range cases.Coverage {
-		d := TradeDetails{PaymentMethod: "wise", Window: c.Window, PublicDuration: c.Listed, DirectFunding: &wire.DirectFundingTerms{FundingWindow: c.Funding}}
-		admit := TakeCoversMatch(d, c.Expiry, c.Now)
+		d := TradeDetails{Reserve: EscrowReserve, PaymentMethod: "wise", PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: c.Window}}, LatestMatchAt: c.Now + c.Listed, PublicDuration: c.Listed, DirectFunding: wire.DirectFundingTerms{FundingWindow: c.Funding}}
+		admit := d.takeCoversMatch(c.Expiry, c.Now)
 		if c.Action == "publish" {
 			admit = PublicationDeadline(d, c.Now, c.Expiry) > 0
 		}

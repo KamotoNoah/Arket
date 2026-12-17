@@ -228,25 +228,18 @@
 }
 .offer-persona-choice .button {
   min-height: 44px;
-  padding-inline: var(--s2);
+  padding-inline: 0;
   gap: 6px;
   font-size: var(--type-size-label);
 }
 .offer-persona-choice .button svg { width: 16px; }
-.offer-persona-choice .caption {
-  grid-column: 1 / -1;
-  margin-top: var(--s2);
-  color: var(--muted);
-  font-size: var(--type-size-label);
-}
-@container (max-width: 420px) {
+@container (width < 31.5rem) {
   .persona-preview, .persona-preview .identity { display: contents; }
   .persona-preview .identity-portrait { grid-column: 1; grid-row: 1 / 3; }
   .persona-preview .identity-name { grid-column: 2 / -1; font-size: var(--type-size-body); }
-  .offer-persona-choice .button {
+  .offer-persona-choice .help-label {
     grid-column: 2 / -1;
     grid-row: 2;
-    padding-inline: 0;
     justify-self: start;
   }
 }

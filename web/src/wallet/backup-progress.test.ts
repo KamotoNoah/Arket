@@ -13,17 +13,17 @@ const until=async(check:()=>boolean|Promise<boolean>,ms=2000)=>{const start=perf
 
 test('healthy complete copies commit before an indefinitely held secondary, survive reload and retry only missing routes',async t=>{
  const relays=await Promise.all([relayFixture(),relayFixture(),relayFixture()]),key=generateSecretKey(),account=crypto.randomUUID(),hold=gate();
- let replicas=new RecoveryReplicas(relays.map(r=>r.url)),box:RecoveryOutbox|undefined,firstRun:Promise<void>|undefined,states:BackupStatus[]=[];
+ let replicas=new RecoveryReplicas(relays.map(r=>r.url), key),box:RecoveryOutbox|undefined,firstRun:Promise<void>|undefined,states:BackupStatus[]=[];
  try{
   const record=await queueRecovery(account,key,'exit:partial',{kind:'exit',graph:randomBytes(30000).toString('hex')},true);
   const publish=replicas.pool.publish.bind(replicas.pool);t.mock.method(replicas.pool,'publish',(...args:Parameters<typeof publish>)=>args[0][0]===replicas.relays[2]?[hold.promise.then(()=>publish(...args)[0])]:publish(...args));
-  box=new RecoveryOutbox(account,replicas,()=>{},undefined,undefined,status=>states.push(status));const start=performance.now();firstRun=box.flush();
+  box=new RecoveryOutbox(account,replicas,undefined,undefined,status=>states.push(status));const start=performance.now();firstRun=box.flush();
   await until(async()=>((await recoveryRecord(account,record.entity))?.replicated?.length??0)===2);
   const firstMs=performance.now()-start;assert.equal((await recoveryRecord(account,record.entity))?.pending,1);assert.equal(relays[2].writes.length,0);
   await until(()=>states.some(s=>s.batch===1&&s.destinations.filter(r=>r.copied===1).length===2));
   box.close();replicas.close();const before=relays.slice(0,2).map(r=>r.writes.length);
   // New owners know only durable replica evidence. Old route completion is stale.
-  replicas=new RecoveryReplicas(relays.map(r=>r.url));box=new RecoveryOutbox(account,replicas);await box.flush();
+  replicas=new RecoveryReplicas(relays.map(r=>r.url), key);box=new RecoveryOutbox(account,replicas);await box.flush();
   assert.equal((await recoveryRecord(account,record.entity))?.pending,0);
   assert.equal((await recoveryRecord(account,record.entity))?.event.id,record.event.id);assert.deepEqual(relays.slice(0,2).map(r=>r.writes.length),before);
   hold.resolve();await firstRun;assert.equal((await recoveryRecord(account,record.entity))?.replicated?.length,3);
@@ -32,7 +32,7 @@ test('healthy complete copies commit before an indefinitely held secondary, surv
 });
 
 test('false ACK and missing authenticated chunks never count as complete copies',async()=>{
- const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey(),account=crypto.randomUUID();
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),replicas=new RecoveryReplicas([a.url,b.url],key),account=crypto.randomUUID();
  const box=new RecoveryOutbox(account,replicas);
  try{
   const record=await queueRecovery(account,key,'exit:missing',{kind:'exit',graph:randomBytes(50000).toString('hex')},true);assert.ok(record.parts?.length);
@@ -58,10 +58,10 @@ test('replica commits merge current metadata and reject changed events, post-ope
 });
 
 test('outbox projection is bounded and unchanged wakes do not notify; new records during a pass remain pending',async()=>{
- const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),account=crypto.randomUUID(),replicas=new RecoveryReplicas([a.url,b.url]),hold=gate(),states:BackupStatus[]=[];
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),account=crypto.randomUUID(),replicas=new RecoveryReplicas([a.url,b.url],key),hold=gate(),states:BackupStatus[]=[];
  let box:RecoveryOutbox|undefined;
  try{
-  box=new RecoveryOutbox(account,replicas,undefined,undefined,undefined,s=>states.push(s));await box.flush();await until(()=>states.some(s=>s.phase==='empty'));
+  box=new RecoveryOutbox(account,replicas,undefined,undefined,s=>states.push(s));await box.flush();await until(()=>states.some(s=>s.phase==='empty'));
   const initial=states.length;for(let i=0;i<10;i++)await box.flush();await new Promise(r=>setTimeout(r,20));assert.equal(states.length,initial);
   const original=replicas.pool.publish.bind(replicas.pool);let held=false;
   replicas.pool.publish=(...args)=>{if(args[0][0]===replicas.relays[1]&&!held){held=true;return [hold.promise.then(()=>original(...args)[0])];}return original(...args);};
@@ -73,11 +73,11 @@ test('outbox projection is bounded and unchanged wakes do not notify; new record
 });
 
 test('a stalled route across four records leaves the healthy route progressing, then closure discards old callbacks',async t=>{
- const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey(),account=crypto.randomUUID(),hold=gate();
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),replicas=new RecoveryReplicas([a.url,b.url],key),account=crypto.randomUUID(),hold=gate();
  const records=await Promise.all(Array.from({length:4},(_,i)=>queueRecovery(account,key,`exit:${i}`,{kind:'exit',i},true)));
  const publish=replicas.pool.publish.bind(replicas.pool);let stalled=0;
  t.mock.method(replicas.pool,'publish',(...args:Parameters<typeof publish>)=>args[0][0]===replicas.relays[1]?(stalled++,[hold.promise.then(()=>publish(...args)[0])]):publish(...args));
- const states:BackupStatus[]=[],box=new RecoveryOutbox(account,replicas,undefined,undefined,undefined,s=>states.push(s)),run=box.flush();
+ const states:BackupStatus[]=[],box=new RecoveryOutbox(account,replicas,undefined,undefined,s=>states.push(s)),run=box.flush();
  try{
   await until(async()=> (await Promise.all(records.map(r=>recoveryRecord(account,r.entity)))).every(r=>r?.replicated?.includes(replicas.relays[0])===true));
   assert.equal(stalled,1,'one unavailable route cannot consume all background slots');
@@ -87,8 +87,8 @@ test('a stalled route across four records leaves the healthy route progressing, 
 });
 
 test('all routes offline retain exact work and show still pending, without repeated unchanged notifications',async()=>{
- const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey(),account=crypto.randomUUID(),states:BackupStatus[]=[];
- a.rejectWrites=b.rejectWrites=true;const record=await queueRecovery(account,key,'exit:offline',{kind:'exit'},true),box=new RecoveryOutbox(account,replicas,undefined,undefined,undefined,s=>states.push(s));
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),replicas=new RecoveryReplicas([a.url,b.url],key),account=crypto.randomUUID(),states:BackupStatus[]=[];
+ a.rejectWrites=b.rejectWrites=true;const record=await queueRecovery(account,key,'exit:offline',{kind:'exit'},true),box=new RecoveryOutbox(account,replicas,undefined,undefined,s=>states.push(s));
  try{
   await box.flush();await until(()=>states.at(-1)?.phase==='pending');
   assert.equal((await recoveryRecord(account,record.entity))?.pending,1);assert.equal((await recoveryRecord(account,record.entity))?.event.id,record.event.id);

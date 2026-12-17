@@ -1,18 +1,25 @@
-import {schnorr} from "@noble/curves/secp256k1.js";
-import {sha256} from "@noble/hashes/sha2.js";
-import {NETWORK,COORDINATOR,unhex} from "../protocol";
+import {NETWORK,COORDINATOR} from "../protocol";
+import {verifyAuthorityMessage} from "./signatures";
 import {satsForFiat,type ExchangeRate} from "./catalog";
 
-// Allow a minute for funding and match observation before the coordinator's 15-minute cutoff.
-export const takeRateDeadline=(rate:ExchangeRate)=>Math.floor(Date.parse(rate.as_of)/1000)+14*60;
-export const takeRateUsable=(rate:ExchangeRate|undefined,now=Date.now())=>
-  !!rate&&now<takeRateDeadline(rate)*1000&&Date.parse(rate.as_of)<=now+120_000;
+const rateLifetime=15*60_000, clockSkew=2*60_000;
+export function freshRate(rate:ExchangeRate,now=Date.now()){
+ const age=now-Date.parse(rate.as_of);
+ return age>=-clockSkew && age<=rateLifetime;
+}
+
+// Reserve a minute for funding and match observation. The wallet works in whole seconds.
+const takeDeadline=(observed:number)=>Math.floor((observed+rateLifetime-60_000)/1000);
+export const takeRateDeadline=(rate:ExchangeRate)=>takeDeadline(Date.parse(rate.as_of));
+export function takeRateUsable(rate:ExchangeRate|undefined,now=Date.now()){
+ if(!rate)return false;
+ const observed=Date.parse(rate.as_of);
+ return observed<=now+clockSkew && now<takeDeadline(observed)*1000;
+}
 
 export function rateBytes(rate:ExchangeRate){return new TextEncoder().encode(JSON.stringify(["arket.rate.v1",NETWORK,COORDINATOR,rate.currency,rate.rate,rate.as_of,rate.source]));}
 export function verifyRate(rate:ExchangeRate,authority:string,fresh=false,now=Date.now()) {
- const asOf=Date.parse(rate.as_of);
- // The source is signed. Retained trades can still carry the earlier source.
- const knownSource=rate.source==="market"||rate.source==="Yadio";
- if(!Number.isFinite(asOf)||!knownSource||!/^[0-9a-f]{128}$/.test(rate.signature)||!/^[0-9a-f]{64}$/.test(authority)||!schnorr.verify(unhex(rate.signature),sha256(rateBytes(rate)),unhex(authority))||fresh&&(now-asOf>15*60_000||asOf>now+120_000))throw new Error("Financial exchange rate expired or could not be verified. Update the rate and review again.");
+ const validTime=fresh?freshRate(rate,now):Number.isFinite(Date.parse(rate.as_of));
+ if(!validTime||rate.source!=="market"||!verifyAuthorityMessage(authority,rate.signature,rateBytes(rate)))throw new Error("Financial exchange rate expired or could not be verified. Update the rate and review again.");
  satsForFiat("1",rate);
 }

@@ -1,12 +1,11 @@
 import {expectStanding} from "./standing-helpers";
 import {observeWallet} from "../../scripts/live-lightning";
-import {openSavedTrade,receiveArkAddress, takeOffer} from "./helpers";
+import {receiveArkAddress,createConnectedWallet,setupParticipants,unlockWallet} from "./helpers";
 import { test, expect, type Page } from "@playwright/test";
 import {deriveKeys,tradeIdentity} from "../src/wallet/keys";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
-import { confirmOffer,prepareOfferReview, confirmTradeAction } from "../../scripts/live-browser";
-import { createConnectedWallet, setupParticipants, navigate, unlockWallet } from "./helpers";
+import {openSavedTrade,takeOffer,confirmOffer,prepareOfferReview,confirmTradeAction,navigate} from "../../scripts/live-browser";
 
 // The remaining reputation adversity, through the real browser → worker →
 // Go coordinator stack: a crash between the coordinator's issuance and the

@@ -1,5 +1,1 @@
-export function createPortraitLoader(
-  url: string,
-  fetcher?: typeof fetch,
-  expectedSha256?: string,
-): (index: number) => Promise<string>;
+export function createPortraitLoader(url: string): (index: number) => Promise<string>;

@@ -1,14 +1,15 @@
 import {readFile} from "node:fs/promises";
-import {enterRestorePhrase} from "../../scripts/live-browser";
-export {enterRestorePhrase};
+import {decodeRecovery} from "../src/wallet/recovery";
+import {deriveKeys} from "../src/wallet/keys";
+import {financialPSBT} from "../src/wallet/psbt";
+import type {SubmitRecord} from "../src/wallet/financial";
+import type {relayFixture} from "./relay-fixture";
+import {
+  enterRestorePhrase,prepareOfferReview,confirmOffer,confirmTradeAction,openPayment,navigate,
+  openDisclosure,openSettingsSection,
+} from "../../scripts/live-browser";
 import {ArkAddress} from "@arkade-os/sdk";
 import type {boardingFixture} from "./boarding-fixture";
-import {walletPayment, walletScreen as navigate,openDisclosure,openSettingsSection as openSettingsTab} from "../../scripts/live-browser";
-export {navigate,openDisclosure};
-export {prepareOfferReview,confirmOffer} from "../../scripts/live-browser";
-export {confirmTradeAction,takeOffer,reviewFundedTake,confirmFundedTake} from "../../scripts/live-browser";
-export {writerAction} from "../../scripts/live-browser";
-export {openSavedTrade} from "../../scripts/live-browser";
 import {uiCapture} from "./ui-review";
 import { expect, type Page, type Browser, type BrowserContext } from "@playwright/test";
 export async function startExitVerifier(){
@@ -17,6 +18,11 @@ export async function startExitVerifier(){
   const go=new runtime.Go();
   const wasm=await readFile(new URL("../public/exit-verify.wasm",import.meta.url));
   void go.run((await WebAssembly.instantiate(wasm,go.importObject)).instance);
+}
+
+export async function checkDeviceStatus(page:Page){
+  await openDisclosure(page,"Exit access details");
+  await page.getByRole("button",{name:"Check device status",exact:true}).click();
 }
 
 export async function disconnectCoordinator(f:Awaited<ReturnType<typeof boardingFixture>>,page:Page,
@@ -133,7 +139,7 @@ export async function createWallet(page: Page, settings=true) {
   await page.getByRole("button",{name:"Save and open wallet",exact:true}).click();
   await expect(page.getByRole("region", { name: "Ark wallet" })).toBeVisible();
   await uiCapture(page,"onboarding","empty-home");
-  if(settings)await openSettings(page);
+  if(settings)await navigate(page,"Settings");
   return phrase;
 }
 
@@ -168,16 +174,11 @@ export async function unlockWallet(page: Page, settings=true) {
     await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();
   }
   await expect(unlocked).toBeVisible();
-  if(settings)await openSettings(page);
+  if(settings)await navigate(page,"Settings");
 }
-export async function openSettings(page:Page){await navigate(page,"Settings");}
 export async function openMarket(page:Page,connected=true){
   await navigate(page,"Market");
   if(connected)await expect(page.locator("[data-application]")).toHaveAttribute("data-coordinator-connected","true");
-}
-const settingsLabels={advanced:"Advanced tools",wallet:"Wallet settings",recovery:"Backup & recovery",lock:"Wallet lock"} as const;
-export async function openSettingsSection(page:Page,section:keyof typeof settingsLabels){
-  await openSettingsTab(page,settingsLabels[section]);
 }
 export async function setAutomaticSaleFunding(page:Page,enabled:boolean){
   await openSettingsSection(page,"wallet");
@@ -187,37 +188,33 @@ export async function setAutomaticSaleFunding(page:Page,enabled:boolean){
   await expect(setting).toBeChecked({checked:enabled});
 }
 export async function openBitcoinRecovery(page: Page) {
-  await openSettingsSection(page, "advanced");
+  await openSettingsSection(page,"advanced");
   const open = page.getByRole("button", {name: "Open unilateral exit", exact: true});
   if (await open.isVisible()) await open.click();
-  const recovery = page.getByRole("region", {name: "Unilateral exit"});
+  const recovery = page.getByRole("region", {name: "Unilateral exit", exact: true});
   await expect(recovery).toBeVisible();
   return recovery;
 }
 export async function enableSpending(page:Page){
   await openSettingsSection(page,"advanced");
-  const enable=page.getByRole("button",{name:"Enable saved-operation access",exact:true});
+  const enable=page.getByRole("button",{name:"Enable exit access",exact:true});
   if(await enable.isVisible())await enable.click();
-  else await expect(page.getByRole("button",{name:"Disable saved-operation access",exact:true})).toBeVisible();
+  else await expect(page.getByRole("button",{name:"Disable exit access",exact:true})).toBeVisible();
   await openSettingsSection(page,"advanced");
 }
 export async function connectWallet(page:Page){
-  await reconnectWallet(page);
-}
-export async function reconnectWallet(page:Page){
   await navigate(page,"Settings");
   await openSettingsSection(page,"advanced");
   const action=page.getByRole("button",{name:"Reconnect wallet",exact:true});
   await action.click();await expect(action).toBeEnabled();
   await navigate(page,"Home");
 }
-export {walletPayment as openPayment};
 
 // Spend the entire restored balance so unrelated wallet change cannot mask
 // an unspendable trade output. Check the new recipient output on the ledger.
 export async function spendRestoredBalance(page:Page, fixture:Awaited<ReturnType<typeof boardingFixture>>, address:string, amount:number) {
   const start=fixture.coins.length, finalizations=fixture.calls.finalizeArk;
-  await walletPayment(page,"ark");
+  await openPayment(page,"ark");
   await page.getByLabel("Recipient").fill(address);
   await page.getByLabel("Amount in sats").fill(String(amount));
   await page.getByRole("button",{name:"Review payment",exact:true}).click();
@@ -228,13 +225,47 @@ export async function spendRestoredBalance(page:Page, fixture:Awaited<ReturnType
   expect(fixture.calls.finalizeArk).toBe(finalizations+1);
 }
 export async function waitForExitCoverage(page:Page,count:number){
-  await openSettings(page);
+  await navigate(page,"Settings");
   await openDisclosure(page,"Payment recovery details");
   await expect(page.getByText(`Backed up for unilateral exit · ${count} ${count === 1 ? "output" : "outputs"}`,{exact:true})).toBeVisible({timeout:30000});
   await navigate(page,"Home");
 }
+// Save a real wallet contribution without admitting it to the coordinator.
+export async function interruptPublication(page:Page,f:Awaited<ReturnType<typeof boardingFixture>>,
+  relay:Awaited<ReturnType<typeof relayFixture>>,phrase:string){
+  f.serviceHook(async(request,phase)=>{
+    if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="funding"){
+      await f.fulfillService(request,503,{code:"fixture_unavailable",message:"Fixture funding unavailable."});
+      return false;
+    }
+  });
+  await navigate(page,"Market");
+  await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+  await prepareOfferReview(page,{role:"buyer"});await confirmOffer(page);
+  await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+  await expect(page.getByRole("alert")).toContainText("Fixture funding unavailable");
+  const keys=deriveKeys(phrase);
+  try{
+    const submissions=()=>{
+      const events=[...relay.records.values()];
+      return events.flatMap(event=>{
+        try{
+          const {entity,payload}=decodeRecovery(keys.recovery,event,events);
+          return payload.stage==="submit"?[{entity,event,submit:payload as SubmitRecord}]:[];
+        }catch{return [];} // Chunk events do not decode on their own.
+      });
+    };
+    await expect.poll(()=>submissions().length,{timeout:15000}).toBe(1);
+    const [{entity,event,submit}]=submissions(),tx=financialPSBT(submit.request.signedArkTx);
+    expect(entity).toBe(`financial:${tx.id}:submit`);
+    expect(submit.funding?.snapshot.state).toBe("draft");
+    expect(f.calls.submitArk).toBe(0);
+    return {entity,event,account:keys.accountID,outputs:tx.outputsLength};
+  }finally{keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}
+}
+
 export async function configureRecovery(page:Page,relays:string[]){
-  await openSettings(page);
+  await navigate(page,"Settings");
   await openSettingsSection(page,"recovery");
   await openDisclosure(page,"Advanced recovery service addresses");
   await page.getByLabel("Backup service address 1",{exact:true}).fill(relays[0]);
@@ -260,7 +291,7 @@ export async function restoreWallet(page: Page, phrase: string,ordinaryOnly=fals
   await page.getByRole("button", { name: "Restore my wallet" }).click();
   // A restored account can reopen its saved destination rather than Home.
   await expect(page.getByRole("button",{name:"Lock wallet",exact:true})).toBeVisible();
-  await openSettings(page);
+  await navigate(page,"Settings");
 }
 
 // Fixture-only V8 attribution, bounded sampling, and forced-GC retained samples.

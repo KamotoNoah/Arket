@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"arket/server/internal/market"
@@ -34,7 +35,7 @@ func takeReturnOffer(ctx context.Context, reader interface {
 	}
 	terms, err := market.ReadDetails(archived)
 	if err != nil || archived.Id != current.Id || archived.Maker != current.Maker || archived.Taker != nil ||
-		terms.Generation != generation || terms.DirectFunding == nil {
+		terms.Generation != generation || !terms.ValidFundingTerms() {
 		return wire.Trade{}, errors.New("invalid archived offer")
 	}
 	return archived, nil
@@ -62,17 +63,17 @@ func resetReturnedOffer(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, pre
 	if direct {
 		eligible = (old.State == "listed" || old.State == "paused") && d.Outcome == "" && len(d.Funding) == 0 && len(d.Locks) == 1 && d.Rollover == nil
 	}
-	if !eligible || old.Taker != nil || d.Taker != nil || d.MakerBondPaired || old.Revision != c.ExpectedRevision || d.Generation != previous || !market.OfferExpired(d, time.Now().Unix()) || old.Maker != c.Actor || old.MakerRole != next.MakerRole || d.DirectFunding == nil || d.Operator != renewed.Operator || d.Arbiter != renewed.Arbiter || d.Maker.Address != renewed.Maker.Address || d.Maker.Appearance != renewed.Maker.Appearance || d.Maker.Chat != renewed.Maker.Chat || d.Maker.Key == renewed.Maker.Key {
+	if !eligible || old.Taker != nil || d.Taker != nil || d.MakerBondPaired || old.Revision != c.ExpectedRevision || d.Generation != previous || !market.OfferExpired(d, time.Now().Unix()) || old.Maker != c.Actor || old.MakerRole != next.MakerRole || !d.ValidFundingTerms() || d.Operator != renewed.Operator || d.Arbiter != renewed.Arbiter || d.Maker.Address != renewed.Maker.Address || d.Maker.Appearance != renewed.Maker.Appearance || d.Maker.Chat != renewed.Maker.Chat || strings.EqualFold(d.Maker.Key, renewed.Maker.Key) {
 		return false, nil
 	}
 	// A sale reserve authorizes one publication only. Keep its original terms
 	// in the archived snapshot and require a fresh listing without that authority.
-	funding := *d.DirectFunding
+	funding := d.DirectFunding
 	funding.AutoPairSellerMaxSats = ""
-	if renewed.DirectFunding == nil || *renewed.DirectFunding != funding {
+	if !renewed.ValidFundingTerms() || renewed.DirectFunding != funding {
 		return false, nil
 	}
-	if !reflect.DeepEqual(old.Economics, next.Economics) || old.FiatCurrency != next.FiatCurrency || !reflect.DeepEqual(old.MaximumFiatMinor, next.MaximumFiatMinor) || d.MinimumFiat != renewed.MinimumFiat || d.PremiumBps != renewed.PremiumBps || d.PublicDuration != renewed.PublicDuration || d.ContractDescription != renewed.ContractDescription || d.Window != renewed.Window || !slices.Equal(d.PaymentMethods, renewed.PaymentMethods) || !reflect.DeepEqual(d.PaymentOptions, renewed.PaymentOptions) || !reflect.DeepEqual(d.SWIFT, renewed.SWIFT) || d.Maker.BitcoinAddress != renewed.Maker.BitcoinAddress {
+	if !reflect.DeepEqual(old.Economics, next.Economics) || old.FiatCurrency != next.FiatCurrency || !reflect.DeepEqual(old.MaximumFiatMinor, next.MaximumFiatMinor) || d.MinimumFiat != renewed.MinimumFiat || d.PremiumBps != renewed.PremiumBps || d.PublicDuration != renewed.PublicDuration || d.ContractDescription != renewed.ContractDescription || !slices.Equal(d.PaymentOptions, renewed.PaymentOptions) || !reflect.DeepEqual(d.SWIFT, renewed.SWIFT) || d.Maker.BitcoinAddress != renewed.Maker.BitcoinAddress {
 		return false, nil
 	}
 	snapshot, err := json.Marshal(old)

@@ -8,20 +8,19 @@ import { Button, HelpTip } from "../ui/controls";
 import type { WalletState } from "./types";
 
 export function HomeBalance({
-  state, hideAmounts, onToggle, savedPaymentPending, pendingName, children,
+  state, hideAmounts, onToggle, tradePending, children,
 }: {
   state: WalletState;
   hideAmounts: boolean;
   onToggle: () => void;
-  savedPaymentPending: boolean;
-  pendingName: string;
+  tradePending: boolean;
   children: ReactNode;
 }) {
   const { belowMinimum, receiving, conversion, availableSats } = state;
   const total = state.totalSats ?? availableSats;
   const checking = total === undefined && state.preparation?.phase !== "paused";
   const recovering = state.discoveryRequired || state.marketRecoveryRequired;
-  const showTotal = recovering || state.inputBindingsKnown === false || state.ordinaryCheckNeeded || availableSats === undefined;
+  const showTotal = recovering || state.ordinaryCheckNeeded || availableSats === undefined;
   const balance = showTotal ? total : availableSats;
   const renewal = BigInt(state.recoverableSats ?? "0") - BigInt(belowMinimum?.sats ?? "0");
   const incoming = BigInt(receiving?.pendingSats ?? "0") > 0n;
@@ -30,11 +29,11 @@ export function HomeBalance({
     ? "This balance may be incomplete until discovery finishes."
     : !state.connected ? total === undefined ? undefined : "Last checked balance. Reconnecting for an update."
     : state.ordinaryCheckNeeded ? "Your previous payment still needs confirming."
-    : total === "0" && savedPaymentPending ? "All funds are reserved for unfinished payments or trades."
+    : total === "0" && tradePending ? "All funds are reserved for unfinished payments or trades."
     : total === "0" && !recovering && !incoming && !savedConversion ? "Your wallet is empty. Receive Bitcoin to fund it." : undefined;
   const display = (value: string) => hideAmounts ? "•••••" : sats(value);
   const long = balance !== undefined && !hideAmounts && sats(balance).length > 9;
-  const plain = recovering || state.ordinaryCheckNeeded || state.inputBindingsKnown === false || !state.connected || balance === undefined || long;
+  const plain = recovering || state.ordinaryCheckNeeded || !state.connected || balance === undefined || long;
   const heading = state.discoveryRequired ? "Funds found so far" : showTotal ? "Wallet balance" : "Available balance";
   return (
     <section className="balance-overview" aria-label="Ark wallet">
@@ -73,7 +72,7 @@ export function HomeBalance({
             <dd>{display(belowMinimum.sats)} sats</dd>
           </div>}
       </dl>
-      {renewal > 0n && savedPaymentPending && <p className="caption">Your saved {pendingName} must be resolved before these funds can renew.</p>}
+      {renewal > 0n && tradePending && <p className="caption">Funds reserved for trades can renew once the trade is resolved.</p>}
       {savedConversion && conversion.review &&
         <p className="balance-note">{display(conversion.review.gross)} sats in a saved Bitcoin conversion · {conversion.unsubmitted ? "pending local recovery before submission" : "needs provider confirmation"}</p>}
     </section>

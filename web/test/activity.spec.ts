@@ -1,5 +1,6 @@
 import {test,expect,type Page} from "@playwright/test";
-import {createWallet,unlockWallet,openMarket,navigate} from "./helpers";
+import {createWallet,unlockWallet,openMarket} from "./helpers";
+import {navigate} from "../../scripts/live-browser";
 import {boardingFixture} from "./boarding-fixture";
 import {labFixture} from "../src/dev/trade-scenes";
 import {POLICY,type Snapshot,type Trade} from "../src/protocol";

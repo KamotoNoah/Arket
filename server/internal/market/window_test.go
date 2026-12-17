@@ -1,7 +1,6 @@
 package market
 
 import (
-	"context"
 	"slices"
 	"strings"
 
@@ -66,6 +65,14 @@ func TestAdvertisedWindow(t *testing.T) {
 	}
 }
 
+func fundingOptions(methods ...string) []PaymentOption {
+	options := make([]PaymentOption, len(methods))
+	for i, method := range methods {
+		options[i] = PaymentOption{Method: method, Class: MethodSpeedClass(method)}
+	}
+	return options
+}
+
 func TestDraftFundingWindowByPaymentMethod(t *testing.T) {
 	for _, tc := range []struct {
 		methods              []string
@@ -76,7 +83,7 @@ func TestDraftFundingWindowByPaymentMethod(t *testing.T) {
 		{[]string{"ach", "sepa-instant"}, true, false},
 	} {
 		for seconds, want := range map[int64]bool{7200: true, 9000: tc.halfHour, 10800: true, 28800: tc.eightHours, 10801: false} {
-			if got := draftFundingWindowAllowed(tc.methods, seconds); got != want {
+			if got := draftFundingWindowAllowed(fundingOptions(tc.methods...), seconds); got != want {
 				t.Errorf("methods %v, window %d: got %t, want %t", tc.methods, seconds, got, want)
 			}
 		}
@@ -84,7 +91,8 @@ func TestDraftFundingWindowByPaymentMethod(t *testing.T) {
 }
 
 func TestAdvertisedFundingWindowsPassTradeValidation(t *testing.T) {
-	for group, policy := range map[string]wire.FundingWindowPolicy{"instant": MakerFundingWindows.Instant, "other": MakerFundingWindows.Other} {
+	published := MakerFundingWindows()
+	for group, policy := range map[string]wire.FundingWindowPolicy{"instant": published.Instant, "regular": published.Regular, "slow": published.Slow} {
 		if !slices.Contains(policy.Choices, policy.Default) {
 			t.Errorf("%s default %d is missing from its choices", group, policy.Default)
 		}
@@ -109,17 +117,25 @@ func TestDirectFundingWindow(t *testing.T) {
 	}
 }
 
+func signedWindow(t *testing.T, authority *Authority, id string, start int64) TradeDetails {
+	t.Helper()
+	d := TradeDetails{Reserve: EscrowReserve, Arbiter: authority.PublicKey, MatchedAt: start, LatestMatchAt: start + 3600, PaymentMethod: "wise", PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: MinWindow}},
+		DirectFunding: wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}, FundingDeadline: start + DefaultFundingWindow}
+	proof, err := authority.SignMatch(t.Context(), id, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.MatchProof = &proof
+	return d
+}
+
 func TestMatchRejectsAnotherDeploymentWithSameAuthority(t *testing.T) {
 	authority, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	const id = "9f801546-fa54-460f-bfbe-b2db4c85cbe7"
-	proof, err := authority.SignMatch(t.Context(), id, TradeDetails{Window: MinWindow, MatchedAt: 1795346749})
-	if err != nil {
-		t.Fatal(err)
-	}
-	details := TradeDetails{MatchProof: &proof, Window: proof.Window, MatchedAt: proof.MatchedAt}
+	details := signedWindow(t, authority, id, 1795346749)
 	if err = VerifyMatch(id, details, authority.PublicKey); err != nil {
 		t.Fatal(err)
 	}
@@ -128,8 +144,8 @@ func TestMatchRejectsAnotherDeploymentWithSameAuthority(t *testing.T) {
 		other = "mutinynet"
 	}
 	for _, scope := range [][2]string{{Coordinator, other}, {"another-market", Network}} {
-		foreign := strings.Replace(string(MatchProofBytes(id, details, proof)), Coordinator+"|"+Network, scope[0]+"|"+scope[1], 1)
-		proof.Signature, err = authority.signMessage(t.Context(), []byte(foreign))
+		foreign := strings.Replace(string(MatchProofBytes(id, details, *details.MatchProof)), Coordinator+"|"+Network, scope[0]+"|"+scope[1], 1)
+		details.MatchProof.Signature, err = authority.signMessage(t.Context(), []byte(foreign))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,17 +162,12 @@ func TestDirectFundingDeadlineUsesAuthenticatedMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	match, err := authority.SignMatch(context.Background(), id, TradeDetails{Window: MinWindow, MatchedAt: start})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := TradeDetails{Arbiter: authority.PublicKey, MatchedAt: start, Window: MinWindow, MatchProof: &match,
-		DirectFunding: &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}, FundingDeadline: start + DefaultFundingWindow}
+	d := signedWindow(t, authority, id, start)
 	if FundingAdmissionClosed(id, d, d.FundingDeadline-1) || !FundingAdmissionClosed(id, d, d.FundingDeadline) {
 		t.Fatal("funding admission did not close on the exact deadline")
 	}
 	missing := d
-	missing.DirectFunding = nil
+	missing.DirectFunding = wire.DirectFundingTerms{}
 	if !FundingAdmissionClosed(id, missing, start) {
 		t.Fatal("missing funding terms authorized pairing")
 	}
@@ -173,7 +184,22 @@ func TestDirectFundingDeadlineUsesAuthenticatedMatch(t *testing.T) {
 
 func TestDirectFundingPublicationCoverageIncludesBothWindows(t *testing.T) {
 	const start = 1795346749
-	d := TradeDetails{PublicDuration: 3600, Window: MinWindow, DirectFunding: &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}}
+	d := TradeDetails{Reserve: EscrowReserve, PublicDuration: 3600, LatestMatchAt: start + 3600, PaymentMethod: "wise",
+		PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: MinWindow}},
+		DirectFunding:  wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}}
+	for _, change := range []func(*TradeDetails){
+		func(d *TradeDetails) { d.DirectFunding = wire.DirectFundingTerms{} },
+		func(d *TradeDetails) { d.DirectFunding.FundingWindow = 5400 },
+		func(d *TradeDetails) { d.LatestMatchAt = 0 },
+		func(d *TradeDetails) { d.LatestMatchAt = 0xffffffff },
+		func(d *TradeDetails) { d.LatestMatchAt = start },
+	} {
+		incomplete := d
+		change(&incomplete)
+		if PublicationDeadline(incomplete, start, start+30*86400) != 0 {
+			t.Errorf("published with funding terms %+v and latest match %d", incomplete.DirectFunding, incomplete.LatestMatchAt)
+		}
+	}
 	expires := start + d.PublicDuration + OfferCoverageWindow(d) + DefaultFundingWindow
 	if got := PublicationDeadline(d, start, expires); got != start+d.PublicDuration {
 		t.Fatalf("full signed coverage rejected: %d", got)
@@ -182,7 +208,7 @@ func TestDirectFundingPublicationCoverageIncludesBothWindows(t *testing.T) {
 		t.Fatalf("short coverage published an offer: %d", got)
 	}
 	d.LatestMatchAt = start + d.PublicDuration + MinWindow + 3600
-	expires = d.LatestMatchAt + DefaultFundingWindow + d.ReserveSeconds()
+	expires = d.LatestMatchAt + DefaultFundingWindow + d.Reserve
 	if PublicationDeadline(d, start, expires-1) != 0 || PublicationDeadline(d, start, expires) != start+d.PublicDuration {
 		t.Fatal("publication must preserve the reserve past the original maker timeout")
 	}
@@ -206,19 +232,14 @@ func TestUnpairedMakerTimeoutRequiresTheWinningTakerAndAuthenticatedCutoff(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof, err := authority.SignMatch(context.Background(), id, TradeDetails{Window: MinWindow, MatchedAt: start})
-	if err != nil {
-		t.Fatal(err)
-	}
+	matched := signedWindow(t, authority, id, start)
 	taker := "taker"
 	for _, role := range []wire.TradeMakerRole{"buyer", "seller"} {
 		trade := wire.Trade{Id: id, State: "matched", Maker: "maker", Taker: &taker, MakerRole: role}
-		terms := TradeDetails{
-			Arbiter: authority.PublicKey, MatchedAt: start, Window: MinWindow, MatchProof: &proof,
-			DirectFunding:   &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow},
-			FundingDeadline: start + DefaultFundingWindow, Taker: &Participant{Actor: taker},
-			TakerConsent: &wire.SignedTradeCommand{}, Locks: []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}},
-		}
+		terms := matched
+		terms.Taker = &Participant{Actor: taker}
+		terms.TakerConsent = &wire.SignedTradeCommand{}
+		terms.Locks = []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}}
 		for _, tc := range []struct {
 			name   string
 			actor  string
@@ -259,11 +280,11 @@ func TestPaymentPolicyAndFrozenOffer(t *testing.T) {
 	if policy := MethodWindowPolicy("wise"); policy.Class != "slow" || policy.Default != 60*3600 {
 		t.Fatal("method override was not advertised", policy)
 	}
-	terms := TradeDetails{PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedSlow, Seconds: 60 * 3600}}}
+	terms := TradeDetails{Reserve: EscrowReserve, PaymentMethod: "wise", PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedSlow, Seconds: 60 * 3600}}}
 	if err := ConfigureOfferWindows(WindowConfig{}, DefaultOfferLimits()); err != nil {
 		t.Fatal(err)
 	}
-	if terms.PaymentWindow("wise") != 60*3600 || MethodWindowPolicy("wise").Default != 6*3600 {
+	if terms.SelectedPayment().Seconds != 60*3600 || MethodWindowPolicy("wise").Default != 6*3600 {
 		t.Fatal("stored offer repriced after policy change")
 	}
 }
@@ -295,12 +316,12 @@ func TestCategoryWindowsAppliedAtomically(t *testing.T) {
 	if draftOptionAllowed(opt, "USD", nil) {
 		t.Fatal("accepted a draft missing the configured chat window")
 	}
-	if MakerFundingWindows.Slow == nil || !slices.Equal(MakerFundingWindows.Slow.Choices, []int{12600, 86400}) ||
-		!draftFundingWindowAllowed([]string{"wise", "cash"}, 12600) || draftFundingWindowAllowed([]string{"wise"}, 10800) {
-		t.Fatalf("stale funding choices: %+v", MakerFundingWindows.Slow)
+	if !slices.Equal(MakerFundingWindows().Slow.Choices, []int{12600, 86400}) ||
+		!draftFundingWindowAllowed(fundingOptions("wise", "cash"), 12600) || draftFundingWindowAllowed(fundingOptions("wise"), 10800) {
+		t.Fatalf("stale funding choices: %+v", MakerFundingWindows().Slow)
 	}
 	for _, methods := range [][]string{{"wise", "ach"}, {"ach", "wise"}} {
-		if !draftFundingWindowAllowed(methods, 10800) || draftFundingWindowAllowed(methods, 12600) {
+		if !draftFundingWindowAllowed(fundingOptions(methods...), 10800) || draftFundingWindowAllowed(fundingOptions(methods...), 12600) {
 			t.Fatalf("mixed methods %v did not use the fastest category", methods)
 		}
 	}
@@ -328,14 +349,14 @@ func TestChatUsesSignedOptionAndVerifiedReadiness(t *testing.T) {
 	}
 	window := int(MinWindow)
 	trade := wire.Trade{Id: "trade", State: "funded", TradeWindow: &window}
-	d := TradeDetails{Arbiter: authority.PublicKey, Generation: "generation", PaymentMethod: "wise", Window: MinWindow, MatchedAt: readyAt - 60,
+	d := TradeDetails{Reserve: EscrowReserve, Arbiter: authority.PublicKey, Generation: "generation", PaymentMethod: "wise", MatchedAt: readyAt - 60,
 		PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: MinWindow, ChatSeconds: 3600}},
-		PaymentReadyAt: readyAt, Deadline: readyAt + MinWindow, DirectFunding: &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}}
+		LatestMatchAt:  readyAt + 3600, PaymentReadyAt: readyAt, Deadline: readyAt + MinWindow, DirectFunding: wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}}
 	match, err := authority.SignMatch(t.Context(), trade.Id, d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	timing, err := authority.SignTiming(t.Context(), trade.Id, d.Generation, d.Window, readyAt, d.PaymentMethod)
+	timing, err := authority.SignTiming(t.Context(), trade.Id, d, readyAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +379,7 @@ func TestChatUsesSignedOptionAndVerifiedReadiness(t *testing.T) {
 		t.Fatal("longer chat did not remain available")
 	}
 	required := readyAt + DefaultFundingWindow + 6*3600 + EscrowReserve
-	if OfferCoverageWindow(d) != 6*3600+EscrowReserve || !TakeCoversMatch(d, required, readyAt) || TakeCoversMatch(d, required-1, readyAt) {
+	if OfferCoverageWindow(d) != 6*3600+EscrowReserve || !d.takeCoversMatch(required, readyAt) || d.takeCoversMatch(required-1, readyAt) {
 		t.Fatal("longer chat consumed the escrow reserve")
 	}
 	// A longer chat must not postpone the original payment follow-up or

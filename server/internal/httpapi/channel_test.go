@@ -73,7 +73,7 @@ func TestServiceEnvelopeInteropWithPinnedNostrTools(t *testing.T) {
 	var assembly serviceAssembly
 	var decoded []byte
 	for i := len(events) - 1; i >= 0; i-- {
-		author, p, e := openService(events[i], recipient)
+		author, p, e := openService(events[i], recipient, "request")
 		if e != nil || author != sender.Public() {
 			t.Fatal("Go could not authenticate TS wrap", e)
 		}
@@ -101,7 +101,7 @@ func TestServiceEnvelopeInteropWithPinnedNostrTools(t *testing.T) {
 	if err != nil || json.Unmarshal(result, &got) != nil || got["message"] != payload["message"] {
 		t.Fatal("TS could not authenticate Go wrap", err)
 	}
-	if _, _, err := openService(wraps[0], nostr.Generate()); err == nil {
+	if _, _, err := openService(wraps[0], nostr.Generate(), "request"); err == nil {
 		t.Fatal("wrong recipient accepted")
 	}
 }
@@ -432,7 +432,12 @@ func TestServiceStablePartialFramesAndMaximumMessage(t *testing.T) {
 		var event nostr.Event
 		_ = json.Unmarshal(frame, &envelope)
 		_ = json.Unmarshal(envelope[1], &event)
-		author, part, err := openService(event, recipient)
+		if index == 0 {
+			if _, _, err := openService(event, recipient, "request"); err == nil {
+				t.Fatal("accepted a service reply as a request")
+			}
+		}
+		author, part, err := openService(event, recipient, "reply")
 		if err != nil || part.Expires != message.expires || part.Group != message.group {
 			t.Fatal("unstable logical frame", err)
 		}

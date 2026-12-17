@@ -4,8 +4,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { writerBytes, WriterClient as BaseWriterClient, WriterSession as BaseWriterSession } from "./writer";
-import { deriveKeys,newPhrase } from "./keys";
+import { writerBytes, WriterSession } from "./writer";
+import { deriveKeys,newPhrase,tradeActor,type WalletKeys } from "./keys";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { coordinatorRecoveryBytes } from "./coordinator-recovery";
+import {queueRecovery,saveRecovery,recoveryRecord} from "./recovery-store";
+import { hex } from "../protocol";
 import {FinancialPending,ProviderConfirmationRequired} from "./types";
 import {serviceTiming,timings} from "./timings";
 const request={signedArkTx:"fixture",checkpointTxs:["fixture"]};
@@ -15,9 +20,29 @@ const vector = JSON.parse(
 const unhex = (s: string) => Uint8Array.from(Buffer.from(s, "hex"));
 async function entered(read:()=>boolean){for(let i=0;i<100&&!read();i++)await new Promise(resolve=>setTimeout(resolve,0));assert.ok(read(),"the controlled request entered the transport");}
 let serviceReply:typeof fetch=async()=>{throw new Error("Unexpected service call.");};
-const access=async()=>serviceUnit((op,options)=>serviceReply(op,options));
-class WriterClient extends BaseWriterClient{protected override channel(){return access();}}
-class WriterSession extends BaseWriterSession{protected override channel(){return access();}}
+const signer=schnorr.utils.randomSecretKey();
+function tradeScope(keys:WalletKeys) {
+  const trade_id=crypto.randomUUID();
+  return {trade_id,generation:crypto.randomUUID(),actor:tradeActor(keys,trade_id),authority:hex(schnorr.getPublicKey(signer))};
+}
+function observedTrade(scope:ReturnType<typeof tradeScope>){
+  const submit={stage:"submit",protocol:"arket.market.v1",request,payment:{member:{id:scope.trade_id,generation:scope.generation}}};
+  return {operations:new Map([["saved",{id:"saved",stages:new Map<string,unknown>([["submit",submit],["observed",{}]])}]]),
+    saved:async()=>submit,invalidateFinalize(){}} as unknown as import("./financial").FinancialJournal;
+}
+const finalRequest={arkTxid:"01".repeat(32),finalCheckpointTxs:["fixture"]};
+const savedPhase=(keys:WalletKeys,id="01".repeat(32),stage:"submit"|"finalize"="submit")=>
+  queueRecovery(keys.accountID,keys.recovery,`financial:${id}:${stage}`,{stage,protocol:"arket.market.v1",request:stage==="submit"?request:finalRequest},true);
+const access=async()=>serviceUnit(async(op,options)=>{
+  const response=await serviceReply(op,options);
+  if(op==="execute"&&response.ok) {
+    const {recovery}=JSON.parse(options.body as string);
+    response.headers.set("Arket-Recovery-Receipt",hex(schnorr.sign(sha256(coordinatorRecoveryBytes(recovery)),signer)));
+  }
+  return response;
+});
+const session=(keys:WalletKeys,options:ConstructorParameters<typeof WriterSession>[1]={})=>
+  new WriterSession(keys,{...options,access});
 
 test("saved timing receipts count original SDK work once, distinguish recovery and retain each transport wait",()=>{
   const before={...timings},receipt=crypto.randomUUID();
@@ -37,6 +62,8 @@ test("saved timing receipts count original SDK work once, distinguish recovery a
 test("shared writer bytes bind wallet, device, fence, exact digest and dispatch phase", () => {
   const bytes = writerBytes(vector.command);
   assert.equal(new TextDecoder().decode(bytes), vector.utf8);
+  assert.ok(ed25519.verify(unhex(vector.actor_signature),bytes,unhex(vector.command.scope.actor)));
+  assert.ok(!ed25519.verify(unhex(vector.actor_signature),writerBytes({...vector.command,scope:undefined}),unhex(vector.command.scope.actor)));
   assert.ok(
     ed25519.verify(
       unhex(vector.coordination_signature),
@@ -61,15 +88,24 @@ test("shared writer bytes bind wallet, device, fence, exact digest and dispatch 
   assert.ok(
     !ed25519.verify(
       unhex(vector.coordination_signature),
-      writerBytes({ ...vector.command, action: "dispatch" }),
+      writerBytes({ ...vector.command, action: "resume" }),
       unhex(vector.command.key),
     ),
   );
 });
 
+test("dispatch requires trade authority and a saved phase before transport",async()=>{
+  const keys=deriveKeys(newPhrase()),account=session(keys),trade=session(keys,{scope:tradeScope(keys)});
+  try{
+    const saved=await savedPhase(keys);
+    assert.throws(()=>account.execute("7","01".repeat(32),"submit",request,saved),/bind its authority/);
+    assert.throws(()=>trade.execute("7","01".repeat(32),"submit",request,undefined),/exact trade phase/);
+  }finally{account.close();trade.close();keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}
+});
+
 test("submit and finalize dispatch preparation each need one coordinator wait", async () => {
   const keys=deriveKeys(newPhrase());
-  const client=new WriterClient(keys);
+  const client=session(keys,{scope:tradeScope(keys)});
   const fetchOriginal=serviceReply;
   const actions:string[]=[];
   let respond!: () => void;
@@ -77,12 +113,12 @@ test("submit and finalize dispatch preparation each need one coordinator wait", 
     const {authorization:{command},payload}=JSON.parse(options!.body as string);
     actions.push(command.action);
     assert.equal(command.expected_fence,"7");
-    assert.deepEqual(JSON.parse(payload),command.phase==="submit"?request:{arkTxid:"01".repeat(32),finalCheckpointTxs:["fixture"]});
+    assert.deepEqual(JSON.parse(payload),command.phase==="submit"?request:finalRequest);
     return new Promise(resolve => { respond=() => resolve(Response.json({ arkTxid:command.operation_id })); });
   };
   try {
     for (const phase of ["submit","finalize"] as const) {
-      const executing=client.execute("7","01".repeat(32),phase,phase==="submit"?request:{arkTxid:"01".repeat(32),finalCheckpointTxs:["fixture"]});
+      const executing=client.execute("7","01".repeat(32),phase,phase==="submit"?request:finalRequest,await savedPhase(keys,"01".repeat(32),phase));
       await entered(()=>actions.length===(phase==="submit"?1:2));
       assert.equal(actions.length,phase==="submit"?1:2);
       respond();
@@ -95,21 +131,22 @@ test("submit and finalize dispatch preparation each need one coordinator wait", 
 });
 
 test("reloading an already-cleared exact effect does not issue another reconciliation",async()=>{
-  const keys=deriveKeys(newPhrase()),client=new WriterClient(keys),original=serviceReply;
+  const keys=deriveKeys(newPhrase()),original=serviceReply,scope=tradeScope(keys);
+  const journal=observedTrade(scope),writer=session(keys,{scope,journal:()=>journal});
   const actions:string[]=[];
   serviceReply=async(_url,options)=>{
     const {command}=JSON.parse(options!.body as string);actions.push(command.action);
     return Response.json({fence:"7",device:command.device,expires_at:"",active_operation:""});
   };
   try{
-    assert.equal((await client.recover("reconcile","01".repeat(32),request)).active_operation,"");
+    writer.reconcile();await writer.waitReconcile();
     assert.deepEqual(actions,["status"]);
-  }finally{serviceReply=original;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}
+  }finally{writer.close();serviceReply=original;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}
 });
 
 test("interrupted atomic dispatch preparation retries identical signed bytes", async () => {
   const keys=deriveKeys(newPhrase());
-  const client=new WriterClient(keys);
+  const client=session(keys,{scope:tradeScope(keys)});
   const fetchOriginal=serviceReply;
   const requests:string[]=[];
   serviceReply=async (_url,options) => {
@@ -119,7 +156,14 @@ test("interrupted atomic dispatch preparation retries identical signed bytes", a
     return Response.json({fence:"7",device:command.device,expires_at:"",active_operation:command.operation_id});
   };
   try {
-    await client.execute("7","01".repeat(32),"submit",request);
+    let reads=0;
+    const observed={...request,get signedArkTx(){reads++;return request.signedArkTx;}};
+    await client.execute("7","01".repeat(32),"submit",observed,await savedPhase(keys));
+    const {authorization,recovery,payload}=JSON.parse(requests[0]);
+    assert.equal(payload,JSON.stringify(request));
+    assert.equal(authorization.command.digest,hex(sha256(new TextEncoder().encode(payload))));
+    assert.equal(recovery.request_digest,authorization.command.digest);
+    assert.equal(reads,1,"approval and recovery must use the same serialized payload");
     assert.equal(requests.length,2);
     assert.equal(requests[0],requests[1]);
     assert.equal(JSON.parse(requests[0]).authorization.command.action,"dispatch");
@@ -127,11 +171,11 @@ test("interrupted atomic dispatch preparation retries identical signed bytes", a
 });
 
 test("a transport retry cannot make its first preimage disclosure after the deadline",async()=>{
-  const keys=deriveKeys(newPhrase()),client=new WriterClient(keys),original=serviceReply;
+  const keys=deriveKeys(newPhrase()),client=session(keys,{scope:tradeScope(keys)}),original=serviceReply;
   let deadlineCrossed=false,requests=0,guards=0;
   serviceReply=async()=>{requests++;deadlineCrossed=true;throw new Error("fixture request never reached the server");};
   try{
-    await assert.rejects(client.execute("7","01".repeat(32),"submit",request,()=>{
+    await assert.rejects(client.execute("7","01".repeat(32),"submit",request,await savedPhase(keys),()=>{
       guards++;if(deadlineCrossed)throw new Error("fixture preimage deadline");
     }),/preimage deadline/);
     assert.equal(guards,2);assert.equal(requests,1,"no second P-bearing fetch starts");
@@ -140,7 +184,7 @@ test("a transport retry cannot make its first preimage disclosure after the dead
 
 test("stale dispatch preparation never refreshes the fence or claims authority automatically", async () => {
   const keys=deriveKeys(newPhrase());
-  const client=new WriterClient(keys);
+  const client=session(keys,{scope:tradeScope(keys)});
   const fetchOriginal=serviceReply;
   let requests=0;
   serviceReply=async () => {
@@ -148,7 +192,7 @@ test("stale dispatch preparation never refreshes the fence or claims authority a
     return Response.json({code:"writer_stale",message:"Financial authority belongs to another device or fence."},{status:409});
   };
   try {
-    await assert.rejects(client.execute("7","01".repeat(32),"submit",request),/another device or fence/);
+    await assert.rejects(client.execute("7","01".repeat(32),"submit",request,await savedPhase(keys)),/another device or fence/);
     assert.equal(requests,1);
   } finally { serviceReply=fetchOriginal;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0); }
 });
@@ -158,7 +202,7 @@ test("writer session ignores a delayed response after close and never publishes 
   const keys=deriveKeys(newPhrase()),original=serviceReply;
   let release!:(value:Response)=>void,published=0;
   serviceReply=()=>new Promise(resolve=>{release=resolve;});
-  const writer=new WriterSession(keys,()=>undefined,()=>{published++;},()=>{},()=>{});
+  const writer=session(keys,{publish(){published++;}});
   try{
     const pending=writer.status(),rejected=assert.rejects(pending,/session changed/);
     await entered(()=>typeof release==="function");writer.close();release(Response.json({fence:"7",device:"old",expires_at:"",active_operation:""}));
@@ -175,30 +219,30 @@ test("writer lease owns one expiry notification and retains the active fence",as
     const {command}=JSON.parse(options!.body as string);
     return Response.json({device:command.device,fence:"7",expires_at:new Date(2000).toISOString(),active_operation:"saved"});
   };
-  const writer=new WriterSession(keys,()=>undefined,value=>{view=value;},()=>{expired++;},()=>{});
+  const writer=session(keys,{scope:tradeScope(keys),publish(value){view=value;if(value?.leaseExpired)expired++;}});
   try{
     await writer.status();assert.equal(view?.leaseExpired,false);
     t.mock.timers.tick(1000);writer.checkLease();
-    assert.equal(expired,1);assert.equal(view?.leaseExpired,true);assert.equal(view?.activeOperation,true);assert.equal(view?.owned,true);
+    assert.equal(expired,1);assert.equal(view?.leaseExpired,true);assert.equal(view?.operationID,"saved");assert.equal(view?.owned,true);
     writer.close();t.mock.timers.tick(5000);assert.equal(expired,1);
   }finally{writer.close();serviceReply=original;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}
 });
 
 test("writer reconciliation coalesces hints and rejects a journal replaced during saved-record loading",async()=>{
   const keys=deriveKeys(newPhrase()),original=serviceReply,actions:string[]=[];
-  let enter!:()=>void,release!:()=>void,finished!:()=>void;
-  const entered=new Promise<void>(r=>{enter=r;}),held=new Promise<void>(r=>{release=r;}),done=new Promise<void>(r=>{finished=r;});
-  const old={operations:new Map([["saved",{id:"saved",stages:new Map([["observed",{}]])}]]),
-    async saved(){enter();await held;return {stage:"submit",request};},invalidateFinalize(){}} as unknown as import("./financial").FinancialJournal;
+  let enter!:()=>void,release!:()=>void;
+  const entered=new Promise<void>(r=>{enter=r;}),held=new Promise<void>(r=>{release=r;});
+  const scope=tradeScope(keys),old=observedTrade(scope),saved=old.saved.bind(old);
+  old.saved=async(...args)=>{enter();await held;return saved(...args);};
   let journal:typeof old|undefined=old;
   serviceReply=async(_url,options)=>{
     const {command}=JSON.parse(options!.body as string);actions.push(command.action);
     return Response.json({device:command.device,fence:"7",expires_at:"",active_operation:"saved"});
   };
-  const writer=new WriterSession(keys,()=>journal,()=>{},()=>{},finished);
+  const writer=session(keys,{scope,journal:()=>journal});
   try{
     writer.reconcile();await entered;writer.reconcile();writer.reconcile();
-    journal=undefined;release();await done;
+    journal=undefined;release();await writer.waitReconcile();
     assert.deepEqual(actions,["status"],"old record must not dispatch coordinator completion after audit replacement");
   }finally{writer.close();serviceReply=original;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}
 });
@@ -207,9 +251,9 @@ test("closing a writer during a lost dispatch reply forbids its transport retry"
   const keys=deriveKeys(newPhrase()),original=serviceReply;
   let reject!:(error:Error)=>void,calls=0;
   serviceReply=()=>{calls++;return new Promise((_resolve,failed)=>{reject=failed;});};
-  const writer=new WriterSession(keys,()=>undefined,()=>{},()=>{},()=>{});
+  const writer=session(keys,{scope:tradeScope(keys)});
   try{
-    const pending=writer.execute("7","01".repeat(32),"submit",request);
+    const pending=writer.execute("7","01".repeat(32),"submit",request,await savedPhase(keys));
     const failed=assert.rejects(pending,/session changed/);
     await entered(()=>typeof reject==="function");writer.close();reject(new TypeError("lost reply"));await failed;
     assert.equal(calls,1,"uncertain effect stays retained; a closed session cannot retransmit");
@@ -218,19 +262,17 @@ test("closing a writer during a lost dispatch reply forbids its transport retry"
 
 test("another device completing during reconciliation refreshes the stale active-fence view without another effect",async()=>{
   const keys=deriveKeys(newPhrase()),original=serviceReply,actions:string[]=[];
-  let finished!:()=>void,view:import("./types").WalletState["writer"];
-  const done=new Promise<void>(resolve=>{finished=resolve;});
-  const journal={operations:new Map([["saved",{id:"saved",stages:new Map([["observed",{}]])}]]),
-    saved:async()=>({stage:"submit",request}),invalidateFinalize(){}} as unknown as import("./financial").FinancialJournal;
+  let view:import("./types").WalletState["writer"];
+  const scope=tradeScope(keys),journal=observedTrade(scope);
   serviceReply=async(_url,options)=>{
     const {command}=JSON.parse(options!.body as string);actions.push(command.action);
     if(command.action==="reconcile")return Response.json({code:"writer_stale",message:"The active operation or writer fence changed."},{status:409});
     return Response.json({device:command.device,fence:"7",expires_at:"",active_operation:actions.length===1?"saved":""});
   };
-  const writer=new WriterSession(keys,()=>journal,next=>{view=next;},()=>{},finished);
+  const writer=session(keys,{scope,journal:()=>journal,publish:next=>{view=next;}});
   try{
-    writer.reconcile();await done;
-    assert.equal(view?.activeOperation,false);
+    writer.reconcile();await writer.waitReconcile();
+    assert.equal(view?.operationID,undefined);
     assert.deepEqual(actions,["status","reconcile","status"]);
     writer.reconcile();assert.equal(actions.length,3,"completed operations need no further observations");
   }finally{writer.close();serviceReply=original;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}
@@ -246,12 +288,12 @@ test("a held idle status cannot erase a newer same-fence unresolved operation",a
     if(++calls===1){entered();return new Promise(resolve=>{release=resolve;});}
     return Response.json({...result,active_operation:"retained"});
   };
-  const writer=new WriterSession(keys,()=>undefined,next=>{view=next;},()=>{},()=>{});
+  const writer=session(keys,{scope:tradeScope(keys),publish:next=>{view=next;}});
   try{
     const idle=writer.status();await started;await writer.status();
-    assert.equal(view?.activeOperation,true);
+    assert.equal(view?.operationID,"retained");
     release(Response.json({device:"",fence:"7",expires_at:"",active_operation:""}));
-    await idle;assert.equal(view?.activeOperation,true);assert.equal(view?.owned,true);
+    await idle;assert.equal(view?.operationID,"retained");assert.equal(view?.owned,true);
   }finally{writer.close();serviceReply=original;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}
 });
 
@@ -266,7 +308,7 @@ for(const competing of [false,true])test(`a committed claim outranks an earlier 
     // This later-started lookup observes the coordinator before claim commits.
     return Response.json({device:competing?"other":"",fence:competing?"2":"0",expires_at:competing?expires_at:"",active_operation:""});
   };
-  const writer=new WriterSession(keys,()=>undefined,next=>{view=next;},()=>{},()=>{});
+  const writer=session(keys,{scope:tradeScope(keys),publish:next=>{view=next;}});
   try{
     const claiming=writer.command("claim","0");await started;await writer.status();
     release(Response.json({device,fence:"1",expires_at,active_operation:""}));await claiming;
@@ -283,14 +325,14 @@ test("writer status stays bound to its phrase-derived account on the same coordi
     const {command}=JSON.parse(options!.body as string);
     assert.ok([first.coordinationPublicKey,second.coordinationPublicKey].includes(command.key));
     return Response.json({device:command.device,fence:"9",expires_at:new Date(Date.now()+60000).toISOString(),
-      active_operation:command.key===second.coordinationPublicKey?"old-withdrawal":""});
+      active_operation:command.key===second.coordinationPublicKey?"other-trade":""});
   };
-  const a=new WriterSession(first,()=>undefined,next=>{views[0]=next;},()=>{},()=>{});
-  const b=new WriterSession(second,()=>undefined,next=>{views[1]=next;},()=>{},()=>{});
+  const a=session(first,{scope:tradeScope(first),publish:next=>{views[0]=next;}});
+  const b=session(second,{scope:tradeScope(second),publish:next=>{views[1]=next;}});
   try{
     await a.status();await b.status();
-    assert.equal(views[0]?.activeOperation,false);assert.equal(views[1]?.activeOperation,true);
-    assert.equal(views[1]?.operationID,"old-withdrawal");
+    assert.equal(views[0]?.operationID,undefined);
+    assert.equal(views[1]?.operationID,"other-trade");
   }finally{a.close();b.close();serviceReply=original;for(const keys of [first,second]){keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}}
 });
 
@@ -304,15 +346,15 @@ test("SDK submission receipt keeps spending fenced through local observation and
     if(held){held=false;return new Promise(resolve=>{release=()=>resolve(Response.json(state));});}
     return Response.json(state);
   };
-  const writer=new WriterSession(keys,()=>undefined,next=>{view=next;},()=>{},()=>{});
+  const writer=session(keys,{scope:tradeScope(keys),publish:next=>{view=next;}});
   try{
-    await writer.status();assert.equal(view?.activeOperation,false);
+    await writer.status();assert.equal(view?.operationID,undefined);
     held=true;const idle=writer.status();
-    await writer.execute("7","01".repeat(32),"submit",request);
-    assert.equal(view?.activeOperation,true);assert.equal(view?.operationID,"01".repeat(32));
+    await writer.execute("7","01".repeat(32),"submit",request,await savedPhase(keys));
+    assert.equal(view?.operationID,"01".repeat(32));
     // Local journal observation has no authority to change this projection.
-    release();await idle;assert.equal(view?.activeOperation,true);
-    await writer.status();assert.equal(view?.activeOperation,false);
+    release();await idle;assert.equal(view?.operationID,"01".repeat(32));
+    await writer.status();assert.equal(view?.operationID,undefined);
   }finally{writer.close();serviceReply=original;keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}
 });
 
@@ -326,13 +368,13 @@ test("idle lookup started during submission cannot clear its later successful fe
     if(holdStatus){holdStatus=false;return new Promise(resolve=>{finishStatus=()=>resolve(Response.json(state));});}
     return Response.json(state);
   };
-  const writer=new WriterSession(keys,()=>undefined,next=>{view=next;},()=>{},()=>{});
+  const writer=session(keys,{scope:tradeScope(keys),publish:next=>{view=next;}});
   try{
-    await writer.status();const dispatch=writer.execute("7","01".repeat(32),"submit",request);
+    await writer.status();const dispatch=writer.execute("7","01".repeat(32),"submit",request,await savedPhase(keys));
     holdStatus=true;const stale=writer.status();await entered(()=>typeof finishSubmit==="function"&&typeof finishStatus==="function");finishSubmit();await dispatch;
-    assert.equal(view?.activeOperation,true);
-    finishStatus();await stale;assert.equal(view?.activeOperation,true,"status preceded actual dispatch at the coordinator");
-    await writer.status();assert.equal(view?.activeOperation,false);
+    assert.equal(view?.operationID,"01".repeat(32));
+    finishStatus();await stale;assert.equal(view?.operationID,"01".repeat(32),"status preceded actual dispatch at the coordinator");
+    await writer.status();assert.equal(view?.operationID,undefined);
   }finally{writer.close();serviceReply=original;keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}
 });
 
@@ -347,12 +389,12 @@ test("late SDK receipt cannot resurrect cancelled authority or replace a subsequ
     }
     return Response.json({device:command.device,fence:"7",expires_at:new Date(Date.now()+60000).toISOString(),active_operation:""});
   };
-  const writer=new WriterSession(keys,()=>undefined,next=>{view=next;},()=>{},()=>{});
+  const writer=session(keys,{scope:tradeScope(keys),publish:next=>{view=next;}});
   try{
-    await writer.status();const dispatch=writer.execute("7","01".repeat(32),"submit",request);
+    await writer.status();const dispatch=writer.execute("7","01".repeat(32),"submit",request,await savedPhase(keys));
     await writer.command("cancel","7","01".repeat(32),"submit","00".repeat(32));
-    assert.equal(view?.activeOperation,false);
-    await writer.execute("7","02".repeat(32),"submit",request);
+    assert.equal(view?.operationID,undefined);
+    await writer.execute("7","02".repeat(32),"submit",request,await savedPhase(keys,"02".repeat(32)));
     assert.equal(view?.operationID,"02".repeat(32));
     finishSubmit();await dispatch;assert.equal(view?.operationID,"02".repeat(32));
   }finally{writer.close();serviceReply=original;keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}
@@ -362,33 +404,33 @@ test("missing provider receipts remain explicit pending progress for every guard
   const keys=deriveKeys(newPhrase()),original=serviceReply;
   serviceReply=async()=>Response.json({code:"financial_uncertain",message:"private upstream details"},{status:409});
   try{
-    const writer=new WriterClient(keys);
-    await assert.rejects(writer.execute("7","01".repeat(32),"submit",request),error=>
+    const writer=session(keys,{scope:tradeScope(keys)});
+    await assert.rejects(writer.execute("7","01".repeat(32),"submit",request,await savedPhase(keys)),error=>
       error instanceof ProviderConfirmationRequired&&(error as Error&{code:string}).code==="financial_uncertain"&&
       /funds for this payment are reserved/.test(error.message)&&!/private upstream/.test(error.message));
   }finally{serviceReply=original;keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}
 });
 
 test("an interrupted transport checks the payment, while proven unsent work stays retryable",async()=>{
-  const keys=deriveKeys(newPhrase()),writer=new WriterClient(keys),original=serviceReply;
+  const keys=deriveKeys(newPhrase()),writer=session(keys,{scope:tradeScope(keys)}),original=serviceReply;
   try{
     let sends=0;
     serviceReply=async()=>{sends++;throw new Error("private transport failure");};
-    await assert.rejects(writer.execute("7","01".repeat(32),"submit",request),ProviderConfirmationRequired);
+    await assert.rejects(writer.execute("7","01".repeat(32),"submit",request,await savedPhase(keys)),ProviderConfirmationRequired);
     assert.equal(sends,2);
     serviceReply=async()=>Response.json({code:"financial_not_started",message:"private preflight failure"},{status:503});
-    await assert.rejects(writer.execute("7","01".repeat(32),"submit",request),error=>
+    await assert.rejects(writer.execute("7","01".repeat(32),"submit",request,await savedPhase(keys)),error=>
       error instanceof FinancialPending && !(error instanceof ProviderConfirmationRequired) && /hasn’t been sent/.test(error.message));
   }finally{writer.close();serviceReply=original;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}
 });
 
 test("unreadable dispatch replies remain uncertain without another transmission or invented receipt",async()=>{
-  const keys=deriveKeys(newPhrase()),client=new WriterClient(keys),original=serviceReply;
+  const keys=deriveKeys(newPhrase()),client=session(keys,{scope:tradeScope(keys)}),original=serviceReply;
   try{
     for(const status of [200,401,503])for(const body of ["<html>private upstream detail</html>","", "{","null","[]"]){
       let calls=0;
       serviceReply=async()=>{calls++;return new Response(body,{status});};
-      await assert.rejects(client.execute("7","01".repeat(32),"submit",request),error=>{
+      await assert.rejects(client.execute("7","01".repeat(32),"submit",request,await savedPhase(keys)),error=>{
         assert.ok(error instanceof FinancialPending);
         assert.equal((error as FinancialPending & {code:string}).code,"writer_unavailable");
         assert.ok(error instanceof ProviderConfirmationRequired);
@@ -402,28 +444,27 @@ test("unreadable dispatch replies remain uncertain without another transmission 
 
 test("exact service bytes commit before dispatch and survive concurrent metadata writes",async()=>{
  const {IDBObjectStore}=await import("fake-indexeddb");
- const {saveRecovery,recoveryRecord,recoveryDigest}=await import("./recovery-store");
- const {recoveryBundle}=await import("./recovery");
- const keys=deriveKeys(newPhrase()),client=new WriterClient(keys),id="15".repeat(32),entity=`financial:${id}:submit`;
+ const {recoveryBundle,recoveryDigest}=await import("./recovery");
+ const keys=deriveKeys(newPhrase()),client=session(keys,{scope:tradeScope(keys)}),id="15".repeat(32),entity=`financial:${id}:submit`;
  const payload={stage:"submit",request},bundle=recoveryBundle(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload});
- const saved={entity,...bundle,digest:recoveryDigest(payload),pending:1 as const,dispatch:{state:"prepared" as const},bitcoinStatus:{txid:"02".repeat(32),confirmed:false,checkedAt:1}};
+ const saved={entity,...bundle,digest:recoveryDigest(payload),pending:1 as const,dispatch:{state:"prepared" as const},tradeObserved:["02".repeat(32)]};
  await saveRecovery(keys.accountID,saved);
  const put=IDBObjectStore.prototype.put,original=serviceReply;let calls=0;
  serviceReply=async()=>{calls++;return Response.json({arkTxid:id,finalArkTx:"fixture",signedCheckpointTxs:[]});};
  try{
   IDBObjectStore.prototype.put=function(value,...args){if((value as {service?:unknown}).service){this.transaction.abort();return undefined as unknown as IDBRequest;}return Reflect.apply(put,this,[value,...args]);};
-  await assert.rejects(client.execute("1",id,"submit",request,undefined,false,bundle),/No request was sent/);assert.equal(calls,0);
+  await assert.rejects(client.execute("1",id,"submit",request,bundle),/No request was sent/);assert.equal(calls,0);
   IDBObjectStore.prototype.put=put;
-  await client.execute("1",id,"submit",request,undefined,false,bundle);assert.equal(calls,1);
+  await client.execute("1",id,"submit",request,bundle);assert.equal(calls,1);
   const retained=await recoveryRecord(keys.accountID,entity);assert.ok(retained?.service);
   await saveRecovery(keys.accountID,{...saved,pending:0});
   const concurrent=await recoveryRecord(keys.accountID,entity);
-  assert.deepEqual(concurrent?.service,retained.service);assert.deepEqual(concurrent?.dispatch,saved.dispatch);assert.deepEqual(concurrent?.bitcoinStatus,saved.bitcoinStatus);
+  assert.deepEqual(concurrent?.service,retained.service);assert.deepEqual(concurrent?.dispatch,saved.dispatch);assert.deepEqual(concurrent?.tradeObserved,saved.tradeObserved);
  }finally{IDBObjectStore.prototype.put=put;serviceReply=original;client.close();keys.coordination.fill(0);keys.recovery.fill(0);keys.lifecycles.fill(0);}
 });
 
 test("claim reuses the observed fence with one status read; stale CAS is not retried",async()=>{
- const keys=deriveKeys(newPhrase()),writer=new WriterClient(keys),calls:string[]=[],original=serviceReply;
+ const keys=deriveKeys(newPhrase()),writer=session(keys),calls:string[]=[],original=serviceReply;
  serviceReply=async(_op,options)=>{const {command}=JSON.parse(String(options?.body));calls.push(command.action);if(command.action==="claim"){assert.equal(command.expected_fence,"7");return Response.json({code:"writer_stale",message:"Another device claimed the fence."},{status:409});}return Response.json({fence:"7",active_operation:"",device:"",expires_at:new Date(0).toISOString()});};
  try{const status=await writer.status();await assert.rejects(writer.claim(status),/Another device/);assert.deepEqual(calls,["status","claim"]);}
  finally{serviceReply=original;writer.close();}

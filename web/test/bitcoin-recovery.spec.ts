@@ -1,12 +1,14 @@
-import {receiveArkAddress, disconnectCoordinator, openDisclosure,writerAction,openSettingsSection,openBitcoinRecovery} from "./helpers";
+import {
+  receiveArkAddress,disconnectCoordinator,checkDeviceStatus,openBitcoinRecovery,interruptPublication,
+  createWallet,configureRecovery,restoreWallet,unlockWallet,connectWallet,waitForExitCoverage,
+} from "./helpers";
+import {openDisclosure,openSettingsSection,navigate} from "../../scripts/live-browser";
 import {uiCapture} from "./ui-review";
 import {test,expect as standardExpect,type Page} from "@playwright/test";
-import {ArkAddress,Transaction} from "@arkade-os/sdk";
+import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,configureRecovery,restoreWallet,unlockWallet,connectWallet,waitForExitCoverage,navigate} from "./helpers";
 import {deriveKeys} from "../src/wallet/keys";
-import {decodeRecovery,recoveryBundle} from "../src/wallet/recovery";
 
 const viewport=process.env.ARKET_UI_PHONE?{width:390,height:844}:undefined;
 // The coordinator-unavailable case exercises both real 20s status deadlines.
@@ -28,7 +30,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
     }};
   });
   let page=await first.newPage();await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
-  await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();await connectWallet(page);
+  await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable exit access",exact:true}).click();await connectWallet(page);
   await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
   const unpublished=mode.startsWith("unpublished root");
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000,0,unpublished);
@@ -40,35 +42,21 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
    f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+120);f.hint();
    await expect.poll(()=>f.calls.register).toBe(1);
    await page.reload();await unlockWallet(page);await navigate(page,"Home");
-   await expect(page.locator(".wallet-security-line")).toContainText("waiting for provider confirmation");
+   await expect(page.locator(".wallet-security-line")).toContainText("Waiting for the provider to confirm wallet maintenance. You can still spend unreserved funds.");
   }
-  if(mode==="pending Ark spend"||mode==="SDK pending payment"){
+  if(mode==="pending Ark spend"){
+   // Interrupt a real publication after saving its exact inputs. The second
+   // wallet must respect the reservation even with only one replica available.
    b.rejectWrites=true;
-   {
-    // Restore an original guarded submit record, rather than expecting a NEW
-    // SDK payment to create the retired Arket journal. Stop before transport.
-    if(mode==="SDK pending payment")f.loseArkSubmitReply();
-    else await first.route("**/v1/tx/submit",async route=>{
-      const request=route.request().postDataJSON(),tx=Transaction.fromPSBT(Uint8Array.from(Buffer.from(request.signedArkTx,"base64"))),owner=deriveKeys(phrase);
-      try{
-        const bundle=recoveryBundle(owner.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity:`financial:${tx.id}:submit`,revision:1,parent:null,payload:{stage:"submit",request}});
-        for(const event of [bundle.event,...bundle.parts??[]])a.publish(event);
-      }finally{owner.recovery.fill(0);owner.coordination.fill(0);owner.lifecycles.fill(0);}
-      await route.abort();
-    });
-    await navigate(page,"Home");await page.getByRole("button",{name:"Send",exact:false}).click();await page.getByLabel("Recipient").fill(address);
-    await page.getByLabel("Amount in sats").fill("10000");await page.getByRole("button",{name:"Review payment",exact:true}).click();
-    await page.getByRole("button",{name:"Send 10000 sats",exact:true}).click();
-   }
+   await interruptPublication(page,f,a,phrase);
+   await first.close();b.rejectWrites=false;
+  }
+  if(mode==="SDK pending payment"){
+   b.rejectWrites=true;f.loseArkSubmitReply();
+   await navigate(page,"Home");await page.getByRole("button",{name:"Send",exact:false}).click();await page.getByLabel("Recipient").fill(address);
+   await page.getByLabel("Amount in sats").fill("10000");await page.getByRole("button",{name:"Review payment",exact:true}).click();
+   await page.getByRole("button",{name:"Send 10000 sats",exact:true}).click();
    await expect(page.getByRole("status").filter({hasText:"Submission outcome is not confirmed"}).first()).toBeVisible();
-   const owner=deriveKeys(phrase);
-   const saved=()=>[...a.records.values()].flatMap(event=>{try{return [decodeRecovery(owner.recovery,event,[...a.records.values()]).payload];}catch{return [];}});
-   try{
-    if(mode!=="SDK pending payment")expect(saved().filter(value=>value.stage==="submit")).toHaveLength(1);
-   }finally{owner.recovery.fill(0);owner.coordination.fill(0);owner.lifecycles.fill(0);}
-   // Restore the guarded record with a fresh signer and preserve its original
-   // input exclusion; a missing submit response cannot authorize a Bitcoin exit.
-   if(mode!=="SDK pending payment")await first.close();
    b.rejectWrites=false;
   }
   if(mode==="phrase restore"||mode==="unpublished root restore"||mode==="stale writer"||mode==="pending Ark spend"){
@@ -80,7 +68,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
     await navigate(page,"Settings");
     await openDisclosure(page,"Advanced recovery service addresses");
     await page.getByLabel("Backup service address 1",{exact:true}).fill(a.url);await page.getByLabel("Backup service address 2",{exact:true}).fill(b.url);
-   }else{await configureRecovery(restored,[a.url,b.url]);await navigate(restored,"Settings");await openSettingsSection(restored,"advanced");await restored.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();}
+   }else{await configureRecovery(restored,[a.url,b.url]);await navigate(restored,"Settings");await openSettingsSection(restored,"advanced");await restored.getByRole("button",{name:"Enable exit access",exact:true}).click();}
   }
   const beforeOutage=f.serviceCalls.length;
   if(mode!=="stale writer"){
@@ -179,7 +167,7 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
  try{
   await routes(first);
   let page=await first.newPage();await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
-  await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();await connectWallet(page);
+  await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable exit access",exact:true}).click();await connectWallet(page);
   await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
   const root=await f.fundVirtual(ArkAddress.decode(address).pkScript,42000,0,true,true);
   await waitForExitCoverage(page,1);
@@ -239,8 +227,8 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
     restoreRoot();
     await configureRecovery(peer!,[a.url,b.url]);
     await openSettingsSection(peer!,"advanced");
-    await writerAction(peer!,"Check device status");
-    await peer!.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await checkDeviceStatus(peer!);
+    await peer!.getByRole("button",{name:"Enable exit access",exact:true}).click();
     f.unpublishBitcoin(root);
    }else{
     other=await browser.newContext({viewport});await routes(other);const restored=await other.newPage();await restored.goto(f.url);await restoreWallet(restored,phrase,true);

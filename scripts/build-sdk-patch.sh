@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Upstream commit a8089e1 (sdk 0.5.22 / swap 0.1.24).
-# Bounded approved durability, exclusions and measured storage work; no SDK fork.
+# Apply the current wallet and swap contracts, storage schemas and recovery rules.
 work="$PWD/.local/sdk-patch-build"
 archive="$work/upstream.tgz"
 mkdir -p "$work" patches

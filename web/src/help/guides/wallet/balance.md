@@ -36,8 +36,10 @@ For Lightning, check **Activity** for the incoming Ark funds even if the invoice
 
 **Wallet balance** can include funds still being checked. Use **Available balance** to see what you can spend. Sats [set aside for a sale](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically) stay reserved for that offer.
 
-If some **sats need renewal** or are **awaiting recovery**, keep Arket connected. Choose [Retry renewal](renewal.md) if offered.
-
 Sats **below the spending minimum** can join other funds in a later batch. Tap the question mark to see the minimum.
 
 **Funds found so far** means the wallet is still scanning. If it stalls, [check your recovery settings](backups.md#my-balance-or-trades-are-missing).
+
+### Inspect: Why do some sats need attention?
+
+If some **sats need renewal** or are **awaiting recovery**, keep Arket connected. Choose [Retry renewal](renewal.md) if offered.

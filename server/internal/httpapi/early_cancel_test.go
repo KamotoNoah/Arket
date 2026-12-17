@@ -259,28 +259,7 @@ func TestIndependentReturnStandingDoesNotWaitForOfflinePeer(t *testing.T) {
 			actor.call(t, "command", tradeSigned(actor, f.trade, "cancel_early", market.TradePayload{Generation: d.Generation, PreviousState: "matched", Locks: d.Locks, Payout: &payout}), 200, &receipt)
 			current := receipt.Trade
 			ctx := context.Background()
-			var signs atomic.Int32
-			sign := func(count int, blinded []byte) ([]byte, error) {
-				if count != 1 || len(blinded) != 1 {
-					t.Error("independent return changed the replacement count or request")
-				}
-				signs.Add(1)
-				return []byte{1}, nil
-			}
-			command := func(person *browser) wire.SignedTradeCommand {
-				return tradeSigned(person, current, "standing", map[string]any{"count": 1, "blinded": "01", "standing": person.standingPresentation(current.Id, "close", nil)})
-			}
-			claim := func(signed wire.SignedTradeCommand) (store.Result, error) {
-				presentation := market.ReadStanding(signed.Command.Payload)
-				proof, err := market.OpenStandingWindowProof(*presentation.Window, actor.api.Service.secret, signed.Command.TradeId, signed.Command.Actor)
-				if err != nil {
-					return store.Result{}, err
-				}
-				return f.db.Standing(ctx, signed.Command, sign, store.StandingCloseAuthorization{Proof: proof, Archive: signed.Recovery})
-			}
-			if result, err := claim(command(actor)); err != nil || result.Status != 409 || signs.Load() != 0 {
-				t.Fatalf("an accepted but unobserved return cannot restore standing: %v %+v", err, result)
-			}
+			checkReturnStanding(t, f, current, actor, peer, false)
 			// Model the committed result of complete's independent Ark observation.
 			// The browser regression exercises the actual SDK/indexer completion.
 			d, _ = market.ReadDetails(current)
@@ -295,23 +274,7 @@ func TestIndependentReturnStandingDoesNotWaitForOfflinePeer(t *testing.T) {
 				t.Fatalf("commit independent return observation: %v, status %d", err, applied.Status)
 			}
 			current = receipt.Trade
-			if result, err := claim(command(peer)); err != nil || result.Status != 409 || signs.Load() != 0 {
-				t.Fatalf("the offline peer still owes its own return: %v %+v", err, result)
-			}
-			approved := command(actor)
-			result, err := claim(approved)
-			if err != nil || result.Status != 200 || signs.Load() != 1 {
-				t.Fatalf("confirmed return must restore its owner's standing: %v %+v", err, result)
-			}
-			if duplicate, err := claim(command(actor)); err != nil || duplicate.Status != 409 || signs.Load() != 1 {
-				t.Fatalf("a second command must not issue another pass: %v %+v", err, duplicate)
-			}
-			if _, err := f.db.Pool.Exec(ctx, `UPDATE arket_v1.trades SET revision=revision+1 WHERE id=$1`, current.Id); err != nil {
-				t.Fatal(err)
-			}
-			if replay, err := claim(approved); err != nil || replay.Status != 200 || string(replay.Body) != string(result.Body) || signs.Load() != 1 {
-				t.Fatalf("lost reply must recover the exact receipt after later peer updates: %v %+v", err, replay)
-			}
+			checkReturnStanding(t, f, current, actor, peer, true)
 			unchanged := f.current()
 			got, _ := market.ReadDetails(unchanged)
 			if unchanged.State != "refunding" || len(got.Locks) != market.EscrowLockCount || len(got.EarlyCancellation.Returns) != 1 {
@@ -402,7 +365,7 @@ func TestSweptTimeoutRestoresOnlyTaker(t *testing.T) {
 			// and acceptance with the two HTTP actors used in this test.
 			terms := market.TradePayload{
 				Generation: d.Generation, Policy: trade.PolicyId, Economics: trade.Economics,
-				DirectFunding: d.DirectFunding, LatestMatchAt: d.LatestMatchAt, Currency: trade.FiatCurrency,
+				DirectFunding: &d.DirectFunding, LatestMatchAt: d.LatestMatchAt, Currency: trade.FiatCurrency,
 				Principal: trade.PrincipalSats, Fiat: trade.FiatMinor, Person: &d.Maker, MakerRole: role, MinimumFiat: d.MinimumFiat,
 			}
 			d.MakerConsent = signFixtureTrade(maker, trade, "draft", terms)
@@ -539,8 +502,12 @@ func TestSweptIndependentReturnResumesRegisteredBatch(t *testing.T) {
 		}
 	}
 
-	actor, peer := f.seller, f.buyer
+	checkReturnStanding(t, f, current, f.seller, f.buyer, true)
+}
 
+func checkReturnStanding(t *testing.T, f cancellationFixture, current wire.Trade, actor, peer *browser, observed bool) {
+	t.Helper()
+	ctx := t.Context()
 	var signs atomic.Int32
 	sign := func(count int, blinded []byte) ([]byte, error) {
 		if count != 1 || len(blinded) != 1 {
@@ -553,14 +520,23 @@ func TestSweptIndependentReturnResumesRegisteredBatch(t *testing.T) {
 		return tradeSigned(person, current, "standing", map[string]any{"count": 1, "blinded": "01", "standing": person.standingPresentation(current.Id, "close", nil)})
 	}
 	claim := func(signed wire.SignedTradeCommand) (store.Result, error) {
-		presentation := market.ReadStanding(signed.Command.Payload)
-		proof, err := market.OpenStandingWindowProof(*presentation.Window, actor.api.Service.secret, signed.Command.TradeId, signed.Command.Actor)
+		p, err := market.DecodeTradePayload(signed.Command.Payload)
+		if err != nil || p.Standing == nil || signed.Recovery == nil {
+			t.Fatal("missing standing claim or its recovery")
+		}
+		proof, err := market.OpenStandingWindowProof(*p.Standing, actor.api.Service.secret, signed.Command.TradeId, signed.Command.Actor)
 		if err != nil {
 			return store.Result{}, err
 		}
-		return f.db.Standing(ctx, signed.Command, sign, store.StandingCloseAuthorization{Proof: proof, Archive: signed.Recovery})
+		return f.db.Standing(ctx, signed.Command, proof, *signed.Recovery, sign)
 	}
 
+	if !observed {
+		if result, err := claim(command(actor)); err != nil || result.Status != 409 || signs.Load() != 0 {
+			t.Fatalf("an accepted but unobserved return cannot restore standing: %v %+v", err, result)
+		}
+		return
+	}
 	if result, err := claim(command(peer)); err != nil || result.Status != 409 || signs.Load() != 0 {
 		t.Fatalf("the offline peer still owes its own return: %v %+v", err, result)
 	}
@@ -576,8 +552,12 @@ func TestSweptIndependentReturnResumesRegisteredBatch(t *testing.T) {
 	if replay, err := claim(approved); err != nil || replay.Status != 200 || string(replay.Body) != string(result.Body) || signs.Load() != 1 {
 		t.Fatal("replay changed the receipt or issued a second pass")
 	}
-	t.Logf("buyer claim 409, seller claim 200, duplicate 409, same receipt on replay, issuances=%d", signs.Load())
-
+	if _, err := f.db.Pool.Exec(ctx, `UPDATE arket_v1.trades SET revision=revision+1 WHERE id=$1`, current.Id); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := claim(approved); err != nil || replay.Status != 200 || string(replay.Body) != string(result.Body) || signs.Load() != 1 {
+		t.Fatalf("lost reply must recover the exact receipt after later peer updates: %v %+v", err, replay)
+	}
 }
 
 func TestSweptLosingTakeResumesRegisteredBatch(t *testing.T) {

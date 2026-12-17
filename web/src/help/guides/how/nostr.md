@@ -2,7 +2,7 @@
 
 When Sofa Owl sends Herb Rabbit bank details in the trade chat, only Owl and Rabbit can read the message unless one shares it. Arket knows the trade, sender and time.
 
-Nostr is how your wallet sends messages through servers called **relays**. Who can read a message depends on who it’s meant for.
+Your wallet uses Nostr to send encrypted messages through servers called **relays**.
 
 ![A relay delivers encrypted messages. Arket reads an offer or match request, the other trader reads chat and a restored wallet reads its own backups.](../../../../public/assets/help/diagrams/nostr-messages.svg)
 
@@ -28,6 +28,6 @@ Suppose two buyers try to take Owl’s offer. Both might get a receipt from a re
 
 ## Can anyone see my past trades?
 
-You can look up your receipts in **Activity → Trade history**. A new partner gets your [standing](../start/animal-names.md#how-does-standing-work) without a list of your trades. Arket can link personas used in the same session and trades that share a standing pass.
+Your partner can’t see your other trades. Arket can [link overlapping trades](../start/animal-names.md#can-arket-connect-my-trades) and personas used in the same session. Find your receipts in **Activity → Trade history**.
 
 Your wallet encrypts its backup copies before sending them to relays. A backup relay can tell which copies belong together, but can’t read them. On a new device, your [service addresses](../wallet/backups.md) tell the wallet where to look and your recovery phrase gives it the key to read the copies.

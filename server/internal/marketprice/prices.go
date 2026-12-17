@@ -4,6 +4,7 @@ package marketprice
 
 import (
 	"arket/server/internal/market"
+	"arket/server/internal/wire"
 	"context"
 	"math/big"
 	"net/http"
@@ -50,13 +51,13 @@ type Settings struct {
 type Cache struct {
 	ready  chan struct{}
 	mu     sync.RWMutex
-	quotes map[string]market.RateQuote
+	quotes map[string]wire.ExchangeRate
 }
 
 // Start takes validated coordinator settings. Each round fetches
 // public, fixed URLs in parallel, independent of any wallet or trade session.
 func Start(ctx context.Context, settings Settings) *Cache {
-	prices := &Cache{ready: make(chan struct{}), quotes: make(map[string]market.RateQuote)}
+	prices := &Cache{ready: make(chan struct{}), quotes: make(map[string]wire.ExchangeRate)}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	feeds := priceFeeds(settings.Sources)
 	go func() {
@@ -106,7 +107,7 @@ func (p *Cache) refresh(ctx context.Context, client *http.Client, feeds []priceF
 			continue
 		}
 		decimal := strings.TrimRight(strings.TrimRight(rate.value.FloatString(12), "0"), ".")
-		q := market.RateQuote{Currency: code, Rate: decimal, AsOf: rate.at.UTC().Format(time.RFC3339Nano), Source: market.MarketRateSource}
+		q := wire.ExchangeRate{Currency: code, Rate: decimal, AsOf: rate.at.UTC().Format(time.RFC3339Nano), Source: wire.MarketRateSource}
 		// Apply the same wire precision and integer bounds as VerifyRate.
 		if _, err := market.SatsForFiat("1", q, 0); err == nil {
 			p.quotes[code] = q
@@ -115,13 +116,13 @@ func (p *Cache) refresh(ctx context.Context, client *http.Client, feeds []priceF
 }
 
 // Quote returns an unsigned reference price for the coordinator to sign.
-func (p *Cache) Quote(ctx context.Context, currency string) (market.RateQuote, bool) {
+func (p *Cache) Quote(ctx context.Context, currency string) (wire.ExchangeRate, bool) {
 	if p == nil {
-		return market.RateQuote{}, false
+		return wire.ExchangeRate{}, false
 	}
 	select {
 	case <-ctx.Done():
-		return market.RateQuote{}, false
+		return wire.ExchangeRate{}, false
 	case <-p.ready: // Only the first poll can delay a reader.
 	}
 	p.mu.RLock()
@@ -130,7 +131,7 @@ func (p *Cache) Quote(ctx context.Context, currency string) (market.RateQuote, b
 	return q, ok && fresh(q)
 }
 
-func fresh(q market.RateQuote) bool {
+func fresh(q wire.ExchangeRate) bool {
 	at, err := time.Parse(time.RFC3339Nano, q.AsOf)
 	return err == nil && time.Since(at) < publishLifetime && !at.After(time.Now().Add(2*time.Minute))
 }
