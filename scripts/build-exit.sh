@@ -31,7 +31,6 @@ trap 'rm -rf "$stage"' EXIT
   fi
 ) 9>"$toolchain.lock"
 
-node scripts/prepare-nostr.mjs
 (cd server; "$toolchain/bin/tinygo" build -target=wasm -no-debug -o "$stage/exit-verify.wasm" ./cmd/exitverify)
 cp "$toolchain/targets/wasm_exec.js" "$stage/wasm_exec.js"
 for name in exit-verify.wasm wasm_exec.js; do

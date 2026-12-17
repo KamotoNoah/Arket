@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { compile } from "@arkade-os/compiler";
-import { arkade } from "@arkade-os/sdk";
 
 const write = process.argv[2] === "--write";
 const root = new URL("../", import.meta.url);
@@ -30,10 +29,22 @@ import (
 )
 `;
 
-// Callers select leaves by index, so a change to the dispatch order needs review.
+// Named paths are used by both signers. Pin the exact order and roles, including
+// the delayed branches discovered by the SDK during recovery.
 const paths = {
-  Escrow: ["sellerRuling", "buyerRuling", "release", "sellerExit", "buyerExit", "jointExit"],
-  Offer: ["spend", "exit", "timeout"],
+  Escrow: {
+    sellerRuling: ["seller", "arbiter", "operatorKey"],
+    buyerRuling: ["buyer", "arbiter", "operatorKey"],
+    release: ["buyer", "seller", "operatorKey"],
+    sellerExit: ["seller", "arbiter"],
+    buyerExit: ["buyer", "arbiter"],
+    jointExit: ["buyer", "seller"],
+  },
+  Offer: {
+    spend: ["maker", "arbiter", "operatorKey"],
+    exit: ["maker", "arbiter"],
+    timeout: ["arbiter", "operatorKey"],
+  },
 };
 
 async function compilePolicy(name) {
@@ -41,19 +52,17 @@ async function compilePolicy(name) {
   const source = readFileSync(new URL(`contracts/${entry}`, root), "utf8");
   const { artifact, diagnostics } = await compile({ entry, files: { [entry]: source } }, { debug: false });
   assert.deepEqual(diagnostics, [], JSON.stringify(diagnostics));
+  assert.equal(artifact.formatVersion, 1);
   assert.equal(artifact.contractName, name);
   return artifact;
 }
 
-for (const [name, order] of Object.entries(paths)) {
+for (const [name, rolesByPath] of Object.entries(paths)) {
   const artifact = await compilePolicy(name);
-  const program = arkade.programFromArtifact(artifact, {singleOperatorKey: true});
-  assert.equal(program.name, name);
-  assert.deepEqual(Object.keys(program.functions), order);
-
+  const order = artifact.functions.map(fn => fn.name);
+  assert.deepEqual(order, Object.keys(rolesByPath));
   const timed = name === "Offer";
-  const traders = timed ? ["maker"] : ["buyer", "seller"];
-  const roles = [...traders, "arbiter"];
+  const roles = timed ? ["maker", "arbiter"] : ["buyer", "seller", "arbiter"];
   assert.deepEqual(artifact.constructorInputs, [
     ...roles.map(name => ({ name, type: "pubkey" })),
     ...(timed ? [{ name: "penaltyAt", type: "int" }] : []),
@@ -61,7 +70,10 @@ for (const [name, order] of Object.entries(paths)) {
   const keys = [...roles, "operatorKey"];
   const factory = name.toLowerCase() + "Tree";
   const prefix = name.toLowerCase();
-  const indexes = order.map((path, i) => `${path}: ${i}`).join(", ");
+  // The wallet never dispatches the provider timeout. Joint/maker exits are
+  // discovered by the SDK, so neither application needs their indexes.
+  const selected = order.filter(path => path !== "jointExit" && path !== "exit");
+  const indexes = selected.filter(path => path !== "timeout").map(path => `${path}: ${order.indexOf(path)}`).join(", ");
   ts += `
 export const ${prefix}Path = { ${indexes} } as const;
 
@@ -71,9 +83,9 @@ export function ${factory}(
 ): VtxoScript {
   return new VtxoScript([
 `;
-  const constants = order.map((path, i) =>
-    `	${prefix}${path[0].toUpperCase()}${path.slice(1)}Path${i ? "" : " = iota"}`
-  ).join("\n");
+  const labels = selected.map(path => prefix + path[0].toUpperCase() + path.slice(1) + "Path");
+  const width = Math.max(...labels.map(label => label.length));
+  const constants = labels.map((label, i) => `	${label.padEnd(width)} = ${order.indexOf(selected[i])}`).join("\n");
   go += `
 const (
 ${constants}
@@ -82,21 +94,21 @@ ${constants}
 func ${factory}(${keys.join(", ")} *btcec.PublicKey, delay arklib.RelativeLocktime${timed ? ", penaltyAt arklib.AbsoluteLocktime" : ""}) *script.TapscriptsVtxoScript {
 	return &script.TapscriptsVtxoScript{Closures: []script.Closure{
 `;
-  for (const path of order) {
-    const fn = program.functions[path];
-    const { signers, signatures } = fn.tapscript;
+  for (const fn of artifact.functions) {
+    const path = fn.name, signers = rolesByPath[path];
     const timeout = timed && path === "timeout";
     const exit = path.toLowerCase().endsWith("exit");
-    const lock = timeout ? { cltv: "$penaltyAt" } :
-      exit ? { csv: { type: "sequence", value: "$OPERATOR_EXIT_DELAY" } } : {};
-    assert.deepEqual(fn, { group: path, tapscript: { signers, signatures, ...lock } });
-    if (timeout) assert.deepEqual(signers, ["$arbiter", "$operatorKey"]);
-    else assert(signers.some(key => traders.includes(key.slice(1))), `${name}.${path} requires a trader signature`);
-    assert.equal(signers.length, timeout || exit ? 2 : 3);
-    assert.equal(new Set(signers).size, signers.length);
-    assert.equal(signers.includes("$operatorKey"), !exit);
-    assert(signers.every(key => keys.some(role => key === "$" + role)));
-    const pubkeys = signers.map(key => key.slice(1)).join(", ");
+    const asm = timeout ? ["<penaltyAt>", "OP_CHECKLOCKTIMEVERIFY", "OP_DROP"] :
+      exit ? ["<OPERATOR_EXIT_DELAY>", "OP_CHECKSEQUENCEVERIFY", "OP_DROP"] : [];
+    const witness = signers.map((key, i) => {
+      const operator = key === "operatorKey";
+      asm.push(operator ? "<OPERATOR_KEY>" : `<${key}>`, i === signers.length - 1 ? "OP_CHECKSIG" : "OP_CHECKSIGVERIFY");
+      return { name: operator ? "op" : key[0], type: "signature", encoding: "schnorr-64", ...(operator && { injected: true }) };
+    });
+    // Compare raw compiler instructions before any SDK translation. Reject
+    // extra leaves, constraints, reordered keys or changed witness bindings.
+    assert.deepEqual(fn, { name: path, leaves: [{ name: path, asm, witness }] }, `Unexpected ${name}.${path} policy`);
+    const pubkeys = signers.join(", ");
     const kind = timeout ? "CLTV" : exit ? "CSV" : "";
     const props = timeout ? ", absoluteTimelock: penaltyAt" : exit ? ", timelock: delay" : "";
     ts += `    ${kind}MultisigTapscript.encode({ pubkeys: [${pubkeys}]${props} }).script,\n`;
@@ -132,13 +144,10 @@ function number(...inspection) {
 }
 const version = number("OP_INSPECTVERSION"), lockTime = number("OP_INSPECTLOCKTIME");
 const inputs = number("OP_INSPECTNUMINPUTS"), outputs = number("OP_INSPECTNUMOUTPUTS");
-assert.deepEqual([inputs, outputs], [2, 4]);
+assert.deepEqual([version, lockTime, inputs, outputs], [3, 0, 2, 4]);
 const sequence = number("0", "OP_INSPECTINPUTSEQUENCE");
+assert.equal(sequence, 0xffffffff);
 assert.equal(number("1", "OP_INSPECTINPUTSEQUENCE"), sequence);
-const checks = [
-  `len(tx.TxIn) == ${inputs} && len(tx.TxOut) == ${outputs} && len(locks) == ${inputs} && len(payouts) == ${outputs - 1}`,
-  "matchesCooperativeTx(tx)",
-];
 const params = [];
 for (const [kind, bindings] of [
   ["INPUT", [["makerAmount", "makerProgram"], ["takerAmount", "takerProgram"]]],
@@ -148,11 +157,6 @@ for (const [kind, bindings] of [
     params.push({ name: amount, type: "int" }, { name: program, type: "bytes32" });
     consume(String(i), `OP_INSPECT${kind}VALUE`, `<${amount}>`, "OP_NUMEQUALVERIFY",
       String(i), `OP_INSPECT${kind}SCRIPTPUBKEY`, "1", "OP_NUMEQUALVERIFY", `<${program}>`, "OP_EQUALVERIFY");
-    const input = kind === "INPUT";
-    const actual = input ? `prevouts[${i}]` : `tx.TxOut[${i}]`;
-    const approved = input ? `locks[${i}]` : `payouts[${i}]`;
-    checks.push(`${actual}.Value == ${approved}.Value && txscript.IsPayToTaproot(${actual}.PkScript)`,
-      input ? `hex.EncodeToString(${actual}.PkScript) == ${approved}.Script` : `bytes.Equal(${actual}.PkScript, ${approved}.PkScript)`);
   }
 }
 assert.deepEqual(policy.constructorInputs, params);
@@ -175,9 +179,24 @@ func matchesCooperativeTx(tx *btcwire.MsgTx) bool {
 	return anchor.Value == 0 && bytes.Equal(anchor.PkScript, []byte{0x51, 0x02, 0x4e, 0x73})
 }
 
-// prevouts are the escrow VTXOs consumed by the verified checkpoints.
-func matchesRelease(tx *btcwire.MsgTx, prevouts [${inputs}]*btcwire.TxOut, locks []Lock, payouts []*btcwire.TxOut) bool {
-	return ${checks.join(" &&\n\t\t")}
+// The checkpoint prevout is the original VTXO. Compare it once, at the
+// point where the transaction verifier binds each checkpoint to its lock.
+func matchesPayoutInput(prevout *btcwire.TxOut, lock Lock, release bool) bool {
+	return prevout != nil && prevout.Value == lock.Value && (!release || txscript.IsPayToTaproot(prevout.PkScript)) &&
+		hex.EncodeToString(prevout.PkScript) == lock.Script
+}
+
+func matchesPayoutOutputs(tx *btcwire.MsgTx, payouts []*btcwire.TxOut, release bool) bool {
+	if len(tx.TxOut) != len(payouts)+1 || release && (len(tx.TxIn) != ${inputs} || len(tx.TxOut) != ${outputs}) {
+		return false
+	}
+	for i, payout := range payouts {
+		out := tx.TxOut[i]
+		if out.Value != payout.Value || release && !txscript.IsPayToTaproot(out.PkScript) || !bytes.Equal(out.PkScript, payout.PkScript) {
+			return false
+		}
+	}
+	return true
 }
 `;
 ts += `

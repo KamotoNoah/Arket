@@ -10,6 +10,7 @@ import {sellerPairingConsent} from "./seller-pairing-fixture";
 import {bitcoinDisputeTemplate,bitcoinDisputeFeeBytes,verifyBitcoinDispute,type BitcoinDisputePackage} from "../src/wallet/bitcoin-dispute";
 import {assembleEscrowExit} from "../src/wallet/escrow-exit";
 import {hex,NETWORK,COORDINATOR,type Trade} from "../src/protocol";
+import {CHAIN} from "../src/deployment";
 import {arkOnly} from "../src/wallet/ark";
 
 // Random local signers + synthetic confirmed roots. No network or real funds.
@@ -26,9 +27,9 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
   f.data.operator=network.operator;f.data.feeAddress=network.feeAddress;
   Object.assign(f.wallet,{serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(network.checkpointScript,"hex")))});
   for(const role of ["buyer","seller"] as const){
-   const params=DefaultContractHandler.serializeParams({pubKey:await f[role].bitcoin.xOnlyPublicKey(),serverPubKey:Uint8Array.from(Buffer.from(network.operator,"hex")),csvTimelock:{type:"seconds",value:2048n}});
+   const params=DefaultContractHandler.serializeParams({pubKey:await f[role].bitcoin.xOnlyPublicKey(),serverPubKey:Uint8Array.from(Buffer.from(network.operator,"hex")),csvTimelock:{type:"seconds",value:BigInt(CHAIN.exitDelay)}});
    const script=DefaultContractHandler.createScript(params),person=role===maker?f.data.maker:f.data.taker!;
-   person.address=script.address("tark",Uint8Array.from(Buffer.from(network.operator,"hex"))).encode();
+   person.address=script.address(CHAIN.hrp,Uint8Array.from(Buffer.from(network.operator,"hex"))).encode();
    Object.assign(f[`${role}Member`],{address:person.address,params,descriptor:await identityDescriptor(f[role].bitcoin)});
   }
   f.trade.details=JSON.stringify(f.data);
@@ -41,7 +42,7 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
  const initial=f.data.locks.filter(lock=>lock.role==="taker_bond");
  if(!network)initial.push(...f.data.locks.filter(lock=>lock.role==="maker_bond"));
  if(ancestry){
-  const source=await OnchainWallet.create(f.operator,"mutinynet",arkOnly);
+  const source=await OnchainWallet.create(f.operator,CHAIN.sdk,arkOnly);
   root.addOutput({script:source.onchainP2TR.script!,amount:110000n});
   const groups=ancestry==="shared"?[initial]:initial.map(lock=>[lock]);
   for(const [index,locks]of groups.entries()){
@@ -113,7 +114,7 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
  f.data.dispute={command:opening,signature:signTrade(tradeCommandBytes(opening),f.buyer,f.trade.id)};
  f.trade.details=JSON.stringify(f.data);
  const {approved}=await ruleFixture(f,allocation,executor,executor,true);
- const sponsor=await OnchainWallet.create(f[executor].bitcoin,"mutinynet",arkOnly);let coin=new Transaction();
+ const sponsor=await OnchainWallet.create(f[executor].bitcoin,CHAIN.sdk,arkOnly);let coin=new Transaction();
  coin.addInput({txid:"02".repeat(32),index:0});coin.addOutput({script:sponsor.onchainP2TR.script!,amount:10000n});
  if(fund)coin=await fund([{script:sponsor.onchainP2TR.script!,amount:10000n}]);
  const feeIndex=Array.from({length:coin.outputsLength},(_,i)=>i).find(i=>coin.getOutput(i).amount===10000n&&hex(coin.getOutput(i).script!)===hex(sponsor.onchainP2TR.script!))!;

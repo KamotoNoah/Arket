@@ -1,21 +1,24 @@
 package httpapi
 
 import (
+	"arket/server/internal/deployment"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
 func TestBrowserOriginFollowsHTTPSProxyHostWithoutCrossOriginAccess(t *testing.T) {
+	// Mainnet requires a configured HTTPS origin and a matching Host.
+	proxyHost := !deployment.Mainnet
 	for _, c := range []struct {
 		name, host, origin, site, fixed string
 		allowed                         bool
 	}{
-		{"remote HTTPS", "wallet.example.com", "https://wallet.example.com", "same-origin", "", true},
-		{"custom HTTPS port", "wallet.example.com:8195", "https://wallet.example.com:8195", "same-origin", "", true},
-		{"default TLS port", "Wallet.Example.com:443", "https://wallet.example.com", "same-origin", "", true},
-		{"IPv6 HTTPS", "[2001:db8::1]:8195", "https://[2001:db8::1]:8195", "same-origin", "", true},
-		{"LAN", "192.168.100.25:8195", "http://192.168.100.25:8195", "", "", true},
+		{"remote HTTPS", "wallet.example.com", "https://wallet.example.com", "same-origin", "", proxyHost},
+		{"custom HTTPS port", "wallet.example.com:8195", "https://wallet.example.com:8195", "same-origin", "", proxyHost},
+		{"default TLS port", "Wallet.Example.com:443", "https://wallet.example.com", "same-origin", "", proxyHost},
+		{"IPv6 HTTPS", "[2001:db8::1]:8195", "https://[2001:db8::1]:8195", "same-origin", "", proxyHost},
+		{"LAN", "192.168.100.25:8195", "http://192.168.100.25:8195", "", "", proxyHost},
 		{"other website", "wallet.example.com", "https://other.example.com", "same-origin", "", false},
 		{"other port", "wallet.example.com:8195", "https://wallet.example.com:8443", "same-origin", "", false},
 		{"opaque origin", "wallet.example.com", "null", "", "", false},
@@ -23,8 +26,11 @@ func TestBrowserOriginFollowsHTTPSProxyHostWithoutCrossOriginAccess(t *testing.T
 		{"origin credentials", "wallet.example.com", "https://user@wallet.example.com", "", "", false},
 		{"cross-site metadata", "wallet.example.com", "", "cross-site", "", false},
 		{"sibling site metadata", "wallet.example.com", "", "same-site", "", false},
-		{"direct request", "wallet.example.com", "", "", "", true},
-		{"configured rewritten host", "127.0.0.1:8195", "https://wallet.example.com", "same-origin", "https://wallet.example.com", true},
+		{"direct request", "wallet.example.com", "", "", "", proxyHost},
+		{"configured rewritten host", "127.0.0.1:8195", "https://wallet.example.com", "same-origin", "https://wallet.example.com", proxyHost},
+		{"configured HTTPS", "Wallet.Example.com", "https://wallet.example.com", "same-origin", "https://wallet.example.com", true},
+		{"configured HTTP", "wallet.example.com", "http://wallet.example.com", "same-origin", "http://wallet.example.com", !deployment.Mainnet},
+		{"configured cross-site", "wallet.example.com", "", "cross-site", "https://wallet.example.com", false},
 		{"fixed origin mismatch", "wallet.example.com", "https://other.example.com", "same-origin", "https://wallet.example.com", false},
 	} {
 		for _, path := range []string{"/api/missing", "/service.json", "/relay"} {

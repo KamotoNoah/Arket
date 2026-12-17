@@ -573,13 +573,15 @@ export function lockValue(trade:Trade,d:Pick<TradeDetails,"makerBondPaired">,rol
   const sale=contributionOwner(role,trade.maker_role)==="seller"&&(role==="taker_bond"||d.makerBondPaired);
   return Number(contributionAmount(trade,role)+(sale?contributionAmount(trade,"principal"):0n));
 }
-function validLock(trade:Trade,d:TradeDetails,l:LockedOutput){
+function validLock(trade:Trade,d:TradeDetails,l:LockedOutput,pairedScript?:string){
   return completeLock(l)&&lockRoles.includes(l.role)&&l.value===lockValue(trade,d,l.role)&&/^[0-9a-f]{64}$/.test(l.txid)&&
-    Number.isSafeInteger(l.vout)&&l.vout>=0&&l.vout<=0xffffffff&&l.script===hex(escrowContract(binding(trade,l.role,d)).pkScript);
+    Number.isSafeInteger(l.vout)&&l.vout>=0&&l.vout<=0xffffffff&&l.script===(pairedScript??hex(escrowContract(binding(trade,l.role,d)).pkScript));
 }
 function validContributions(trade:Trade,d:TradeDetails,locks=d.locks){
   if(d.locks!==locks)d={...d,locks};
-  return locks.length===lockRoles.length&&lockRoles.every((role,i)=>locks[i]?.role===role&&validLock(trade,d,locks[i]))&&
+  // Paired contributions have different outpoints but the same validated tree.
+  return locks.length===lockRoles.length&&lockRoles.every((role,i)=>locks[i]?.role===role&&
+    validLock(trade,d,locks[i],i===1&&d.makerBondPaired?locks[0].script:undefined))&&
     (locks[0].txid!==locks[1].txid||locks[0].vout!==locks[1].vout);
 }
 export function fundingTarget(value:TradeInput,actor:string,parsed?:TradeDetails) {
@@ -934,6 +936,11 @@ export function disputeRefreshTemplate(value:TradeInput,actor:string,parsed?:Tra
   return {proof,message,forfeits};
 }
 
+// The last byte of a PSBT leaf holds the leaf version.
+function leafKeys(leaf:Uint8Array){
+  return MultisigTapscript.decode(leaf.subarray(0,-1)).params.pubkeys.map(hex);
+}
+
 // Transaction IDs omit the previous output, spending leaf and signature flags.
 function inputBinding(signed:Transaction,expected:Transaction,index:number){
   const actual=signed.getInput(index),base=expected.getInput(index);
@@ -941,6 +948,8 @@ function inputBinding(signed:Transaction,expected:Transaction,index:number){
     !equalBytes(actual.witnessUtxo.script,base.witnessUtxo.script)||(actual.sighashType??0)!==(base.sighashType??0)||
     actual.tapLeafScript?.length!==1||base.tapLeafScript?.length!==1||!equalBytes(actual.tapLeafScript[0][1],base.tapLeafScript[0][1]))
     throw new Error("Financial signing metadata differs from the approved template.");
+  // PSBT decoding already verified the control block against this prevout.
+  return base.tapLeafScript[0][1];
 }
 
 export function validateDisputeRefresh(value:TradeInput,parsed:TradeDetails|undefined,locks:LockedOutput[],actor:string,refresh:DisputeRefresh,required?:string[],sponsor?:EscrowRenewalSponsor&{ownerKey:string}){
@@ -1089,7 +1098,7 @@ function verifyRecordedRefresh(trade:Trade,d:TradeDetails,locks:LockedOutput[],a
   if(!tapTree||!leaf||!input.witnessUtxo||!input.txid||input.index===undefined||input.tapScriptSig?.length!==1)
     throw new Error("Invalid sponsored escrow renewal.");
   const ownerKey=hex(input.tapScriptSig[0][0].pubKey),operator=refresh.nextSigner??escrowSigner({...d,locks});
-  const keys=MultisigTapscript.decode(leaf[1].slice(0,-1)).params.pubkeys.map(hex);
+  const keys=leafKeys(leaf[1]);
   if(ownerKey===operator||keys.length!==2||!keys.includes(ownerKey)||!keys.includes(operator))
     throw new Error("Invalid renewal fee input owner.");
   const script=hex(input.witnessUtxo.script);
@@ -1247,7 +1256,8 @@ export function verifyRenewedRelease(trade:Trade,d:TradeDetails){
 function releaseTransaction(payout:Payout){
   const tx=financialPSBT(payout.signedArkTx),{version,lockTime,sequence,inputs,outputs}=releasePolicy;
   if(tx.version!==version||tx.lockTime!==lockTime||tx.inputsLength!==inputs||tx.outputsLength!==outputs||
-    payout.checkpointTxs.length!==inputs||tx.getInput(0).sequence!==sequence||tx.getInput(1).sequence!==sequence)
+    payout.checkpointTxs.length!==inputs||tx.getInput(0).sequence!==sequence||tx.getInput(1).sequence!==sequence||
+    tx.getOutput(outputs-1).amount!==0n||!equalBytes(tx.getOutput(outputs-1).script!,P2A.script))
     throw new Error("The transaction differs from the signed release policy.");
   return tx;
 }
@@ -1371,18 +1381,21 @@ export function payoutTransactions(wallet:Pick<Wallet,"serverUnrollScript">,inpu
   return {...txs,proof};
 }
 
-export function validatePayoutBundle(value:TradeInput,payout:Payout,template:Awaited<ReturnType<typeof payoutTemplate>>,required:string[]){
-  const plan=settlementPlan(value),trade=plan.trade,d=plan.details;
+export function validatePayoutBundle(value:TradeInput,payout:Payout,template:ReturnType<typeof payoutTemplate>,required:string[]){
+  const count=details(value).locks.length;
   const tx=financialPSBT(payout.signedArkTx),proof=financialPSBT(payout.pendingProof);
-  if(tx.id!==template.arkTx.id||proof.id!==template.proof.id||payout.checkpointTxs.length!==template.checkpoints.length)throw new Error("Financial trade payout bytes differ from the approved template.");
+  if(tx.id!==template.arkTx.id||proof.id!==template.proof.id||payout.checkpointTxs.length!==count||template.checkpoints.length!==count)
+    throw new Error("Financial trade payout bytes differ from the approved template.");
   inputBinding(proof,template.proof,0);
   const checkpoints:Transaction[]=[];
-  const executor=d.renewedRelease||["dispute","early_refund"].includes(d.outcome??"")?payoutExecutor(plan,d):undefined;
-  for(let i=0;i<d.locks.length;i++){
-    const cp=financialPSBT(payout.checkpointTxs[i]),bind=binding(trade,d.locks[i].role,d),keys=bind.keys;
+  for(let i=0;i<count;i++){
+    const cp=financialPSBT(payout.checkpointTxs[i]);
     if(cp.id!==template.checkpoints[i].id)throw new Error("Financial trade checkpoint differs.");
-    inputBinding(tx,template.arkTx,i);inputBinding(cp,template.checkpoints[i],0);inputBinding(proof,template.proof,i+1);
-    const signers=d.locks[i].role==="maker_bond"&&!bind.paired?[keys[trade.maker_role],keys.arbiter,keys.operator]:(executor?[keys[executor],keys.arbiter,keys.operator]:[keys.buyer,keys.seller,keys.operator]);
+    const leaf=inputBinding(tx,template.arkTx,i);
+    inputBinding(cp,template.checkpoints[i],0);
+    inputBinding(proof,template.proof,i+1);
+    // Only keys on this input's locally rebuilt leaf can be required here.
+    const signers=required.length?leafKeys(leaf):[];
     const check=required.filter(key=>signers.includes(key));
     if(check.length||tx.getInput(i).tapScriptSig?.length)verifyTapscriptSignatures(tx,i,check);
     if(check.length||cp.getInput(0).tapScriptSig?.length)verifyTapscriptSignatures(cp,0,check);
@@ -1405,7 +1418,7 @@ export function verifyPayoutPreparation(wallet:Pick<Wallet,"serverUnrollScript">
   const complete=(tx:Transaction,index:number)=>{
     const leaf=tx.getInput(index).tapLeafScript?.[0]?.[1];
     if(!leaf)throw new Error("Financial payout recovery leaf is missing.");
-    verifyTapscriptSignatures(tx,index,MultisigTapscript.decode(leaf.slice(0,-1)).params.pubkeys.map(hex));
+    verifyTapscriptSignatures(tx,index,leafKeys(leaf));
   };
   for(let i=0;i<signed.inputsLength;i++)complete(signed,i);
   for(const {server} of matchCheckpoints(request,preparation.checkpoints))complete(server,0);
@@ -1449,7 +1462,7 @@ export function verifyMixedPayment(plan:SettlementPlan,bundle:Payout,member:Trad
   for(const [i,item] of inputs.entries()){
     const leaf=item.input.tapLeafScript?.[0]?.[1];
     if(!leaf||item.input.tapLeafScript?.length!==1)throw new Error("The pairing input script is missing.");
-    const keys=MultisigTapscript.decode(leaf.slice(0,-1)).params.pubkeys.map(hex);
+    const keys=leafKeys(leaf);
     const required=i===0?(cosigned?[d.maker.key,d.arbiter]:[d.maker.key]):[keys[0]];
     const pi=proof.getInput(i+1);
     const paths=[tx.getInput(i),pi];
@@ -1523,10 +1536,12 @@ export function verifyTradePayment(request:Submit,payment:TradePayment){
     verifyReleaseConsent(plan,bundle,d);
   }
   if(d.outcome==="refund")verifyRefundConsent(plan,bundle,true,d);
+  // payouts() checked each lock against the contract. Bind these exact
+  // prevouts to the parsed transaction without rebuilding the trees again.
   for(let i=0;i<d.locks.length;i++){
     const locked=d.locks[i],input=inputs[i];
     if(input.txid!==locked.txid||input.vout!==locked.vout||
-      input.script!==locked.script||input.value!==BigInt(locked.value)||hex(escrowContract(binding(plan,locked.role,d)).pkScript)!==locked.script)
+      input.script!==locked.script||input.value!==BigInt(locked.value))
       throw new Error("Financial trade payout inputs or allocation differ.");
   }
   if(expected.some((out,i)=>hex(tx.getOutput(i).script!)!==hex(out.script)||tx.getOutput(i).amount!==out.amount)||

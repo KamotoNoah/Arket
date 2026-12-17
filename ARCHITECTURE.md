@@ -688,8 +688,10 @@ synchronous LMDB commits and no automatic purge of regular recovery records. Eac
 gift wraps and encrypted recovery records. The coordinator keeps its identity and SQL
 receipts across relay failures. Third-party relays can observe encrypted envelopes and
 routing metadata, and they control their own acceptance and retention. Wallet settings
-edit only recovery locations. The pinned `fiatjaf.com/nostr` patch
-fixes Go client close and history delivery.
+edit only recovery locations. The coordinator disables the Go client's synthetic end-of-history
+timer so queued requests survive a slow reader. The [Go client patch](patches/nostr-subscription.patch)
+uses the subscription's existing close mutex during delivery. This prevents a concurrent
+send and close when a relay disconnects. All relays use standard Nostr messages.
 
 ## Trade authorization and money
 

@@ -14,12 +14,11 @@ import (
 )
 
 const (
-	escrowSellerRulingPath = iota
-	escrowBuyerRulingPath
-	escrowReleasePath
-	escrowSellerExitPath
-	escrowBuyerExitPath
-	escrowJointExitPath
+	escrowSellerRulingPath = 0
+	escrowBuyerRulingPath  = 1
+	escrowReleasePath      = 2
+	escrowSellerExitPath   = 3
+	escrowBuyerExitPath    = 4
 )
 
 func escrowTree(buyer, seller, arbiter, operatorKey *btcec.PublicKey, delay arklib.RelativeLocktime) *script.TapscriptsVtxoScript {
@@ -34,9 +33,8 @@ func escrowTree(buyer, seller, arbiter, operatorKey *btcec.PublicKey, delay arkl
 }
 
 const (
-	offerSpendPath = iota
-	offerExitPath
-	offerTimeoutPath
+	offerSpendPath   = 0
+	offerTimeoutPath = 2
 )
 
 func offerTree(maker, arbiter, operatorKey *btcec.PublicKey, delay arklib.RelativeLocktime, penaltyAt arklib.AbsoluteLocktime) *script.TapscriptsVtxoScript {
@@ -62,18 +60,22 @@ func matchesCooperativeTx(tx *btcwire.MsgTx) bool {
 	return anchor.Value == 0 && bytes.Equal(anchor.PkScript, []byte{0x51, 0x02, 0x4e, 0x73})
 }
 
-// prevouts are the escrow VTXOs consumed by the verified checkpoints.
-func matchesRelease(tx *btcwire.MsgTx, prevouts [2]*btcwire.TxOut, locks []Lock, payouts []*btcwire.TxOut) bool {
-	return len(tx.TxIn) == 2 && len(tx.TxOut) == 4 && len(locks) == 2 && len(payouts) == 3 &&
-		matchesCooperativeTx(tx) &&
-		prevouts[0].Value == locks[0].Value && txscript.IsPayToTaproot(prevouts[0].PkScript) &&
-		hex.EncodeToString(prevouts[0].PkScript) == locks[0].Script &&
-		prevouts[1].Value == locks[1].Value && txscript.IsPayToTaproot(prevouts[1].PkScript) &&
-		hex.EncodeToString(prevouts[1].PkScript) == locks[1].Script &&
-		tx.TxOut[0].Value == payouts[0].Value && txscript.IsPayToTaproot(tx.TxOut[0].PkScript) &&
-		bytes.Equal(tx.TxOut[0].PkScript, payouts[0].PkScript) &&
-		tx.TxOut[1].Value == payouts[1].Value && txscript.IsPayToTaproot(tx.TxOut[1].PkScript) &&
-		bytes.Equal(tx.TxOut[1].PkScript, payouts[1].PkScript) &&
-		tx.TxOut[2].Value == payouts[2].Value && txscript.IsPayToTaproot(tx.TxOut[2].PkScript) &&
-		bytes.Equal(tx.TxOut[2].PkScript, payouts[2].PkScript)
+// The checkpoint prevout is the original VTXO. Compare it once, at the
+// point where the transaction verifier binds each checkpoint to its lock.
+func matchesPayoutInput(prevout *btcwire.TxOut, lock Lock, release bool) bool {
+	return prevout != nil && prevout.Value == lock.Value && (!release || txscript.IsPayToTaproot(prevout.PkScript)) &&
+		hex.EncodeToString(prevout.PkScript) == lock.Script
+}
+
+func matchesPayoutOutputs(tx *btcwire.MsgTx, payouts []*btcwire.TxOut, release bool) bool {
+	if len(tx.TxOut) != len(payouts)+1 || release && (len(tx.TxIn) != 2 || len(tx.TxOut) != 4) {
+		return false
+	}
+	for i, payout := range payouts {
+		out := tx.TxOut[i]
+		if out.Value != payout.Value || release && !txscript.IsPayToTaproot(out.PkScript) || !bytes.Equal(out.PkScript, payout.PkScript) {
+			return false
+		}
+	}
+	return true
 }

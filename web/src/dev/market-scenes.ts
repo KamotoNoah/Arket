@@ -30,7 +30,7 @@ export function labDraft(terms:OfferTerms,at:number):Trade{
 }
 
 const bytes=(value:string)=>sha256(new TextEncoder().encode(value));
-const person=(seed:string):Participant=>({actor:hex(bytes(seed+":actor")),key:hex(bytes(seed+":key")),chat:hex(bytes(seed+":chat")),payoutKey:hex(bytes(seed+":payout")),address:"lab-not-a-payment-address",bitcoinAddress:"lab-not-a-payment-address",appearance:hex(bytes(seed+":portrait"))});
+const person=(seed:string,key:string):Participant=>({actor:hex(bytes(seed+":actor")),key,chat:hex(bytes(seed+":chat")),payoutKey:hex(bytes(seed+":payout")),address:"lab-not-a-payment-address",bitcoinAddress:"lab-not-a-payment-address",appearance:hex(bytes(seed+":portrait"))});
 export function marketDataset(selection:LabSelection){
   const trades:Trade[]=[],actors:Record<string,string>={},payments:WalletActivity[]=[];
   const count=selection.scenario==="empty"?0:selection.count,rate=labRate("USD",LAB_TIME);
@@ -42,7 +42,7 @@ export function marketDataset(selection:LabSelection){
       const maker=index%2?"seller":"buyer",viewer=group==="public"?(maker==="buyer"?"seller":"buyer"):maker;
       const {trade}=labFixture({...selection,scene,maker,viewer},LAB_TIME,rate),d=details(trade);
       const id=`lab-${hex(bytes(`${selection.seed}:${group}:${index}`)).slice(0,24)}`;
-      const own=person(`${selection.seed}:${id}:own`),peer=person(`${selection.seed}:${id}:peer`);
+      const own=person(`${selection.seed}:${id}:own`,d.maker.key),peer=person(`${selection.seed}:${id}:peer`,d.taker?.key??d.maker.key);
       d.maker=group==="public"?peer:own;if(d.taker)d.taker=peer;
       d.paymentMethod=paymentMethods[index%paymentMethods.length].id;
       const methods=scene==="listed"&&index===0?[d.paymentMethod,"wise","revolut","paypal"]:[d.paymentMethod];
@@ -104,7 +104,7 @@ export function labMove(trade:Trade,scene:SceneID,at=LAB_TIME){
   const previous=details(trade),projected=labFixture({scene,maker:trade.maker_role,viewer:trade.maker_role},at).trade,d=details(projected);
   const unmatched=["draft","listed","paused","withdrawing","withdrawn"].includes(projected.state);
   Object.assign(d,{maker:previous.maker,contractDescription:previous.contractDescription,reserve:previous.reserve,generation:previous.generation,rate:previous.rate,premiumBps:previous.premiumBps,paymentOptions:previous.paymentOptions,swift:previous.swift,directFunding:previous.directFunding,latestMatchAt:previous.latestMatchAt,publicDuration:previous.publicDuration,publicUntil:scene==="listed"&&trade.state==="draft"?Math.floor(at/1000)+previous.publicDuration:previous.publicUntil,draftExpiresAt:previous.draftExpiresAt,discardedAt:previous.discardedAt,paymentMethod:previous.paymentMethod,minimumFiat:previous.minimumFiat,
-    ...(!unmatched?{taker:previous.taker??person(trade.id+":matched-peer"),...(previous.matchedAt?{matchedAt:previous.matchedAt}:{}),...(previous.deadline?{deadline:previous.deadline}:{})}:{}),
+    ...(!unmatched?{taker:previous.taker??person(trade.id+":matched-peer",d.taker!.key),...(previous.matchedAt?{matchedAt:previous.matchedAt}:{}),...(previous.deadline?{deadline:previous.deadline}:{})}:{}),
     ...(previous.acceptedRate?{acceptedRate:previous.acceptedRate}:{})});
   if(!unmatched){
     d.takerConsent=previous.takerConsent??labCommand("match",d.taker!.actor);

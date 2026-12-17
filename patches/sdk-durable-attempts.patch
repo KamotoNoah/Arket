@@ -335,7 +335,7 @@ index 00000000..ce2d55ce
 +    return contract.type === "executor" ? contract.params.owner?.slice(2) : contract.params.pubKey;
 +}
 diff --git a/packages/sdk/src/index.ts b/packages/sdk/src/index.ts
-index 1261a2cb..65e17f8c 100644
+index ac02b499..0cd338a5 100644
 --- a/packages/sdk/src/index.ts
 +++ b/packages/sdk/src/index.ts
 @@ -517,33 +517,19 @@ import { IndexedDBWalletRepository } from "./repositories/indexedDB/walletReposi
@@ -374,10 +374,10 @@ index 1261a2cb..65e17f8c 100644
  } from "./repositories/intentRepository";
  import type {
      VirtualTxRepository,
-@@ -593,7 +579,11 @@ export {
-     collectTransactionHistory,
- } from "./repositories/walletRepository";
- export { collectContracts } from "./repositories/contractRepository";
+@@ -607,7 +593,11 @@ export {
+ } from "./repositories/contractRepository";
+ export { watchStateOf } from "./contracts/types";
+ export { scopeOf } from "./contracts/scope";
 -export { collectBatchRegistrations, collectIntents } from "./repositories/intentRepository";
 +export {
 +    collectBatchRegistrations,
@@ -387,7 +387,7 @@ index 1261a2cb..65e17f8c 100644
  export {
      classifyBoardingExpiry,
      decodeBoardingExit,
-@@ -622,6 +612,13 @@ export * from "./payment";
+@@ -636,6 +626,13 @@ export * from "./payment";
  // (the barrel re-exports caused Rollup chunk-circularity warnings in the
  // dts emit when combined with tsup's splitting).
  import "./contracts/handlers";
@@ -401,7 +401,7 @@ index 1261a2cb..65e17f8c 100644
  import { ContractManager } from "./contracts/contractManager";
  import type {
      IContractManager,
-@@ -930,15 +927,11 @@ export {
+@@ -945,15 +942,11 @@ export {
      InMemoryWalletRepository,
      InMemoryContractRepository,
      InMemoryBatchRegistrationRepository,
@@ -417,7 +417,7 @@ index 1261a2cb..65e17f8c 100644
      ChainedTxType,
      // Proof
      Proof,
-@@ -1319,14 +1312,8 @@ export type {
+@@ -1336,14 +1329,8 @@ export type {
      ContractFilter,
      BatchRegistrationRepository,
      BatchRegistrationState,
@@ -432,7 +432,7 @@ index 1261a2cb..65e17f8c 100644
      VirtualTxRepository,
      VirtualTx,
      VtxoBranch,
-@@ -1348,3 +1335,9 @@ export {
+@@ -1365,3 +1352,9 @@ export {
      UnifiedClaimDelegationError,
      unifiedClaimDelegation,
  } from "./script/executor/unifiedClaim";
@@ -4359,7 +4359,7 @@ index 9c176c31..c76793e1 100644
 
  /**
 diff --git a/packages/sdk/src/wallet/wallet.ts b/packages/sdk/src/wallet/wallet.ts
-index 32a17ec8..e8181b7d 100644
+index 454784d3..374f7df8 100644
 --- a/packages/sdk/src/wallet/wallet.ts
 +++ b/packages/sdk/src/wallet/wallet.ts
 @@ -123,6 +123,7 @@ import {
@@ -4370,7 +4370,7 @@ index 32a17ec8..e8181b7d 100644
  } from "../utils/arkTransaction";
  import { toXOnly } from "../utils/keys";
  import { Transaction } from "../utils/transaction";
-@@ -880,9 +881,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -873,9 +874,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
      private _contractManagerInitializing?: Promise<ContractManager>;
      protected readonly watcherConfig?: ReadonlyWalletConfig["watcherConfig"];
      protected vtxoSyncOverlapMs?: number;
@@ -4382,7 +4382,7 @@ index 32a17ec8..e8181b7d 100644
      }
 
      /** Opt-in intent-lifecycle repository; `undefined` ⇒ intent persistence is a no-op. */
-@@ -1437,6 +1440,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -1430,6 +1433,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
              setup.executorProvider,
          );
          wallet.vtxoSyncOverlapMs = config.vtxoSyncOverlapMs;
@@ -4390,7 +4390,7 @@ index 32a17ec8..e8181b7d 100644
          wallet.intentRepository = config.storage?.intentRepository;
          wallet.lazyInitialization = config.lazyInitialization ?? false;
          wallet.virtualTxRepository = config.storage?.virtualTxRepository;
-@@ -2703,6 +2707,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -2685,6 +2689,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
              onVtxosPersisted,
              onVtxosSpent,
              watcherConfig: this.watcherConfig,
@@ -4398,7 +4398,7 @@ index 32a17ec8..e8181b7d 100644
              vtxoSyncOverlapMs: this.vtxoSyncOverlapMs,
              lookAhead: this.lookAheadConfig(),
              // Without it every height-typed CLTV reads as unsatisfied, and seconds-typed timelocks
-@@ -2831,6 +2836,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -2813,6 +2818,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
              throw error;
          }
 
@@ -4407,7 +4407,7 @@ index 32a17ec8..e8181b7d 100644
          // After the baseline registrations, so an upgrade from a build that never
          // persisted the boarding contract still finds its legacy utxos.
          try {
-@@ -3920,6 +3927,10 @@ export class Wallet
+@@ -3902,6 +3909,10 @@ export class Wallet
       * transactions for the same inputs; with `concurrentSpending`, only until inputs are reserved.
       */
      private _txLock: Promise<void> = Promise.resolve();
@@ -4418,7 +4418,7 @@ index 32a17ec8..e8181b7d 100644
      // Every input (boarding included) of an intent a live settle owns; reconciliation skips them.
      private readonly _settlingOutpoints = new Set<string>();
 
-@@ -4114,7 +4125,58 @@ export class Wallet
+@@ -4096,7 +4107,58 @@ export class Wallet
          return this._concurrentSpending ? this._withTxLock(run) : run();
      }
 
@@ -4477,7 +4477,7 @@ index 32a17ec8..e8181b7d 100644
          let release!: () => void;
          const lock = new Promise<void>((r) => (release = r));
          const prev = this._txLock;
-@@ -4123,6 +4185,7 @@ export class Wallet
+@@ -4105,6 +4167,7 @@ export class Wallet
              try {
                  return await fn(release);
              } finally {
@@ -4485,7 +4485,7 @@ index 32a17ec8..e8181b7d 100644
                  release();
              }
          });
-@@ -4737,6 +4800,7 @@ export class Wallet
+@@ -4719,6 +4782,7 @@ export class Wallet
          }
 
          wallet.vtxoSyncOverlapMs = config.vtxoSyncOverlapMs;
@@ -4493,7 +4493,7 @@ index 32a17ec8..e8181b7d 100644
          wallet.intentRepository = config.storage?.intentRepository;
          wallet.virtualTxRepository = config.storage?.virtualTxRepository;
          wallet.exitDataCapture = config.storage?.exitDataCapture;
-@@ -5338,10 +5402,16 @@ export class Wallet
+@@ -5320,10 +5384,16 @@ export class Wallet
                      const inputTxId = hex.encode(settlementInput.txid);
                      if (inputTxId !== input.txid) continue;
                      if (settlementInput.index !== input.vout) continue;
@@ -4512,7 +4512,7 @@ index 32a17ec8..e8181b7d 100644
                      });
                      const script = settlementPsbt.getInput(i).witnessUtxo?.script;
                      if (!script) {
-@@ -6995,6 +7065,8 @@ export class Wallet
+@@ -6977,6 +7047,8 @@ export class Wallet
       */
      async send(...args: [SendParams] | [Recipient, ...Recipient[]]): Promise<string> {
          const params = asSendParams(args);
@@ -4521,7 +4521,7 @@ index 32a17ec8..e8181b7d 100644
          const validUntil = captureSendDeadline(params.validUntil);
          const inputExpiryFloor = captureInputExpiryFloor(params.inputExpiryFloor);
          assertSendDeadline(validUntil);
-@@ -7009,12 +7081,14 @@ export class Wallet
+@@ -6991,12 +7063,14 @@ export class Wallet
      }
 
      private async _sendImpl(
@@ -4537,7 +4537,7 @@ index 32a17ec8..e8181b7d 100644
          if (args.length === 0) {
              // The variadic tuple type rules out `send()`; only a JS caller gets here.
              throw new Error("At least one receiver is required");
-@@ -7393,6 +7467,7 @@ export class Wallet
+@@ -7375,6 +7449,7 @@ export class Wallet
              outputs,
              {
                  sentAmount,
@@ -4545,7 +4545,7 @@ index 32a17ec8..e8181b7d 100644
                  changeAmount: BigInt(changeAmount),
                  changeVout: changeReceiver ? changeIndex : 0,
                  offchainTapscript,
-@@ -7489,10 +7564,11 @@ export class Wallet
+@@ -7471,10 +7546,11 @@ export class Wallet
              recordSentHistory?: boolean;
              /** Where the change went; `offchainTapscript` when absent. */
              change?: ChangeDestination;
@@ -4558,7 +4558,7 @@ index 32a17ec8..e8181b7d 100644
      ): Promise<string> {
          await assertNoIntentLockedInputs(inputs, this.intentRepository);
          assertNoPersistentReservation(inputs, this.persistentReservedOutpoints);
-@@ -7505,7 +7581,7 @@ export class Wallet
+@@ -7487,7 +7563,7 @@ export class Wallet
                  inputs,
                  outputs,
                  persist.serverUnrollScript,
@@ -4567,7 +4567,7 @@ index 32a17ec8..e8181b7d 100644
              );
 
              await this.updateDbAfterOffchainTx(
-@@ -7630,7 +7706,7 @@ export class Wallet
+@@ -7612,7 +7688,7 @@ export class Wallet
          inputs: ExtendedVirtualCoin[],
          outputs: TransactionOutput[],
          serverUnrollScript: CSVMultisigTapscript.Type = this.serverUnrollScript,
@@ -4576,7 +4576,7 @@ index 32a17ec8..e8181b7d 100644
      ): Promise<{ arkTxid: string; signedCheckpointTxs: string[] }> {
          const validUntil = captureSendDeadline(options?.validUntil);
          assertSendDeadline(validUntil);
-@@ -7655,7 +7731,7 @@ export class Wallet
+@@ -7637,7 +7713,7 @@ export class Wallet
          inputs: ExtendedVirtualCoin[],
          outputs: TransactionOutput[],
          serverUnrollScript: CSVMultisigTapscript.Type,
@@ -4585,7 +4585,7 @@ index 32a17ec8..e8181b7d 100644
      ): Promise<{ arkTxid: string; signedCheckpointTxs: string[] }> {
          this.assertNoDeferredPendingTxRecovery();
          await assertNoIntentLockedInputs(inputs, this.intentRepository);
-@@ -7735,47 +7811,55 @@ export class Wallet
+@@ -7717,47 +7793,55 @@ export class Wallet
                  this.arkProvider,
                  offchainTx,
                  signer,

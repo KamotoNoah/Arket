@@ -9,12 +9,12 @@ github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYW
 github.com/antlr4-go/antlr/v4 v4.13.1/go.mod h1:GKmUxMtwp6ZgGwZSva4eWPC5mS6vUAmOABFgjdkM7Nw=
 github.com/arkade-os/arkd/api-spec v0.0.0-20260323091657-eeb0baef6937 h1:010LTrhQYsGDSA2aE8CoCrOpcZFs1JQ5wPrBomtsfOw=
 github.com/arkade-os/arkd/api-spec v0.0.0-20260323091657-eeb0baef6937/go.mod h1:2+6ix1UGGE22Q/rbab1dycFPPKiTyq0gldKVqVfFPWs=
-github.com/arkade-os/arkd/pkg/ark-lib v0.8.1-0.20260707112601-db93f3d63dab h1:nStN7qCJc64hYb6iYwJUfM17CtvrQueqt26lThKh0v4=
-github.com/arkade-os/arkd/pkg/ark-lib v0.8.1-0.20260707112601-db93f3d63dab/go.mod h1:aS2DNCfx0PX/hMFCWod4n53SgIyPK9i54GW2GgzL8qE=
+github.com/arkade-os/arkd/pkg/ark-lib v0.8.1-0.20260824140455-e2d9ed443df7 h1:sjW3FNzu/Fazb/4HH5rrniHO3Hd+YvweEeGaARMQdOQ=
+github.com/arkade-os/arkd/pkg/ark-lib v0.8.1-0.20260824140455-e2d9ed443df7/go.mod h1:BvJO7bw6PCw4XH7byz/DFOY9jUX/zsGSDhCAhdRxhKY=
 github.com/arkade-os/arkd/pkg/client-lib v0.0.0-20260707112601-db93f3d63dab h1:4WBbtvNv0YJERJ4u7WIXEu5HAodLT2LcTns9mdOCfBE=
 github.com/arkade-os/arkd/pkg/client-lib v0.0.0-20260707112601-db93f3d63dab/go.mod h1:81zt7XjH9ZLqearojDEpUbKqlrBKbuZdUMKKnLSZmfs=
-github.com/arkade-os/arkd/pkg/errors v0.0.0-20260617121018-268d19d9641c h1:bCR7XZh13/aKfXlISe+FDwQG8UJDo+Gl7s7WqG5mWZ4=
-github.com/arkade-os/arkd/pkg/errors v0.0.0-20260617121018-268d19d9641c/go.mod h1:xEAZzMWZ1f3lI9BXZABwiJ+yTpM1M7+dsVDsl0F6mY4=
+github.com/arkade-os/arkd/pkg/errors v0.0.0-20260824140455-e2d9ed443df7 h1:kQhvIZ08Ot7cfmlt/XbQ61Pqu69nUU0YvYrL3bdTbQM=
+github.com/arkade-os/arkd/pkg/errors v0.0.0-20260824140455-e2d9ed443df7/go.mod h1:4x+gPd0gBOd7b8+1OXixO8VswkiSmuj6mt372LPNg48=
 github.com/arkade-os/go-sdk v0.11.0 h1:xE/MfapmbQ6xTqRu/bT+okdDQN4qCDTKLPUAKVyaJdA=
 github.com/arkade-os/go-sdk v0.11.0/go.mod h1:lIyfGiUx9N7eAl99kopr8TGpSUdLt+E76FQoXkV2qZU=
 github.com/base/go-bip39 v1.1.0 h1:ely6zK09KaQbfX8wpcmN4pRXy0SbbqMT2QF45P1BNh0=

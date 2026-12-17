@@ -522,6 +522,11 @@ func Contract(t wire.Trade, d TradeDetails, role string) (*script.TapscriptsVtxo
 	if role != "maker_bond" && role != "taker_bond" {
 		return nil, errors.New("unknown escrow output")
 	}
+	// Check before narrowing to the unsigned SDK type. The wallet encodes
+	// relative time in whole BIP68 intervals.
+	if d.Delay < arklib.SECONDS_MOD || d.Delay > arklib.SECONDS_MAX || d.Delay%arklib.SECONDS_MOD != 0 {
+		return nil, errors.New("invalid escrow exit delay")
+	}
 	op, e := Key(d.EscrowSigner())
 	if e != nil {
 		return nil, e
@@ -555,18 +560,25 @@ func Contract(t wire.Trade, d TradeDetails, role string) (*script.TapscriptsVtxo
 
 // The maker's unpaired bond has its own spend path. All paired contributions
 // share a script, including the maker's bond once it enters the escrow.
-func paymentPath(d TradeDetails, role, executor string) int {
-	if role == "maker_bond" && !d.MakerBondPaired {
-		return offerSpendPath
+func paymentLeaf(t wire.Trade, d TradeDetails, role, executor string) ([]byte, error) {
+	contract, err := Contract(t, d, role)
+	if err != nil {
+		return nil, err
 	}
-	switch executor {
-	case "seller":
-		return escrowSellerRulingPath
-	case "buyer":
-		return escrowBuyerRulingPath
+	var path int
+	switch {
+	case role == "maker_bond" && !d.MakerBondPaired:
+		path = offerSpendPath
+	case executor == "":
+		path = escrowReleasePath
+	case executor == "seller":
+		path = escrowSellerRulingPath
+	case executor == "buyer":
+		path = escrowBuyerRulingPath
 	default:
-		return escrowReleasePath
+		return nil, errors.New("invalid escrow executor")
 	}
+	return contract.Closures[path].Script()
 }
 
 func ContractScript(t wire.Trade, d TradeDetails, role string) ([]byte, error) {
@@ -863,27 +875,20 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 		return e
 	}
 	count := len(d.Locks)
-	if count == 0 || len(s.CheckpointTxs) != count || len(tx.Inputs) != count || len(tx.UnsignedTx.TxOut) != len(expected)+1 {
+	if count == 0 || len(s.CheckpointTxs) != count || len(tx.Inputs) != count {
 		return errors.New("payout requires the exact locked inputs and outputs")
 	}
 	// Both release paths have the same economic terms. Refunds, rollovers
 	// and other non-sale transactions have their own output lists.
 	release := d.MakerBondPaired && d.Outcome == ""
-	var releaseInputs [EscrowLockCount]*btcwire.TxOut
-	if release {
-		if t.PolicyId != PolicyID || count != len(releaseInputs) {
+	if release && t.PolicyId != PolicyID {
+		return errReleasePolicy
+	}
+	if !matchesCooperativeTx(tx.UnsignedTx) || !matchesPayoutOutputs(tx.UnsignedTx, expected, release) {
+		if release {
 			return errReleasePolicy
 		}
-	} else {
-		if !matchesCooperativeTx(tx.UnsignedTx) {
-			return errors.New("payout timing, version or anchor differs")
-		}
-		for i, out := range expected {
-			got := tx.UnsignedTx.TxOut[i]
-			if got.Value != out.Value || !bytes.Equal(got.PkScript, out.PkScript) {
-				return errors.New("payout allocation differs")
-			}
-		}
+		return errors.New("payout allocation differs")
 	}
 	proof, e := ParsePSBT(s.PendingProof)
 	if e != nil || !matchesIntentProof(proof, count, 1) || proof.UnsignedTx.TxOut[0].Value != 0 ||
@@ -905,6 +910,8 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 			skip = append(skip, person.Key)
 		}
 	}
+	// Both paired locks spend the same leaf. Unpaired refunds use two trees.
+	var want []byte
 	for i, encoded := range s.CheckpointTxs {
 		cp, e := ParsePSBT(encoded)
 		if e != nil || len(cp.Inputs) != 1 || len(cp.UnsignedTx.TxOut) != 2 || !matchesCooperativeTx(cp.UnsignedTx) {
@@ -917,18 +924,13 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 		}
 		seen[point] = true
 		in := cp.Inputs[0]
-		if in.WitnessUtxo == nil || in.WitnessUtxo.Value != locked.Value || hex.EncodeToString(in.WitnessUtxo.PkScript) != locked.Script || len(in.TaprootLeafScript) != 1 || in.SighashType != txscript.SigHashDefault {
+		if !matchesPayoutInput(in.WitnessUtxo, locked, release) || len(in.TaprootLeafScript) != 1 || in.SighashType != txscript.SigHashDefault {
 			return errors.New("checkpoint input differs")
 		}
-		var want []byte
 		if d.Outcome == "pairing" && t.MakerRole == "seller" && i > 0 {
 			want, e = pairingWalletLeaf(d, in.TaprootLeafScript[0].Script, in.TaprootLeafScript[0].ControlBlock, in.WitnessUtxo.PkScript)
-		} else {
-			contract, err := Contract(t, d, locked.Role)
-			if err != nil {
-				return err
-			}
-			want, e = contract.Closures[paymentPath(d, locked.Role, executor)].Script()
+		} else if i == 0 || !d.MakerBondPaired {
+			want, e = paymentLeaf(t, d, locked.Role, executor)
 		}
 		if e != nil {
 			return e
@@ -980,10 +982,6 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 		if !coop || !unroll || !bytes.Equal(checkpointOutput, cp.UnsignedTx.TxOut[0].PkScript) {
 			return errors.New("checkpoint policy differs")
 		}
-		if release {
-			// Arkade input inspection reads the VTXO behind each checkpoint.
-			releaseInputs[i] = in.WitnessUtxo
-		}
 		proofIn := proof.Inputs[i+1]
 		proofPoint := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint
 		if proofPoint != point || proofIn.WitnessUtxo.Value != locked.Value || !bytes.Equal(proofIn.WitnessUtxo.PkScript, in.WitnessUtxo.PkScript) ||
@@ -994,9 +992,6 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 		if e := VerifySignatures(cp, skip...); e != nil {
 			return e
 		}
-	}
-	if release && !matchesRelease(tx.UnsignedTx, releaseInputs, d.Locks, expected) {
-		return errReleasePolicy
 	}
 	if e = VerifySignatures(tx, skip...); e != nil {
 		return e

@@ -47,6 +47,7 @@ try {
   const fixtureURL = `http://127.0.0.1:${address.port}/__native_reply_fixture`;
   await page.goto(fixtureURL);
   const request = await page.evaluate(async descriptor => {
+    globalThis.__ARKET_NATIVE_IDENTITY__ = descriptor;
     const { CoordinatorChannel, coordinatorPool } = await import("/src/service.ts");
     // Preparing a request needs the channel's reply key. Keep the relay offline
     // until Go has stored every wrapper, or a late live copy of the last part

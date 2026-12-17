@@ -3,13 +3,14 @@ package httpapi
 import (
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	"bufio"
 	"context"
 	"encoding/json"
 	"fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip44"
 	"fiatjaf.com/nostr/nip59"
-	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"strings"
@@ -45,8 +46,7 @@ func TestNativeStoredMultipartRequestResumesAfterServiceReconnect(t *testing.T) 
 	defer cancel()
 	script := `const input=JSON.parse((await import('node:fs')).readFileSync(process.argv[1],'utf8'));const {CoordinatorChannel,serviceAttemptEvents}=await import('./web/src/service.ts');const c=new CoordinatorChannel(input);try{const started=performance.now();const relay=await c.pool.ensureRelay(input.relays[0]);const attempt=c.prepare('configuration',{padding:'x'.repeat(7*1024*1024)});attempt.retry=true;const prepared=performance.now();await Promise.all(Array.from(serviceAttemptEvents(attempt,c.secret)).map(event=>c.pool.publish(input.relays,event,{maxWait:20000})[0]));console.log(JSON.stringify({stored:attempt.seals.length,prepareMs:prepared-started,wrapAndStoreMs:performance.now()-prepared}));await new Promise(resolve=>process.stdin.once('data',resolve));const resumed=performance.now();const result=await c.send(attempt);if(result.status!==200)throw Error('no admitted result');console.log(JSON.stringify({restored:result.status,resumeMs:performance.now()-resumed}));}finally{c.close();}`
 	path := nativeConnectionFile(t, key.Public(), strings.Split(relay, ","))
-	cmd := exec.CommandContext(ctx, "node", "--import", "tsx", "--input-type=module", "-e", script, path)
-	cmd.Dir = "../../.."
+	cmd := walletfixture.ServiceCommand(ctx, key.Public().Hex(), script, path)
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
 	stderr, _ := os.Create(t.TempDir() + "/stderr")
@@ -168,12 +168,11 @@ func TestNativeReplyGenerationsRecoverMissingPositions(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	sub, err := writer.Subscribe(ctx, nostr.Filter{Kinds: []nostr.Kind{1059}, Tags: nostr.TagMap{"p": {request.Reply}}, Limit: 1024}, nostr.SubscriptionOptions{})
+	sub, err := writer.Subscribe(ctx, nostr.Filter{Kinds: []nostr.Kind{1059}, Tags: nostr.TagMap{"p": {request.Reply}}, Limit: 1024}, nostr.SubscriptionOptions{MaxWaitForEOSE: math.MaxInt64})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rows := 0
-	localTimeout := false
 page:
 	for {
 		select {
@@ -186,12 +185,7 @@ page:
 			if len(tag) < 2 || tag[1] != replyToken(request.Id, crowded) {
 				t.Fatal("fixture did not crowd unique positions")
 			}
-		case eose := <-sub.EndOfStoredEvents:
-			if eose.TimedOut {
-				localTimeout = true
-				t.Logf("local history wait elapsed with %d Go deliveries", rows)
-				continue
-			}
+		case <-sub.EndOfStoredEvents:
 			break page
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
@@ -222,5 +216,5 @@ page:
 	if err := cmd.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	t.Log(fmt.Sprintf("native reply parts=%d wrappers=%d crowded_page=%d local_timeout=%t relay_eose=true elapsed_ms=%d", message.count(), message.count()+1050, rows, localTimeout, time.Since(started).Milliseconds()))
+	t.Logf("native reply parts=%d wrappers=%d crowded_page=%d relay_eose=true elapsed_ms=%d", message.count(), message.count()+1050, rows, time.Since(started).Milliseconds())
 }

@@ -85,7 +85,7 @@ Trade IDs, generations, amounts and destinations are bound by derived keys,
 signed terms and transaction validation. Do not assume that a field in the
 application's contract description is itself a Bitcoin opcode.
 
-Source: [escrowScript and makerBondScript](web/src/wallet/contracts.ts),
+See [escrow contract binding](web/src/wallet/contracts.ts),
 [tradeInputs and payout validation](web/src/trade/model.ts),
 [Go validation](server/internal/market/funded.go).
 

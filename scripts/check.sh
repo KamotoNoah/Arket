@@ -12,9 +12,9 @@ npm run package
 (cd server && go test -race -count=1 ./...)
 # Exercise the mainnet funding, recovery and signer rules with local fixtures.
 (cd server && go test -count=1 -tags arket_mainnet \
-  -run '^Test.*(WalletCoordinatorFundingBoundaries|Renew|Refresh|SignerRotation|SponsoredEscrow|SweptMakerBond)' \
+  -run '^Test.*(WalletCoordinatorFundingBoundaries|Renew|Refresh|SignerRotation|SponsoredEscrow|SweptMakerBond|BitcoinDisputeExactAuthorityReceipt)' \
   ./internal/market ./internal/store ./internal/ark ./internal/httpapi)
-(cd server && go test -race -count=1 -run 'TestSubscriptionCloseDuringDispatch|TestSubscriptionRealEose|TestSubscriptionTimeoutDoesNotComplete' fiatjaf.com/nostr)
+(cd server && go test -race -count=1 -run '^TestSubscriptionCloseDuringDispatch$' fiatjaf.com/nostr)
 # Public SDK SSE needs Node's EventSource. Cover native maintenance durability,
 # registration races, the strict graph-before-disclosure counterexample,
 # and competing funded takes with independent escrow returns.

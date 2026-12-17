@@ -360,7 +360,7 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 	if sponsored {
 		batchSize++
 	}
-	if t.PolicyId != PolicyID || refresh.FeeSats < 0 || sponsored && outputs != nil || len(refresh.Forfeits) != batchSize {
+	if count == 0 || t.PolicyId != PolicyID || refresh.FeeSats < 0 || sponsored && outputs != nil || len(refresh.Forfeits) != batchSize {
 		return errors.New("invalid escrow batch authorization")
 	}
 	wantMessage := `{"type":"register","onchain_output_indexes":[],"valid_at":0,"expire_at":0,"cosigners_public_keys":["02` + d.Arbiter + `"]}`
@@ -396,15 +396,12 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 		}
 		skipKeys = append(skipKeys, k)
 	}
+	// A renewal spends two paired contributions. A return spends just one.
+	wantLeaf, err := paymentLeaf(t, d, locks[0].Role, role)
+	if err != nil {
+		return err
+	}
 	for i, locked := range locks {
-		contract, e := Contract(t, d, locked.Role)
-		if e != nil {
-			return e
-		}
-		wantLeaf, e := contract.Closures[paymentPath(d, locked.Role, role)].Script()
-		if e != nil {
-			return e
-		}
 		in := proof.Inputs[i+1]
 		point := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint
 		if point.Hash.String() != locked.Txid || point.Index != locked.Vout || in.WitnessUtxo.Value != locked.Value ||

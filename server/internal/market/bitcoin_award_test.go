@@ -6,8 +6,46 @@ import (
 	"testing"
 
 	"arket/server/internal/deployment"
+	"arket/server/internal/wire"
+	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
+	"github.com/arkade-os/arkd/pkg/ark-lib/script"
 	"github.com/btcsuite/btcd/btcutil"
 )
+
+func TestBitcoinRulingLeaf(t *testing.T) {
+	d := testEscrowParticipants(t)
+	d.MakerBondPaired = true
+	arbiter, _ := Key(d.Arbiter)
+	for _, maker := range []wire.TradeMakerRole{"buyer", "seller"} {
+		trade := wire.Trade{MakerRole: maker}
+		for _, executor := range []string{"buyer", "seller"} {
+			d.Executor = executor
+			raw, err := bitcoinRulingLeaf(trade, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer, _ := Key(Person(trade, d, executor).Key)
+			var leaf script.CSVMultisigClosure
+			ok, err := leaf.Decode(raw)
+			if err != nil || !ok || leaf.Locktime.Type != arklib.LocktimeTypeSecond || int64(leaf.Locktime.Value) != d.Delay ||
+				len(leaf.PubKeys) != 2 || !leaf.PubKeys[0].IsEqual(peer) || !leaf.PubKeys[1].IsEqual(arbiter) {
+				t.Fatalf("wrong Bitcoin ruling leaf for maker %s and executor %s: %v", maker, executor, err)
+			}
+		}
+	}
+	trade := wire.Trade{MakerRole: "buyer"}
+	for _, executor := range []string{"", "either", "maker"} {
+		d.Executor = executor
+		if _, err := bitcoinRulingLeaf(trade, d); err == nil {
+			t.Errorf("accepted executor %q", executor)
+		}
+	}
+	d.Executor, d.MakerBondPaired = "buyer", false
+	d.DirectFunding.FundingWindow, d.LatestMatchAt = DefaultFundingWindow, 1800000000
+	if _, err := bitcoinRulingLeaf(trade, d); err == nil {
+		t.Fatal("accepted a Bitcoin ruling on an unpaired publication bond")
+	}
+}
 
 func TestBitcoinSettlementFeeLimit(t *testing.T) {
 	for _, tc := range []struct {

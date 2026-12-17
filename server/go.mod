@@ -5,9 +5,9 @@ go 1.26.12
 replace fiatjaf.com/nostr => ../.local/nostr
 
 require (
-	fiatjaf.com/nostr v0.0.0-20261109232600-26892fc52a80
+	fiatjaf.com/nostr v0.0.0-20261215190139-4872f4e99036
 	github.com/arkade-os/arkd/api-spec v0.0.0-20260323091657-eeb0baef6937
-	github.com/arkade-os/arkd/pkg/ark-lib v0.8.1-0.20260707112601-db93f3d63dab
+	github.com/arkade-os/arkd/pkg/ark-lib v0.8.1-0.20260824140455-e2d9ed443df7
 	github.com/arkade-os/arkd/pkg/client-lib v0.0.0-20260707112601-db93f3d63dab
 	github.com/arkade-os/go-sdk v0.11.0
 	github.com/btcsuite/btcd v0.24.3-0.20240921052913-67b8efd3ba53
@@ -32,7 +32,7 @@ require (
 	github.com/ImVexed/fasturl v0.0.0-20230304231329-4e41488060f3 // indirect
 	github.com/andybalholm/brotli v1.1.1 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
-	github.com/arkade-os/arkd/pkg/errors v0.0.0-20260617121018-268d19d9641c // indirect
+	github.com/arkade-os/arkd/pkg/errors v0.0.0-20260824140455-e2d9ed443df7 // indirect
 	github.com/base/go-bip39 v1.1.0 // indirect
 	github.com/btcsuite/btcd/address/v2 v2.0.0 // indirect
 	github.com/btcsuite/btcd/chaincfg/v2 v2.0.0 // indirect

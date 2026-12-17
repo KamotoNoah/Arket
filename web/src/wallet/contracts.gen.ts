@@ -4,7 +4,7 @@ import {
   VtxoScript, type RelativeTimelock,
 } from "@arkade-os/sdk";
 
-export const escrowPath = { sellerRuling: 0, buyerRuling: 1, release: 2, sellerExit: 3, buyerExit: 4, jointExit: 5 } as const;
+export const escrowPath = { sellerRuling: 0, buyerRuling: 1, release: 2, sellerExit: 3, buyerExit: 4 } as const;
 
 export function escrowTree(
   buyer: Uint8Array, seller: Uint8Array, arbiter: Uint8Array, operatorKey: Uint8Array,
@@ -20,7 +20,7 @@ export function escrowTree(
   ]);
 }
 
-export const offerPath = { spend: 0, exit: 1, timeout: 2 } as const;
+export const offerPath = { spend: 0 } as const;
 
 export function offerTree(
   maker: Uint8Array, arbiter: Uint8Array, operatorKey: Uint8Array,

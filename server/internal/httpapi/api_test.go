@@ -34,12 +34,13 @@ func TestLiveWalletFeatures(t *testing.T) {
 }
 
 func TestTradeLabIsIsolatedAndOnlyItsOwnEntryCanBeFramed(t *testing.T) {
+	const origin = "https://127.0.0.1:8195"
 	for _, path := range []string{"/__dev/trade-lab", "/trade-lab.html", "/", "/index.html", "/assets/app.js"} {
 		t.Run(path, func(t *testing.T) {
 			servedPath := ""
-			handler := (&API{}).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { servedPath = r.URL.Path }))
+			handler := (&API{Origin: origin}).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { servedPath = r.URL.Path }))
 			reply := httptest.NewRecorder()
-			handler.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8195"+path, nil))
+			handler.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, origin+path, nil))
 			policy := reply.Header().Get("Content-Security-Policy")
 			if path == "/__dev/trade-lab" || path == "/trade-lab.html" {
 				if servedPath != "/trade-lab.html" || reply.Header().Get("Cache-Control") != "no-cache" {
@@ -58,12 +59,19 @@ func TestTradeLabIsIsolatedAndOnlyItsOwnEntryCanBeFramed(t *testing.T) {
 }
 
 func TestFrontendEntryRevalidatesWithoutDisablingHashedAssetCaching(t *testing.T) {
-	handler := (&API{}).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	const origin = "https://127.0.0.1"
+	handler := (&API{Origin: origin}).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
+	directives := []string{"form-action 'none'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self' 'wasm-unsafe-eval'"}
+	if deployment.Mainnet {
+		directives = append(directives, "https://executor.arkade.sh", "https://arkade-os.github.io/solver-registry/")
+	} else {
+		directives = append(directives, "https://executor.mutinynet.arkade.sh", "https://mutinynetswap.lendasat.com")
+	}
 	for _, path := range []string{"/", "/?validation=1", "/index.html", "/assets/worker-current.js", "/api/missing"} {
 		reply := httptest.NewRecorder()
-		handler.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil))
+		handler.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, origin+path, nil))
 		want := ""
 		if path == "/api/missing" {
 			want = "no-store"
@@ -71,7 +79,10 @@ func TestFrontendEntryRevalidatesWithoutDisablingHashedAssetCaching(t *testing.T
 			want = "no-cache"
 		}
 		policy := reply.Header().Get("Content-Security-Policy")
-		for _, directive := range []string{"https://executor.mutinynet.arkade.sh", "https://mutinynetswap.lendasat.com", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self' 'wasm-unsafe-eval'"} {
+		if deployment.Mainnet && (strings.Contains(policy, "mutinynet") || strings.Contains(policy, "ws://")) {
+			t.Errorf("%s allows development connections on mainnet", path)
+		}
+		for _, directive := range directives {
 			if !strings.Contains(policy, directive) {
 				t.Errorf("%s lacks %s", path, directive)
 			}
@@ -85,12 +96,15 @@ func TestFrontendEntryRevalidatesWithoutDisablingHashedAssetCaching(t *testing.T
 func TestRemoteHostSyntaxAndBrowserOrigins(t *testing.T) {
 	for _, host := range []string{"127.0.0.1:8086", "127.0.0.2", "localhost:5186", "LOCALHOST", "[::1]:8086", "[::1]", "[::ffff:127.0.0.1]:8086", "attacker.test", "localhost.attacker.test", "127.0.0.1.attacker.test", "192.168.1.2:8086", "[::]:8086", "127.0.0.1:", "127.0.0.1:bad", "127.0.0.1:65536", "localhost@attacker.test", ""} {
 		allowed := host != "127.0.0.1:" && host != "127.0.0.1:bad" && host != "127.0.0.1:65536" && host != "localhost@attacker.test" && host != ""
+		if deployment.Mainnet {
+			allowed = host == "localhost:5186"
+		}
 		for _, path := range []string{"/", "/assets/worker.js", "/api/missing"} {
 			t.Run(host+path, func(t *testing.T) {
 				served := false
-				handler := (&API{}).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { served = true; w.WriteHeader(http.StatusOK) }))
-				req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil)
-				req.Host = host // Direct navigation has no Origin; valid remote names are supported.
+				handler := (&API{Origin: "https://localhost:5186"}).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { served = true; w.WriteHeader(http.StatusOK) }))
+				req := httptest.NewRequest(http.MethodGet, "https://localhost:5186"+path, nil)
+				req.Host = host // Direct navigation has no Origin header.
 				reply := httptest.NewRecorder()
 				handler.ServeHTTP(reply, req)
 				if !allowed {

@@ -9,10 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
-	"github.com/arkade-os/arkd/pkg/ark-lib/script"
-	"github.com/btcsuite/btcd/btcec/v2"
-	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/txscript"
 	btcwire "github.com/btcsuite/btcd/wire"
@@ -130,6 +126,22 @@ func bitcoinAwardOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error)
 	return outputs, nil
 }
 
+// Both paired contributions spend the same executor-specific CSV leaf.
+func bitcoinRulingLeaf(t wire.Trade, d TradeDetails) ([]byte, error) {
+	if !d.MakerBondPaired || d.Executor != "seller" && d.Executor != "buyer" {
+		return nil, errors.New("Bitcoin ruling requires a paired escrow and a selected trader")
+	}
+	contract, err := Contract(t, d, "maker_bond")
+	if err != nil {
+		return nil, err
+	}
+	path := escrowBuyerExitPath
+	if d.Executor == "seller" {
+		path = escrowSellerExitPath
+	}
+	return contract.Closures[path].Script()
+}
+
 // Recompute the CSV leaf and every output before recording the parent ID.
 func (p *BitcoinSettlement) prepare(t wire.Trade, d TradeDetails) error {
 	invalid := errors.New("Bitcoin settlement differs from the exact ruling, inputs or approved fee")
@@ -143,7 +155,7 @@ func (p *BitcoinSettlement) prepare(t wire.Trade, d TradeDetails) error {
 		}
 		seenChildren[id] = true
 	}
-	if d.Ruling == nil || d.BitcoinRecoveryRuling != d.Ruling.Command.CommandId || !RulingUsesBitcoin(t, d) || !d.MakerBondPaired || !validEscrows(t, d, d.Locks) ||
+	if d.Ruling == nil || d.BitcoinRecoveryRuling != d.Ruling.Command.CommandId || !RulingUsesBitcoin(t, d) ||
 		p.Generation != d.Generation || p.Ruling != RulingDigest(*d.Ruling) || math.IsNaN(p.FeeRate) || math.IsInf(p.FeeRate, 0) || p.FeeRate < 1 || p.FeeRate > 1000 || len(p.FeeRoots) < 1 || len(p.FeeRoots) > 99 {
 		return invalid
 	}
@@ -169,37 +181,23 @@ func (p *BitcoinSettlement) prepare(t wire.Trade, d TradeDetails) error {
 	if anchor.Value != 0 || !bytes.Equal(anchor.PkScript, []byte{0x51, 0x02, 0x4e, 0x73}) {
 		return invalid
 	}
-	peer, err := Key(Person(t, d, Executor(d)).Key)
-	if err != nil {
-		return invalid
-	}
-	arbiter, err := Key(d.Arbiter)
-	if err != nil {
-		return invalid
-	}
-	leaf := &script.CSVMultisigClosure{MultisigClosure: script.MultisigClosure{PubKeys: []*btcec.PublicKey{peer, arbiter}}, Locktime: arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: uint32(d.Delay)}}
-	leafScript, err := leaf.Script()
+	leafScript, err := bitcoinRulingLeaf(t, d)
 	if err != nil {
 		return invalid
 	}
 	for i, lock := range d.Locks {
 		input, meta := tx.TxIn[i], packet.Inputs[i]
-		contract, e := Contract(t, d, lock.Role)
-		if e != nil {
-			return invalid
-		}
 		if input.PreviousOutPoint.Hash.String() != lock.Txid || input.PreviousOutPoint.Index != lock.Vout || input.Sequence != uint32(d.Delay/512)|btcwire.SequenceLockTimeIsSeconds ||
 			len(input.SignatureScript) != 0 || len(input.Witness) != 0 || meta.WitnessUtxo == nil || meta.WitnessUtxo.Value != lock.Value || hex.EncodeToString(meta.WitnessUtxo.PkScript) != lock.Script ||
 			len(meta.TaprootLeafScript) != 1 || meta.TaprootLeafScript[0].LeafVersion != txscript.BaseLeafVersion ||
 			!bytes.Equal(meta.TaprootLeafScript[0].Script, leafScript) {
 			return invalid
 		}
-		treeKey, _, e := contract.TapTree()
-		if e != nil {
-			return invalid
-		}
+		// RulingApproved already matched each lock to the paired contract.
+		pkScript := meta.WitnessUtxo.PkScript
 		control, e := txscript.ParseControlBlock(meta.TaprootLeafScript[0].ControlBlock)
-		if e != nil || txscript.VerifyTaprootLeafCommitment(control, schnorr.SerializePubKey(treeKey), leafScript) != nil {
+		if e != nil || control.LeafVersion != txscript.BaseLeafVersion || !txscript.IsPayToTaproot(pkScript) ||
+			txscript.VerifyTaprootLeafCommitment(control, pkScript[2:], leafScript) != nil {
 			return invalid
 		}
 	}

@@ -204,7 +204,7 @@ func TestAdminBoundedSummariesEventsAndSafeRequestLogs(t *testing.T) {
 		if i == 52 {
 			state = "resolved"
 		}
-		_, err = db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES($1,$2,'buyer',repeat('c',64),100000,'USD',10000,$3,true,'private-recovery-and-evidence')`, id, state, market.PolicyID)
+		_, err = db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES($1,$2,'buyer',repeat('c',64),100000,'USD',10000,$3,true,'{"evidence":"private-recovery-and-evidence"}')`, id, state, market.PolicyID)
 		if err != nil {
 			t.Fatal(err)
 		}

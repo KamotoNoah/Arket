@@ -96,7 +96,9 @@ for(const role of ["buyer","seller"] as const)test(`SDK ${role}-maker trade bind
     ])assert.throws(()=>verifyReleaseConsent(f.trade,changed),/exact authorization/);
     const delayed=f.template.arkTx.clone();
     delayed.updateInput(1,{sequence:10});
-    for(const signedArkTx of [f.early.checkpointTxs[0],psbtString(delayed)])
+    const changedAnchor=f.template.arkTx.clone();
+    changedAnchor.updateOutput(3,{amount:1n});
+    for(const signedArkTx of [f.early.checkpointTxs[0],psbtString(delayed),psbtString(changedAnchor)])
       assert.throws(()=>releaseApproval({...f.early,signedArkTx}),/release policy/);
     const consent=f.trade.details;
     f.trade.details=JSON.stringify({...f.data,releaseConsent:undefined});

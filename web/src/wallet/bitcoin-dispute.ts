@@ -75,9 +75,10 @@ function buildBitcoinDisputeTemplate(trade:Trade,{d,executor,outputs}:ReturnType
  const delay={type:"seconds" as const,value:BigInt(d.delay)};
  const contract=escrowContract(binding(trade,"maker_bond",d));
  const leaf=contract.scripts[executor==="seller"?escrowPath.sellerExit:escrowPath.buyerExit];
+ const selected=contract.findLeaf(hex(leaf)),sequence=timelockToSequence(delay);
  for(const lock of d.locks){
-  tx.addInput({txid:lock.txid,index:lock.vout,sequence:timelockToSequence(delay),
-   witnessUtxo:{script:contract.pkScript,amount:BigInt(lock.value)},tapLeafScript:[contract.findLeaf(hex(leaf))]});
+  tx.addInput({txid:lock.txid,index:lock.vout,sequence,
+   witnessUtxo:{script:contract.pkScript,amount:BigInt(lock.value)},tapLeafScript:[selected]});
  }
  for(const output of outputs)tx.addOutput({script:output.script,amount:output.amount});
  tx.addOutput({script:P2A.script,amount:0n});

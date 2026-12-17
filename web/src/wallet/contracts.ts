@@ -1,38 +1,7 @@
-import type { RelativeTimelock, VtxoScript } from "@arkade-os/sdk";
+import {schnorr} from "@noble/curves/secp256k1.js";
 import { escrowTree, offerTree } from "./contracts.gen";
 import {DEFAULT_ECONOMICS,depositSats,validEconomics,lockRoles,contributionOwner,type LockRole,type TradeEconomics} from "../trade/terms";
 import {hex,unhex} from "../protocol";
-
-// Bind the compiled policy to the verified deployment and independent trade keys.
-export function escrowScript(
-  buyer: Uint8Array,
-  seller: Uint8Array,
-  arbiter: Uint8Array,
-  operator: Uint8Array,
-  delay: RelativeTimelock,
-): VtxoScript {
-  unique([buyer, seller, arbiter, operator]);
-  return escrowTree(buyer, seller, arbiter, operator, delay);
-}
-export function makerBondScript(
-  maker: Uint8Array,
-  arbiter: Uint8Array,
-  operator: Uint8Array,
-  delay: RelativeTimelock,
-  penaltyAt: number,
-): VtxoScript {
-  unique([maker, arbiter, operator]);
-  if (!Number.isSafeInteger(penaltyAt) || penaltyAt < 500000000 || penaltyAt > 0xffffffff)
-    throw new Error("Invalid publication bond timelock.");
-  return offerTree(maker, arbiter, operator, delay, BigInt(penaltyAt));
-}
-function unique(keys: Uint8Array[]) {
-  if (
-    keys.some((key) => key.length !== 32) ||
-    new Set(keys.map((key) => Array.from(key).join(","))).size !== keys.length
-  )
-    throw new Error("Independent x-only keys required.");
-}
 
 export type EscrowBinding = {
   economics?: TradeEconomics;
@@ -48,10 +17,16 @@ export type EscrowBinding = {
 };
 export type EscrowExitRequest = { binding: EscrowBinding; txid: string; vout: number; value: number; holder?:string };
 
-const bytes = (value: string) => {
-  if (!/^[0-9a-f]{64}$/.test(value)) throw new Error("Recovery exit has an invalid participant key.");
+// An x-only key must name a curve point, even when the script encoder
+// accepts arbitrary bytes. Compare the canonical encodings before decoding.
+function contractKey(value:string,...assigned:string[]){
+  if (typeof value!=="string" || !/^[0-9a-f]{64}$/.test(value) || assigned.includes(value))
+    throw new Error("Independent x-only keys required.");
+  try { schnorr.utils.lift_x(BigInt("0x"+value)); }
+  catch { throw new Error("Invalid escrow signing key."); }
   return unhex(value);
-};
+}
+
 export function escrowContract(binding: EscrowBinding) {
   const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
   if (!binding || !uuid.test(binding.tradeID) || !uuid.test(binding.generation) ||
@@ -60,12 +35,18 @@ export function escrowContract(binding: EscrowBinding) {
     binding.owner!==contributionOwner(binding.role,binding.maker) ||
     !Number.isSafeInteger(binding.delaySeconds) || binding.delaySeconds < 512 || binding.delaySeconds > 65535*512 || binding.delaySeconds%512)
     throw new Error("Recovery exit contract binding is incomplete.");
-  const keys = binding.keys, delay = { type: "seconds" as const, value: BigInt(binding.delaySeconds) };
-  if (binding.role === "maker_bond" && !binding.paired) {
-    if (binding.penaltyAt === undefined) throw new Error("Missing publication bond timelock.");
-    return makerBondScript(bytes(keys[binding.maker]),bytes(keys.arbiter),bytes(keys.operator),delay,binding.penaltyAt);
+  const {keys,penaltyAt,paired} = binding, delay = { type: "seconds" as const, value: BigInt(binding.delaySeconds) };
+  const operator=contractKey(keys.operator),arbiter=contractKey(keys.arbiter,keys.operator);
+  if (binding.role === "maker_bond" && paired===undefined) {
+    if (penaltyAt===undefined || !Number.isSafeInteger(penaltyAt) || penaltyAt<500000000 || penaltyAt>0xffffffff)
+      throw new Error("Invalid publication bond timelock.");
+    return offerTree(contractKey(keys[binding.maker],keys.arbiter,keys.operator),arbiter,operator,delay,BigInt(penaltyAt));
   }
-  return escrowScript(bytes(keys.buyer),bytes(keys.seller),bytes(keys.arbiter),bytes(keys.operator),delay);
+  if (penaltyAt!==undefined || paired!==undefined && (paired!==true || binding.role!=="maker_bond"))
+    throw new Error("Unexpected escrow pairing or timelock.");
+  const buyer=contractKey(keys.buyer,keys.arbiter,keys.operator);
+  const seller=contractKey(keys.seller,keys.buyer,keys.arbiter,keys.operator);
+  return escrowTree(buyer,seller,arbiter,operator,delay);
 }
 
 export function escrowOutput(request: EscrowExitRequest) {

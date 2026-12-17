@@ -12,6 +12,7 @@ import (
 	"fiatjaf.com/nostr/nip44"
 	"fiatjaf.com/nostr/nip59"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -491,6 +492,8 @@ func (s *ServiceChannel) run(ctx context.Context) {
 // NIP-59 outer timestamps are randomized. The pool's automatic reconnect sets
 // Since=Now(), which skips stored requests from the disconnect. Reuse its relay
 // connection with the original bounded filter on every reconnect instead.
+// Let the context and relay govern history. The client's synthetic EOSE
+// timer can discard pending deliveries when consumers are busy.
 func (s *ServiceChannel) watch(ctx context.Context, url string, events chan<- nostr.Event) {
 	delay := time.Second
 	connected := false
@@ -498,7 +501,7 @@ func (s *ServiceChannel) watch(ctx context.Context, url string, events chan<- no
 		relay, err := s.pool.EnsureRelay(url)
 		if err == nil {
 			var subscription *nostr.Subscription
-			subscription, err = relay.Subscribe(ctx, nostr.Filter{Kinds: []nostr.Kind{nostr.KindGiftWrap}, Tags: nostr.TagMap{"p": {s.Connection.Service}}, Limit: 512}, nostr.SubscriptionOptions{CheckDuplicate: func(nostr.ID, string) bool { return false }})
+			subscription, err = relay.Subscribe(ctx, nostr.Filter{Kinds: []nostr.Kind{nostr.KindGiftWrap}, Tags: nostr.TagMap{"p": {s.Connection.Service}}, Limit: 512}, nostr.SubscriptionOptions{MaxWaitForEOSE: math.MaxInt64})
 			if err == nil {
 				delay = time.Second
 				s.wakePublications()

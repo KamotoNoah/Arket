@@ -21,7 +21,7 @@ import {
   collectContracts,
   contractSigner,
 } from "@arkade-os/sdk";
-import { escrowScript, makerBondScript } from "./contracts";
+import { escrowContract } from "./contracts";
 import {pushRefundWithoutReceiver} from "@arkade-os/swap/protocol";
 import {fixtureHtlc,fixtureInvoice} from "../../test/lightning-fixture";
 import {fixtureHtlcVersion} from "../../test/swap-record";
@@ -31,7 +31,10 @@ import { hex } from "../protocol";
 const vector = JSON.parse(
   readFileSync(new URL("../../../api/vectors.json", import.meta.url), "utf8"),
 );
-const unhex = (value: string) => new Uint8Array(Buffer.from(value, "hex"));
+function escrowBinding([buyer,seller,arbiter,operator]:string[]){
+  return {tradeID:crypto.randomUUID(),generation:crypto.randomUUID(),role:"maker_bond",maker:"buyer",owner:"buyer",
+    keys:{buyer,seller,arbiter,operator},delaySeconds:86_016} as const;
+}
 
 test("public Lightning send verifies its quote and restores the exact refund contract before submission",async t=>{
   const f=await swapClientFixture(t,"prepared",true),address=await f.wallet.getAddress();
@@ -130,26 +133,30 @@ test("SDK batch callbacks are observational; awaited finalization hooks can stop
 });
 
 test("public SDK reproduces the shared six-leaf escrow and distinct maker bond", () => {
-  const keys = vector.contract.keys.map(unhex);
-  const escrow = escrowScript(keys[0], keys[1], keys[2], keys[3], {
-    type: "seconds",
-    value: 86_016n,
-  });
+  const binding=escrowBinding(vector.contract.keys);
+  const escrow = escrowContract({...binding,paired:true});
   assert.equal(hex(escrow.pkScript), vector.contract.pk_script);
   assert.deepEqual(escrow.scripts.map(hex), vector.contract.leaves);
   assert.equal(escrow.exitPaths().length, 3);
-  const bond = makerBondScript(keys[0], keys[2], keys[3], {
-    type: "seconds",
-    value: 86_016n,
-  }, vector.contract.penalty_at);
+  const bond = escrowContract({...binding,penaltyAt:vector.contract.penalty_at});
   assert.equal(hex(bond.pkScript), vector.contract.maker_bond_pk_script);
   assert.equal(bond.scripts.length, 3);
-  assert.throws(() =>
-    escrowScript(keys[0], keys[0], keys[2], keys[3], {
-      type: "seconds",
-      value: 86_016n,
-    }),
-  );
+});
+
+test("escrow rejects non-points, repeated keys, ambiguous paths and inexact exit delays",()=>{
+  const binding=escrowBinding(vector.contract.keys);
+  const paired={...binding,paired:true} as const;
+  const offered={...binding,penaltyAt:vector.contract.penalty_at};
+  for(const valid of [paired,offered]){
+    for(const buyer of ["00".repeat(32),"ff".repeat(32),binding.keys.arbiter,binding.keys.operator]){
+      assert.throws(()=>escrowContract({...valid,keys:{...binding.keys,buyer}}));
+    }
+    for(const delaySeconds of [0,511,513,65536*512,2**32+512])
+      assert.throws(()=>escrowContract({...valid,delaySeconds}));
+  }
+  assert.throws(()=>escrowContract({...paired,penaltyAt:offered.penaltyAt}));
+  assert.throws(()=>escrowContract({...paired,role:"taker_bond",owner:"seller"}));
+  assert.throws(()=>escrowContract({...paired,keys:{...binding.keys,seller:binding.keys.buyer}}));
 });
 
 test("SDK builds/signs exact escrow and checkpoint bytes; altered payout fails verification", async () => {
@@ -159,10 +166,7 @@ test("SDK builds/signs exact escrow and checkpoint bytes; altered payout fails v
   const keys = await Promise.all(
     [buyer, seller, arbiter, operator].map((k) => k.xOnlyPublicKey()),
   );
-  const script = escrowScript(keys[0], keys[1], keys[2], keys[3], {
-    type: "seconds",
-    value: 86_016n,
-  });
+  const script = escrowContract({...escrowBinding(keys.map(hex)),paired:true});
   const leaf = MultisigTapscript.encode({
     pubkeys: [keys[0], keys[1], keys[3]],
   }).script;
