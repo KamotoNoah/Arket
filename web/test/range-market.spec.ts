@@ -103,6 +103,8 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     await expect(heading.locator(".detail-amount")).toHaveText("$123.46 USD");
     await taker.getByRole("radio",{name:/^Wise/}).check();
     await expect(heading.locator(".detail-payment-context")).toContainText("Wise");
+    await expect(terms).toContainText("6,173 sats");
+    await expect(taker.getByText(/maker deposit at risk/i)).toHaveCount(0);
     await reviewFundedTake(taker);
     await expect(taker.getByRole("dialog")).toContainText("$123.46 USD");
     await expect(taker.getByRole("dialog").getByRole("button",{name:/^Lock [\d,]+ sats to escrow$/})).toBeEnabled();
@@ -128,6 +130,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await expect(terms.locator(".trade-principal")).toContainText("$123.46");
       await expect(terms.locator(".trade-principal")).toContainText("123,460 sats");
       await expect(terms).not.toContainText("≈");
+      await expect(terms).not.toContainText(/maker deposit at risk/i);
       await expect(terms).toContainText("Wise");
       await expect(action.getByRole("progressbar")).toBeVisible();
       heldFunding!.release();

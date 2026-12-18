@@ -59,7 +59,11 @@ test(`configured offer limits, timing and fees survive acceptance and ${outcome}
     await expect(offer).toContainText("Enter a premium from −1% to 1%");
     await premium.fill("0");
     await next.click();
-    await expect(offer).toContainText("65% of your matched deposit");
+    const penaltyHelp=offer.getByRole("button",{name:"About deposit penalty",exact:true});
+    await expect(offer.getByText(/65% of your matched deposit/)).toBeHidden();
+    await penaltyHelp.focus();
+    await expect(offer.getByRole("tooltip")).toContainText("65% of your matched deposit");
+    await penaltyHelp.press("Escape");
     await offer.getByText("Change timing",{exact:true}).click();
     await expect(offer.getByLabel("Time to secure the trade",{exact:true})).toHaveValue("12600");
     await expect(offer.getByRole("slider",{name:"Keep my offer listed for"})).toHaveValue("3600");

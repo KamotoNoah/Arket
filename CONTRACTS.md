@@ -113,8 +113,8 @@ deadline can instead lead to a separately admitted penalty. The timed branch
 cannot spend the taker's output, the seller's wallet reserve or either paired
 output.
 
-The penalty follows the signed schedule. At the defaults a full fill puts
-the whole maker deposit at risk. For a partial fill Arket scales it by the
+The penalty follows the signed schedule. By default, the penalty for a full
+fill equals the maker’s deposit. For a partial fill Arket scales it by the
 accepted fiat fraction, rounds down, and keeps the penalty at least 660 sats
 while leaving at least 330 sats of maker change. A voluntary early maker
 cancellation uses the same calculation.

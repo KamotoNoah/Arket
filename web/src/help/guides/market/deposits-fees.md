@@ -22,4 +22,4 @@ Say Owl offers a range of $50 to $100 at the same rate as above. Rabbit chooses 
 
 You get your full deposit back if you close an unmatched offer or both agree to cancel. [Cancelling alone](../problems/cancel-dispute.md#can-i-get-my-deposit-back) or [missing the funding deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you the deposit.
 
-On a range offer, the maker risks only the matched share, subject to minimum amounts. Check **Maker deposit at risk** for the exact figure. A [dispute ruling](../problems/cancel-dispute.md#who-approves-the-ruling) shows its own fee. There’s no separate trading fee.
+For a range offer, the maker’s penalty depends on the accepted amount and the minimum penalty. A [dispute ruling](../problems/cancel-dispute.md#who-approves-the-ruling) shows its own fee. There’s no separate trading fee.

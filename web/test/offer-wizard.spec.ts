@@ -256,7 +256,8 @@ test("review edits return to the summary and only the corrected terms reach the 
   await dialog.getByRole("radio",{name:"Buy Bitcoin",exact:false}).check();
   await dialog.getByRole("button",{name:"Review changes",exact:true}).click();
   await expect(dialog.getByRole("region",{name:"Offer review"})).toContainText("Buy Bitcoin for");
-  await expect(dialog).toContainText("Your 5,500-sat deposit stays in your wallet until you confirm.");
+  await expect(dialog).toHaveAccessibleDescription("");
+  await expect(dialog.locator(".offer-review-pricing dd")).toContainText(["5,500 sats"]);
   await uiCapture(page,"journey/review-edit","corrected-review",true);
   await page.evaluate(async()=>{await Promise.allSettled(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished));});
   await uiCapture(page,"journey/review-edit","corrected-review-settled",true);

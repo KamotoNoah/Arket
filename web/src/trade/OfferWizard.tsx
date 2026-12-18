@@ -285,17 +285,12 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
    step===AMOUNT&&(!methodOptions||!rate||loading||!!rateError||!methods.length)||
    step===REVIEW&&(!terms||policyState!=="ready");
  const progress=delay>=8000?"Saving is taking longer than usual. Keep your wallet unlocked. Nothing has been published."
-   :delay>=2000?"Saving your draft. Your deposit stays in your wallet.":undefined;
+   :delay>=2000?"Saving your draft…":undefined;
  return (
   <Dialog
     open={open}
     onClose={onClose}
     title={revision?"Review offer timing":"Create an offer"}
-    description={
-      step>=REVIEW&&terms
-        ? `Your ${sats(String(depositSats(BigInt(terms.principal),economics)))}-sat deposit stays in your wallet until you confirm.`
-        : undefined
-    }
     footer={
       <>
       {progress&&<p className="caption" role="status">{progress}</p>}
@@ -406,8 +401,8 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
               {role==="seller"
                 ?`Once someone accepts, you have ${formatWindow(fundingWindow)} to lock the Bitcoin you’re selling in escrow.`
                 :`Once someone accepts, open your wallet within ${formatWindow(fundingWindow)} and leave it unlocked until it secures your deposit automatically.`}
-              {" "}Missing this deadline puts {percentText(economics.slashBps)}% of your matched deposit at risk. <HelpTip label="deposit penalty">
-                The taker receives {percentText(10000-economics.slashPlatformBps)}% of the penalty and the platform receives {percentText(economics.slashPlatformBps)}%. You keep the rest of the deposit.
+              {" "}<HelpTip label="deposit penalty">
+                If you miss the deadline, the penalty is {percentText(economics.slashBps)}% of your matched deposit. The taker receives {percentText(10000-economics.slashPlatformBps)}% of the penalty and the platform receives {percentText(economics.slashPlatformBps)}%.
               </HelpTip>
             </div>}
             <details className="offer-adjustment" open={reviewEdit||undefined}>
@@ -464,7 +459,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
               </div>
               <dl className="value-list offer-review-pricing">
                 <div><dt>Premium</dt><dd>{premiumPercent(terms.premiumBps)}</dd></div>
-                {(revision||terms.economics)&&<div><dt>Deposit · {percentText(economics.depositBps)}%</dt><dd>{sats(String(depositSats(BigInt(terms.principal),economics)))} sats</dd></div>}
+                <div><dt>Deposit · {percentText(economics.depositBps)}%</dt><dd>{sats(String(depositSats(BigInt(terms.principal),economics)))} sats</dd></div>
                 {terms.autoPairSellerMaxSats&&<div><dt>Reserved for automatic funding</dt><dd>{sats(terms.autoPairSellerMaxSats)} sats</dd></div>}
                 <div><dt>Platform fee</dt><dd>{percentText(economics.makerFeeBps)}% of the trade amount</dd></div>
               </dl>

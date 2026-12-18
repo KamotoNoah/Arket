@@ -826,7 +826,6 @@ function ReadyTradeRoom({
           <dd>{taking&&!quote?"—":`${sats(String(terminalOutcome ? lockedDeposit : deposit))} sats`}</dd>
         </div>
         {saleReserve&&["draft","listed","paused"].includes(trade.state)&&<div><dt>Automatic funding limit</dt><dd>{sats(saleReserve)} sats</dd></div>}
-        {rangeOffer&&role&&trade.taker&&!terminalOutcome&&<div><dt>Maker deposit at risk</dt><dd>{sats(String(makerPenalty(trade)))} sats</dd></div>}
         <div>
           <dt>{d.dispute?"Platform dispute fee":trade.state==="cancelling"?"Platform fee if the sale completes":rangeOffer&&["draft","listed","paused"].includes(trade.state)&&role?"Platform fee at the maximum amount":"Platform fee"}</dt>
           <dd>{taking&&!quote?"—":d.dispute?(awarded?`${awarded.arbiter.toLocaleString()} sats`:"Set by the ruling"):`${estimatedAmount?"≈ ":""}${sats(String(myFee))} sats`}</dd>
@@ -1233,7 +1232,6 @@ function ReadyTradeRoom({
               onChange={event=>setSelectedAmount(event.target.value)} disabled={busy}/>
           </Field>}
           <div className="offer-rate"><div>{rateLoading?<span role="status">Getting the current rate…</span>:rateError?<span>{rateError}</span>:marketRate?<><strong>{exchangeRateLabel(marketRate,d.premiumBps)}</strong><small>{premiumLabel(d.premiumBps)}</small></>:null}</div><Button variant="quiet" disabled={rateLoading||busy} onClick={()=>setRateTick(n=>n+1)}>{rateError?"Try rate again":"Update rate"}</Button></div>
-          {rangeOffer&&quote&&<p className="caption">Maker deposit at risk: {sats(String(makerPenalty(quote)))} sats</p>}
           {selectionError&&!rateLoading&&!rateError&&<Notice tone="caution">{selectionError}</Notice>}
           {!needsFunds&&<Button
             variant="primary"

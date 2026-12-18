@@ -244,7 +244,7 @@ from the currency median are excluded before averaging. Change that cutoff with
 | --- | --- | --- |
 | Trade size | 22,000–5,000,000 sats | Set `min_sats` and `max_sats`. The coordinator checks the offer range and the accepted price. |
 | Fees | 0.5% maker + 1% taker | Set `maker_fee_bps` and `taker_fee_bps`, or set `platform_fee_bps` to their combined rate. Each trader’s fee rounds up to whole sats. |
-| Deposits and penalties | 5% deposit, full matched deposit at risk, equal split | Set `deposit_bps`, `slash_bps` and `slash_platform_bps`. The platform share rounds down. |
+| Deposits and penalties | 5% deposit, penalty of 100% of the matched deposit, equal split | Set `deposit_bps`, `slash_bps` and `slash_platform_bps`. The platform share rounds down. |
 | Offer form | Up to four compatible methods, −10% to +50% premium | Restrict currencies, payment methods, method count, premium range and fiat cap. SWIFT requires a route profile. |
 | Deadlines | Draft 30 minutes, listing 3–24 hours | Set listing bounds and default, draft lifetime, funding choices, chat duration and payment hours per speed class. |
 
