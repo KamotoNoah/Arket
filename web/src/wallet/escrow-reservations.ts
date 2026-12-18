@@ -1,5 +1,5 @@
 import type {Outpoint} from "@arkade-os/sdk";
-import {sameSignedFields} from "../trade/lifecycle";
+import {sameEscrowLocks,sameSignedFields} from "../trade/lifecycle";
 import {hex} from "../protocol";
 import {tradeCommandSlot,type SignedTradeCommand,type TradeCommand,type TradeMember} from "../trade/model";
 import {read,retainRestoredCommand,rejectReservedCommand} from "../trade/storage";
@@ -22,16 +22,32 @@ export function reservationEntity(c:TradeCommand){
     return entityFor(c.action,c);
 }
 
-export function retainedEscrowInputs(entity:string,value:Record<string,unknown>) {
+export type SellerPairingReplay={consent:SignedTradeCommand;ancestors:ReadonlySet<string>};
+type Reservation={
+  points:Outpoint[];
+  pairing?:{consent:SignedTradeCommand;operation:string;checkpoints:string[]};
+};
+
+function escrowReservation(entity:string,value:Record<string,unknown>):Reservation {
   if(entity.startsWith(prefixes.pair_bond)){
     const command=(value.signed as SignedTradeCommand|undefined)?.command;
     if(value.kind!=="trade-command"||command?.action!=="pair_bond"||entity!==entityFor(command.action,command))
       throw new Error("Invalid retained sale funding.");
-    const {payout,securePrincipal,locks}=JSON.parse(command.payload);
-    const [deposit,...coins]=parseSubmit(payout).inputs;
+    const {payout,securePrincipal,locks,generation,pairingConsent}=JSON.parse(command.payload);
+    const {tx,inputs:[deposit,...coins]}=parseSubmit(payout);
     if(!securePrincipal||!coins.length||locks?.length!==1||deposit.txid!==locks[0].txid||deposit.vout!==locks[0].vout)
       throw new Error("The sale funding inputs differ.");
-    return coins.map(({txid,vout})=>({txid,vout}));
+    const points=coins.map(({txid,vout})=>({txid,vout}));
+    const receipt=pairingConsent?.command;
+    if(!receipt||receipt.action!==command.action||receipt.trade_id!==command.trade_id||receipt.actor!==command.actor||
+       receipt.network!==command.network||receipt.coordinator!==command.coordinator||
+       receipt.expected_revision!==command.expected_revision)return {points};
+    // A missing or unreadable pairing receipt must still reserve the coins.
+    let terms;
+    try{terms=JSON.parse(receipt.payload);}catch{return {points};}
+    if(terms?.operation!==tx.id||terms.generation!==generation||terms.securePrincipal!==securePrincipal||
+       !sameEscrowLocks(terms.locks,locks))return {points};
+    return {points,pairing:{consent:pairingConsent,operation:tx.id,checkpoints:coins.map(coin=>coin.checkpoint.id)}};
   }
   if(entity.startsWith(prefixes.renew_escrow)){
     const signed=value.signed as SignedTradeCommand|undefined;
@@ -46,9 +62,13 @@ export function retainedEscrowInputs(entity:string,value:Record<string,unknown>)
       throw new Error("Invalid retained escrow renewal input scope.");
     const input=proof.getInput(3);
     if(!input.txid||input.index===undefined)throw new Error("Missing escrow renewal sponsor.");
-    return [{txid:hex(input.txid),vout:input.index}];
+    return {points:[{txid:hex(input.txid),vout:input.index}]};
   }
-  return [];
+  return {points:[]};
+}
+
+export function retainedEscrowInputs(entity:string,value:Record<string,unknown>){
+  return escrowReservation(entity,value).points;
 }
 
 function sameCommand(a:SignedTradeCommand|undefined,b:SignedTradeCommand){
@@ -76,7 +96,7 @@ export async function exitReservationView(records:ReadonlyMap<string,RecoveryHea
 // Keep provenance until the SDK needs the union. Replaying an archive entry is
 // idempotent and removing one command can never release another's outpoint.
 export class EscrowReservations {
-  private readonly held=new Map<string,{event:string;points:Outpoint[]}>();
+  private readonly held=new Map<string,Reservation & {event:string}>();
   private exclusions?:readonly Outpoint[];
 
   constructor(private readonly account:string,private readonly key:Uint8Array){}
@@ -91,10 +111,20 @@ export class EscrowReservations {
     return this.exclusions;
   }
 
-  private retain(entity:string,event:string,points:Outpoint[]){
+  // Unrolling the seller's escrow replays the checkpoints that spent the sale
+  // coins. Exempt those exact spends before merging claims from other owners.
+  inputsForExit({consent,ancestors}:SellerPairingReplay):readonly Outpoint[]{
+    const held=[...this.held.values()];
+    const matches=held.filter(({pairing})=>pairing&&sameCommand(pairing.consent,consent)&&ancestors.has(pairing.operation));
+    if(matches.length!==1)return this.inputs;
+    return held.flatMap(entry=>entry!==matches[0]?entry.points:
+      entry.points.filter((_,i)=>!ancestors.has(entry.pairing!.checkpoints[i])));
+  }
+
+  private retain(entity:string,event:string,reservation:Reservation){
     const prior=this.held.get(entity);
     if(prior&&prior.event!==event)throw new RecoveryFailure("invalid");
-    this.held.set(entity,{event,points});
+    this.held.set(entity,{event,...reservation});
     this.exclusions=undefined;
   }
 
@@ -122,10 +152,10 @@ export class EscrowReservations {
   private async restore(records:Iterable<RecoveryHead>){
     for(const {record,event} of records){
       const {entity,payload}=record;
-      const points=retainedEscrowInputs(entity,payload);
-      if(!points.length)continue;
+      const reservation=escrowReservation(entity,payload);
+      if(!reservation.points.length)continue;
       if(record.revision!==1||record.parent!==null||payload.protocol!=="arket.market.v1")throw new RecoveryFailure("invalid");
-      this.retain(entity,event.id,points);
+      this.retain(entity,event.id,reservation);
       if(await refused(payload.signed as SignedTradeCommand))this.held.delete(entity);
     }
   }
@@ -137,12 +167,12 @@ export class EscrowReservations {
     const {payload}=this.decode(record);
     if(!signed.recovery||!reservesWalletInputs(entity)||!sameCommand(payload.signed as SignedTradeCommand,signed))
       throw new RecoveryFailure("invalid");
-    const points=retainedEscrowInputs(entity,payload);
+    const reservation=escrowReservation(entity,payload);
     const existing=await recoveryRecord(this.account,entity);guard();
     if(existing&&existing.event.id!==event.id)throw new RecoveryFailure("invalid");
     if(!existing)await saveRecovery(this.account,record,guard,null);
     guard();
-    this.retain(entity,event.id,points);
+    this.retain(entity,event.id,reservation);
     const slot=tradeCommandSlot(signed.command);
     const retained=await retainRestoredCommand(slot,signed,guard);
     guard();

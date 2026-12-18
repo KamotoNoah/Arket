@@ -3,7 +3,7 @@ import {IDBDatabase,IDBFactory} from "fake-indexeddb";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {OnchainWallet,SingleKey,Transaction,CSVMultisigTapscript,DefaultContractHandler} from "@arkade-os/sdk";
+import {OnchainWallet,SingleKey,Transaction,CSVMultisigTapscript,DefaultContractHandler,InMemoryBatchRegistrationRepository} from "@arkade-os/sdk";
 import {bitcoinDisputeFixture} from "../../test/bitcoin-dispute-fixture";
 import {relayFixture} from "../../test/relay-fixture";
 import {prepareBitcoinDispute,approveBitcoinDispute,checkpointBitcoinOutcome,handoffBitcoinDispute} from "./bitcoin-dispute-execution";
@@ -12,9 +12,14 @@ import {feeRecords,packageIDFor,type BitcoinDisputePreparation} from "./bitcoin-
 import {bitcoinJournalEntity} from "./bitcoin-journal";
 import {recoveryDigest,RecoveryReplicas,decodeRecovery} from "./recovery";
 import {queueRecovery,recoveryRecord,localRecovery,saveRecovery} from "./recovery-store";
-import {financialPSBT, psbtString, withholdCheckpoints} from "./psbt";
+import {financialPSBT, parseSubmit, psbtString, withholdCheckpoints} from "./psbt";
+import {EscrowReservations} from "./escrow-reservations";
+import {FinancialJournal,localFinancialReservations} from "./financial";
+import {InputExclusions} from "./input-exclusions";
 import {signPayout} from "./trade";
-import {checkpointTrade,details, tradeCommandBytes, type TradeCommand} from "../trade/model";
+import {tradeCommands} from "./trade-runtime";
+import {checkpointTrade,details, tradeCommandBytes,tradeCommandSlot, type TradeCommand} from "../trade/model";
+import {writeMember} from "../trade/storage";
 import {NETWORK,COORDINATOR,hex,type Trade} from "../protocol";
 import {sha256} from "@noble/hashes/sha2.js";
 import {signTrade} from "./keys";
@@ -24,14 +29,14 @@ await import(new URL("../../public/wasm_exec.js",import.meta.url).href);
 const go=new (globalThis as any).Go();void go.run((await WebAssembly.instantiate(await readFile(new URL("../../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
 
 const raw=(value:string)=>Transaction.fromRaw(Uint8Array.from(Buffer.from(value,"hex")));
-async function fixture(ancestors:boolean|"shared"=false){
+async function fixture(ancestors:boolean|"shared"=false,executor:"buyer"|"seller"="buyer"){
  const operator=SingleKey.fromRandomBytes(),arbiter=SingleKey.fromRandomBytes(),forfeit=SingleKey.fromRandomBytes();
  const info=ancestors===true?{operator:hex(await operator.xOnlyPublicKey()),operatorIdentity:operator,
   feeAddress:DefaultContractHandler.createScript(DefaultContractHandler.serializeParams({pubKey:await arbiter.xOnlyPublicKey(),serverPubKey:await operator.xOnlyPublicKey(),csvTimelock:{type:"seconds",value:2048n}})).address("tark",await operator.xOnlyPublicKey()).encode(),
   checkpointScript:hex(CSVMultisigTapscript.encode({pubkeys:[await forfeit.xOnlyPublicKey()],timelock:{type:"seconds",value:4096n}}).script)}:undefined;
- const f=await bitcoinDisputeFixture("buyer","buyer",undefined,0,undefined,100000,ancestors==="shared"?"shared":false,info,info?async outputs=>{
+ const f=await bitcoinDisputeFixture(executor,executor,undefined,0,undefined,100000,ancestors==="shared"?"shared":false,info,info?async outputs=>{
   const tx=new Transaction({version:3});tx.addInput({txid:hex(crypto.getRandomValues(new Uint8Array(32))),index:0});for(const output of outputs)tx.addOutput(output);return tx;
- }:undefined),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url],f.buyer.recovery);
+ }:undefined),keys=f[executor],a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url],keys.recovery);
  let rate=1,commands=0,fail=false,current=true,locked:{txid:string;vout:number}[]=[];
  const known=new Map(f.value.materials.flatMap(material=>Object.entries(material.roots))),spends=new Map<string,string>(),mempool=new Set<string>(),broadcasts:string[][]=[];
  const missing=()=>Object.assign(Error("missing"),{status:404});
@@ -41,21 +46,21 @@ async function fixture(ancestors:boolean|"shared"=false){
   async getRawTransaction(id:string){if(!known.has(id))throw missing();return Uint8Array.from(Buffer.from(known.get(id)!,"hex"));},
   async broadcastTransaction(...transactions:string[]){broadcasts.push(transactions);for(const encoded of transactions)accept(encoded);return raw(transactions[0]).id;}};
  const accept=(encoded:string)=>{const tx=raw(encoded);known.set(tx.id,encoded);for(let i=0;i<tx.inputsLength;i++){const input=tx.getInput(i);spends.set(`${hex(input.txid!)}:${input.index}`,tx.id);}};
- const feeWallet=await OnchainWallet.create(f.buyer.bitcoin,"mutinynet",provider);
+ const feeWallet=await OnchainWallet.create(keys.bitcoin,"mutinynet",provider);
  const fund=ancestors?new Transaction({version:3}):f.coin;
  if(ancestors){fund.addInput({txid:"ab".repeat(32),index:0});for(let i=0;i<4;i++)fund.addOutput({amount:10000n,script:feeWallet.onchainP2TR.script!});}
  known.set(fund.id,fund.hex);feeWallet.getCoins=async()=>Array.from({length:fund.outputsLength},(_,vout)=>({txid:fund.id,vout,value:10000,status:{confirmed:true}}));
  const guard=()=>{if(!current)throw Error("session changed");};
- const records=new Map();for(const material of f.value.materials){const saved=await queueRecovery(f.buyer.accountID,f.buyer.recovery,`exit:${material.outpoint}`,material);records.set(saved.entity,{...saved,record:decodeRecovery(f.buyer.recovery,saved.event,saved.parts)});}
- const o={keys:f.buyer,trade:f.trade,materials:f.value.materials,feeWallet,provider,intents:{getLockedVtxoOutpoints:async()=>locked},replicas,records,abort:new AbortController(),current:guard};
+ const records=new Map();for(const material of f.value.materials){const saved=await queueRecovery(keys.accountID,keys.recovery,`exit:${material.outpoint}`,material);records.set(saved.entity,{...saved,record:decodeRecovery(keys.recovery,saved.event,saved.parts)});}
+ const o={keys,trade:f.trade,materials:f.value.materials,feeWallet,provider,intents:{getLockedVtxoOutpoints:async()=>locked},replicas,records,abort:new AbortController(),current:guard};
  const transport={async post(trade:Trade,_action:string,payload:any){
   commands++;if(fail)throw Error("signing reply lost");
   const incoming=payload.bitcoin,parent=await f.arbiter.sign(financialPSBT(incoming.parent)),d=details(trade);
-  const command:TradeCommand={command_id:crypto.randomUUID(),actor:f.buyerMember.actor,trade_id:trade.id,expected_revision:trade.revision,network:NETWORK,coordinator:COORDINATOR,action:"bitcoin",payload:JSON.stringify(payload)};
-  const consent={command,signature:signTrade(tradeCommandBytes(command),f.buyer,trade.id)};
+  const command:TradeCommand={command_id:crypto.randomUUID(),actor:f[`${executor}Member`].actor,trade_id:trade.id,expected_revision:trade.revision,network:NETWORK,coordinator:COORDINATOR,action:"bitcoin",payload:JSON.stringify(payload)};
+  const consent={command,signature:signTrade(tradeCommandBytes(command),keys,trade.id)};
   const bitcoin={...incoming,parent:psbtString(parent),operation:parent.id,digest:hex(sha256(tradeCommandBytes(command))),preparation:command.command_id,consent};
   return {...trade,revision:String(Number(trade.revision)+1),state:"adjudicating" as const,details:JSON.stringify({...d,bitcoin})};
- }} as unknown as ReturnType<typeof import("./trade-runtime").tradeCommands>;
+ }} as unknown as ReturnType<typeof tradeCommands>;
  return {f,a,b,o,transport,known,spends,mempool,broadcasts,accept,get commands(){return commands;},rate(value:number){rate=value;},fail(value:boolean){fail=value;},stale(){current=false;},locked(value:typeof locked){locked=value;},
   async close(){replicas.close();await a.close();await b.close();f.close();}};
 }
@@ -421,6 +426,85 @@ test(`Bitcoin ruling retains and scopes the earlier recipient approval: ${bounda
   assert.ok(await recoveryRecord(f.f.buyer.accountID,`financial:${id}:submit`));
   assert.equal(await recoveryRecord(f.f.buyer.accountID,`financial:${id}:superseded`),undefined);
  }finally{await f.close();}
+});
+test("a seller exit replays its saved pairing checkpoint while a separate SDK claim still blocks approval and handoff",async()=>{
+ const f=await fixture(true,"seller"),native=new InMemoryBatchRegistrationRepository();
+ try{
+  const {keys}=f.o,{accountID,recovery}=keys,{sellerPairing,sellerMember,data}=f.f;
+  assert.ok(sellerPairing);
+  const {trade:matched,payout}=sellerPairing,{generation,locks}=details(matched);
+  const payload={generation,locks,payout,securePrincipal:matched.principal_sats,pairingConsent:data.pairingConsent};
+  const packed=JSON.stringify(payload),slot=tradeCommandSlot({trade_id:matched.id,action:"pair_bond",expected_revision:matched.revision,payload:packed});
+  await writeMember(sellerMember);
+  const journal=new FinancialJournal(accountID,recovery);
+  const owner=tradeCommands(keys,"01".repeat(32),undefined,undefined,undefined,undefined,journal);
+  await owner.saveCommand(matched,"pair_bond",payload,packed,slot);
+
+  const {txid,vout,checkpoint}=parseSubmit(payout).inputs[1],point={txid,vout};
+  const consent=data.pairingConsent!,operation=financialPSBT(payout.signedArkTx).id;
+  const ancestors=new Set([operation,checkpoint.id]);
+  assert.deepEqual(journal.reservations.inputsForExit({consent,ancestors}),[]);
+  for(const missing of [operation,checkpoint.id]){
+   const partial=new Set(ancestors);partial.delete(missing);
+   assert.deepEqual(journal.reservations.inputsForExit({consent,ancestors:partial}),[point]);
+  }
+  assert.deepEqual(journal.reservations.inputsForExit({consent:{...consent,signature:"00".repeat(64)},ancestors}),[point]);
+  const reopen=async()=>{
+   const restored=new FinancialJournal(accountID,recovery,await localFinancialReservations(accountID,recovery),
+    undefined,await EscrowReservations.open(accountID,recovery));
+   const repo=new InputExclusions(()=>restored).share(native);
+   assert.deepEqual(await repo.getLockedVtxoOutpoints(),[point]);
+   return {...f.o,intents:{getLockedVtxoOutpoints:repo.financialLocks}};
+  };
+  const review=await expectReview(await reopen());
+  const claim=()=>native.saveBatchRegistration({proofTxId:checkpoint.id,proofInputs:[point],state:"waiting_for_batch",
+    registerProof:"proof",registerProofMessage:"register",deleteProof:"delete",deleteProofMessage:"delete",
+    createdAt:1,updatedAt:1,partialForfeits:[]});
+  const initial=await reopen();
+  // A separate registration can arrive while a slow relay is still reading
+  // back the signed approval. No proposal can leave before both checks finish.
+  let claimed=false;
+  f.b.beforeRead=async filter=>{
+   const signature=await recoveryRecord(accountID,`bitcoin-preparation:${matched.id}:signed`);
+   if(signature&&filter.ids?.includes(signature.event.id)){
+    await claim();
+    claimed=true;
+   }
+  };
+  await assert.rejects(approveBitcoinDispute({...initial,id:review.id,commands:f.transport}),/reserved/);
+  assert.ok(claimed);
+  assert.equal(f.commands,0);
+  f.b.beforeRead=undefined;
+  await native.clear();
+  const resumed=await reopen();
+  assert.deepEqual(await expectReview(resumed),review);
+  const {trade,value}=await approveBitcoinDispute({...resumed,id:review.id,commands:f.transport});
+  assert.equal(f.commands,1);
+
+  let handoffs=0;
+  const commands={post:async(current:Trade,action:string,payload:{bitcoinHandoff:{groups:{parent:string}[]}})=>{
+   handoffs++;assert.equal(action,"handoff_bitcoin");
+   assert.ok(payload.bitcoinHandoff.groups.some(group=>raw(group.parent).id===checkpoint.id));
+   const d=details(current);d.bitcoin!.handoff="aa".repeat(32);return {...current,details:JSON.stringify(d)};
+  }} as unknown as typeof f.transport;
+  const handoff={...await reopen(),trade,value,commands};
+  await claim();
+  await assert.rejects(handoffBitcoinDispute(handoff),/overlap/);
+  assert.equal(handoffs,0);
+  await native.clear();
+  assert.ok(details(await handoffBitcoinDispute(handoff)).bitcoin?.handoff);
+  assert.equal(handoffs,1);
+  assert.deepEqual(await resumed.intents.getLockedVtxoOutpoints(),[point]);
+  assert.equal(f.broadcasts.length,0);
+
+  // A second saved command with an unreadable receipt still owns its claim
+  // after reopening, even though the first command matches the exit exactly.
+  const other={...payload,pairingConsent:{...consent,command:{...consent.command,payload:"{"}}};
+  const encoded=JSON.stringify(other);
+  await owner.saveCommand(matched,"pair_bond",other,encoded,tradeCommandSlot({...consent.command,payload:encoded}));
+  const restored=await EscrowReservations.open(accountID,recovery);
+  assert.deepEqual(restored.inputsForExit({consent,ancestors}),[point]);
+ }finally{await native[Symbol.asyncDispose]();await f.close();}
 });
 test("retained peer share and exact fee plan survive a lost signing reply without replacement",async()=>{
  const f=await fixture(),original=SingleKey.prototype.sign;let peerSigns=0;

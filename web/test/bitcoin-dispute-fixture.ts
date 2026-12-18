@@ -1,7 +1,7 @@
 import {DefaultVtxo,type OnchainProvider,type ExtendedVirtualCoin,OnchainWallet,P2A,SingleKey,Transaction,CSVMultisigTapscript,DefaultContractHandler,identityDescriptor} from "@arkade-os/sdk";
 import {disputeCryptoFixture,ruleFixture,signDirectFixture} from "./trade-fixture";
 import {deriveKeys,newPhrase,escrowKey,signTrade} from "../src/wallet/keys";
-import {binding, lockValue, rulingDigest, tradeCommandBytes, type TradeCommand, settlementPlan} from "../src/trade/model";
+import {binding, lockValue, rulingDigest, tradeCommandBytes, type TradeCommand, type Payout, settlementPlan} from "../src/trade/model";
 import {escrowContract} from "../src/wallet/contracts";
 import {contributionRoles,type Allocation} from "../src/trade/terms";
 import {financialPSBT} from "../src/wallet/psbt";
@@ -65,6 +65,7 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
   }
  }
  const roots:Record<string,string>={[root.id]:root.hex};
+ let sellerPairing:{trade:Trade;payout:Payout}|undefined;
  if(network){
   const publication={...f.data,outcome:"pairing" as const,makerBondPaired:undefined};
   const unpaired={...f.trade,state:"matched" as const,details:JSON.stringify(publication)};
@@ -93,7 +94,10 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
      ?await buildSellerPairing(f.wallet,plan,identity.signer,[{coin,signer:f.seller.bitcoin}])
      :await signPayout(f.wallet,f.buyer,f.buyerMember,plan);
    const paired=financialPSBT(payout.signedArkTx);
-   if(maker==="seller")f.data.pairingConsent=sellerPairingConsent(unpaired,f.seller,paired.id);
+   if(maker==="seller"){
+    sellerPairing={trade:unpaired,payout};
+    f.data.pairingConsent=sellerPairingConsent(unpaired,f.seller,paired.id);
+   }
    else{
     const command:TradeCommand={command_id:crypto.randomUUID(),actor:f.data.maker.actor,trade_id:f.trade.id,expected_revision:"2",network:NETWORK,coordinator:COORDINATOR,
      action:"pair_bond",payload:JSON.stringify({generation:f.data.generation,locks:[lock],payout})};
@@ -129,7 +133,7 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
  const value:BitcoinDisputePackage={format:"arket.bitcoin-dispute.v1",trade:f.trade.id,generation:f.data.generation,ruling:rulingDigest(f.data.ruling!),
   parent:parent.hex,child:childHex,feeSats:10000-Number(child.getOutput(0).amount),feeRate:1,feeAddress:sponsor.address,materials,feeRoots:{[coin.id]:coin.hex},feeConsent:{actor:f[`${executor}Member`].actor,signature:""}};
  value.feeConsent.signature=signTrade(bitcoinDisputeFeeBytes(value),f[executor],f.trade.id);
- return {...f,approved,phrases,arbiterSecret,value,parent,child,root,coin,close(){f.close();arbiterSecret.fill(0);}};
+ return {...f,approved,phrases,arbiterSecret,value,parent,child,root,coin,sellerPairing,close(){f.close();arbiterSecret.fill(0);}};
 }
 
 // Independent observation for the isolated Bitcoin fixtures. The coordinator

@@ -405,6 +405,10 @@ Seller funding and paid escrow renewal each reserve inputs under the original
 signed command. The wallet reconstructs a missing command slot from the encrypted
 record. A definitive refusal must be durable before the wallet releases that
 command's reservation. An input stays excluded while any other reservation needs it.
+During Bitcoin dispute approval and handoff, the seller can replay the original
+pairing as part of unrolling escrow. The signed pairing receipt, pairing transaction
+and each replayed checkpoint must match. This leaves the stored reservation intact
+for ordinary payments and preserves every independent claim on the same inputs.
 The [coordinator](server/internal/store/trade_inputs.go) locks distinct outpoints
 in order and reads reservations in a new SQL statement after the wait. Writer
 session locks span transport. Dispatch may reuse a trade reservation only for

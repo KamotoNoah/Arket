@@ -981,8 +981,8 @@ export async function connectArk(
     return {
       wallet,swaps,refundMaturity:{getChainTip:explorer.getChainTip.bind(explorer)},
       async renewalFeePolicy(){return (await transport.getInfo()).fees.intentFee;},
-      // The Bitcoin dispute owner may recognize one exact, non-executable
-      // recipient approval. Native SDK/swap reservations are never excepted.
+      // Disputes may recognize the recipient's non-executable approval or
+      // replay exact seller pairing ancestors. Native and swap locks still apply.
       getLockedVtxoOutpoints:intentRepository.financialLocks,
       async discover(force=false){
         if(transport.maintenance?.active())throw new Error("A signing session is active. Finish it before discovery.");

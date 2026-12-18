@@ -1,4 +1,4 @@
-import {SingleKey,type Transaction,type OnchainProvider,type BatchRegistrationRepository} from "@arkade-os/sdk";
+import {SingleKey,type Transaction,type OnchainProvider} from "@arkade-os/sdk";
 import {hex} from "../protocol";
 import {queueRecovery,recoveryRecord,acknowledgeRecovery,sameRecoveryValue,type SavedRecord} from "./recovery-store";
 import {recoveryDigest,decodeRecovery,type RecoveryReplicas} from "./recovery";
@@ -10,12 +10,13 @@ import type {tradeCommands} from "./trade-runtime";
 import type {EscrowExitMaterial} from "./escrow-exit";
 import type {Trade} from "../protocol";
 import {localFinancialReservations, recipientAuthorizationOnly, type FinancialOperation} from "./financial";
-import {reservedInputs} from "./input-exclusions";
+import {reservedInputs,type FinancialLocks} from "./input-exclusions";
 import {bitcoinPreparation, packageIDFor, type BitcoinDisputePreparation, feeRecords, checkRetainedBitcoinInputs} from "./bitcoin-recovery";
 
 import {prepareExitFees,type ExitFundingSession,type ExitFunding} from "./bitcoin-exit-funding";
 
-async function disputeInputReservations(o:{keys:WalletKeys;trade:Trade;intents:Pick<BatchRegistrationRepository,"getLockedVtxoOutpoints">;current:()=>void}){
+type DisputeSession={keys:WalletKeys;trade:Trade;intents:{getLockedVtxoOutpoints:FinancialLocks};current:()=>void};
+async function disputeInputReservations(o:DisputeSession,ancestors:ReadonlySet<string>){
  const operations=await localFinancialReservations(o.keys.accountID,o.keys.recovery);o.current();
  const d=details(o.trade);
  // The ordinary release's recipient-only shares cannot submit or finalize.
@@ -33,7 +34,11 @@ async function disputeInputReservations(o:{keys:WalletKeys;trade:Trade;intents:P
  return approvals.length===1?approvals[0].id:undefined;
  };
  const except=exception(operations);
- const locked=await o.intents.getLockedVtxoOutpoints(except);o.current();
+ // retainedPreparation verified this receipt against the original escrow.
+ // Only the unrolling parents can replay it, never the payout or fee children.
+ const replay=o.trade.maker_role==="seller"&&d.executor==="seller"&&d.pairingConsent
+  ?{consent:d.pairingConsent,ancestors}:undefined;
+ const locked=await o.intents.getLockedVtxoOutpoints(except,replay);o.current();
  // Native reads may overlap a newly retained finalize or another operation.
  const latest=await localFinancialReservations(o.keys.accountID,o.keys.recovery);o.current();
  return [...locked,...reservedInputs(latest,exception(latest)===except?except:undefined)];
@@ -118,13 +123,13 @@ export async function prepareBitcoinDispute(o:ExitFundingSession&{trade:Trade;ma
  return preparationReview(p,id);
 }
 
-export async function approveBitcoinDispute(o:{keys:WalletKeys;trade:Trade;id:string;replicas:RecoveryReplicas;provider:OnchainProvider;intents:Pick<BatchRegistrationRepository,"getLockedVtxoOutpoints">;current:()=>void;commands:ReturnType<typeof tradeCommands>}){
+export async function approveBitcoinDispute(o:DisputeSession&{id:string;replicas:RecoveryReplicas;provider:OnchainProvider;commands:ReturnType<typeof tradeCommands>}){
  const retained=await retainedPreparation(o.keys,o.trade);o.current();
  if(!retained||retained.id!==o.id)throw new Error("Bitcoin fee review changed. Open the exact saved review before approval.");
  const {p,saved,signed,id}=retained;
  let {peer}=retained;
  const reviewed=await reviewedAncestors(o.keys,p);o.current();
- const {allTransactions:transactions}=orderExitGroups([...reviewed,{parent:financialPSBT(p.parent).hex,child:p.child}]);
+ const {allTransactions:transactions,ancestors}=orderExitGroups(reviewed,{parent:financialPSBT(p.parent).hex,child:p.child});
  const rate=await o.provider.getFeeRate();if(typeof rate!=="number"||!Number.isFinite(rate)||rate<1||rate>p.feeRate)throw new Error("Bitcoin fees changed or are unavailable. The saved payment was not replaced.");o.current();
  await checkpoint(o,saved);
  if(signed)await checkpoint(o,signed);
@@ -137,7 +142,7 @@ export async function approveBitcoinDispute(o:{keys:WalletKeys;trade:Trade;id:st
   await checkpoint(o,signature);
  }
  const inputs=new Set(transactions.flatMap(selectedRawInputs));
- const reserved=await disputeInputReservations(o);o.current();
+ const reserved=await disputeInputReservations(o,ancestors);o.current();
  if(reserved.some(point=>inputs.has(`${point.txid}:${point.vout}`)))throw new Error("Bitcoin payment inputs are reserved by another saved operation.");
  await checkRetainedBitcoinInputs(o.keys.accountID,o.keys.recovery,p.feeAddress,transactions);o.current();
  const proposal={generation:details(p.trade).generation,ruling:rulingDigest(details(p.trade).ruling!),parent:peer,child:p.child,feeSats:p.feeSats,feeRate:p.feeRate,feeAddress:p.feeAddress,feeRoots:p.feeRoots,ancestors:p.ancestors};
@@ -174,8 +179,10 @@ async function reviewedAncestors(keys:WalletKeys,p:BitcoinDisputePreparation){
  if(reviewedFees.size)throw new Error("Restore the original fee review before continuing.");
  return groups;
 }
-function orderExitGroups(groups:{parent:string;child?:string}[]){
+function orderExitGroups(reviewed:{parent:string;child?:string}[],payout:{parent:string;child:string}){
+ const groups=[...reviewed,payout];
  const transactions=groups.map(g=>g.child?[rawTx(g.parent),rawTx(g.child)]:[rawTx(g.parent)]);
+ const ancestors=new Set(reviewed.map((_,i)=>transactions[i][0].id));
  // A shared ancestry graph can be discovered in a different order for
  // each escrow. Preserve each atomic parent/child pair while ordering groups.
  const owner=new Map<string,number>();
@@ -198,19 +205,18 @@ function orderExitGroups(groups:{parent:string;child?:string}[]){
  const allTransactions=transactions.flat();
  const inputs=allTransactions.flatMap(selectedRawInputs);
  if(new Set(inputs).size!==inputs.length)throw new Error("The unilateral exit would spend the same input twice.");
- return {ordered,allTransactions};
+ return {ordered,allTransactions,ancestors};
 }
-export async function handoffBitcoinDispute(o:{keys:WalletKeys;trade:Trade;value:BitcoinDisputePackage;commands:ReturnType<typeof tradeCommands>;current:()=>void;intents:Pick<BatchRegistrationRepository,"getLockedVtxoOutpoints">}){
+export async function handoffBitcoinDispute(o:DisputeSession&{value:BitcoinDisputePackage;commands:ReturnType<typeof tradeCommands>}){
  const auth=verifyBitcoinAuthorization(o.trade);
  const retained=await retainedPreparation(o.keys,o.trade);o.current();
  if(!retained||retained.p.feeAddress!==auth.feeAddress||!sameRecoveryValue(retained.p.ancestors,auth.ancestors))
   throw new Error("Bitcoin handoff differs from the exact fee review.");
  const groups=await reviewedAncestors(o.keys,retained.p);
  await verifyBitcoinDispute(o.trade,o.value);
- groups.push({parent:o.value.parent,child:o.value.child});
- const {ordered,allTransactions}=orderExitGroups(groups);
+ const {ordered,allTransactions,ancestors}=orderExitGroups(groups,{parent:o.value.parent,child:o.value.child});
  const inputs=new Set(allTransactions.flatMap(selectedRawInputs));
- const blocked=await disputeInputReservations(o);
+ const blocked=await disputeInputReservations(o,ancestors);
  if(blocked.some(point=>inputs.has(`${point.txid}:${point.vout}`)))throw new Error("Bitcoin handoff inputs overlap another saved operation.");
  await checkRetainedBitcoinInputs(o.keys.accountID,o.keys.recovery,auth.feeAddress,allTransactions);o.current();
  const accepted=await o.commands.post(o.trade,"handoff_bitcoin",{bitcoinHandoff:{operation:auth.operation,groups:ordered}});

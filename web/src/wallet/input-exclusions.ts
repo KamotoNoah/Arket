@@ -2,6 +2,7 @@ import {getSwapLockedOutpoints,type AssetSwapRepository} from "@arkade-os/swap/r
 import {hasPendingBatchInput,type BatchRegistration,type BatchRegistrationRepository,type Outpoint} from "@arkade-os/sdk";
 import {parseSubmit, type PendingTx} from "./psbt";
 import type {FinancialOperation,SubmitRecord} from "./financial";
+import type {SellerPairingReplay} from "./escrow-reservations";
 import {FinancialPending} from "./types";
 
 // Apply the financial exception before merging outpoints. A second owner of
@@ -30,36 +31,38 @@ function overlaps(points:Outpoint[],locked:Outpoint[]){
 
 type Journal={
   operations:{values():Iterable<FinancialOperation>};
-  reservations:{inputs:Iterable<Outpoint>};
+  reservations:{inputs:Iterable<Outpoint>;inputsForExit?(replay:SellerPairingReplay):Iterable<Outpoint>};
 };
+export type FinancialLocks=(exceptFinancial?:string,replay?:SellerPairingReplay)=>Promise<Outpoint[]>;
 export type SharedIntents<T extends BatchRegistrationRepository>=T&{
-  financialLocks:(exceptFinancial?:string)=>Promise<Outpoint[]>;
+  financialLocks:FinancialLocks;
 };
 
 export class InputExclusions {
   constructor(private readonly journal:()=>Journal|undefined,private readonly swaps?:AssetSwapRepository){}
 
-  private retained(exceptFinancial?:string){
+  private retained(exceptFinancial?:string,replay?:SellerPairingReplay){
     const journal=this.journal();
-    return reservedInputs(journal?.operations.values()??[],exceptFinancial,journal?.reservations.inputs);
+    const escrow=journal?.reservations;
+    const points=replay&&escrow?.inputsForExit?escrow.inputsForExit(replay):escrow?.inputs;
+    return reservedInputs(journal?.operations.values()??[],exceptFinancial,points);
   }
 
   private swapInputs(exceptAttempt?:string){
     return this.swaps?getSwapLockedOutpoints(this.swaps,exceptAttempt):[];
   }
 
-  // SDK selection may exclude its own proof ID. Bitcoin dispute
-  // recovery has a separate financial exception. Neither can lift a swap or
-  // escrow claim. Keep returning known locks during partial archive restore.
+  // SDK selection may exclude its own proof ID. Dispute replay is scoped
+  // separately to the financial and escrow owners, never native or swap locks.
   share<T extends BatchRegistrationRepository>(repository:T):SharedIntents<T>{
-    const locked=async(exceptIntent?:string,exceptFinancial?:string)=>{
+    const locked=async(exceptIntent?:string,exceptFinancial?:string,replay?:SellerPairingReplay)=>{
       const native=await repository.getLockedVtxoOutpoints(exceptIntent);
       const swaps=await this.swapInputs();
-      return [...native,...this.retained(exceptFinancial),...swaps];
+      return [...native,...this.retained(exceptFinancial,replay),...swaps];
     };
     return new Proxy(repository,{get(target,name){
       if(name==="getLockedVtxoOutpoints")return (id?:string)=>locked(id);
-      if(name==="financialLocks")return (id?:string)=>locked(undefined,id);
+      if(name==="financialLocks")return (id?:string,replay?:SellerPairingReplay)=>locked(undefined,id,replay);
       const value=Reflect.get(target,name,target);
       return typeof value==="function"?value.bind(target):value;
     }}) as SharedIntents<T>;
