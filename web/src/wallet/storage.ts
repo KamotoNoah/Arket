@@ -59,7 +59,7 @@ type CachedWalletSnapshot = {
   reservedSats?: string;
   recoverableSats?: string;
   pendingRecoverySats?: string;
-  belowMinimum?: { sats: string; minimum: string };
+  renewalSats?: string;
 };
 type CachedNetworkConfig = {
   origin: string;

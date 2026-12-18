@@ -222,7 +222,7 @@ test("one Ark-only observation separates usable, swept and expired funds without
   assert.equal(snapshot.reservedSats,"600");
   assert.equal(snapshot.pendingRecoverySats,"400");
   assert.equal(snapshot.recoverableSats,"38294");
-  assert.deepEqual(snapshot.belowMinimum,{sats:"277",minimum:"300"});
+  assert.equal(snapshot.renewalSats,"38017");
   assert.deepEqual(snapshot.coins, [ordinary]);
   assert.equal(reads, 1);
   assert.equal(balanceReads,1);

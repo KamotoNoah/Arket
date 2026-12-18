@@ -8,6 +8,8 @@ For a completed renewal, open **Activity → Wallet payments** and choose **View
 
 Your unlocked, connected wallet can renew eligible funds automatically for free, including during a trade you approve. If a payment blocks renewal, [check that payment](balance.md#did-my-wallet-payment-go-through) first.
 
+If a renewal would return less than the minimum, your wallet can combine those sats with other eligible funds in a later batch.
+
 ## Which funds can the renewal service cover?
 
 The service covers eligible funds at registered addresses. Turn on **Allow Arkade to renew funds** in **Settings → Wallet settings**. If registration fails, choose **Retry registration**.

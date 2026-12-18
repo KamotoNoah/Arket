@@ -1081,7 +1081,7 @@ async function readArkSnapshot(wallet: ArkReads,local=false) {
   const balance=await reporting.getBalance();
   const now = { timestamp: new Date() };
   const coins: Awaited<ReturnType<ArkReads["getSpendableVtxos"]>> = [];
-  let available = 0n, recoverable = 0n, subdust = 0n;
+  let available = 0n, recoverable = 0n, renewal = 0n;
   for (const coin of eligible) {
     if (!Number.isSafeInteger(coin.value) || coin.value < 0)
       throw new Error("Invalid Ark amount.");
@@ -1092,14 +1092,14 @@ async function readArkSnapshot(wallet: ArkReads,local=false) {
     else if (canRecoverOnchain(coin, now)) {
       const value=BigInt(coin.value);
       recoverable+=value;
-      if(value<wallet.dustAmount)subdust+=value;
+      if(value>=wallet.dustAmount)renewal+=value;
     }
   }
   const total=balance.total-balance.boarding.total-balance.unrolled;
   if(!Number.isSafeInteger(total)||total<0)throw new Error("Invalid Ark balance.");
   return {address,totalSats:String(total),reservedSats:String(balance.pendingSettlement+balance.reserved+balance.contractLocked),
     availableSats:available.toString(),recoverableSats:recoverable.toString(),pendingRecoverySats:String(balance.deprecatedSignerLocked),
-    belowMinimum:subdust>0n?{sats:String(subdust),minimum:String(wallet.dustAmount)}:undefined,coins};
+    renewalSats:String(renewal),coins};
 }
 
 // SDK 0.5 has no Ark-only history option. After a contract event it has already

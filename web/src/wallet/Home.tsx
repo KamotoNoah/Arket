@@ -4,7 +4,7 @@ import { MarketArrow, marketArrowPress } from "../ui/MarketArrow";
 import { sats, type Trade } from "../protocol";
 import type { Attention } from "../trade/attention";
 import { TradeListRow } from "../trade/TradeLists";
-import { Button, HelpTip } from "../ui/controls";
+import { Button } from "../ui/controls";
 import type { WalletState } from "./types";
 
 export function HomeBalance({
@@ -18,7 +18,7 @@ export function HomeBalance({
   tradePending: boolean;
   children: ReactNode;
 }) {
-  const { belowMinimum, receiving, conversion, availableSats } = state;
+  const { renewalSats, receiving, conversion, availableSats } = state;
   const total = state.totalSats ?? availableSats;
   const unverified = !state.connected || !online;
   // A background balance read can fail after opening finished. No new
@@ -28,7 +28,7 @@ export function HomeBalance({
   const recovering = state.discoveryRequired || state.marketRecoveryRequired;
   const showTotal = recovering || state.ordinaryCheckNeeded || availableSats === undefined;
   const balance = showTotal ? total : availableSats;
-  const renewal = BigInt(state.recoverableSats ?? "0") - BigInt(belowMinimum?.sats ?? "0");
+  const renewal = renewalSats && renewalSats !== "0";
   const incoming = BigInt(receiving?.pendingSats ?? "0") > 0n;
   const savedConversion = conversion?.phase === "paused" && conversion.id && !incoming;
   const note = state.discoveryRequired
@@ -75,17 +75,10 @@ export function HomeBalance({
             <dd>{display(receiving.pendingSats)} sats</dd></div>}
         {BigInt(state.pendingRecoverySats ?? "0") > 0n &&
           <div><dt>Awaiting recovery</dt><dd>{display(state.pendingRecoverySats!)} sats</dd></div>}
-        {renewal > 0n &&
-          <div><dt>Needs renewal</dt><dd>{display(String(renewal))} sats</dd></div>}
-        {belowMinimum &&
-          <div>
-            <dt className="help-label">Below minimum
-              <HelpTip label="the spending minimum">An Ark output needs at least {sats(belowMinimum.minimum)} sats to be spendable. The wallet can combine these sats with other eligible funds in a later batch.</HelpTip>
-            </dt>
-            <dd>{display(belowMinimum.sats)} sats</dd>
-          </div>}
+        {renewal &&
+          <div><dt>Needs renewal</dt><dd>{display(renewalSats)} sats</dd></div>}
       </dl>
-      {renewal > 0n && tradePending && <p className="caption">Funds reserved for trades can renew once the trade is resolved.</p>}
+      {renewal && tradePending && <p className="caption">Funds reserved for trades can renew once the trade is resolved.</p>}
       {savedConversion && conversion.review &&
         <p className="balance-note">{display(conversion.review.gross)} sats in a saved Bitcoin conversion · {conversion.unsubmitted ? "pending local recovery before submission" : "needs provider confirmation"}</p>}
     </section>

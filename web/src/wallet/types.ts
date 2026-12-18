@@ -117,7 +117,7 @@ export type WalletState = {
   reservedSats?:string;
   recoverableSats?: string;
   pendingRecoverySats?: string;
-  belowMinimum?: {sats:string;minimum:string};
+  renewalSats?: string;
   connected: boolean;
   ordinaryCheckNeeded?:boolean;
   ordinaryOutcomeUnknown?:boolean;

@@ -151,40 +151,40 @@ test("phrase restoration discovers HD funds independently of unavailable replica
   } finally { await original.close(); await restored.close(); await f.close(); await a.close(); await b.close(); }
 });
 
-test("Home separates small change, renewal and available sats while exit capture is held", async ({browser}) => {
+test("Home excludes small change until the wallet combines it in one automatic renewal", async ({browser}) => {
   const a = await relayFixture(), b = await relayFixture(), f = await boardingFixture({recoveryRelays: [a.url, b.url]});
   const context = await browser.newContext({viewport: {width: 390, height: 844}});
   await observeWallet(context);
-  let releaseGraphs!:()=>void;
-  const graphs=new Promise<void>(resolve=>{releaseGraphs=resolve;});
-  await context.route("**/bitcoin/api/tx/*/hex",async route=>{await graphs;await route.continue().catch(()=>{});});
+  // Hold exit capture and the renewal tip read until Home has shown the initial balance.
+  let releaseReads!:()=>void;
+  const reads=new Promise<void>(resolve=>{releaseReads=resolve;});
+  await context.route(/\/api\/(?:blocks|tx\/[^/]+\/hex)$/,async route=>{await reads;await route.continue().catch(()=>{});});
   try {
     const page = await context.newPage(); await page.goto(f.url); await createWallet(page); await navigate(page, "Home");
     await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);
     const address=(await walletState(page)).address!;
     const script = ArkAddress.decode(address).pkScript;
+    f.quietHints(true);
     await f.fundVirtual(script, 134793);
     const small = await f.fundVirtual(script, 277);
     const old = await f.fundVirtual(script, 28017);
     f.coins.find(coin => coin.outpoint.txid === small)!.isSwept = true;
     f.coins.find(coin => coin.outpoint.txid === old)!.isSwept = true;
-    f.hint();
-    await expect(page.locator(".amount-large[data-wallet-balance]")).toContainText("134,793");
+    f.quietHints(false);f.hint();
+    await expect.poll(()=>walletState(page)).toMatchObject({availableSats:"134793",recoverableSats:"28294",renewalSats:"28017"});
+    await expect(page.locator(".amount-large[data-wallet-balance]")).toHaveText(/^134,793\s*sats$/);
     const details=page.locator(".balance-details > div");
-    await expect(details.filter({hasText:"Below minimum"}).locator("dd")).toHaveText("277 sats");
-    await expect(details.filter({hasText:"Needs renewal"}).locator("dd")).toHaveText("28,017 sats");
+    await expect(details.locator("dt")).toHaveText(["Needs renewal"]);
+    await expect(details.locator("dd")).toHaveText(["28,017 sats"]);
     await expect(page.getByRole("button", {name: "Send", exact: true})).toBeEnabled();
     await uiCapture(page, "automatic/renewal", "funds-awaiting-renewal", true);
-    const help=page.getByRole("button", {name:"About the spending minimum"});
-    await help.focus();
-    await expect(page.getByRole("tooltip")).toContainText("at least 330 sats");
-    await uiCapture(page,"automatic/renewal","spending-minimum-help",true);
-    await help.press("Escape");
-    await expect(page.getByRole("tooltip")).toBeHidden();
-    // A bounded chain-tip read belongs to automatic maintenance, not balance.
-    expect(f.bitcoinRequests.every(request=>request==="GET /api/blocks")).toBe(true);
+    expect(f.bitcoinRequests).toHaveLength(0);
     expect(f.calls.register).toBe(0); expect(f.calls.submitArk).toBe(0);
-  } finally { releaseGraphs();await context.unrouteAll({behavior:"ignoreErrors"});await context.close(); await f.close(); await a.close(); await b.close(); }
+    releaseReads();
+    await expect(page.locator("[data-wallet-balance]")).toHaveText(/^163,087\s*sats$/,{timeout:30000});
+    await expect(details).toHaveCount(0);
+    expect(f.calls.register).toBe(1); expect(f.calls.submitArk).toBe(0);
+  } finally { releaseReads();await context.unrouteAll({behavior:"ignoreErrors"});await context.close(); await f.close(); await a.close(); await b.close(); }
 });
 
 test("phrase restore discovers funds automatically, survives reopen, and never takes another device", async ({ browser }) => {

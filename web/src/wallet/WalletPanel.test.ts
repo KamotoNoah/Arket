@@ -105,13 +105,20 @@ test("Settings offers trade navigation alongside the wallet confirmation notice"
   assert.match(recovery,/You can still receive Bitcoin/);
 });
 
-test("Home headlines available funds and describes below-minimum and renewable funds once",()=>{
+test("Home excludes small change from both available funds and renewal",()=>{
   Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
-  const state:WalletState={status:"unlocked",connected:true,totalSats:"163087",availableSats:"134793",recoverableSats:"28294",belowMinimum:{sats:"277",minimum:"330"}};
+  const state:WalletState={status:"unlocked",connected:true,totalSats:"163087",availableSats:"134793",recoverableSats:"28294",renewalSats:"28017"};
   const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,view:"wallet",onSettings(){},onMarket(){}}));
   assert.match(html,/Available balance/);assert.match(html,/data-wallet-balance=""[^>]*>134,793/);
-  assert.match(html,/Below minimum.*?<dd>277 sats/);assert.match(html,/Needs renewal<\/dt><dd>28,017 sats/);
-  assert.doesNotMatch(html,/163,087|28,294|temporarily unavailable|Available now/);
+  assert.match(html,/Needs renewal<\/dt><dd>28,017 sats/);
+  assert.doesNotMatch(html,/163,087|28,294|277 sats|Below minimum|spending minimum|temporarily unavailable|Available now/);
+});
+
+test("small change alone is neither spendable nor an empty wallet",()=>{
+  const state:WalletState={status:"unlocked",connected:true,totalSats:"241",availableSats:"0",recoverableSats:"241",renewalSats:"0"};
+  const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,view:"wallet",onSettings(){},onMarket(){}}));
+  assert.match(html,/Available balance.*data-wallet-balance=""[^>]*>0</);
+  assert.doesNotMatch(html,/241 sats|Below minimum|Needs renewal|wallet is empty/);
 });
 
 for(const phase of ["records","paused"] as const)
@@ -193,12 +200,12 @@ test("web Settings opens on a short menu and keeps recovery and lock actions on 
 
 test("Home hides the headline, balance details and automatic payment amounts together",()=>{
   const state:WalletState={status:"unlocked",connected:true,totalSats:"163087",availableSats:"134793",
-    reservedSats:"25000",recoverableSats:"3294",belowMinimum:{sats:"277",minimum:"330"}};
+    reservedSats:"25000",recoverableSats:"3294",renewalSats:"3017"};
   const home=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,view:"wallet",
     hideAmounts:true,onSettings(){},onMarket(){}})).split('class="settings-page"')[0];
   assert.match(home,/Show amounts on Home/);
   assert.doesNotMatch(home,/134,793|25,000|3,017|277 sats/);
-  assert.equal(home.match(/•••••/g)?.length,4);
+  assert.equal(home.match(/•••••/g)?.length,3);
   const splash=renderToStaticMarkup(React.createElement(SuccessSplash,{splash:{
     id:"new",direction:"in",amount:134793,channel:"Ark"},hideAmount:true,onDone(){}}));
   assert.match(splash,/Payment received.*•••••/);

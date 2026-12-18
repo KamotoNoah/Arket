@@ -7,7 +7,10 @@ import {relayFixture} from "./relay-fixture";
 import {uiCapture,uiReflow} from "./ui-review";
 
 test("manual renewal explains when eligible funds cannot form a batch",async({browser})=>{
- const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
+ const {observeWallet,walletState}=await import("../../scripts/live-lightning");
+ const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}});
+ await observeWallet(context);
+ const page=await context.newPage();
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
@@ -16,10 +19,17 @@ test("manual renewal explains when eligible funds cannot form a batch",async({br
   const script=ArkAddress.decode(address).pkScript;
   await f.fundVirtual(script,134793);
   await expect(page.locator("[data-wallet-balance]")).toContainText("134,793");
+  f.quietHints(true);
   const change=await f.fundVirtual(script,277);
   const small=f.coins.find(coin=>coin.outpoint.txid===change)!;
-  small.isSwept=true;f.hint();
-  await expect(page.locator(".balance-details > div").filter({hasText:"Below minimum"}).locator("dd")).toHaveText("277 sats");
+  small.isSwept=true;f.quietHints(false);f.hint();
+  // The available amount stays the same. Wait for the wallet to see the change.
+  const checkBalance=async(recoverableSats:string)=>{
+   await expect.poll(()=>walletState(page)).toMatchObject({availableSats:"134793",recoverableSats,renewalSats:"0"});
+   await expect(page.locator("[data-wallet-balance]")).toHaveText(/^134,793\s*sats$/);
+   await expect(page.locator(".balance-details > div")).toHaveCount(0);
+  };
+  await checkBalance("277");
   await navigate(page,"Settings");
   await openDisclosure(page,"Payment recovery details");
   const renew=page.getByRole("button",{name:"Renew expiring Ark funds",exact:true});
@@ -28,10 +38,10 @@ test("manual renewal explains when eligible funds cannot form a batch",async({br
   await expect(page.getByText("Arket could not complete this request.",{exact:true})).toHaveCount(0);
   await uiCapture(page,"ordinary-maintenance","small-change-renewal",true);
   await navigate(page,"Home");
-  await expect(page.locator("[data-wallet-balance]")).toContainText("134,793");
+  await checkBalance("277");
   await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
   small.isSpent=true;f.hint();
-  await expect(page.locator(".balance-details > div").filter({hasText:"Below minimum"})).toHaveCount(0);
+  await checkBalance("0");
   await navigate(page,"Settings");
   if(!await renew.isVisible())await openDisclosure(page,"Payment recovery details");
   await renew.click();

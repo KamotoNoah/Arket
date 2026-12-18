@@ -89,7 +89,6 @@
   font-variant-numeric: var(--type-figures-data);
   overflow-wrap: anywhere;
 }
-.balance-details .help-tip { margin-block: -6px; }
 .home-recovery {
   margin-top: var(--s4);
   padding: var(--s4);

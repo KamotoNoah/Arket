@@ -498,7 +498,7 @@ async function adopt(phrase: string) {
       marketRecoveryRequired: settings.marketRecoveryRequired,
       ...(saved?{totalSats:saved.totalSats,availableSats:saved.availableSats,reservedSats:saved.reservedSats,
         recoverableSats:saved.recoverableSats,pendingRecoverySats:saved.pendingRecoverySats,
-        belowMinimum:saved.belowMinimum}:{}),
+        renewalSats:saved.renewalSats}:{}),
     };
 
   } catch (error) {
@@ -654,7 +654,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
           bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance};
         cacheSnapshot({accountID:owner.accountID,totalSats:snapshot.totalSats,availableSats:snapshot.availableSats,
           reservedSats:snapshot.reservedSats,recoverableSats:snapshot.recoverableSats,
-          pendingRecoverySats:snapshot.pendingRecoverySats,belowMinimum:snapshot.belowMinimum});
+          pendingRecoverySats:snapshot.pendingRecoverySats,renewalSats:snapshot.renewalSats});
         startWalletMaintenance();
         self.postMessage({state});
         if(state.renewal?.reason==="outcome")void active.maintenancePending().then(pending=>{
