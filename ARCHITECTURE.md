@@ -187,9 +187,10 @@ observations before Activity reports broadcast or confirmation.
 | Wallet reservations for seller funding and paid escrow renewal | `web/src/wallet/escrow-reservations.ts` |
 | Coordinator input reservations for writer dispatch, seller pairing, Bitcoin disputes, ruling retirement and renewal sponsors | `server/internal/store/trade_inputs.go` |
 | Interrupted escrow renewal and registration checkpoints | `server/internal/httpapi/renewal_recovery.go`, `server/internal/store/trade.go` |
-| Live listings and the public offline cache | `web/src/trade/listings.ts` |
+| Listing reads, availability and the public offline cache | `web/src/trade/listings.ts` |
 | Private trade projection and worker notifications | `web/src/trade/owned-trades.ts` |
 | Observer read coalescing, retries and warnings | `web/src/trade/market-reads.ts` |
+| Trade room progress, chat hints and action controls | `web/src/trade/room-view.ts` |
 | Trade follow-up rules, room sync and wallet scheduling | `web/src/trade/follow-up.ts`, `web/src/trade/useTradeSync.ts`, `web/src/wallet/trade-follow-up.ts` |
 | Trader chat drafts, message delivery feedback and history | `web/src/trade/trade-chat.ts` |
 | Encrypted storage, replication and coordinator restore | `web/src/wallet/recovery.ts`, `web/src/wallet/recovery-store.ts`, `web/src/wallet/recovery-outbox.ts`, `web/src/wallet/coordinator-recovery.ts` |
@@ -230,7 +231,8 @@ only that trade’s warning. The channel handles challenges and token replacemen
 within one observer pass. Market shows listing failures. Trades and Activity
 show private read failures. A successful read or a complete reply that covers
 the requested revision clears only that read's warning. Opening a public offer
-also requires its signed details, so an opening error follows the selection.
+can share the refresh request for that revision. It also requires signed details,
+so an opening error follows the selection.
 Replacing the observer drops the old warnings and cancels its retries.
 
 Room opens and notifications share an in-flight private read. Each caller
@@ -271,8 +273,13 @@ Only accepted details satisfy a detail read and drive worker notifications.
 A recipient check covers only recipient recovery. It cannot satisfy a room read.
 
 The listing projection compares revisions from snapshots, pages, live changes and
-local commands. A removal wins a tie. Only accepted public summaries can enter
-the 50-row offline cache. Cached rows grant no authority to take an offer.
+local commands. A removal wins a tie. If a reconnect omits the selected offer,
+its last live revision sets the minimum for a fresh read. Only evidence from the current
+observer pass can satisfy that read. An unchanged live summary qualifies, as does
+a removal at or above the target even if the row has already disappeared.
+Only accepted public summaries can enter the 50-row offline cache. A cached
+revision sets no minimum and grants no authority to take an offer. Opening an
+offer keeps the signed reply with that selection so a later open checks again.
 
 Every Match receipt must identify the signed command, trade, taker and accepted
 consent. The wallet verifies the trade before merging the receipt into its command
@@ -515,6 +522,13 @@ remains usable when they leave:
   An interrupted observation uses the [same worker as a funded take](server/internal/httpapi/pending_observations.go).
   The wallet retains each command separately and checks the outputs locally
   before accepting the completion receipt.
+- `tradeCommands` in `web/src/wallet/trade-runtime.ts` handles the individual
+  receipts for `prepared` and `complete`, including commands sent together
+  without their own transport record. Unlock flags these trades for checking
+  even after a terminal update. Passive follow-up and active sync use the same
+  receipt checks. A missing receipt retires a command only after an authenticated
+  trade in the same generation advances past its signed revision. Passive
+  follow-up never dispatches a command.
 - On unlock, reconnect and fresh restore, recover membership, verify the approvals
   and `prepared` material, and save the recipient phase in the encrypted journal.
   This also applies to terminal trades and older memberships outside recent pages.
@@ -1281,10 +1295,15 @@ accepts complete authenticated action replies directly into the projection.
 `web/src/wallet/trade-follow-up.ts`
 tracks recovery-context and standing completion separately in a 256-trade finished
 progress ring (never evicting unfinished work) and reuses the outbox retry timer so busy
-publication drains cannot restart failed preparation before its backoff expires. Pure
-presentation helpers in `web/src/trade/view.ts` and `web/src/trade/lifecycle.ts` own
-shared room decisions, and `scripts/check-boundaries.mjs` enforces module import boundaries
-using the TypeScript compiler's module resolver.
+publication drains cannot restart failed preparation before its backoff expires.
+
+The [trade room projection](web/src/trade/room-view.ts) reconciles local commands
+and per-trade wallet feedback with the latest trade details. It uses the resulting
+progress for sync and funding review, then projects chat hints and action controls.
+A seller can chat while waiting for buyer approval. A signed payment report
+supersedes a late locking message and lets the seller review release. The wallet
+still verifies consent independently. `scripts/check-boundaries.mjs` keeps the
+projection independent of React and wallet execution.
 
 Home and Activity share one mounted `WalletActivity` reader (`web/src/wallet/WalletActivity.tsx`)
 and its retained pages: Home uses the reader for its observed-payment confirmation splash

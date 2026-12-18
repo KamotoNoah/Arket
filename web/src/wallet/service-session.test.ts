@@ -11,7 +11,7 @@ test('observer authentication and concurrent display/financial grants share one 
  const channel=serviceUnit(async op=>{calls.push(op);return op==='challenge'?Response.json({nonce,network:'mutinynet',coordinator:'arket-local-v1'}):op==='authenticate'?Response.json({token:'first',session:{public_key:observer}}):new Response(null,{status:204});}) as CoordinatorChannel;
  channel.bindSession(observer,()=> 'fixture proof',()=>{});
  await Promise.all([channel.authenticateSession(),channel.authenticateSession()]);
- const commands=tradeCommands(keys,observer,undefined,async()=>channel);
+ const commands=tradeCommands(keys,observer,{access:async()=>channel});
  await Promise.all([commands.grant(id),commands.grant(id),channel.grant(actor,n=>signTrade(sessionActorBytes(n,observer,actor),keys,id))]);
  assert.deepEqual(calls,['challenge','authenticate','challenge','authorize']);
  console.info(JSON.stringify({fixture:'overlapping UI and financial authorization',before:{challenge:2,authorize:2},after:{challenge:1,authorize:1},financialEffects:0}));
@@ -24,7 +24,7 @@ test('held private read reauthorizes once after token replacement, without repla
   if(op==='trade'){if(held){entered();await blocked;held=false;}return granted.has(token)?Response.json({id}):Response.json({code:'not_found',message:'Trade not found.'},{status:404});}
   throw Error('Unexpected effect');
  });Object.defineProperty(channel,'session',{get:()=>token});
- const owner=tradeCommands(keys,observer,undefined,async()=>channel),read=owner.call<{id:string}>('trade',{id});
+ const owner=tradeCommands(keys,observer,{access:async()=>channel}),read=owner.call<{id:string}>('trade',{id});
  await waiting;token='second';release();assert.equal((await read).id,id);
  assert.deepEqual(calls,['challenge','authorize','trade','challenge','authorize','trade']);
  granted.clear();const before=calls.length;await assert.rejects(owner.call('trade',{id}),/Trade not found/);assert.deepEqual(calls.slice(before),['trade']);

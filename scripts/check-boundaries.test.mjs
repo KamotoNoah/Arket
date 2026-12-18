@@ -29,8 +29,8 @@ test("reading trade deadlines on Home keeps the transaction SDK lazy",()=>{
  assert.deepEqual(checkBoundaries(sources(modules)),[]);
  assert.match(checkBoundaries(sources({...modules,"web/src/trade/lifecycle.ts":'import {Transaction} from "@arkade-os/sdk"'}))[0],/Pure trade presentation/);
 });
-test("trade follow-up and chat can share wallet types without loading a wallet or UI",()=>{
- for(const name of ["follow-up","trade-chat"]){
+test("trade projections, follow-up and chat can share wallet types without loading a wallet or UI",()=>{
+ for(const name of ["listings","room-view","follow-up","trade-chat"]){
   const entry=`web/src/trade/${name}.ts`;
   const client={"web/src/wallet/client.ts":""};
   assert.deepEqual(checkBoundaries(sources({...client,[entry]:'type Wallet = typeof import("../wallet/client").wallet'})),[]);

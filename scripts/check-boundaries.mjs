@@ -138,6 +138,8 @@ export function checkBoundaries(sources, options = compilerOptions) {
 
   for (const entry of [
     "web/src/trade/view.ts",
+    "web/src/trade/room-view.ts",
+    "web/src/trade/listings.ts",
     "web/src/trade/lifecycle.ts",
     "web/src/trade/market-reads.ts",
     "web/src/trade/persona-grants.ts",

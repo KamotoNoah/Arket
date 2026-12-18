@@ -1,6 +1,6 @@
 import type {Trade} from "../protocol";
 import type {LockedOutput,TradeDetails} from "./model";
-import {fullySecuredMatch,participantRole,sellerFunded} from "./lifecycle";
+import {participantRole} from "./lifecycle";
 
 // Display only: missing observed contributions identify the waiting party;
 // this grants neither funding admission nor authority to pay/release.
@@ -93,15 +93,15 @@ export function offerStage(trade:Trade){
  if(trade.state==="listed"||trade.state==="paused")return 1;
 }
 
-// Shared by the product room and its lab. A readable conversation is not
-// permission to report fiat or authority to send a command.
-export function tradeRoomStatus(trade:Trade,d:TradeDetails,actor:string,visible:boolean,chatReady:boolean,evidenceSubmitted:boolean){
- const role=participantRole(trade,actor);
- const sellerSecured=role==="seller"&&fullySecuredMatch(trade,d);
- const matched=trade.state==="matched"&&!!d.taker&&!!role;
- const active=chatReadable(trade)||matched;
- return {role,sellerSecured,active,closed:closedTrade(trade,actor,d),canChat:chatWritable(trade)||matched&&(role==="buyer"||sellerFunded(trade,d)),
-  chatView:visible&&active&&role&&!evidenceSubmitted&&!d.ruling?d.disputeTranscriptDigest??d.dispute?.command.command_id??"live":undefined,
-  stage:offerStage(trade),
-  securing:!!role&&(trade.state==="matched"&&!sellerSecured||(trade.state==="funded"||sellerSecured)&&!chatReady)};
-}
+// The same user action can span several provider calls and trade revisions.
+export const tradeProgressText={
+  offer:"Saving draft…",
+  publish:"Publishing your offer…",
+  match:"Securing your trade…",
+  secure:"Securing your trade…",
+  release:"Sending Bitcoin to the buyer…",
+  withdraw:"Returning your deposit…",
+  refund:"Returning your funds…",
+  return:"Returning your funds…",
+  ruling:"Completing the dispute payment…",
+};

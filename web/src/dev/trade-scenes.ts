@@ -157,10 +157,10 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
   if(retired)d.operator=CHAIN.retiredSigners[0].slice(2);
   trade.details=JSON.stringify(d);
   const state:WalletState={status:"unlocked",connected:true,sessionActor:actor,accountID:"lab-account",availableSats:retired||selection.scene==="insufficient-funds"?"1000":"500000"};
-  if(d.funding)state.tradeProgress={id:trade.id,pending:true,funding:true,trade,stage:selection.scene==="outcome-unknown"
+  if(d.funding)state.tradeFeedback={[trade.id]:{id:trade.id,pending:true,funding:true,stage:selection.scene==="outcome-unknown"
     ?"Waiting for confirmation. Your funds are still reserved."
-    :selection.viewer==="seller"?"Locking your Bitcoin and deposit…":"Locking your deposit…"};
-  if(selection.scene==="matched"&&selection.scenario==="failed")state.tradeProgress={id:trade.id,stage:"Offer accepted",pending:false,funding:true,trade,error:"Your offer was accepted. Continue the saved contribution when the wallet reconnects."};
+    :selection.viewer==="seller"?"Locking your Bitcoin and deposit…":"Locking your deposit…"}};
+  if(selection.scene==="matched"&&selection.scenario==="failed")state.tradeFeedback={[trade.id]:{id:trade.id,stage:"Offer accepted",pending:false,funding:true,error:"Your offer was accepted. Continue the saved contribution when the wallet reconnects."}};
   return {trade,state,actor};
 }
 

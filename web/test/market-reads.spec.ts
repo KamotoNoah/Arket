@@ -80,7 +80,8 @@ test("an offer, a selected listing and saved details keep independent warnings f
      both:{...listing,saved:"Saved trade unavailable"},afterDetail:listing,
      opening:{...listing,offers:"Offer terms unavailable"},afterClose:listing,
      stale:{...listing,offers:"Offer update is still loading.",published:false},
-     afterRemoval:clear,reopened:clear,beforeSwitch:listing,afterSwitch:clear,
+     afterRemoval:clear,reopened:clear,reconnect:listing,removedAfterReconnect:{...clear,available:false},
+     beforeSwitch:listing,afterSwitch:clear,
    });
 });
 

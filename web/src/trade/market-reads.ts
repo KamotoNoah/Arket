@@ -142,31 +142,27 @@ export function privateTradeReads({pass,projection,previous,load,checkRecipient,
     const target=()=>projection.recipientTarget(id)??revision;
     const satisfied=()=>recipientCovered(id);
     return pass.refresh("recipient:"+id,{revision,satisfied,load:async()=>{
-      try{
-        const requested=target();
-        const summary=checkedTrade(await load(id,"summary"),id,"summary");
-        if(!pass.current())return;
-        const received=BigInt(summary.revision);
-        if(received<requested)throw new Error("Trade update is still loading.");
-        // A newer change queued another read while this one was in flight.
-        if(received<target()||covered(id,received))return;
-        projection.expectRecipient(id,received);
-        projection.recipientHint(summary);
-        if(closedTrade(summary)){
-          const required=await checkRecipient(summary);
-          if(!pass.current()||received<target()||satisfied())return;
-          if(typeof required!=="boolean")throw new Error("Recipient recovery could not be checked. Checking this saved trade again.");
-          if(!required){
-            projection.recipientChecked(id,received);
-            return;
-          }
+      const requested=target();
+      const summary=checkedTrade(await load(id,"summary"),id,"summary");
+      if(!pass.current())return;
+      const received=BigInt(summary.revision);
+      if(received<requested)throw new Error("Trade update is still loading.");
+      // A newer change queued another read while this one was in flight.
+      if(received<target()||covered(id,received))return;
+      projection.expectRecipient(id,received);
+      projection.recipientHint(summary);
+      if(closedTrade(summary)){
+        const required=await checkRecipient(summary);
+        if(!pass.current()||received<target()||satisfied())return;
+        if(typeof required!=="boolean")throw new Error("Recipient recovery could not be checked. Checking this saved trade again.");
+        if(!required){
+          projection.recipientChecked(id,received);
+          return;
         }
-        // Details own their retries and coverage, including any pending
-        // command. A successful summary alone never opens a room.
-        await observe(id,received,trade=>{if(!closedTrade(trade))discovered?.(trade);});
-      }catch(error){
-        if(pass.current()&&!satisfied())throw error;
       }
+      // Details own their retries and coverage, including any pending
+      // command. A successful summary alone never opens a room.
+      await observe(id,received,trade=>{if(!closedTrade(trade))discovered?.(trade);});
     }});
   }
 
@@ -231,7 +227,7 @@ export function marketReads(options: {
   failed: (error: unknown) => { retry: boolean; silent?: boolean };
   warnings?: (warnings: MarketReadWarnings) => void;
 }) {
-  type Read = { revision?: bigint; satisfied: () => boolean; load: () => Promise<void> };
+  type Read = { revision?: bigint; warning?: "public"|"silent"; satisfied: () => boolean; load: () => Promise<void> };
   type Pass = { next: Read; dirty: boolean; done: Promise<void> };
   type Failure = { read: Read; message?: string; delay?: number; timer?: ReturnType<typeof setTimeout> };
   const reads = new Map<string, Pass>();
@@ -241,8 +237,8 @@ export function marketReads(options: {
 
   function publishWarnings() {
     const offers = new Set<string>(), saved = new Set<string>();
-    for (const [key, {message}] of failures) {
-      if (message) (key.startsWith("listing:") ? offers : saved).add(message);
+    for (const {read,message} of failures.values()) {
+      if (message) (read.warning==="public" ? offers : saved).add(message);
     }
     options.warnings?.({publicError: [...offers].join(" "), privateError: [...saved].join(" ")});
   }
@@ -259,6 +255,22 @@ export function marketReads(options: {
   // without another request, including when no retry timer was scheduled.
   function checkCoverage(key: string) {
     if (current() && failures.get(key)?.read.satisfied()) recover(key);
+  }
+
+  function fail(key: string, read: Read, error: unknown) {
+    const {retry, silent} = options.failed(error);
+    const prior = failures.get(key);
+    const failure: Failure = {read};
+    if (!silent && read.warning!=="silent")
+      failure.message = error instanceof Error && error.message || "Could not refresh this trade.";
+    if (retry) {
+      const delay = prior?.delay ?? 500;
+      failure.timer = setTimeout(() => void refresh(key, read), delay);
+      failure.delay = Math.min(delay * 2, 5000);
+    }
+    if (retry || failure.message) failures.set(key, failure);
+    else failures.delete(key);
+    if (failure.message !== prior?.message) publishWarnings();
   }
 
   function refresh(key: string, read: Read): Promise<void> {
@@ -284,27 +296,19 @@ export function marketReads(options: {
     const pass: Pass = { next: read, dirty: false, done: Promise.resolve() };
     pass.done = Promise.resolve().then(async () => {
       try {
-        do {
+        while (current()) {
           pass.dirty = false;
           const selected = pass.next;
-          if (current() && !selected.satisfied()) await selected.load();
-          if (current()) recover(key);
-        } while (pass.dirty && current());
-      } catch (error) {
-        if (!current()) return;
-        const {retry, silent} = options.failed(error);
-        const prior = failures.get(key);
-        const failure: Failure = {read: pass.next};
-        if (!silent && !key.startsWith("updates:"))
-          failure.message = error instanceof Error && error.message || "Could not refresh this trade.";
-        if (retry) {
-          const delay = prior?.delay ?? 500;
-          failure.timer = setTimeout(() => void refresh(key, pass.next), delay);
-          failure.delay = Math.min(delay * 2, 5000);
+          if (selected.satisfied()) return recover(key);
+          try { await selected.load(); }
+          catch (error) {
+            // A newer target needs its own attempt even if this error is
+            // permanent. Evidence received during the read can cover it too.
+            if (pass.dirty) continue;
+            if (current() && !selected.satisfied()) return fail(key, selected, error);
+          }
+          if (current() && !pass.dirty) return recover(key);
         }
-        if (retry || failure.message) failures.set(key, failure);
-        else failures.delete(key);
-        if (failure.message !== prior?.message) publishWarnings();
       } finally {
         reads.delete(key);
       }

@@ -4,7 +4,6 @@ import {test} from "node:test";
 import {POLICY,type Trade} from "../protocol";
 import {fullySecuredMatch} from "./lifecycle";
 import {canCancelEarly,canCloseMakerTimeout,type TradeDetails} from "./model";
-import {tradeRoomStatus} from "./view";
 
 type Case={name:string;actor:string;makerRole?:Trade["maker_role"];state?:Trade["state"];seconds:number;
  paired?:boolean;pending?:boolean;pairing?:boolean;changedDeadline?:boolean;missingConsent?:boolean;
@@ -25,27 +24,4 @@ for(const c of cases)test(c.name,()=>{
  const {trade,d}=match(c),at=(start+c.seconds)*1000;
  assert.deepEqual([fullySecuredMatch(trade,d),canCancelEarly(trade,c.actor,d),canCloseMakerTimeout(trade,c.actor,at,d)],
   [!!c.secured,!!c.early,!!c.makerTimeout]);
-});
-
-test("the room can show the seller chat before fiat readiness, without advancing the buyer",()=>{
- for(const makerRole of ["seller","buyer"] as const){
-  const {trade,d}=match({makerRole,paired:true});
-  const seller=makerRole==="seller"?"maker":"taker",buyer=seller==="maker"?"taker":"maker";
-  const project=(actor:string,visible=true,ready=true)=>tradeRoomStatus(trade,d,actor,visible,ready,false);
-  assert.equal(project(seller).chatView,"live");
-  assert.equal(project(seller).canChat,true);
-  assert.equal(project(seller).securing,false);
-  assert.equal(project(seller,true,false).securing,true);
-  assert.equal(project(seller,false).chatView,undefined);
-  assert.equal(project(buyer).canChat,true);
-  assert.equal(project(buyer).securing,true);
-  trade.state="funded";
-  assert.equal(project(buyer).securing,false);
-  assert.equal(project(buyer).chatView,"live");
-  trade.state="disputed";
-  d.disputeTranscriptDigest="frozen";
-  assert.equal(project(buyer).chatView,"frozen");
-  assert.equal(project(buyer).canChat,false);
-  assert.equal(tradeRoomStatus(trade,d,buyer,true,true,true).chatView,undefined);
- }
 });

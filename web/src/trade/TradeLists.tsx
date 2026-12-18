@@ -10,6 +10,7 @@ import {Persona} from "../ui/Persona";
 import {freshRate} from "./rates";
 import {fiat,quotedOfferRange,type ExchangeRate,currencies,paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
 import type {TradeDetails} from "./model";
+import {listingDisplay} from "./listings";
 import {ListingClock} from "./TradeNavigation";
 import {participantRole} from "./lifecycle";
 import {MethodAsset,premiumExplanation} from "./PaymentMethod";
@@ -84,9 +85,8 @@ function offerDisplay(trade:Trade){
   let view=displays.get(trade);
   if(!view){
     const d:Partial<TradeDetails>=trade.details?JSON.parse(trade.details):{};
-    view=trade.listing_display?{...trade.listing_display,reserved:true}:{minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,
-      discardedAt:d.discardedAt,renewing:!!d.rollover,reserved:!!d.rollover||!!d.locks?.length||!!Object.keys(d.funding??{}).length,
-      methods:d.paymentOptions?.map(o=>o.method)??[],appearance:d.maker?.appearance};
+    view=trade.listing_display?{...trade.listing_display,reserved:true}:{...listingDisplay(d),draftExpiresAt:d.draftExpiresAt,
+      discardedAt:d.discardedAt,renewing:!!d.rollover,reserved:!!d.rollover||!!d.locks?.length||!!Object.keys(d.funding??{}).length};
     if(d.operator&&activeSignerAfter(d.operator))view.retired=true;
     displays.set(trade,view);
   }

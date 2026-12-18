@@ -84,19 +84,7 @@ export class RecoveryFailure extends Error {
 export function recoveryMessage(issue:RecoveryIssue){return recoveryMessages[issue.kind];}
 
 export type TorRoute = "idle" | "connecting" | "retrying" | "ready" | "reconnecting";
-// The same user action can span several provider calls and trade revisions.
-export const tradeProgressText={
-  offer:"Saving draft…",
-  publish:"Publishing your offer…",
-  match:"Securing your trade…",
-  secure:"Securing your trade…",
-  release:"Sending Bitcoin to the buyer…",
-  withdraw:"Returning your deposit…",
-  refund:"Returning your funds…",
-  return:"Returning your funds…",
-  ruling:"Completing the dispute payment…",
-};
-export type TradeProgressIntent=keyof typeof tradeProgressText;
+export type TradeProgressIntent=keyof typeof import("../trade/view").tradeProgressText;
 export type TradeProgress={
   id:string;stage:string;pending:boolean;funding?:boolean;trade?:Trade;error?:string;
   intent?:TradeProgressIntent;phase?:Trade["state"];revision?:Trade["revision"];

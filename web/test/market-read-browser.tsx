@@ -115,11 +115,11 @@ export async function tradeFailureProbe(){
   const approval=labCommand("pair_bond",actor,{securePrincipal:trade.principal_sats});
   const approved={...trade,details:JSON.stringify({...terms,outcome:"pairing",pairingConsent:approval})};
   await act(async()=>root.render(null));
-  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Securing your trade…",intent:"secure",funding:true,pending:true}});
+  await show(approved,{...state,tradeFeedback:{[trade.id]:{id:trade.id,stage:"Securing your trade…",intent:"secure",funding:true,pending:true}}});
   const duplicateFunding=!!button("Lock 100,000 sats");
   const busyStatus=host.querySelector("#trade-next-action")?.textContent;
-  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Securing your trade…",intent:"secure",funding:true,pending:false,
-   blocked:"wallet-payment",error:"Check the earlier wallet payment before locking more funds."}},true);
+  await show(approved,{...state,tradeFeedback:{[trade.id]:{id:trade.id,stage:"Securing your trade…",intent:"secure",funding:true,pending:false,
+   blocked:"wallet-payment",error:"Check the earlier wallet payment before locking more funds."}}},true);
   const blockedStatus=host.querySelector("#trade-next-action")?.textContent;
   return {offline,paused,opening,freshShortfall,cancellationRetry,wrongRetry,singleFundingRetry,sameStepRetry,previousFailure,reviewOpen,staleApproval,calls,duplicateFunding,busyStatus,blockedStatus,
    walletAction:!!button("Check wallet payment"),
@@ -444,7 +444,7 @@ export async function marketReadWarningProbe(){
  const summary={...offer,details:undefined,listing_display:{methods:["cash"]}};
  const other=crypto.randomUUID();
  let market!:ReturnType<typeof useMarket>,hint!:(change:Change)=>void;
- let detailFails=true,openingFails=true,staleListing=false;
+ let detailFails=true,openingFails=true,staleListing=false,omitSelected=false;
  const original={service:wallet.service,tradeIDs:wallet.tradeIDs,watchMarket:wallet.watchMarket,
    tradeObserved:wallet.tradeObserved,cacheTrades:wallet.cacheTrades,authorizeTrade:wallet.authorizeTrade};
  wallet.tradeIDs=async()=>({tradeIDs:[]});
@@ -455,7 +455,7 @@ export async function marketReadWarningProbe(){
  wallet.service=async(operation,payload)=>{
    let result:unknown={},status=200;
    if(operation==="authenticate")result={actor:(payload as {public_key:string}).public_key};
-   if(operation==="snapshot")result={trades:(payload as {listed?:boolean}).listed?[summary]:[],cursor:"0"};
+   if(operation==="snapshot")result={trades:(payload as {listed?:boolean}).listed&&!omitSelected?[summary]:[],cursor:"0"};
    if(operation==="trade"){
      if(detailFails){status=403;result={message:"Saved trade unavailable"};}
      else result=detail;
@@ -465,6 +465,7 @@ export async function marketReadWarningProbe(){
        if(staleListing)result={...offer,id:other,revision:"3"};
        else {status=403;result={message:"Listing unavailable"};}
      }
+     else if(omitSelected){status=403;result={message:"Listing unavailable"};}
      else if(openingFails){status=403;result={message:"Offer terms unavailable"};}
      else result=offer;
    }
@@ -504,10 +505,18 @@ export async function marketReadWarningProbe(){
    await render(true);
    await until(()=>!!market.selected?.details);
    const reopened=warnings();
+   // A reconnect can omit the selected offer from its first page. The
+   // subsequent removal must retire even a non-retrying failed check.
+   omitSelected=true;
+   await act(async()=>market.reconnect());
+   await until(()=>!!market.publicError&&!market.checking);
+   const reconnect=warnings();
+   await act(async()=>hint({kind:"listing_removed",trade_id:offer.id,revision:String(BigInt(offer.revision)+1n)}));
+   const removedAfterReconnect={...warnings(),available:market.listingAvailable(offer.id)};
    await act(async()=>hint({kind:"listing_changed",trade_id:other,revision:"5"}));
    const beforeSwitch=warnings();
    await render(false,"second");
-   return {both,afterDetail,opening,afterClose,stale,afterRemoval,reopened,beforeSwitch,afterSwitch:warnings()};
+   return {both,afterDetail,opening,afterClose,stale,afterRemoval,reopened,reconnect,removedAfterReconnect,beforeSwitch,afterSwitch:warnings()};
  }finally{await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);}
 }
 

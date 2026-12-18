@@ -79,7 +79,7 @@ test("dispatch rejects another signed consent before publishing or completing th
     assert.equal(operation,"command");
     return response(wrong);
   });
-  const commands = tradeCommands(keys,"01".repeat(32),undefined,async()=>channel,()=>assert.fail("unverified progress"));
+  const commands = tradeCommands(keys,"01".repeat(32),{access:async()=>channel,onReceipt:()=>assert.fail("unverified progress")});
   await assert.rejects(commands.sendReceipt(saved,true),RecoveryFailure);
   const current = await load();
   assert.equal(current?.status,"pending");
@@ -104,7 +104,7 @@ test(`a delayed ${mismatch?"mismatched":"valid"} lookup preserves the transport 
     entered();await waiting;
     return response(delayed);
   });
-  const commands=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel);
+  const commands=tradeCommands(keys,"01".repeat(32),{access:async()=>channel});
   const lookup=commands.lookupReceipt(saved);
   await started;
   const details=(matchReceipt:Receipt)=>readTradeWithMatchReceipt(member.id,member.actor,async input=>{

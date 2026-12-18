@@ -58,7 +58,7 @@ test(`only a confirmed seller input conflict retires an unresolved pairing (${mo
     return conflict?Response.json({code:"pairing_inputs"},{status:409}):Response.json({code:"receipt_pending"},{status:404});
   });
   channel.grant=async()=>{};
-  const owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel,undefined,undefined,journal);
+  const owner=tradeCommands(keys,"01".repeat(32),{access:async()=>channel,journal});
   const check=()=>owner.reconcileReservation(saved,later);
   await owner.reconcileReservation(saved,{...snapshot,revision:later.revision});
   assert.equal(calls,0);

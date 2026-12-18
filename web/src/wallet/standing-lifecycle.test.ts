@@ -215,9 +215,9 @@ test(`a renewed offer closes its own standing window after a ${lostReply?"lost":
  });
  const close=(trade:Trade)=>{
   const payload={count:0,blinded:"",standing:{sender:"61".repeat(32),box:details(trade).generation}};
-  return tradeCommands(f.maker,"01".repeat(32),undefined,async()=>channel,undefined,async()=>({
+  return tradeCommands(f.maker,"01".repeat(32),{access:async()=>channel,standingCheckpoint:async()=>({
    window:{secret:Array(32).fill(1),count:0,opened:true,closing:{trade:trade.id,payload}},
-  })).command(trade,"standing",payload);
+  })}).command(trade,"standing",payload);
  };
  try{
   walletNetwork.arbiter=f.data.arbiter;await writeMember(f.member);

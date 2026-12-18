@@ -80,18 +80,19 @@ export async function fundingReviewProbe(scenario:Scenario){
    const paired=labFixture({scene:"seller-funded",maker:"seller",viewer:"seller"});
    const reported=labFixture({scene:"payment_sent",maker:"seller",viewer:"seller"});
    const quiet=()=>!host.querySelector('[data-trade-state] :is([role="status"],[role="progressbar"])');
-   const pending=(value:typeof trade)=>show({value,owner:before.actor,next:{...before.state,
-    tradeFeedback:{[value.id]:{id:value.id,stage:"Securing your trade…",pending:true,intent:"secure",phase:"matched"}}}});
+   const pending=(value:typeof trade,phase?:"matched")=>show({value,owner:before.actor,next:{...before.state,
+    tradeFeedback:{[value.id]:{id:value.id,stage:"Securing your trade…",pending:true,intent:"secure",phase}}}});
    await show({value:before.trade,owner:before.actor,next:before.state});
    await click("Lock 100,000 sats");await click("Confirm and secure trade");
    const locking=host.querySelector("#trade-next-action")?.textContent;
-   await pending(paired.trade);
+   await pending(paired.trade,"matched");
    const duringCommand=quiet();
    await act(async()=>release());
    const duringFeedback=quiet();
    await act(async()=>root.render(null));
    await show({value:paired.trade,owner:paired.actor,next:paired.state});
    const reopened=quiet();
+   // A late stage-only callback has no phase to compare against the receipt.
    await pending(reported.trade);
    return {calls,locking,duringCommand,duringFeedback,reopened,release:!!button("Release Bitcoin"),stale:host.textContent?.includes("Locking your Bitcoin")};
   }
@@ -102,7 +103,7 @@ export async function fundingReviewProbe(scenario:Scenario){
    // Removal can race the private match after submission. A later public
    // revision also resets the editable amount, which must not affect review.
    await show({value:{...offer,revision:"2"},available:false,next:{...state,
-    tradeProgress:{id:trade.id,stage:"Securing your trade…",intent:"match",pending:true}}});
+    tradeFeedback:{[trade.id]:{id:trade.id,stage:"Securing your trade…",intent:"match",pending:true}}}});
    const result={...snapshot(),amounts:host.querySelector(".trade-principal")?.textContent,
      status:host.querySelector("#trade-next-action")?.textContent,unavailable:host.textContent?.includes("no longer available"),
      editable:!!host.querySelector(".trade-actions input")};
@@ -194,7 +195,7 @@ export async function fundingReviewProbe(scenario:Scenario){
    case "terms":await show({value:{...trade,details:JSON.stringify({...terms,generation:"new-generation"})}});break;
    case "session":await show({next:{...state,sessionActor:"new-session"}});break;
    case "actor":await show({owner:"another identity"});break;
-   case "pending":await show({next:{...state,tradeProgress:{id:trade.id,stage:"Checking deposit",pending:true,funding:true}}});break;
+   case "pending":await show({next:{...state,tradeFeedback:{[trade.id]:{id:trade.id,stage:"Checking deposit",pending:true,funding:true}}}});break;
    case "removed":await show({available:false});break;
    case "reprice":now+=14*60_000;await show();break;
   }

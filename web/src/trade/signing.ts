@@ -41,7 +41,7 @@ export function fundingReviewState(trade:Trade,actor:string,{terms:d=details(tra
   if(targets.length&&sellerSecureReview&&!fundingWindowClosed)action="lock";
  }
  return {action,targets,pendingFunding,retiredOffer,retiredDraft,draftInactive,offerAvailable,
-  fundingWindowClosed,waitingForMakerPairing,sellerSecureReview};
+  fundingWindowClosed,waitingForMakerPairing};
 }
 
 function captureEarlyReturn(trade:Trade,actor:string,action:TraderReviewAction,d:TradeDetails,now:number){

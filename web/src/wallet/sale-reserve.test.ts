@@ -128,7 +128,7 @@ test("publication reserves the precise wallet output across reload and pairs onl
     const payload={locks:f.plan.locks,securePrincipal:f.trade.principal_sats,payout};
     const packed=JSON.stringify(payload);
     const slot=tradeCommandSlot({trade_id:f.trade.id,action:"pair_bond",expected_revision:f.trade.revision,payload:packed});
-    const owner=tradeCommands(f.seller,"01".repeat(32),undefined,undefined,undefined,undefined,f.restored);
+    const owner=tradeCommands(f.seller,"01".repeat(32),{journal:f.restored});
     await owner.saveCommand(f.trade,"pair_bond",payload,packed,slot);
     assert.deepEqual(f.restored.reservations.inputs,expected);
     await assert.rejects(f.pair(),/another saved operation/);

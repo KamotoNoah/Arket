@@ -61,7 +61,7 @@ import type {BoardingInput} from "./boarding-recovery";
 import { ExitCollector } from "./exit-collector";
 import type {EscrowBinding} from "./contracts";
 import {tradeFollowUp,tradeRetention,failedTradeProgress,retainTradeFeedback,retainTradeContext as saveTradeContext} from "./trade-follow-up";
-import {tradeSession,tradeCommands,needsPendingDetail,type SavedCommand} from "./trade-runtime";
+import {tradeSession,tradeCommands,pendingTradeCheck,type SavedCommand} from "./trade-runtime";
 import {discoverMatch} from "./pending-takes";
 import {recipientRecoveryRequired,installTradeMember} from "./trade";
 import {closedTrade} from "../trade/view";
@@ -1045,11 +1045,11 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       const command=saved.signed.command,id=command.trade_id;
       if(ownActors.get(id)!==command.actor)continue;
       const {takeID,review}=discoverMatch(saved);
-      if(review||!needsPendingDetail(saved))continue;
+      const check=pendingTradeCheck(saved);
+      if(review||!check)continue;
       if(takeID)pendingTakes.push(takeID);
       pendingTradeIDs.push(id);
-      if(command.action==="prepared"||command.action==="complete")
-        tradeFollowUpFor(owner,session).expectReceipts(id);
+      if(check==="receipt")tradeFollowUpFor(owner,session).expectReceipts(id);
       if(command.action==="chat"&&connection&&financialJournal&&recoveryReaders?.active&&outbox)
         trades().resumeChat(saved);
       if(offerAvailability(command.action))pendingAvailability.push({id,action:command.action,revision:command.expected_revision});
@@ -1071,7 +1071,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       if(!active||connection!==active)throw new Error("Wallet session changed.");
     };
     guard();
-    const commands=tradeCommands(owner,session,guard,coordinator),member=await readMarket<TradeMember>("members",command.trade.id);guard();
+    const commands=tradeCommands(owner,session,{guard,access:coordinator}),member=await readMarket<TradeMember>("members",command.trade.id);guard();
     const reviewed=details(command.trade);
     if(!member||member.actor!==tradeActor(owner,command.trade.id)||member.generation!==reviewed.generation)throw new Error("Financial restore this trade's exact wallet membership first.");
     let trade=command.trade;
@@ -1859,7 +1859,7 @@ self.onmessage = (
   if(command.method==="tradeAction"&&offerAvailability(command.action)){
     const owner=keys,session=state.sessionActor,action=command.action;
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession("Financial wallet session changed."),
-      guard=>tradeCommands(owner!,session!,guard,coordinator).availability(command.trade,action),
+      guard=>tradeCommands(owner!,session!,{guard,access:coordinator}).availability(command.trade,action),
       error=>error instanceof Error&&error.message.startsWith("Financial ")?error.message:
         action==="discard"?"Financial the draft deletion result is unknown. Retry to check the exact saved result.":`Financial checking whether your offer ${action==="pause"?"paused":"resumed"}. Retry to check the exact saved result.`);
     return;

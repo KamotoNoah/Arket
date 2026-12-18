@@ -15,7 +15,7 @@
     "generate:contracts": "node scripts/compile-contracts.mjs --write",
     "check:contracts": "node scripts/compile-contracts.mjs",
     "test": "npm run check:contracts && npm run check:boundaries && bash scripts/build-exit.sh && node --import tsx --test --test-concurrency=2 'web/src/**/*.test.ts'",
-    "test:fast": "node --test scripts/native-bootstrap.test.mjs && node --import tsx --test --test-concurrency=2 web/src/wallet/trade-consent.test.ts web/src/trade/market-reads.test.ts web/src/trade/owned-trades.test.ts web/src/wallet/ark-funding.test.ts web/src/wallet/client.test.ts web/src/wallet/command-admission.test.ts web/src/wallet/trade-follow-up.test.ts web/src/wallet/trade-recovery.test.ts web/src/wallet/trade-runtime.test.ts",
+    "test:fast": "node --test scripts/native-bootstrap.test.mjs && node --import tsx --test --test-concurrency=2 web/src/wallet/trade-consent.test.ts web/src/trade/listings.test.ts web/src/trade/market-reads.test.ts web/src/trade/owned-trades.test.ts web/src/trade/room-view.test.ts web/src/wallet/ark-funding.test.ts web/src/wallet/client.test.ts web/src/wallet/command-admission.test.ts web/src/wallet/trade-follow-up.test.ts web/src/wallet/trade-recovery.test.ts web/src/wallet/trade-runtime.test.ts",
     "check:trade-consent": "npm run check:contracts && node --import tsx --test web/src/wallet/trade-consent.test.ts",
     "check:boundaries": "node --test scripts/check-boundaries.test.mjs && node scripts/check-boundaries.mjs",
     "typecheck": "npm run check:boundaries && node scripts/check-chain-profiles.mjs && tsc --noEmit -p web/tsconfig.json",

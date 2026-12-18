@@ -185,7 +185,7 @@ function TradePreview() {
   const saleSecured=!!roomTerms?.makerBondPaired&&roomTerms.locks.length===2;
   const waitingForBuyer=trade?.maker_role==="buyer"||!!roomTerms?.makerBondPaired;
   const advanceFunding=trade&&fundingRemaining&&["matched","funded","payment_sent","cancelling"].includes(trade.state);
-  const simulateFunding=trade?.state==="matched"&&!fixture.state.tradeProgress?.pending&&(fundingRemaining||saleSecured)&&(trade.maker!==actorFor(trade)||waitingForBuyer);
+  const simulateFunding=trade?.state==="matched"&&!fixture.state.tradeFeedback?.[trade.id]?.pending&&(fundingRemaining||saleSecured)&&(trade.maker!==actorFor(trade)||waitingForBuyer);
   return <main className="lab-frame-page" data-lab-preview>
     {surface==="room"?<h1 className="lab-frame-caption">Visual preview · sample funds</h1>:<p className="lab-frame-caption">Visual preview · sample funds</p>}
     {initial.surface!=="room"&&<header className="page-title"><h1>{LAB_SURFACES[surface]}</h1>

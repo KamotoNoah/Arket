@@ -78,7 +78,7 @@ import {
   tradeConversationKey,
   tradeMembers
 } from "./trade";
-import {closedTrade} from "../trade/view";
+import {closedTrade,tradeProgressText} from "../trade/view";
 import {FundingAdmissionRefused, type FinancialOperation, type SubmitRecord, type FinancialJournal} from "./financial";
 import {queueRecovery,recoveryRecord,saveRecovery,measured,localRecovery,sameRecoveryValue} from "./recovery-store";
 import {coordinatorRecovery,findStandingCheckpoint,openCoordinatorRecovery,takeStatusRequest,verifyCoordinatorReceipt} from "./coordinator-recovery";
@@ -89,7 +89,7 @@ import {listingPolicyIssue} from "../trade/offer-limits";
 import {walletNetwork,onchainAddress,observeArkFinalization,type connectArk,type TradeExecution} from "./ark";
 import {serviceTiming} from "./timings";
 import {offerAvailability} from "./command-admission";
-import {FinancialPending,PairingObservationPending,PublishRefusal,WalletRefusal,tradeProgressText,type TradeProgress,type TradeProgressIntent,type WalletReply} from "./types";
+import {FinancialPending,PairingObservationPending,PublishRefusal,WalletRefusal,type TradeProgress,type TradeProgressIntent,type WalletReply} from "./types";
 import {encryptEvidence} from "./dispute";
 import {WriterSession,type TradeWriterMode,type PayoutAuthorization} from "./writer";
 import {reservationEntity} from "./escrow-reservations";
@@ -98,12 +98,18 @@ import {recoveryDigest,decodeRecovery,recoveryBundle,type RecoveryBundle} from "
 
 type PayoutResult={prepared?:Trade;complete?:()=>Promise<Trade>};
 export type SavedCommand={transport?:SavedServiceAttempt;id:string;signed:SignedTradeCommand;status:"pending"|"done"|"rejected";receipt?:Receipt;inputsRefused?:true;takeRefresh?:DisputeRefresh};
-// A restored reservation or standing claim keeps its exact signed bytes.
-// Without a transport attempt it can wait for the active trade, a recipient
-// summary, or its own retry owner. Local attempts still need full details.
-export function needsPendingDetail(saved:SavedCommand){
-  return !!saved.transport||!saved.signed.recovery||
-    !["pair_bond","renew_escrow","standing"].includes(saved.signed.command.action);
+// A finalization can carry both commands without a standalone transport.
+// A later exact completion retry can have its own transport as well.
+function payoutPhase(saved:SavedCommand){
+  const {action}=saved.signed.command;
+  if(action==="prepared"||action==="complete")return action;
+}
+export function pendingTradeCheck(saved:SavedCommand){
+  if(payoutPhase(saved))return "receipt";
+  // A restored reservation or standing claim can wait for its own retry
+  // owner. Local attempts still need authenticated trade details.
+  if(saved.transport||!saved.signed.recovery||
+    !["pair_bond","renew_escrow","standing"].includes(saved.signed.command.action))return "details";
 }
 class SavedChatRefusal extends Error {}
 // Only a coordinator response whose disposition has committed locally can
@@ -137,7 +143,23 @@ function commandEnvelope(keys:WalletKeys,member:TradeMember,command:TradeCommand
     operation_id:command.command_id,phase:command.action,request_digest:hex(sha256(tradeCommandBytes(command)))},bundle);
 }
 
-export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void=()=>{},access:()=>Promise<ServiceAccess>=coordinator,onReceipt?:(trade:Trade,approval?:TradeCommand["action"])=>void,standingCheckpoint?:()=>Promise<StandingWindowState>,journal?:FinancialJournal){
+type CommandOptions={
+  guard?:()=>void;
+  access?:()=>Promise<ServiceAccess>;
+  onReceipt?:(trade:Trade,approval?:TradeCommand["action"])=>void;
+  standingCheckpoint?:()=>Promise<StandingWindowState>;
+  journal?:FinancialJournal;
+  wallet?:Session["connection"]["wallet"];
+};
+
+export function tradeCommands(keys:WalletKeys,sessionActor:string,{
+  guard=()=>{},access=coordinator,onReceipt,standingCheckpoint,journal,wallet,
+}:CommandOptions={}){
+  const verifiedPairings=new Set<string>();
+  function verifyTerms(trade:Trade,d=details(trade)){
+    verifyTradeConsent(trade,d,wallet&&{wallet,operator:walletNetwork.signer.slice(2),arbiter:walletNetwork.arbiter,feeAddress:walletNetwork.feeAddress,delay:CHAIN.exitDelay,verifiedPairings});
+    return d;
+  }
   async function request(operation:ServiceOperation,payload:unknown,lifetime?:AbortSignal){
     guard();const started=performance.now(),channel=await access();guard();
     const response=await measured(keys.accountID,"service","service read "+operation,()=>operation==="trade"||operation==="chat"?
@@ -357,27 +379,33 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
       return recordRefusal(saved,{status:"rejected",transport:undefined});
     return false;
   }
+  async function verifyPayoutReceipt(saved:SavedCommand,receipt:Receipt){
+    const c=saved.signed.command,trade=receipt.trade;
+    const {generation,operation,preparation}=JSON.parse(c.payload),d=details(trade);
+    if(receipt.command_id!==c.command_id||trade.id!==c.trade_id||d.generation!==generation||
+      BigInt(trade.revision)!==BigInt(c.expected_revision)+1n)
+      throw new Error("Financial receipt does not identify the exact saved command.");
+    // The taker can observe another wallet's pairing or retire a conflicted
+    // seller pairing. A retry of our own payout also has a transport, but
+    // still requires the exact transaction and local observation.
+    const pairing=trade.state==="matched"&&!d.outcome&&!d.released;
+    const takerCheck=pairing&&c.actor===trade.taker&&!!saved.transport;
+    const retired=takerCheck&&trade.maker_role==="seller"&&!d.makerBondPaired&&!d.pairingConsent;
+    const leg=d.outcome==="early_refund"?d.earlyCancellation?.returns[c.actor]:undefined;
+    const exact=c.action==="prepared"
+      ? preparation?.response?.arkTxid===operation&&sameRecoveryValue(leg?leg.preparation:d.preparation,preparation)
+      : leg?leg.observed===operation
+      : d.released?financialPSBT(d.released.signedArkTx).id===operation&&["completed","refunded","withdrawn","resolved"].includes(trade.state)
+      : retired||pairing&&d.makerBondPaired&&d.locks.some(l=>l.role==="maker_bond"&&l.txid===operation&&l.vout===0);
+    if(!/^[0-9a-f]{64}$/.test(operation)||d.outcome==="early_refund"&&!leg||!exact)
+      throw new Error("Financial receipt differs from the exact authorized payout.");
+    verifyTerms(trade,d);
+    if(c.action==="complete"&&!takerCheck&&(!journal||journal.operations.get(operation)?.status!=="observed"&&
+       !await journal.observe(operation,observeArkFinalization,guard)))
+      throw new FinancialPending("Waiting to verify the saved payout outputs.");
+  }
   async function saveReceipt(saved:SavedCommand,receipt:Receipt){
-    const c=saved.signed.command;
-    if(c.action==="prepared"||c.action==="complete"&&!saved.transport){
-      const {generation,operation,preparation}=JSON.parse(c.payload),trade=receipt.trade;
-      if(receipt.command_id!==c.command_id||trade.id!==c.trade_id||BigInt(trade.revision)!==BigInt(c.expected_revision)+1n)
-        throw new Error("Financial receipt does not identify the exact saved command.");
-      const d=details(trade);
-      const leg=d.outcome==="early_refund"?d.earlyCancellation?.returns[c.actor]:undefined;
-      if(d.generation!==generation||c.action==="prepared"&&!sameRecoveryValue(leg?leg.preparation:d.preparation,preparation)||
-         c.action==="complete"&&(
-          leg?leg.observed!==operation:
-          d.released?financialPSBT(d.released.signedArkTx).id!==operation||!["completed","refunded","withdrawn","resolved"].includes(trade.state):
-          !d.makerBondPaired||!d.locks.some(l=>l.role==="maker_bond"&&l.txid===operation&&l.vout===0)))
-        throw new Error("Financial receipt differs from the exact authorized payout.");
-      // A peer can advance an independent return before we even dispatch.
-      // Only an accepted completion needs local observation. A missing receipt
-      // must leave the executor free to resume the saved operation.
-      if(c.action==="complete"&&journal&&journal.operations.get(operation)?.status!=="observed"&&
-         !await journal.observe(operation,observeArkFinalization,guard))
-        throw new FinancialPending("Waiting to verify the saved payout outputs.");
-    }
+    if(payoutPhase(saved))await verifyPayoutReceipt(saved,receipt);
     // The recovery signature authenticates storage of the encrypted command.
     // Matching also requires the exact accepted consent and signed trade.
     if(saved.signed.command.action==="match")return retainMatchReceipt(saved,receipt,guard);
@@ -387,7 +415,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
   }
   async function lookupReceipt(saved:SavedCommand){
     const c=saved.signed.command;
-    if(!saved.transport&&!savedTake(saved)&&c.action!=="prepared"&&c.action!=="complete"&&
+    if(!saved.transport&&!savedTake(saved)&&!payoutPhase(saved)&&
       !(saved.signed.recovery&&(c.action==="pair_bond"&&JSON.parse(c.payload).securePrincipal||
         c.action==="standing"||c.action==="payout"||
         (c.action==="withdraw"||c.action==="renew_escrow"||c.action==="cancel_early"||c.action==="return_cancelled")&&JSON.parse(c.payload).refresh)))return undefined;
@@ -397,9 +425,52 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
   }
   // A passive check may continue after a recorded refusal. A sender must
   // surface that refusal instead of treating it as a missing receipt.
-  async function recoverReceipt(saved:SavedCommand){
-    try{return await lookupReceipt(saved);}
+  async function recoverReceipt(saved:SavedCommand,trade:Trade){
+    const c=saved.signed.command,phase=payoutPhase(saved);
+    if(phase){
+      if(c.trade_id!==trade.id||JSON.parse(c.payload).generation!==details(trade).generation)return;
+      await grant(trade.id);
+    }
+    try{
+      const receipt=await lookupReceipt(saved);
+      // Retire a missing payout command only once the authenticated row
+      // has passed its signed revision. An unsent finalization can still
+      // resume, and does not yet have any outputs to observe.
+      if(!receipt&&phase&&BigInt(trade.revision)>BigInt(c.expected_revision))
+        await recordRefusal(saved,{status:"rejected"});
+      return receipt;
+    }
     catch(error){if(!(error instanceof SavedCommandRefusal))throw error;}
+  }
+  async function reconcilePending(saved:SavedCommand,trade:Trade,mode:"passive"|"sync"){
+    if(payoutPhase(saved))return (await recoverReceipt(saved,trade))?.trade;
+    const {action}=saved.signed.command;
+    if(action==="funding"&&await retireRefusedContribution(saved))return;
+    const dispatched=saved.transport?.request.operation==="command";
+    if(mode==="passive"){
+      if(!["match","funding","pair_bond","payout","cancel","refund","release"].includes(action))return;
+      if(!dispatched&&!(action==="match"&&matchingTakeTerms(trade,saved)))return;
+      await grant(trade.id);
+      return (await recoverReceipt(saved,trade))?.trade;
+    }
+    if((action==="pair_bond"||action==="payout")&&trade.state!=="matched"){
+      if(dispatched){await grant(trade.id);await recoverReceipt(saved,trade);}
+      return;
+    }
+    if(approvalReceiptActions.has(action)){
+      if(dispatched)return (await recoverReceipt(saved,trade))?.trade;
+      return;
+    }
+    // Only active sync may replay these exact commands. A newer trade can
+    // still reconcile an interrupted contribution after a refusal.
+    if(!["draft","funding","publish","pair_bond","cancel_early","return_cancelled"].includes(action))return;
+    await grant(trade.id);
+    try{return (await sendReceipt(saved)).trade;}
+    catch(error){
+      if(!(error instanceof ServiceError&&tradeChanged(error))&&
+        !(action==="funding"&&commandConflict(error,"standing_admission"))&&
+        !(action==="pair_bond"&&commandConflict(error,"funding_expired")))throw error;
+    }
   }
   async function dispatchSaved(saved:SavedCommand){
     guard();const channel=await access();guard();
@@ -417,14 +488,15 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
       const existing=await lookupReceipt(saved);
       if(existing)return existing;
     }
+    if(payoutPhase(saved)==="prepared")throw new FinancialPending("Payout preparation requires its exact finalization.");
     const first=!saved.transport;
     const sent=await dispatchSaved(saved);
     saved=sent.saved;
     const receipt=await resultOf<Receipt>(sent.response,saved);
-    const match=saved.signed.command.action==="match";
-    if(!match&&saved.signed.command.action!=="chat"&&receipt?.trade)onReceipt?.(receipt.trade);
+    const verifyFirst=saved.signed.command.action==="match"||!!payoutPhase(saved);
+    if(!verifyFirst&&saved.signed.command.action!=="chat"&&receipt?.trade)onReceipt?.(receipt.trade);
     await saveReceipt(saved,receipt);
-    if(match)onReceipt?.(receipt.trade);
+    if(verifyFirst)onReceipt?.(receipt.trade);
     if(first&&receipt?.trade&&onReceipt){
       const {action,actor,command_id}=saved.signed.command;
       // A late approval can succeed as a no-op after another branch won.
@@ -451,7 +523,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     }else if(c.action!=="renew_escrow"||d.renewal?.command.command_id===c.command_id||
       d.readinessRenewal?.command.command_id===c.command_id||d.renewalHistory?.some(step=>step.consent.command.command_id===c.command_id))return;
     await grant(trade.id);
-    await recoverReceipt(saved);
+    await recoverReceipt(saved,trade);
   }
   async function resumeBatchApproval(trade:Trade,action:"payout"|"renew_escrow"|"withdraw"|"cancel_early"|"return_cancelled",payout?:Payout){
     const scope={trade:trade.id,actor:tradeActor(keys,trade.id),action};
@@ -474,7 +546,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
           throw new Error("The saved escrow batch approval differs from the current trade.");
         return send(saved);
       }
-      const receipt=await recoverReceipt(saved);
+      const receipt=await recoverReceipt(saved,trade);
       if(receipt&&BigInt(receipt.trade.revision)>revision)return receipt.trade;
     }
     guard();
@@ -563,7 +635,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     }
   }
 
- return {call,saveReceipt,lookupReceipt,recoverReceipt,retainRefusal,retireRefusedContribution,sendReceipt,saveChat,saveCommand,grant,post,acceptRuling,command,completeArk,availability,resumeBatchApproval,reconcileReservation};
+ return {call,verifyTerms,saveReceipt,lookupReceipt,reconcilePending,retainRefusal,retireRefusedContribution,sendReceipt,saveChat,saveCommand,grant,post,acceptRuling,command,completeArk,availability,resumeBatchApproval,reconcileReservation};
 }
 export function readTradeChat(keys:WalletKeys,trade:Trade,actor:string,messages:SignedTradeCommand[],withProof:boolean){
   const peer=actor===trade.maker?trade.taker:trade.maker;
@@ -658,7 +730,12 @@ export function tradeSession(s:Session){
   // One transient handoff from a newly verified approval, not a display cache.
   // A different approval or a resumed operation falls back to the exact read.
   let approvedPayout:Trade|undefined;
-  const {call,saveReceipt,lookupReceipt,recoverReceipt,retireRefusedContribution,sendReceipt,saveChat,saveCommand,grant,post,acceptRuling,command,completeArk,resumeBatchApproval,reconcileReservation}=tradeCommands(keys,s.sessionActor,guard,s.access,(trade,action)=>{
+  const {call,verifyTerms,saveReceipt,lookupReceipt,reconcilePending,retireRefusedContribution,sendReceipt,
+    saveChat,saveCommand,grant,post,acceptRuling,command,completeArk,resumeBatchApproval,reconcileReservation
+  }=tradeCommands(keys,s.sessionActor,{
+    guard,access:s.access,journal,wallet,standingCheckpoint:s.standing.checkpoint,onReceipt,
+  });
+  function onReceipt(trade:Trade,action?:TradeCommand["action"]){
     if(action){approvedPayout=trade;return;}
     // The worker clears progress on completion or failure. A later receipt
     // (including a chat acknowledgement) must never revive an old operation.
@@ -666,7 +743,7 @@ export function tradeSession(s:Session){
     if(!current?.pending)return;
     try{verifyTerms(trade);}catch{return;}
     s.progress({id:trade.id,stage:current.stage,pending:true,intent:current.intent,funding:current.funding,trade});
-  },s.standing.checkpoint,journal);
+  }
   const writers=new Map<string,WriterSession>();
   function writerFor(trade:Trade){
     guard();
@@ -691,7 +768,6 @@ export function tradeSession(s:Session){
     return writerFor(trade).acquire(operation,mode);
   }
   const members=new Map<string,TradeMember>();
-  const verifiedPairings=new Set<string>();
   // One selected, unadmitted review. SDK allocation stays with its wallet;
   // no participant, command, standing use or reservation is created here.
   let reviewing:{scope:string;work:Promise<TradeMember>}|undefined;
@@ -724,11 +800,6 @@ export function tradeSession(s:Session){
 
   function requireIdle(cancellation?:TradeInput){
     requireTradeIdle(journal.operations.values(),keys,cancellation);
-  }
-  function verifyTerms(trade:Trade){
-    const d=details(trade);
-    verifyTradeConsent(trade,d,{wallet,operator:walletNetwork.signer.slice(2),arbiter:walletNetwork.arbiter,feeAddress:walletNetwork.feeAddress,delay:CHAIN.exitDelay,verifiedPairings});
-    return d;
   }
   const checkedReservations=new Map<string,string>();
   const memberFor=async(trade:Trade)=>{
@@ -1561,7 +1632,6 @@ export function tradeSession(s:Session){
         if(prep){
           verifyCoordinatorReceipt(prep.signed.recovery!,receipts.recovery??null);
           if(!receipts.preparation)throw new Error("Missing payout preparation receipt.");
-          verifyTerms(receipts.preparation.trade);
           result.prepared=(await saveReceipt(prep,receipts.preparation)).trade;
         }
         // The wallet must independently observe every output before accepting
@@ -1569,7 +1639,6 @@ export function tradeSession(s:Session){
         const receipt=receipts.completion;
         if(receipt)result.complete=async()=>{
           guard();
-          verifyTerms(receipt.trade);
           return (await saveReceipt(complete,receipt)).trade;
         };
       }
@@ -1635,19 +1704,6 @@ export function tradeSession(s:Session){
     await memberFor(trade);
     return trade;
   }
-  // A bundled command has no standalone transport. On reopening, recover
-  // its individual receipt even if a market update already advanced the row.
-  async function recoverPayoutReceipt(saved:SavedCommand,trade:Trade){
-    const c=saved.signed.command;
-    if(JSON.parse(c.payload).generation!==details(trade).generation)return;
-    await grant(trade.id);
-    const receipt=await recoverReceipt(saved);
-    if(receipt)return receipt.trade;
-    // The coordinator has no receipt, and the signed revision is behind an
-    // authenticated update. This command can no longer win the row lock.
-    if(BigInt(trade.revision)>BigInt(c.expected_revision))
-      await writeCommandRefusal(saved,{status:"rejected"},guard);
-  }
   async function followTrade(trade:Trade){
     const role=roleOf(trade,tradeActor(keys,trade.id));
     if(!role)throw new Error(tradeMembershipRequired);
@@ -1658,24 +1714,13 @@ export function tradeSession(s:Session){
     // matched-state command against a later state.
     const {member}=await memberFor(trade);
     for await(const saved of pendingCommands<SavedCommand>({trade:trade.id,actor:member.actor})){
-      const action=saved.signed.command.action;
-      if(action==="prepared"||action==="complete"){
-        const next=await recoverPayoutReceipt(saved,trade);
-        if(next&&BigInt(next.revision)>BigInt(trade.revision))trade=next;
-        continue;
-      }
-      if(!["match","funding","pair_bond","payout","cancel","refund","release"].includes(action))continue;
-      if(action==="funding"&&await retireRefusedContribution(saved))continue;
-      if(saved.transport?.request.operation!=="command"&&!(action==="match"&&matchingTakeTerms(trade,saved)))continue;
-      await grant(trade.id);
-      const receipt=await recoverReceipt(saved);
-      if(receipt&&BigInt(receipt.trade.revision)>BigInt(trade.revision)){
-        if(receipt.trade.id!==trade.id||details(receipt.trade).generation!==member.generation)
+      const next=await reconcilePending(saved,trade,"passive");
+      if(next&&BigInt(next.revision)>BigInt(trade.revision)){
+        if(next.id!==trade.id||verifyTerms(next).generation!==member.generation)
           throw new Error("Financial receipt belongs to a different trade or generation.");
-        trade=receipt.trade;
+        trade=next;
       }
     }
-    verifyTerms(trade);
     return trade;
   }
 
@@ -1698,40 +1743,14 @@ export function tradeSession(s:Session){
     // acknowledge the local command. Never replace its bytes on reload.
     for await(const saved of remaining?stillPending(remaining):pendingCommands<SavedCommand>({trade:trade.id,actor:member.actor})){
       const action=saved.signed.command.action;
-      if(action==="prepared"||action==="complete"){
-        const next=await recoverPayoutReceipt(saved,trade);
-        if(next)advance(next,member.generation);
-        continue;
-      }
-      if(action==="funding"&&await retireRefusedContribution(saved))continue;
       if(action==="match"){
         const take=savedTake(saved);
         if(take)advance(await finishTake(take,trade));
         continue;
       }
-      if((action==="pair_bond"||action==="payout")&&trade.state!=="matched"){
-        if(saved.transport?.request.operation==="command"){await grant(trade.id);await recoverReceipt(saved);}
-        continue;
-      }
-      if(approvalReceiptActions.has(action)){
-        if(saved.transport?.request.operation==="command"){
-          const receipt=await recoverReceipt(saved);
-          if(receipt)advance(receipt.trade,member.generation);
-        }
-        continue;
-      }
-      if(!["draft","funding","publish","pair_bond","cancel_early","return_cancelled"].includes(action))continue;
-      // A projection can arrive before the action's reply. Retain its original
-      // command/receipt on reopen before considering any further contribution.
-      await grant(trade.id);
-      try{advance((await sendReceipt(saved)).trade);}
-      catch(error){
-        // A newer trade can still reconcile an interrupted contribution.
-        // Other input conflicts need a fresh decision before proceeding.
-        if(!(error instanceof ServiceError&&tradeChanged(error))&&
-          !(action==="funding"&&commandConflict(error,"standing_admission"))&&
-          !(action==="pair_bond"&&commandConflict(error,"funding_expired")))throw error;
-      }
+      const next=await reconcilePending(saved,trade,"sync");
+      // Only a renewed draft may introduce a new generation.
+      if(next)advance(next,action==="draft"?undefined:member.generation);
     }
     // memberFor already captured this trade for the worker's coalesced
     // recipient recovery. Its reads/saves never join this financial command.

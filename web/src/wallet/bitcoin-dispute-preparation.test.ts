@@ -437,7 +437,7 @@ test("a seller exit replays its saved pairing checkpoint while a separate SDK cl
   const packed=JSON.stringify(payload),slot=tradeCommandSlot({trade_id:matched.id,action:"pair_bond",expected_revision:matched.revision,payload:packed});
   await writeMember(sellerMember);
   const journal=new FinancialJournal(accountID,recovery);
-  const owner=tradeCommands(keys,"01".repeat(32),undefined,undefined,undefined,undefined,journal);
+  const owner=tradeCommands(keys,"01".repeat(32),{journal});
   await owner.saveCommand(matched,"pair_bond",payload,packed,slot);
 
   const {txid,vout,checkpoint}=parseSubmit(payout).inputs[1],point={txid,vout};

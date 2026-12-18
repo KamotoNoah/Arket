@@ -56,11 +56,11 @@ test("warnings stay with their own read even when several read failures have the
     warnings:state=>warnings.push(state),
   });
   let calls=0;
-  const fail=(key:string,error=new Error("Access denied"))=>reads.refresh(key,{
-    satisfied:()=>false,load:async()=>{calls++;throw error;},
+  const fail=(key:string,warning?:"public"|"silent",error=new Error("Access denied"))=>reads.refresh(key,{
+    warning,satisfied:()=>false,load:async()=>{calls++;throw error;},
   });
   const succeed=(key:string)=>reads.refresh(key,{satisfied:()=>false,load:async()=>{}});
-  await fail("listing:a");
+  await fail("listing:a","public");
   await fail("detail:a");
   await fail("recipient:b");
   t.mock.timers.tick(5_000);await setImmediate();
@@ -68,8 +68,8 @@ test("warnings stay with their own read even when several read failures have the
   assert.deepEqual(warnings.at(-1),{publicError:"Access denied",privateError:"Access denied"});
   await succeed("detail:a");
   await succeed("listing:a");
-  await fail("updates:a",new Error("Unavailable updates"));
-  await fail("recent",grantRetry);
+  await fail("updates:a","silent",new Error("Unavailable updates"));
+  await fail("recent",undefined,grantRetry);
   await succeed("recent");
   assert.deepEqual(warnings.at(-1),{publicError:"",privateError:"Access denied"});
   await succeed("recipient:b");
@@ -83,7 +83,7 @@ test("recovering a saved trade leaves the listing warning throughout its next re
   const pass=marketReads({current:()=>true,failed:()=>({retry:true}),warnings:state=>warnings.push(state)});
   const held=hold();
   let listings=0,details=0;
-  await pass.refresh("listing:a",{satisfied:()=>false,load:async()=>{
+  await pass.refresh("listing:a",{warning:"public",satisfied:()=>false,load:async()=>{
     if(++listings===1)throw Error("Offer unavailable");
     await held.promise;
   }});

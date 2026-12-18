@@ -12,7 +12,7 @@ import {
   ArkAddress,collectContracts,contractSigner,
 } from "@arkade-os/sdk";
 import { serviceUnit } from "../../test/service-unit";
-import { needsPendingDetail,tradeCommands,type SavedCommand } from "./trade-runtime";
+import { pendingTradeCheck,tradeCommands,type SavedCommand } from "./trade-runtime";
 import { read,writeCommand } from "../trade/storage";
 import {
   receivingAddress,tradeCommandSlot,tradeCommandBytes,type TradeCommand,type TradeMember,
@@ -75,7 +75,7 @@ test("fresh standing restore retains the exact closure and its private blind",as
   assert.equal(checkpoints,1);
   const claim=await read<SavedCommand>("commands",tradeCommandSlot(command));
   assert.ok(claim);
-  assert.equal(needsPendingDetail(claim),false);
+  assert.equal(pendingTradeCheck(claim),undefined);
   assert.ok(!record.recovery.payload.includes(payload.blinded+payload.standing.box));
 });
 
@@ -391,8 +391,8 @@ for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of 
     assert.deepEqual((await EscrowReservations.open(restored.accountID,restored.recovery)).inputs,points);
     const saved=await read<SavedCommand>("commands",tradeCommandSlot(command));
     assert.ok(saved);
-    assert.equal(needsPendingDetail(saved),false);
-    assert.equal(needsPendingDetail({...saved,transport:{} as NonNullable<SavedCommand["transport"]>}),true);
+    assert.equal(pendingTradeCheck(saved),undefined);
+    assert.equal(pendingTradeCheck({...saved,transport:{} as NonNullable<SavedCommand["transport"]>}),"details");
     const calls:string[]=[];
     let refused=false;
     const channel=serviceUnit(async operation=>{
@@ -403,7 +403,7 @@ for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of 
       return Response.json({code:"revision_changed",message:"Trade changed."},{status:409});
     });
     channel.grant=async()=>{};
-    const owner=tradeCommands(restored,"01".repeat(32),undefined,async()=>channel,undefined,undefined,journal);
+    const owner=tradeCommands(restored,"01".repeat(32),{access:async()=>channel,journal});
     if(advanced){
       const closed={id:trade_id,maker_role:"seller",maker:actor,revision:"8",state:"refunded",details:JSON.stringify({generation})} as Trade;
       const approved={...saved,status:"done" as const};
@@ -450,7 +450,7 @@ test("a seller retries the same pairing after an unavailable reservation and rel
     assert.equal(operation,"command");
     return unavailable?Response.json({code:"unavailable"},{status:503}):Response.json({code:"financial_inputs_reserved"},{status:409});
   });
-  const owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel,undefined,undefined,journal);
+  const owner=tradeCommands(keys,"01".repeat(32),{access:async()=>channel,journal});
   await assert.rejects(owner.sendReceipt(saved),{status:503,code:"unavailable"});
   const retry=await read<SavedCommand>("commands",saved.id);
   assert.ok(retry?.status==="pending"&&retry.transport&&!retry.inputsRefused);
@@ -480,7 +480,7 @@ test("a refused pairing frees only its exclusive input across restart, exit chec
   let journal=new FinancialJournal(keys.accountID,keys.recovery);
   const selection=new InputExclusions(()=>journal).share(new InMemoryBatchRegistrationRepository());
   const locked=()=>selection.getLockedVtxoOutpoints();
-  const owner=()=>tradeCommands(keys,"01".repeat(32),undefined,undefined,undefined,undefined,journal);
+  const owner=()=>tradeCommands(keys,"01".repeat(32),{journal});
   const replay=(interrupt=false)=>restoreCoordinatorHistory(keys,authority,async after=>historyPage(records,after),()=>{},
     async()=>{if(interrupt)throw new Error("interrupted");},async()=>assert.fail("unexpected financial dispatch"),journal.reservations);
   await assert.rejects(replay(true),/interrupted/);
