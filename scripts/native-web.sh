@@ -35,6 +35,8 @@ prepare_native_web() {
   identity=$(node -p 'const {network, coordinator, service,treasuryDescriptor}=require("./.local/native-service.json"); JSON.stringify({network,coordinator,service,treasuryDescriptor})')
   ARKET_NATIVE_IDENTITY="$identity" ARKET_NATIVE_BACKUP_AUTH_RELAYS="$backup_auth_relays" ./node_modules/.bin/vite build --mode native --config web/vite.config.ts --outDir "$source_dir/.local/native-web"
   install -m 644 .local/native-service.json .local/native-web/service.json
+  install -m 644 LICENSE .local/native-web/licenses/AGPL-3.0-only.txt
+  node scripts/package-js-notices.mjs .local/native-web/licenses/JS-NOTICES.txt
   test -s .local/native-web/exit-verify.wasm
   test -s .local/native-web/wasm_exec.js
   test ! -e .local/native-web/trade-lab.html

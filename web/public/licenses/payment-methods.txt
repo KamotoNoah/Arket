@@ -31,3 +31,16 @@ For more information, please see <https://creativecommons.org/publicdomain/zero/
 
 Source: https://github.com/simple-icons/simple-icons/tree/90646e4bf7f3b89df6c37e65baf3e7bc759a517c
 Brand marks identify payment labels only; no payment integration or endorsement.
+
+## Scope of this notice
+
+The CC0 text above accompanies the Simple Icons reference. None of the
+packaged payment SVGs is a byte-for-byte match for a file in that revision.
+Do not assume that the CC0 notice covers every payment mark.
+
+See assets/payment-methods/sources.json in the web bundle for the source
+references and SHA-256 hashes. It records the RoboSats revision used for
+43 bitmap files, separate references for Swish, Perfect Money, MoneyGram
+and Western Union, and local snapshot hashes for cash.svg and transfer.svg.
+The upstream authorship of the two generic SVGs remains unverified.
+The file hashes identify the artwork and establish no licensing terms.

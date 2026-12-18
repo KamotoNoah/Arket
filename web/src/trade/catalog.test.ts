@@ -141,19 +141,39 @@ test("every catalog payment method has a class and a real packaged asset",async(
  }
 });
 
-test("payment artwork records source hashes and matches the packaged checksums",async()=>{
+test("every payment asset has exactly one source or snapshot record and matches its checksum",async()=>{
  const {readFile}=await import("node:fs/promises"),{createHash}=await import("node:crypto");
  const assets=new URL("../../../web/public/assets/payment-methods/",import.meta.url);
- const {sources}=JSON.parse(await readFile(new URL("sources.json",assets),"utf8")) as {sources:{id:string;asset:string;source:string;sha256:string;processedSha256?:string}[]};
- assert.equal(sources.length,13);
+ type Image={asset:string;sha256:string;processedSha256?:string};
+ type Source=Image&{id:string;source:string;recipe?:string};
+ const {sources,repositoryAssets,reproduction}=JSON.parse(await readFile(new URL("sources.json",assets),"utf8")) as {
+  sources:Source[];
+  repositoryAssets:{files:Image[]};
+  reproduction:Record<string,string>;
+ };
+ // A single illustration can serve multiple methods, such as SEPA and SEPA Instant.
+ const records=[...sources,...repositoryAssets.files];
+ assert.deepEqual(records.map(row=>row.asset).sort(),[...new Set(paymentMethods.map(method=>method.asset))].sort());
+ assert.deepEqual(repositoryAssets.files.map(row=>row.asset).sort(),["cash.svg","transfer.svg"]);
  for(const original of sources){
   assert.equal(paymentMethods.find(method=>method.id===original.id)?.asset,original.asset);
-  assert.equal(new URL(original.source).protocol,"https:");
+  const url=new URL(original.source);
+  assert.equal(url.protocol,"https:");
+  if(url.hostname==="raw.githubusercontent.com"){
+   assert.match(url.pathname,/^\/RoboSats\/robosats\/[0-9a-f]{40}\/frontend\/src\/components\/PaymentMethods\/Icons\//);
+   assert.equal(url.pathname.split("/").at(-1),original.asset);
+  }
   assert.match(original.sha256,/^[0-9a-f]{64}$/);
-  const bytes=await readFile(new URL(original.asset,assets));
-  const svg=original.asset.endsWith(".svg");
-  assert.equal(createHash("sha256").update(bytes).digest("hex"),svg?original.sha256:original.processedSha256,original.asset);
-  if(svg)assert.doesNotMatch(bytes.toString(),/<script|<foreignObject|\bon\w+\s*=|(?:href|src)\s*=\s*["']https?:/i);
+  if(!original.asset.endsWith(".svg")){
+   assert.match(original.processedSha256??"",/^[0-9a-f]{64}$/);
+   assert.ok(original.recipe&&Object.hasOwn(reproduction,original.recipe),original.asset);
+  }
+ }
+ for(const record of records){
+  const bytes=await readFile(new URL(record.asset,assets));
+  const digest=record.asset.endsWith(".svg")?record.sha256:record.processedSha256;
+  assert.equal(createHash("sha256").update(bytes).digest("hex"),digest,record.asset);
+  if(record.asset.endsWith(".svg"))assert.doesNotMatch(bytes.toString(),/<script|<foreignObject|\bon\w+\s*=|(?:href|src)\s*=\s*["']https?:/i);
  }
 });
 

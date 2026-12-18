@@ -1,77 +1,138 @@
 {
   "purpose": "Original brand artwork identifies payment methods. All brand names and marks belong to their respective owners; their inclusion does not imply endorsement. Generic bank/cash icons do not represent a brand.",
-  "processing": "The original download is identified by sha256. For bitmap assets, processedSha256 identifies the packaged image. ImageMagick 7.1.2-18 reduced bitmaps to fit 64 × 64 pixels with Lanczos filtering. PNGs retain transparency and JPEGs use quality 100 with 4:4:4 sampling.",
+  "processing": "sha256 identifies the source bytes. For bitmaps, processedSha256 identifies the packaged file. The two bitmap groups use different sizes.",
+  "reproduction": {
+    "96px": "The 96-pixel files reproduced byte for byte with ImageMagick 7.1.2-37 using magick INPUT -auto-orient -resize '96x96>' -strip -quality Q OUTPUT. Use Q=90 for PNG and Q=82 for JPEG.",
+    "64px": "ImageMagick 7.1.2-18 reduced these bitmaps to fit 64 × 64 pixels with Lanczos filtering. PNGs retain transparency and JPEGs use quality 100 with 4:4:4 sampling."
+  },
   "sources": [
     {
-      "id": "wechatpay",
-      "asset": "wechatpay.png",
-      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/wechatpay.png",
-      "sha256": "4ef4ce505e915528d1b739b851c914a54ee96d97d2de1ba02dc6d9110a1a59f1",
-      "processedSha256": "1d83cb2495664ede296e52b7eb2b8942d1496be7b9ba04ed61be0781464e22f0"
+      "id": "advcash",
+      "asset": "advcash.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/advcash.png",
+      "sha256": "477556f20ef06d5a85571e6cc03af929a1cf1282167d97b556a73f71059ee1b2",
+      "processedSha256": "4e71b123fe30b07bc71a784636d8fa31aad7d03be684bb6380ffb40518344255",
+      "recipe": "96px"
     },
     {
-      "id": "mercadopago",
-      "asset": "mercadopago.png",
-      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/mercadopago.png",
-      "sha256": "cd03411778ea8198fd9191cc9a62910b43d02ea6fcbefc351946a2e01afa167a",
-      "processedSha256": "825ce4ee53fa49d25a709d7a4de8c5de3d2b8213ea65f84fa26cad225b0321fc"
+      "id": "alipay",
+      "asset": "alipay.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/alipay.png",
+      "sha256": "88ba2d889d6fb1746e6e90284649b606e3cfa14f324848374751de88f6e84be6",
+      "processedSha256": "768b5f2d036d6d2b2343b6993c2984a6d7cc339a7bbea0c40c0e28c1ce081229",
+      "recipe": "96px"
     },
     {
-      "id": "linepay",
-      "asset": "linepay.png",
-      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/linepay.png",
-      "sha256": "fc680c248bf96bc37f909409ae996d634156d3454758e993d8824aa508bfa590",
-      "processedSha256": "2175dea5f1e15053b4eee4291896f4bbb30995f96803cb8194782b793e95df9d"
+      "id": "applepay",
+      "asset": "applepay.jpg",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/applepay.jpg",
+      "sha256": "4666d520b0627b3ddd3c96a56a4699acf626c36d79669bffa04d383738d41bb1",
+      "processedSha256": "8a6d34a473b8c7cf1f4ca1dd167c7e8ad0838a4b7d64ecfbede0b47c3dea5141",
+      "recipe": "96px"
     },
     {
-      "id": "pouch",
-      "asset": "pouch.jpg",
-      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/pouch.jpg",
-      "sha256": "fa899c6f4051fef68949561c781a5bd5ff447298fa54bba8b0dd4dccbca1ebf5",
-      "processedSha256": "f896c255f80c0cf1a67a3098d6cfbf99e2828233b50925f30c06fd587acaa0c6"
+      "id": "bizum",
+      "asset": "bizum.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/bizum.png",
+      "sha256": "132659af9632e8b70c5b652ac5961efd5bc92f459a130b50e35da7e13e7a61d0",
+      "processedSha256": "47333611e44d7ebee243b00b9630a33814fa4bb715e5934ffb52f3eca66789fb",
+      "recipe": "96px"
     },
     {
-      "id": "tinkoff",
-      "asset": "tinkoff.png",
-      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/tinkoff.png",
-      "sha256": "87533060a1bab50db2174b73e500c9d072b88c00d69e32906f09c8e185aa7f69",
-      "processedSha256": "cb29c7577b5d26fc8d49d945b423abf866bbaa6581f6004b711b2feabc50d1fd"
+      "id": "blik",
+      "asset": "blik.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/blik.png",
+      "sha256": "59e57817924452b30aa5e1bbb6908b777c8f54c72b76c5cd808e4b7ee1031466",
+      "processedSha256": "e90ab81deec0c55c10ee94f396798f4224f461a7035ab04c46756875ce5d7fa3",
+      "recipe": "96px"
     },
     {
-      "id": "sberbank",
-      "asset": "sberbank.png",
-      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/sberbank.png",
-      "sha256": "ec4b5a3035665be15f5237b3439f7fb8c70756f0fddca6d982e7f5493e980943",
-      "processedSha256": "0a17fa1185044e8a62eaa525963a8f19e9325adf4ad627269cda6f7212cf20ff"
+      "id": "cash",
+      "asset": "cash.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/cash.png",
+      "sha256": "ea30fc89d3eb04d50b66bff72dbe16cb4e6185faff83f9e2d40539d1cea6d13b",
+      "processedSha256": "f7a3f729f8afb2f2c139600c2a1a702a594d5c1cc63ddc3769ccb8767e5a7493",
+      "recipe": "96px"
     },
     {
-      "id": "sbp",
-      "asset": "sbp.png",
-      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/sbp.png",
-      "sha256": "3ddd60dbf35075eb310f063acfe5cabd19ff43da42aae65eeb0c8a44a07677a2",
-      "processedSha256": "ca2e604be7640bae7365ab10bb4ddb8f10fc1158660d70fd087f86b92fd61f48"
-    },
-    {
-      "id": "gopay",
-      "asset": "gopay.jpg",
-      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/gopay.jpg",
-      "sha256": "adda08bf30fe5414b8db8c96d830a2051629326b7f2b6d78eed5de6da33ee84e",
-      "processedSha256": "270e5584ab99228a7daf3d23fb868e2d1a31d662d7c2d5c2243ee49637fd6d4d"
+      "id": "cashapp",
+      "asset": "cashapp.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/cashapp.png",
+      "sha256": "0780758e2041698832c6674c7ea3622795560d30422f853c5caf3faf461a9887",
+      "processedSha256": "2cd3b80ebd168a30b082f874a6ebd36df2cc8df5ba9bd57c3b26eed9d3fc35a4",
+      "recipe": "96px"
     },
     {
       "id": "codi",
       "asset": "codi.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/codi.png",
       "sha256": "d744a23f40868a31c493ca65db850dd9011bc9141bd8af3b56605993a716ba8e",
-      "processedSha256": "a8b30252e26afec0f17ed1b47c1688cf5361932f01b8275a54dbc46376a2a65e"
+      "processedSha256": "a8b30252e26afec0f17ed1b47c1688cf5361932f01b8275a54dbc46376a2a65e",
+      "recipe": "64px"
     },
     {
-      "id": "swish",
-      "asset": "swish.png",
-      "source": "https://www.swish.nu/apple-touch-icon.png",
-      "sha256": "70b88d080e1930589e13e118be5e2c4fd554342754e555589b9ef2f38c033911",
-      "processedSha256": "71bf3506cefdb5150864f8bb3f2cd32a43862e45fc17a9da2ab18a101d499d70",
-      "credit": "RFG"
+      "id": "faster",
+      "asset": "faster.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/faster.png",
+      "sha256": "2e2d14907fd7f7f2d2532dfe1caae4dcb195c443f0eacc379262e9dd08369d97",
+      "processedSha256": "00eb71b3c1a8afbc9b1e6c4c437c9795b61192e9b407df4099b658c08ef0a9de",
+      "recipe": "96px"
+    },
+    {
+      "id": "gopay",
+      "asset": "gopay.jpg",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/gopay.jpg",
+      "sha256": "adda08bf30fe5414b8db8c96d830a2051629326b7f2b6d78eed5de6da33ee84e",
+      "processedSha256": "270e5584ab99228a7daf3d23fb868e2d1a31d662d7c2d5c2243ee49637fd6d4d",
+      "recipe": "64px"
+    },
+    {
+      "id": "gpay",
+      "asset": "gpay.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/gpay.png",
+      "sha256": "0dd515012d9e97143868860b9ae4a12fc754109f0f63f2ce6b32100fda47a593",
+      "processedSha256": "11a0f9dd43d1cd8e5dba89fdf96828ff5e186350ab76ecb4c6c88eea1a64a445",
+      "recipe": "96px"
+    },
+    {
+      "id": "halcash",
+      "asset": "halcash.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/halcash.png",
+      "sha256": "adf0740d1e3f22e815c871e867f9018f1ab68e50219f816096b31d7213e44623",
+      "processedSha256": "eeb3ff5620128bb209142d3121fac25d81a3433f6fc89ca9f964e474c405704d",
+      "recipe": "96px"
+    },
+    {
+      "id": "interac",
+      "asset": "interac.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/interac.png",
+      "sha256": "1b82e7057e7673085c9189864836bb8912924f395481ec3dc1b1f405b3a4a340",
+      "processedSha256": "cb41b50ee8968df13d1c3df94c8949e5c754656bf9d557325d9d90ae9bfb71b4",
+      "recipe": "96px"
+    },
+    {
+      "id": "linepay",
+      "asset": "linepay.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/linepay.png",
+      "sha256": "fc680c248bf96bc37f909409ae996d634156d3454758e993d8824aa508bfa590",
+      "processedSha256": "2175dea5f1e15053b4eee4291896f4bbb30995f96803cb8194782b793e95df9d",
+      "recipe": "64px"
+    },
+    {
+      "id": "mbway",
+      "asset": "mbway.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/mbway.png",
+      "sha256": "5ad9e1250aa8916b17195c656a77a6b3f3a50e1e7899ccd559de3b92cff870ef",
+      "processedSha256": "6b89e1ecd10ff738ac48abdb9cfd65290d1ba94aafc5916af5a899f4117813a1",
+      "recipe": "96px"
+    },
+    {
+      "id": "mercadopago",
+      "asset": "mercadopago.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/mercadopago.png",
+      "sha256": "cd03411778ea8198fd9191cc9a62910b43d02ea6fcbefc351946a2e01afa167a",
+      "processedSha256": "825ce4ee53fa49d25a709d7a4de8c5de3d2b8213ea65f84fa26cad225b0321fc",
+      "recipe": "64px"
     },
     {
       "id": "moneygram",
@@ -80,17 +141,256 @@
       "sha256": "8c8f5f1f11f0e3ac41722bb74fcfe74f3fb40f0ddb4d4dce58fb095f1f9d5f17"
     },
     {
-      "id": "westernunion",
-      "asset": "westernunion.svg",
-      "source": "https://www.westernunion.com/us/en/home.html",
-      "sha256": "635be145e536635dece0a9ae4fcbce647a4ac7e13caad5a447941c84afbf1069"
+      "id": "mpesa",
+      "asset": "mpesa.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/mpesa.png",
+      "sha256": "beaba383bfc1fe455f5b8dd78dee0f2ffffca34d9516a8218e29515b143cdd54",
+      "processedSha256": "3d0e845a0996f1913bb9844f0317dd2e2c51f5001cc6e13b2e2dd39a690c5cf6",
+      "recipe": "96px"
+    },
+    {
+      "id": "n26",
+      "asset": "n26.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/n26.png",
+      "sha256": "bf2c3c69b7db807e9c3333ec9d8276dec9582af393669652b9578d9e5a371054",
+      "processedSha256": "e7821f3575587aacb7983dc6a1f9ce47121f5b19d78f50b5e68e4080eb51374b",
+      "recipe": "96px"
+    },
+    {
+      "id": "nequi",
+      "asset": "nequi.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/nequi.png",
+      "sha256": "09f128ce550773282cb9e4226549fecad555a23df73d2ad4cda323fa43686f28",
+      "processedSha256": "7ab89175391f3358621bf52ef2e4ba943e6226d156bfe9b7bfa9d289ae889faf",
+      "recipe": "96px"
+    },
+    {
+      "id": "payid",
+      "asset": "payid.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/payid.png",
+      "sha256": "b28c4cc26051759362bfa1ad8b5cd7061f9ea6a80c85f3c75ff06ee05c2807c0",
+      "processedSha256": "826c9834256f5e5bb3de62095373e490aa9440342dd1fda57105b2c521f3aaac",
+      "recipe": "96px"
+    },
+    {
+      "id": "paypal",
+      "asset": "paypal.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/paypal.png",
+      "sha256": "95ea8f3a2c7e363a6601fe408b9335747f897b5c01869e958c7b6e5bcfff60ed",
+      "processedSha256": "4e6009dae1393586ea0fb6cf40e24cab7c62b9a259c9a3c98bd5066ffc36f1df",
+      "recipe": "96px"
+    },
+    {
+      "id": "paysafe",
+      "asset": "paysafe.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/paysafe.png",
+      "sha256": "4945e74fea9825250d97244845fcd6705c595d9b59d678be22d9d48e63341b8d",
+      "processedSha256": "a4c8a7bb5d154f953dabdd6a2bb4f1d3cef882226010fcf3a4372cd6d7ef6e32",
+      "recipe": "96px"
+    },
+    {
+      "id": "paysera",
+      "asset": "paysera.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/paysera.png",
+      "sha256": "e2b2dc6db31c4c0e21504d1b366e996b659225103b7a4824215cde1d0de1c075",
+      "processedSha256": "3079fe318c9c89defbf0b1b81a65a0f984d842f9b4bce73f716c6227202f4c3c",
+      "recipe": "96px"
     },
     {
       "id": "perfectmoney",
       "asset": "perfectmoney.png",
       "source": "https://upload.wikimedia.org/wikipedia/commons/f/ff/Perfect_Money.png",
       "sha256": "55da3e5af61df02937bbb804a766eab4d74f1b487f199a8f2c543ab5b186eaab",
-      "processedSha256": "f06e754b5904881f2f6f9191085a106e4d0418b02e34f9b518b0aba014e965b6"
+      "processedSha256": "f06e754b5904881f2f6f9191085a106e4d0418b02e34f9b518b0aba014e965b6",
+      "recipe": "64px"
+    },
+    {
+      "id": "pix",
+      "asset": "pix.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/pix.png",
+      "sha256": "ff7ccb268832743e28916d771c59b5c56e824e3bf78841390627eb2c45f8d2e7",
+      "processedSha256": "d3e73f287df4562188c40e73ff101fb727068098a2e1f7774bff2aa250c0d93d",
+      "recipe": "96px"
+    },
+    {
+      "id": "pouch",
+      "asset": "pouch.jpg",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/pouch.jpg",
+      "sha256": "fa899c6f4051fef68949561c781a5bd5ff447298fa54bba8b0dd4dccbca1ebf5",
+      "processedSha256": "f896c255f80c0cf1a67a3098d6cfbf99e2828233b50925f30c06fd587acaa0c6",
+      "recipe": "64px"
+    },
+    {
+      "id": "promptpay",
+      "asset": "promptpay.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/promptpay.png",
+      "sha256": "8402cf10a4e6481484adfbb7e6354aea93463a2964c17f068aec2b7684d104ae",
+      "processedSha256": "b02f310c2cc0d6e3eae59273ced91d976457a9c03beaa52a2f4a525980c81dec",
+      "recipe": "96px"
+    },
+    {
+      "id": "revolut",
+      "asset": "revolut.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/revolut.png",
+      "sha256": "9f07f82a425d3e00187ffa1ff70682ca45523d493110a013ff399bd8a3f8b966",
+      "processedSha256": "c7c2865005748639be455132668f55fd6e9ee1fe1ac88bf44e71d789f86168df",
+      "recipe": "96px"
+    },
+    {
+      "id": "sberbank",
+      "asset": "sberbank.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/sberbank.png",
+      "sha256": "ec4b5a3035665be15f5237b3439f7fb8c70756f0fddca6d982e7f5493e980943",
+      "processedSha256": "0a17fa1185044e8a62eaa525963a8f19e9325adf4ad627269cda6f7212cf20ff",
+      "recipe": "64px"
+    },
+    {
+      "id": "sbp",
+      "asset": "sbp.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/sbp.png",
+      "sha256": "3ddd60dbf35075eb310f063acfe5cabd19ff43da42aae65eeb0c8a44a07677a2",
+      "processedSha256": "ca2e604be7640bae7365ab10bb4ddb8f10fc1158660d70fd087f86b92fd61f48",
+      "recipe": "64px"
+    },
+    {
+      "id": "sepa",
+      "asset": "sepa.jpg",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/sepa.jpg",
+      "sha256": "360c827fb125efbd2be18bd0cfab96926c1cb61bc0d37fd7c3bb230c3197e8a1",
+      "processedSha256": "41fd13ddfef2bc57bdc8eb1a623522996abf4ec97bf9957cceff484886df6dc9",
+      "recipe": "96px"
+    },
+    {
+      "id": "shakepay",
+      "asset": "shakepay.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/shakepay.png",
+      "sha256": "64228e8c1ed3669ff7a0e42ed7615712be63862531b6c1969082ef978e0d063f",
+      "processedSha256": "87150f544ca51db8e1a6a987eade17cb8ddd73ba87bfa9505c08fd8cad5116cd",
+      "recipe": "96px"
+    },
+    {
+      "id": "sinpe",
+      "asset": "sinpe.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/sinpe.png",
+      "sha256": "2f6f210f17b133eb273dbec7e82d10e5444684750f28c2aaeebfcd7009d29859",
+      "processedSha256": "7246cf9516cffec93d8b82d98e0473c8807420114ca133dcb8c834ab63677c04",
+      "recipe": "96px"
+    },
+    {
+      "id": "spei",
+      "asset": "spei.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/spei.png",
+      "sha256": "cd628ee2561e2bc908222fc284f75590bd95bcd003003d002de5f9829285624c",
+      "processedSha256": "b014e163ef2bd7dbe696a14881bbfd3964353e9e147dcf0c531a748b7aed007d",
+      "recipe": "96px"
+    },
+    {
+      "id": "strike",
+      "asset": "strike.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/strike.png",
+      "sha256": "fbef451a4dbda3cc8d485d5ae1228d86b2a6aa350c7a11139e8355b421232ee1",
+      "processedSha256": "4ff850df55e269a1fad227467e8eb3878626d54f149fb7514d7b169c8e512be9",
+      "recipe": "96px"
+    },
+    {
+      "id": "swish",
+      "asset": "swish.png",
+      "source": "https://www.swish.nu/apple-touch-icon.png",
+      "sha256": "70b88d080e1930589e13e118be5e2c4fd554342754e555589b9ef2f38c033911",
+      "processedSha256": "71bf3506cefdb5150864f8bb3f2cd32a43862e45fc17a9da2ab18a101d499d70",
+      "credit": "RFG",
+      "recipe": "64px"
+    },
+    {
+      "id": "tinkoff",
+      "asset": "tinkoff.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/tinkoff.png",
+      "sha256": "87533060a1bab50db2174b73e500c9d072b88c00d69e32906f09c8e185aa7f69",
+      "processedSha256": "cb29c7577b5d26fc8d49d945b423abf866bbaa6581f6004b711b2feabc50d1fd",
+      "recipe": "64px"
+    },
+    {
+      "id": "twint",
+      "asset": "twint.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/twint.png",
+      "sha256": "8b0b79cd9e585e6bfc84ba3fef39014f2420ac65c3ceaa88da156ec42e8e3b82",
+      "processedSha256": "c42784f1ecd68bbdc6ebbf1ae3459b3ee47dc92c0fa54e8ebb45954f4aad7213",
+      "recipe": "96px"
+    },
+    {
+      "id": "upi",
+      "asset": "upi.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/upi.png",
+      "sha256": "8a4d02340d96fd6a29e272fe0f7ae4fe4d9ccf00b530b96c2866cb92abb3e5bf",
+      "processedSha256": "9888c26db63ee2dea2d6b6c43a53ba64b305008d49ead5d4df056f8f8b25720c",
+      "recipe": "96px"
+    },
+    {
+      "id": "venmo",
+      "asset": "venmo.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/venmo.png",
+      "sha256": "6146c5e27845c50a6503bc2fcfd8b011ce39b00d65d7c5a2004a9f0388319042",
+      "processedSha256": "9a6faadc16ca9e4214fc2f102ed74139dd543a7dea539be34639c08b2025fed6",
+      "recipe": "96px"
+    },
+    {
+      "id": "verse",
+      "asset": "verse.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/verse.png",
+      "sha256": "1a11d6ae68c9e26f73759dd743e6e3b1d634673f28e12f35e9954b2001b64c24",
+      "processedSha256": "9b4c3d81eea0c29b512321b91310eda0510584713094174f01db642ee51a8e84",
+      "recipe": "96px"
+    },
+    {
+      "id": "vivid",
+      "asset": "vivid.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/vivid.png",
+      "sha256": "d9022864cc9d31d4794f0371314a8ec57ee798e486ed41104a4151542e13d2b9",
+      "processedSha256": "f561e0f1e18b95e1b199839e943ab1054d8fb3ef2cf7064178fe33ac7cc391e3",
+      "recipe": "96px"
+    },
+    {
+      "id": "wechatpay",
+      "asset": "wechatpay.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/wechatpay.png",
+      "sha256": "4ef4ce505e915528d1b739b851c914a54ee96d97d2de1ba02dc6d9110a1a59f1",
+      "processedSha256": "1d83cb2495664ede296e52b7eb2b8942d1496be7b9ba04ed61be0781464e22f0",
+      "recipe": "64px"
+    },
+    {
+      "id": "westernunion",
+      "asset": "westernunion.svg",
+      "source": "https://www.westernunion.com/us/en/home.html",
+      "sha256": "635be145e536635dece0a9ae4fcbce647a4ac7e13caad5a447941c84afbf1069"
+    },
+    {
+      "id": "wise",
+      "asset": "wise.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/wise.png",
+      "sha256": "91d974ebe2ccd7e2fcfe4d5697f8d90425710f638288829cc659fb4ceb216f73",
+      "processedSha256": "01813949f1698582b5952ef12d08d2fc0cf09b2c78ea0a4c925c635c047a78d7",
+      "recipe": "96px"
+    },
+    {
+      "id": "zelle",
+      "asset": "zelle.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/zelle.png",
+      "sha256": "2fbdbac0de65a196d720e1931f399d7132ccbb64ffba51b1ec7319a98a7a39e5",
+      "processedSha256": "06faf5ee437a8adde3fa749687b3ded390cd49797a6c72fb4d0ead7a631be7de",
+      "recipe": "96px"
     }
-  ]
+  ],
+  "repositoryAssets": {
+    "note": "These generic icons match the files at the same paths in the initial Arket snapshot. Their upstream source and authorship are unverified.",
+    "files": [
+      {
+        "asset": "cash.svg",
+        "sha256": "1207ccf51209d4a0f092e1d04fe3270344d82387325bccd13c00273f4fb77c49"
+      },
+      {
+        "asset": "transfer.svg",
+        "sha256": "bb772077a3cfdd6680cedbcc4eaf9ce8e43e6f6e7d402b4a899036371dbd7c47"
+      }
+    ]
+  }
 }
