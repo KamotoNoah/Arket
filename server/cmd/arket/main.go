@@ -101,17 +101,17 @@ func main() {
 			os.Exit(2)
 		}
 	}
-	addr := flag.String("addr", "127.0.0.1:8195", "local listen address")
-	origin := flag.String("origin", pin.Origin, "optional fixed browser origin; default follows request host (Vite: http://127.0.0.1:8195)")
+	addr := flag.String("addr", "127.0.0.1:8195", "coordinator listen address")
+	origin := flag.String("origin", pin.Origin, "fixed browser origin (HTTPS required on mainnet, defaults to request host for local development)")
 	web := flag.String("web", "../web/dist", "built frontend directory")
-	fixture := flag.Bool("fixture", false, "seed two simulated listings on an isolated database")
+	fixture := flag.Bool("fixture", false, "seed two simulated listings in an isolated database (unpinned Mutinynet builds only)")
 
-	disputeAcceptance := flag.Bool("isolated-bitcoin-disputes", false, "dedicated loopback Mutinynet dispute acceptance only; never the development coordinator")
+	disputeAcceptance := flag.Bool("isolated-bitcoin-disputes", false, "use isolated loopback relays for dispute tests (unpinned Mutinynet builds only)")
 	// Isolated fixtures may shift the coordinator's business clock so a test can
 	// obtain a genuinely signed, already-elapsed payment window. Production
 	// rejects the flag.
 	fixtureClockOffset := flag.Int64("fixture-clock-offset", 0, "fixture only: seconds to shift the coordinator business clock")
-	arbiterKey := flag.String("arbiter-key", "", "private persistent test arbiter key file; required for funded trades")
+	arbiterKey := flag.String("arbiter-key", "", "persistent private arbiter key file required for funded trades")
 	envFile := flag.String("env-file", ".env", "deployment environment file")
 	serviceRelays := flag.String("service-relays", "", "one to three coordinator and recovery relay URLs, comma separated")
 	serviceKey := flag.String("service-key", "", "persistent private service envelope key file")
@@ -124,7 +124,7 @@ func main() {
 	checkMarket := flag.Bool("check-market-config", false, "validate market settings without starting the coordinator or connecting to services")
 	checkSchema := flag.Bool("check-schema", false, "check the existing database schema without changes or starting the server")
 	descriptor := flag.String("treasury-descriptor", pin.TreasuryDescriptor, "public BIP86 receive descriptor")
-	adminKey := flag.String("admin-pubkey", "", "Amber dashboard public key (hex)")
+	adminKey := flag.String("admin-pubkey", "", "Amber dashboard public key (hex or npub)")
 	showProfile := flag.Bool("release-profile", false, "print the compiled network and coordinator identity and exit")
 	flag.Parse()
 	if packagedDescriptor != "" && (*origin != pin.Origin || *servicePin != pin.Service || *descriptor != pin.TreasuryDescriptor || *fixture || *disputeAcceptance) {
@@ -373,7 +373,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer listener.Close()
-	slog.Info("Arket local coordinator ready", "address", listener.Addr().String(), "fixture", *fixture)
+	slog.Info("Arket coordinator listening", "network", deployment.Network, "coordinator", deployment.Coordinator, "address", listener.Addr().String(), "fixture", *fixture)
 	waitTelegram := runTelegram(ctx, db, bot)
 	go db.CleanExpiredSessions(ctx)
 	go api.MonitorEscrow(ctx)

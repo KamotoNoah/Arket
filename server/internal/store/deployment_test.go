@@ -4,8 +4,6 @@ import (
 	"context"
 	"os"
 	"testing"
-
-	"arket/server/internal/market"
 )
 
 func TestDatabaseDeploymentBoundary(t *testing.T) {
@@ -28,7 +26,7 @@ func TestDatabaseDeploymentBoundary(t *testing.T) {
 	}
 	other := "mainnet"
 	if network == other {
-		other = market.Network
+		other = "mutinynet"
 	}
 	if err = db.CheckDeployment(ctx, other, coordinator); err == nil {
 		t.Fatal("accepted another network")

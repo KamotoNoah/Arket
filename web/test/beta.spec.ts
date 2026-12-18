@@ -80,7 +80,7 @@ test("the packaged normal build opens from another directory with a matching loc
   });
   await test.step("Packaged coordinator starts",()=>new Promise<void>((done,reject)=>{
    child!.once("error",reject);child!.once("exit",()=>reject(new Error("Packaged coordinator exited before startup.")));
-   child!.stderr!.on("data",value=>{if(String(value).includes("Arket local coordinator ready"))done();});
+   child!.stderr!.on("data",value=>{if(String(value).includes("Arket coordinator listening"))done();});
   }),{timeout:10000});
   // The current contract accepts any well-formed serving Host (deployments
   // may sit behind any name or TLS proxy) but rejects malformed authorities,
@@ -112,7 +112,7 @@ test("the packaged normal build opens from another directory with a matching loc
   expect(relayRoutes?.length).toBeGreaterThan(0);
   const bootstrap=await context.request.get(url+"/service.json");
   expect(bootstrap.ok()).toBe(true);
-  expect((await bootstrap.json()).relays).toEqual(relayRoutes);
+  expect(await bootstrap.json()).toMatchObject({network:"mutinynet",coordinator:"arket-local-v1",relays:relayRoutes});
   const external:string[]=[];await context.route("https://**",route=>{external.push(route.request().url());return route.abort();});
   const page=await context.newPage();await page.goto(url);await createWallet(page);
   await navigate(page,"Market");

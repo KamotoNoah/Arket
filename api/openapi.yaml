@@ -1,16 +1,17 @@
 openapi: 3.0.3
 info:
-  title: Arket local coordinator
+  title: Arket coordinator
   version: 0.1.0
 servers:
-  - url: http://127.0.0.1:8086
+  - url: /
+    description: Same origin as the Arket deployment
 paths:
   /service.json:
     get:
       operationId: serviceConnection
       responses:
         "200":
-          description: App-hosted fixed service pin and relay route
+          description: Deployment identity, service public key and browser relay routes
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ServiceConnection" }
@@ -19,6 +20,22 @@ paths:
       operationId: operationalHealth
       responses:
         "200": { description: Process is running }
+  /readyz:
+    get:
+      operationId: operationalReadiness
+      responses:
+        "200":
+          description: Database reachable and a signed relay round trip verified within the last 45 seconds
+          content:
+            text/plain:
+              schema: { type: string }
+              example: "ok\n"
+        "503":
+          description: Database unavailable, service channel missing or no recent verified relay round trip
+          content:
+            text/plain:
+              schema: { type: string }
+              example: "unavailable\n"
 components:
   schemas:
     DeploymentNetwork:
