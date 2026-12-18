@@ -170,8 +170,8 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
 });
 
 
-for(const mode of ['navigation','lost acceptance','offer paused','offer closed after refusal'] as const)test(`approved contribution continues through ${mode} without a replacement`,async({browser})=>{
- test.setTimeout(120000);const role=mode==='navigation'?'buyer':'seller',f=await boardingFixture(),contexts=await Promise.all([browser.newContext(),browser.newContext({viewport:{width:390,height:844}})]),pages=await Promise.all(contexts.map(c=>c.newPage()));
+for(const mode of ['navigation','lost acceptance','offer paused','offer closed after refusal','withdrawal and lost refund reply'] as const)test(`approved contribution continues through ${mode} without a replacement`,async({browser})=>{
+ test.setTimeout(120000);const role=mode==='navigation'||mode==='withdrawal and lost refund reply'?'buyer':'seller',f=await boardingFixture(),contexts=await Promise.all([browser.newContext(),browser.newContext({viewport:{width:390,height:844}})]),pages=await Promise.all(contexts.map(c=>c.newPage()));
  let held:ReturnType<typeof f.holdArkSubmit>|undefined;const matchIDs=new Set<string>();
  let droppedReceipt=false;
  let releaseReply!:()=>void,releaseStarted!:()=>void;
@@ -226,6 +226,43 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
    await expect(room.getByRole('button',{name:/Check progress|accept offer/i})).toHaveCount(0);
    await expect(taker.locator('[data-wallet-balance]')).toContainText('300,000');
    expect(f.calls.submitArk).toBe(2);
+   return;
+  }
+  if(mode==='withdrawal and lost refund reply'){
+   // Hold only the seller's sale and deposit. The buyer can withdraw the
+   // listing and recover its own bond before the contribution arrives.
+   held=f.holdArkSubmit(105000);
+   await confirmFundedTake(taker);
+   await held.entered;
+   await confirmTradeAction(maker,'Close offer');
+   await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','withdrawn');
+   await expect(maker.locator('[data-wallet-balance]')).toContainText('300,000');
+   const withdrawn=await f.trade(id);
+   expect(withdrawn.taker).toBeFalsy();
+   const restoreDelivery=f.serviceHook(async(request,phase)=>{
+    if(request.operation!=='take'||phase!=='reply')return;
+    const data=JSON.parse(request.payload);
+    if(data.phase==='return'&&data.signed.command.trade_id===id){
+     droppedReceipt=true;
+     return false;
+    }
+   });
+   held.release();
+   await expect.poll(()=>droppedReceipt,{timeout:30000}).toBe(true);
+   await expect(taker.getByText(/Returning your 105,000 sats/).first()).toBeVisible();
+   expect(f.calls.finalizeArk).toBe(3);
+   await taker.reload();
+   restoreDelivery();
+   await unlockWallet(taker);
+   await navigate(taker,'Home');
+   await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(4);
+   await expect(taker.locator('[data-wallet-balance]')).toContainText('300,000');
+   await navigate(taker,'Market');
+   await expect(taker.locator(`[data-offer-id="${id}"]`)).toHaveCount(0);
+   await expect(taker.getByText(/exact keys|payout destination|couldn’t be accepted/i)).toHaveCount(0);
+   expect((await f.trade(id)).revision).toBe(withdrawn.revision);
+   expect(new Set(f.serviceCalls.filter(c=>c.trade===id&&c.takePhase).map(c=>c.command)).size).toBe(1);
+   expect(f.calls.submitArk).toBe(4);
    return;
   }
   if(mode!=='lost acceptance')held=f.holdArkSubmit();await lockApprovedTake(taker);

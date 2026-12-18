@@ -25,7 +25,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,6 +142,64 @@ func TestTakerRecordsPairingAfterOutputSweep(t *testing.T) {
 	}
 }
 
+// Race against the same trade, then simulate both clients losing their replies.
+// Only the winning command may add its exact contribution or advance the row.
+func raceTradeCommands(t *testing.T, before wire.Trade, reader *tradeIndexer, a *browser, first wire.SignedTradeCommand, b *browser, second wire.SignedTradeCommand) wire.Trade {
+	t.Helper()
+	clients := [2]*browser{a, b}
+	commands := [2]wire.SignedTradeCommand{first, second}
+	var replies [2]wire.ServiceResponse
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range clients {
+		wg.Go(func() {
+			<-start
+			replies[i] = clients[i].invoke("command", commands[i])
+		})
+	}
+	close(start)
+	wg.Wait()
+	winner := 0
+	if replies[1].Status == 200 {
+		winner = 1
+	}
+	loser := 1 - winner
+	if replies[winner].Status != 200 || replies[loser].Status != 409 {
+		t.Fatalf("%s vs %s: got %d and %d", first.Command.Action, second.Command.Action, replies[0].Status, replies[1].Status)
+	}
+	reads := reader.reads
+	var receipt wire.Receipt
+	again := clients[winner].call(t, "command", commands[winner], 200, &receipt)
+	if string(again) != replies[winner].Payload || reader.reads != reads {
+		t.Fatal("replaying the winner changed its receipt or queried Ark again")
+	}
+	clients[loser].call(t, "command", commands[loser], 409, nil)
+	current, err := a.api.Store.PublicTrade(t.Context(), before.Id)
+	revision, parseErr := market.Decimal(before.Revision)
+	won := commands[winner].Command
+	if err != nil || parseErr != nil || current.Revision != strconv.FormatInt(revision+1, 10) ||
+		receipt.CommandId != won.CommandId || receipt.Trade.Revision != current.Revision || receipt.Trade.State != current.State {
+		t.Fatal("expected one committed transition matching the recovered receipt", err)
+	}
+	original, err := market.ReadDetails(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := original.Locks
+	if won.Action == "match" {
+		payload, err := market.DecodeTradePayload(won.Payload)
+		if err != nil || len(payload.Locks) != 1 || current.Taker == nil || *current.Taker != won.Actor {
+			t.Fatal("winner did not supply exactly one contribution", err)
+		}
+		want = append(want, payload.Locks[0])
+	}
+	after, err := market.ReadDetails(current)
+	if err != nil || after.Generation != original.Generation || !slices.Equal(after.Locks, want) {
+		t.Fatal("competing commands or retries changed the escrow", err)
+	}
+	return current
+}
+
 func TestWithdrawalReservesAgainstMatchAndRetainsExactReceipt(t *testing.T) {
 	db, _ := setup(t)
 	authority, err := market.NewAuthority("")
@@ -185,46 +242,10 @@ func TestWithdrawalReservesAgainstMatchAndRetainsExactReceipt(t *testing.T) {
 	maker.call(t, "command", tradeSigned(maker, listed, "withdraw", market.TradePayload{Payout: &altered}), 409, nil)
 	withdraw := tradeSigned(maker, listed, "withdraw", market.TradePayload{Payout: &fixture.Payout})
 	match := taker.prepareFixtureTake(t, listed, taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil))
-	start := make(chan struct{})
-	statuses := make(chan int, 2)
-	var wg sync.WaitGroup
-	for _, entry := range []struct {
-		b *browser
-		c wire.SignedTradeCommand
-	}{{maker, withdraw}, {taker, match}} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			response := entry.b.invoke("command", entry.c)
-
-			statuses <- response.Status
-		}()
-	}
-	close(start)
-	wg.Wait()
-	close(statuses)
-	got := []int{}
-	for code := range statuses {
-		got = append(got, code)
-	}
-	sort.Ints(got)
-	if len(got) != 2 || got[0] != 200 || got[1] != 409 {
-		t.Fatalf("match/withdraw statuses: %v", got)
-	}
-	current, err := db.PublicTrade(context.Background(), listed.Id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := raceTradeCommands(t, listed, reader, maker, withdraw, taker, match)
 	if current.State == "withdrawing" {
 		if current.Taker != nil {
 			t.Fatal("withdrawal retained a match")
-		}
-		reads := reader.reads
-		first := maker.call(t, "command", withdraw, 200, nil)
-		again := maker.call(t, "command", withdraw, 200, nil)
-		if string(first) != string(again) || reader.reads != reads {
-			t.Fatal("withdrawal retry changed receipt or rescanned Ark")
 		}
 	} else if current.State == "matched" {
 		if current.Taker == nil {
@@ -525,32 +546,8 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 	wrong.Principal = "123457"
 	bad := signFixtureTrade(a, listed, "match", wrong)
 	a.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: bad}, 409, nil)
-	statuses := make(chan int, 2)
-	var wg sync.WaitGroup
-	for _, entry := range []struct {
-		b *browser
-		c wire.SignedTradeCommand
-	}{{a, ca}, {b, cb}} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			response := entry.b.invoke("command", entry.c)
-
-			statuses <- response.Status
-		}()
-	}
-	wg.Wait()
-	close(statuses)
-	var got []int
-	for code := range statuses {
-		got = append(got, code)
-	}
-	sort.Ints(got)
-	if len(got) != 2 || got[0] != 200 || got[1] != 409 {
-		t.Fatalf("match statuses: %v", got)
-	}
-	current, e := db.PublicTrade(context.Background(), listed.Id)
-	if e != nil || current.State != "matched" || current.Taker == nil {
+	current := raceTradeCommands(t, listed, reader, a, ca, b, cb)
+	if current.State != "matched" || current.Taker == nil {
 		t.Fatal("atomic match missing")
 	}
 	if current.MakerBondSats != "10000" || current.MinimumSats == nil || *current.MinimumSats != "100000" || current.MaximumSats == nil || *current.MaximumSats != "200000" {
@@ -877,41 +874,8 @@ func TestCooperativeCancellationRacesPaymentAndRelease(t *testing.T) {
 					competing = tradeSigned(seller, f.trade, "release", releaseApproval(t, f.release))
 					competitor = seller
 				}
-				start := make(chan struct{})
-				codes := make(chan int, 2)
-				var wg sync.WaitGroup
-				for _, job := range []struct {
-					b *browser
-					c wire.SignedTradeCommand
-				}{{seller, cancel}, {competitor, competing}} {
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
-						<-start
-						response := job.b.invoke("command", job.c)
-
-						codes <- response.Status
-					}()
-				}
-				close(start)
-				wg.Wait()
-				close(codes)
-				statuses := []int{}
-				for code := range codes {
-					statuses = append(statuses, code)
-				}
-				sort.Ints(statuses)
-				if len(statuses) != 2 || statuses[0] != 200 || statuses[1] != 409 {
-					t.Fatalf("race statuses %v", statuses)
-				}
-				current := f.current()
+				current := raceTradeCommands(t, f.trade, reader, seller, cancel, competitor, competing)
 				if current.State == "cancelling" {
-					reads := reader.reads
-					first := seller.call(t, "command", cancel, 200, nil)
-					again := seller.call(t, "command", cancel, 200, nil)
-					if string(first) != string(again) || reader.reads != reads {
-						t.Fatal("lost response changed exact receipt or rescanned")
-					}
 					seller.call(t, "command", tradeSigned(seller, current, "refund", market.TradePayload{Payout: &f.refund}), 409, nil)
 					buyer.call(t, "command", tradeSigned(buyer, current, "paid", paymentApproval(t, current)), 409, nil)
 					seller.call(t, "command", tradeSigned(seller, current, "release", releaseApproval(t, f.release)), 409, nil)
@@ -1005,37 +969,9 @@ func TestCancellationAcceptanceRacesUndo(t *testing.T) {
 				if action == "retract" {
 					actor = f.seller
 				}
-				start := make(chan struct{})
-				codes := make(chan int, 2)
-				var wg sync.WaitGroup
-				for _, job := range []struct {
-					b *browser
-					c wire.SignedTradeCommand
-				}{
-					{actor, tradeSigned(actor, pending, action, market.TradePayload{})},
-					{f.buyer, tradeSigned(f.buyer, pending, "refund", market.TradePayload{Payout: &f.refund})},
-				} {
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
-						<-start
-						response := job.b.invoke("command", job.c)
-
-						codes <- response.Status
-					}()
-				}
-				close(start)
-				wg.Wait()
-				close(codes)
-				got := []int{}
-				for code := range codes {
-					got = append(got, code)
-				}
-				sort.Ints(got)
-				if len(got) != 2 || got[0] != 200 || got[1] != 409 {
-					t.Fatalf("accept/undo statuses %v", got)
-				}
-				current := f.current()
+				undo := tradeSigned(actor, pending, action, market.TradePayload{})
+				accept := tradeSigned(f.buyer, pending, "refund", market.TradePayload{Payout: &f.refund})
+				current := raceTradeCommands(t, pending, f.reader, actor, undo, f.buyer, accept)
 				if current.State == "payment_sent" {
 					// Also exercise the irreversible boundary deterministically when undo won.
 					f.seller.call(t, "command", tradeSigned(f.seller, current, "cancel", market.TradePayload{PreviousState: "payment_sent", Payout: &f.refund}), 200, &receipt)
@@ -1101,24 +1037,7 @@ func TestMatchedCancellationRacesPaymentReadiness(t *testing.T) {
 			}
 			approval := tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Payout: &f.release, Refresh: f.refresh})
 			cancel := tradeSigned(f.seller, f.trade, "cancel", market.TradePayload{PreviousState: "matched", Payout: &f.refund})
-			start := make(chan struct{})
-			codes := make(chan int, 2)
-			for _, job := range []struct {
-				b *browser
-				c wire.SignedTradeCommand
-			}{{f.buyer, approval}, {f.seller, cancel}} {
-				go func() {
-					<-start
-					codes <- job.b.invoke("command", job.c).Status
-				}()
-			}
-			close(start)
-			got := []int{<-codes, <-codes}
-			sort.Ints(got)
-			if !slices.Equal(got, []int{200, 409}) {
-				t.Fatalf("cancel/readiness statuses %v", got)
-			}
-			current := f.current()
+			current := raceTradeCommands(t, f.trade, f.reader, f.buyer, approval, f.seller, cancel)
 			after, err := market.ReadDetails(current)
 			if err != nil || !slices.Equal(after.Locks, d.Locks) || len(after.Funding) != 0 {
 				t.Fatal("race changed the secured contributions", err)
@@ -1128,12 +1047,10 @@ func TestMatchedCancellationRacesPaymentReadiness(t *testing.T) {
 				if after.Cancellation != nil || after.Payout == nil || after.ReadinessRenewal == nil {
 					t.Fatal("readiness committed without the exact payout and renewal")
 				}
-				f.seller.call(t, "command", cancel, 409, nil)
 			case "cancelling":
 				if after.Cancellation == nil || after.Payout != nil || after.PaymentReadyAt != 0 {
 					t.Fatal("cancellation committed with payment authority")
 				}
-				f.buyer.call(t, "command", approval, 409, nil)
 			default:
 				t.Fatal("unexpected race outcome", current.State)
 			}
@@ -1601,26 +1518,7 @@ func TestDisputeRacesSettlementAndCancellation(t *testing.T) {
 					payload.Payout = &f.refund
 				}
 				competing := tradeSigned(competitor, current, wire.TradeCommandAction(other), payload)
-				start := make(chan struct{})
-				codes := make(chan int, 2)
-				for _, job := range []struct {
-					b *browser
-					c wire.SignedTradeCommand
-				}{{f.buyer, opening}, {competitor, competing}} {
-					go func() {
-						<-start
-						response := job.b.invoke("command", job.c)
-
-						codes <- response.Status
-					}()
-				}
-				close(start)
-				results := []int{<-codes, <-codes}
-				sort.Ints(results)
-				if !slices.Equal(results, []int{200, 409}) {
-					t.Fatalf("race: %v", results)
-				}
-				current = f.current()
+				current = raceTradeCommands(t, current, f.reader, f.buyer, opening, competitor, competing)
 				d, _ = market.ReadDetails(current)
 				if len(d.Locks) != market.EscrowLockCount || len(d.Funding) != 0 {
 					t.Fatal("race changed the number of escrow contributions")

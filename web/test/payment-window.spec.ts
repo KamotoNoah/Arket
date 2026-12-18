@@ -3,7 +3,7 @@ import { ArkAddress } from "@arkade-os/sdk";
 import { details } from "../src/trade/model";
 import { boardingFixture } from "./boarding-fixture";
 import {confirmOffer,prepareOfferReview,confirmTradeAction,navigate,openSettingsSection,openSavedTrade} from "../../scripts/live-browser";
-import {receiveArkAddress,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
+import {interruptApproval,receiveArkAddress,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
 
 // The payment-and-confirmation policy through the real browser → Go stack:
 // matching fixes the amount and the agreed four-hour-or-longer duration but
@@ -12,7 +12,7 @@ import {receiveArkAddress,unlockWallet,createConnectedWallet,setupParticipants} 
 // configuration never move it; and the agreed time passing never blocks a
 // valid payment report or the seller's exact release.
 const delivery = (page: Page) => page.locator("[data-trade-id]");
-test("payment window: funding starts the one clock, it survives reload, and late reporting and release still work", async ({ browser }) => {
+test("payment window: funding starts one clock and a lost payment report reply survives buyer restart", async ({ browser }) => {
   test.setTimeout(420000);
   const f = await boardingFixture();
   const viewport = { width: 1440, height: 900 };
@@ -93,22 +93,36 @@ test("payment window: funding starts the one clock, it survives reload, and late
     const again = details(await f.trade(id));
     expect(again.deadline).toBe(funded.deadline);
     expect(again.timingProof!.signature).toBe(funded.timingProof!.signature);
-    // The buyer reports the payment; the seller releases the exact normal
-    // payout. Both stay available, with no deadline-driven guard.
     await expect(maker.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
-    await taker.getByRole("button", { name: /^I've sent / }).click();
-    await taker.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
+    const report=taker.getByRole("button", { name: /^I've sent / });
+    const release=maker.getByRole("button",{name:"Release Bitcoin",exact:true});
+    await expect(release).toHaveCount(0);
+    await report.click();
+    const oneReport=await interruptApproval(f,id,taker,"paid",()=>
+      taker.getByRole("button",{name:"Confirm payment sent",exact:true}).click());
+    await openSavedTrade(taker,id);
+    await expect(delivery(taker)).toHaveAttribute("data-trade-state","payment_sent");
+    await expect(taker.locator("#trade-next-action")).toContainText("Waiting for seller confirmation");
+    await expect(report).toHaveCount(0);
     await expect(room).toHaveAttribute("data-trade-state", "payment_sent", { timeout: 30000 });
-    await expect(maker.getByRole("button", { name: "Release Bitcoin", exact: true })).toBeEnabled({ timeout: 30000 });
+    await expect(maker.locator("#trade-next-action")).toContainText("Check that you received it");
+    await expect(release).toBeEnabled({ timeout: 30000 });
+    const reported=details(await f.trade(id));
+    expect(reported.timingProof).toEqual(funded.timingProof);
+    expect(reported.locks).toEqual(funded.locks);
+    expect(f.calls).toMatchObject({submitArk:3,finalizeArk:3});
     await confirmTradeAction(maker, "Release Bitcoin");
     await expect(room).toHaveAttribute("data-trade-state", "completed", { timeout: 60000 });
+    await expect(delivery(taker)).toHaveAttribute("data-trade-state","completed",{timeout:30000});
+    oneReport();
+    expect(f.calls).toMatchObject({submitArk:4,finalizeArk:4});
     expect(errors).toEqual([]);
   } finally {
     await makerContext.close(); await takerContext.close(); await f.close();
   }
 });
 
-test("payment window: an elapsed chat window keeps reporting and release available", async ({ browser }) => {
+test("payment window: after chat closes, a lost release reply survives seller restart with the buyer offline", async ({ browser }) => {
   test.setTimeout(300000);
   const f = await boardingFixture({ fundingLifetime: 30 * 86400 });
   const viewport = { width: 1440, height: 900 };
@@ -165,8 +179,26 @@ test("payment window: an elapsed chat window keeps reporting and release availab
     await maker.clock.setFixedTime(new Date());
     await maker.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await takerContext.setOffline(true);
-    await confirmTradeAction(maker, "Release Bitcoin");
-    await expect(room).toHaveAttribute("data-trade-state", "completed", { timeout: 60000 });
+    const oneRelease=await interruptApproval(f,id,maker,"release",()=>confirmTradeAction(maker,"Release Bitcoin"));
+    // The seller's worker must settle the approved payout without another
+    // confirmation, opening the room, or the buyer coming back online.
+    await expect.poll(async()=>(await f.trade(id)).state,{timeout:60000}).toBe("completed");
+    await takerContext.setOffline(false);
+    await taker.reload();
+    await unlockWallet(taker);
+    for(const [page,receipt,balance] of [
+      [maker,"The buyer received the Bitcoin.","299,500"],
+      [taker,"Your Bitcoin is ready to spend.","499,000"],
+    ] as const){
+      await openSavedTrade(page,id,true);
+      await expect(delivery(page)).toHaveAttribute("data-trade-state","completed");
+      await expect(page.locator(".exchange-receipt")).toContainText(receipt);
+      await expect(page.getByRole("button",{name:/^I've sent |^Release Bitcoin$|^Ask to cancel$/})).toHaveCount(0);
+      await navigate(page,"Home");
+      await expect(page.locator("[data-wallet-balance]")).toContainText(balance,{timeout:30000});
+    }
+    oneRelease();
+    expect(f.calls).toMatchObject({submitArk:4,finalizeArk:4});
     expect(errors).toEqual([]);
   } finally {
     await makerContext.close(); await takerContext.close(); await f.close();

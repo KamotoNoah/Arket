@@ -158,6 +158,31 @@ export async function setupParticipants(pages: Page[], setup:(page:Page)=>Promis
   const results=await Promise.allSettled(pages.map(setup));
   for(const result of results)if(result.status==="rejected")throw result.reason;
 }
+// Interrupt the approving wallet after the coordinator has acted, before the
+// wallet can store its receipt. Recovery may retry the same signed request.
+export async function interruptApproval(f:Awaited<ReturnType<typeof boardingFixture>>,id:string,page:Page,
+  action:"paid"|"release"|"evidence"|"withdraw",approve:()=>Promise<void>){
+  let lost:string|undefined;
+  const stop=f.serviceHook(async(request,phase)=>{
+    if(phase!=="reply"||request.operation!=="command")return;
+    const {command}=JSON.parse(request.payload);
+    if(command.trade_id===id&&command.action===action){
+      lost??=command.command_id;
+      return false;
+    }
+  });
+  try{
+    await approve();
+    await expect.poll(()=>lost,{timeout:30000}).toBeTruthy();
+    await page.reload();
+  }finally{stop();}
+  await unlockWallet(page);
+  return ()=>{
+    const calls=f.serviceCalls.filter(c=>c.operation==="command"&&c.trade===id&&c.action===action);
+    expect(new Set(calls.map(c=>c.command))).toEqual(new Set([lost]));
+  };
+}
+
 export async function submitStatementWithoutChat(page:Page, text:string) {
   await page.getByLabel("Statement for the platform").fill(text);
   await page.getByRole("radio",{name:/Share no chat/}).check();

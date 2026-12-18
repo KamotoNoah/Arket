@@ -64,8 +64,8 @@ func (b *browser) standingPresentation(trade, purpose string, initial *market.St
 	return &market.StandingWindowEnvelope{Sender: sender.Public().Hex(), Box: box}
 }
 
-func (b *browser) fixtureTakeOperation(trade string) string {
-	id := sha256.Sum256([]byte(trade + ":" + b.actor))
+func (b *browser) fixtureTakeOperation(trade wire.Trade) string {
+	id := sha256.Sum256([]byte(trade.Id + ":" + trade.Revision + ":" + b.actor))
 	return hex.EncodeToString(id[:])
 }
 
@@ -84,7 +84,7 @@ func (b *browser) fundFixtureTake(t *testing.T, trade wire.Trade, reader *tradeI
 		}
 		rate = &quote
 	}
-	operation := b.fixtureTakeOperation(trade.Id)
+	operation := b.fixtureTakeOperation(trade)
 	encoded, err := json.Marshal(rate)
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +143,7 @@ func (b *browser) seedStandingParticipation(t *testing.T, trade wire.Trade, coun
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(t.Context(), `INSERT INTO arket_v1.standing_window_trades(trade_id,actor,window_key,operation,writer_key) VALUES($1,$2,$3,$4,$5)`,
-		trade.Id, b.actor, key, b.fixtureTakeOperation(trade.Id), market.TradeWriterKey(b.actor, trade.Id, d.Generation)); err != nil {
+		trade.Id, b.actor, key, b.fixtureTakeOperation(trade), market.TradeWriterKey(b.actor, trade.Id, d.Generation)); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(t.Context()); err != nil {

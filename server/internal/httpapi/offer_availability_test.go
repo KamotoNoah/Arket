@@ -12,9 +12,7 @@ import (
 	"errors"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"net/http/httptest"
-	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -417,12 +415,48 @@ func TestOfferResumeRefusesUnavailableOriginalBond(t *testing.T) {
 	}
 }
 
+func TestRetakeSeparatesDelayedMatchAndReturn(t *testing.T) {
+	for _, role := range []string{"buyer", "seller"} {
+		t.Run(role, func(t *testing.T) {
+			api, maker, taker, listed, _, reader := listedOffer(t, role)
+			d, _ := market.ReadDetails(listed)
+			first := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil)
+			original := taker.prepareFixtureTake(t, listed, first)
+			var paused, resumed wire.Receipt
+			maker.call(t, "command", tradeSigned(maker, listed, "pause", offerGeneration(listed)), 200, &paused)
+			returnID := assertTakeReturn(t, taker, original, first, d.Operator)
+			maker.call(t, "command", tradeSigned(maker, paused.Trade, "resume", offerGeneration(paused.Trade)), 200, &resumed)
+
+			// The previous command may still be in transit when this same
+			// wallet funds another attempt on the same offer generation.
+			next := taker.fundFixtureTake(t, resumed.Trade, reader, listed.FiatMinor, nil)
+			fresh := taker.prepareFixtureTake(t, resumed.Trade, next)
+			current := raceTradeCommands(t, resumed.Trade, reader, taker, original, taker, fresh)
+			if current.State != "matched" || returnID != assertTakeReturn(t, taker, original, first, d.Operator) {
+				t.Fatal("late return did not preserve the original payout")
+			}
+			taker.call(t, "take", wire.TakeRequest{Phase: "return", Signed: fresh}, 409, nil)
+			var oldStatus, newStatus wire.TakeStatus
+			taker.call(t, "take", takeStatusRequest(original), 200, &oldStatus)
+			taker.call(t, "take", takeStatusRequest(fresh), 200, &newStatus)
+			if oldStatus.State != "return_authorized" || oldStatus.Payout == nil || oldStatus.Receipt != nil ||
+				newStatus.State != "matched" || newStatus.Payout != nil || newStatus.Receipt == nil ||
+				newStatus.Receipt.CommandId != fresh.Command.CommandId || newStatus.Receipt.Trade.Revision != current.Revision {
+				t.Fatal("recovery mixed the returned and matched attempts")
+			}
+			status, err := api.Store.StandingStatus(t.Context(), listed.Id, taker.actor, taker.standingWindowKey())
+			if err != nil || status == nil || status.Ready || status.Count != 0 {
+				t.Fatal("replaying the old return released the new reservation", err)
+			}
+		})
+	}
+}
+
 func TestOfferAvailabilityRaces(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		for _, race := range []string{"pause-match", "resume-withdraw"} {
 			t.Run(role+"/"+race, func(t *testing.T) {
-				api, maker, taker, listed, payout, reader := listedOffer(t, role)
-				d, _ := market.ReadDetails(listed)
+				_, maker, taker, listed, payout, reader := listedOffer(t, role)
 				var a, b wire.SignedTradeCommand
 				other := maker
 				if race == "pause-match" {
@@ -436,32 +470,7 @@ func TestOfferAvailabilityRaces(t *testing.T) {
 					a = tradeSigned(maker, listed, "resume", offerGeneration(listed))
 					b = tradeSigned(maker, listed, "withdraw", market.TradePayload{Payout: &payout})
 				}
-				start := make(chan struct{})
-				codes := make(chan int, 2)
-				var work sync.WaitGroup
-				for _, entry := range []struct {
-					browser *browser
-					command wire.SignedTradeCommand
-				}{{maker, a}, {other, b}} {
-					work.Add(1)
-					go func() { defer work.Done(); <-start; codes <- entry.browser.invoke("command", entry.command).Status }()
-				}
-				close(start)
-				work.Wait()
-				close(codes)
-				var got []int
-				for code := range codes {
-					got = append(got, code)
-				}
-				sort.Ints(got)
-				if len(got) != 2 || got[0] != 200 || got[1] != 409 {
-					t.Fatalf("competing transitions: %v", got)
-				}
-				current, _ := api.Store.PublicTrade(context.Background(), listed.Id)
-				latest, _ := market.ReadDetails(current)
-				if latest.Generation != d.Generation || latest.Locks[0] != d.Locks[0] {
-					t.Fatal("race changed original bond")
-				}
+				current := raceTradeCommands(t, listed, reader, maker, a, other, b)
 				if current.State == "paused" && current.Taker != nil {
 					t.Fatal("losing taker was admitted")
 				}

@@ -3,12 +3,75 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {escrowRenewalPolicy,type TradeDetails} from "../trade/model";
 import type {Trade} from "../protocol";
+import {LAB_TIME,labFixture,labRate,type SceneID} from "../dev/trade-scenes";
 import {ownedTrades} from "../trade/owned-trades";
 import {participantRole} from "../trade/lifecycle";
 import {FinancialBusy,PairingObservationPending,TradeFundsUnavailable} from "./types";
 import {failedTradeProgress,retainTradeFeedback,tradeFollowUp,tradeRetention} from "./trade-follow-up";
 
 const trade=(id:string,revision:string)=>({id,revision,state:"matched"} as Trade);
+
+// Previous screen, current screen, and the only background work allowed on
+// a clean unlock. Adding a trade state requires choosing its recovery rules.
+const reopenCases={
+  draft:["draft","draft",false],
+  listed:["paused","listed",false],
+  paused:["listed","paused",false],
+  withdrawing:["listed","withdrawing",false],
+  withdrawn:["withdrawing","withdrawn",false],
+  matched:["listed","matched",true],
+  funded:["seller-funded","funded",false],
+  payment_sent:["funded","payment_sent",false],
+  releasing:["payment_sent","releasing",true],
+  completed:["releasing","completed",false],
+  cancelling:["funded","cancel-requested",false],
+  refunding:["cancel-requested","refunding",true],
+  refunded:["refunding","refunded",false],
+  disputed:["funded","disputed",false],
+  adjudicating:["ruling-buyer","adjudicating",false],
+  resolved:["adjudicating","resolved",false],
+} satisfies Record<Trade["state"],[SceneID,SceneID,boolean]>;
+
+for(const [state,[prior,scene,check]] of Object.entries(reopenCases)){
+  test(`reconnect to ${state} ignores delayed replies and duplicate notifications`,async()=>{
+    const rate=labRate("USD",LAB_TIME);
+    for(const maker of ["buyer","seller"] as const)for(const viewer of ["buyer","seller"] as const){
+      const {trade:before}=labFixture({scene:prior,maker,viewer},undefined,rate);
+      const {trade:next,actor}=labFixture({scene,maker,viewer},undefined,rate);
+      const current={...next,revision:"2"};
+      assert.equal(current.state,state);
+      const queue:(()=>Promise<void>)[]=[],calls:Trade[]=[],saved:Trade[]=[];
+      const worker=tradeFollowUp({busy:()=>false,role:t=>participantRole(t,actor),enqueue:work=>queue.push(work),
+        failed:(_,error)=>{throw error;},sync:async value=>{calls.push(value);return value;}});
+      const projection=ownedTrades({publish:()=>{},notifyWorker:async value=>worker.observe(value),
+        cacheWorker:async values=>{saved.push(...values);}});
+      try{
+        projection.apply("cache",[before]);
+        projection.apply("page",[{...current,details:undefined}]);
+        projection.apply("detail",[before]);
+        assert.equal(projection.confirmed(current.id,current.state),false);
+        assert.equal(queue.length,0);
+        projection.apply("detail",[current]);
+        for(const source of ["cache","active","page","recent","detail"] as const){
+          assert.equal(projection.apply(source,[before]),false);
+          projection.recipientHint(before);
+          assert.equal(projection.choose(before),current);
+          assert.ok(projection.confirmed(current.id,current.state,current.revision));
+          assert.equal(projection.apply(source,[current]),false);
+          projection.retry();
+        }
+        assert.equal(queue.length,Number(check));
+        if(check)await queue.shift()!();
+        projection.apply("active",[current]);
+        await Promise.resolve();
+        assert.deepEqual(calls,check?[current]:[]);
+        assert.deepEqual(saved,[current]);
+        assert.equal(queue.length,0);
+        assert.equal(worker.pendingTrade(current.id),undefined);
+      }finally{worker.close();}
+    }
+  });
+}
 
 test("only authenticated details wake the buyer for an uncovered payout without a renewal deadline",async()=>{
   const locks=[0,1].map(vout=>({txid:"renewed",vout,role:vout?"taker_bond":"maker_bond",value:5000,script:"ab"}));

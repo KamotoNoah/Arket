@@ -307,6 +307,17 @@ func TestPayoutPreparationIsImmutableAndReceiptSurvivesRestart(t *testing.T) {
 			}
 			reads, txReads := reader.reads, reader.txReads
 			reader.coins = nil
+			// Completion is final for either participant, even after reconnect.
+			// A new command cannot reuse the completed payout at either revision.
+			for _, actor := range []*browser{buyer, seller} {
+				for _, view := range []wire.Trade{afterPreparation, completed.Completion.Trade} {
+					actor.call(t, "command", completionSigned(t, actor, view, response.ArkTxid), 409, nil)
+				}
+			}
+			current, err = db.PublicTrade(t.Context(), fixture.Trade.Id)
+			if err != nil || current.State != "completed" || current.Revision != completed.Completion.Trade.Revision {
+				t.Fatal("late completion advanced the settled trade", err)
+			}
 			if !bytes.Equal(accepted, executeCall(t, next, finalCommand, 200)) || reader.reads != reads || reader.txReads != txReads ||
 				transport.submits != 1 || transport.finalizes != 1 {
 				t.Fatal("receipt replay changed the result, rescanned Ark or repeated a provider effect")

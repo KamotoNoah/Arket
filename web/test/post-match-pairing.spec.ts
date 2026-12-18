@@ -207,6 +207,9 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
         expect(secured.locks[0].txid).toBe(JSON.parse(admitted.pairingConsent!.command.payload).operation);
         expect(secured.earlyCancellation).toBeUndefined();
         await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
+        await expect(taker.getByRole("button",{name:/^I've sent /})).toBeEnabled({timeout:30000});
+        await expect(taker.getByRole("button",{name:"Recover locked funds",exact:true})).toHaveCount(0);
+        await expect(taker.locator("[data-wallet-balance]")).toContainText("295,000");
         return;
       }
       const takeCheckError=maker.getByText("Financial trade changed the observed take output.",{exact:true});
@@ -236,6 +239,16 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
     await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
     expect((await f.trade(id)).fiat_minor).toBe(matched.fiat_minor);
+    if(mode==="lost-pairing-reply"){
+      await openSavedTrade(maker,id);
+      await expect(room).toHaveAttribute("data-trade-state","funded");
+      await expect(maker.locator("#trade-next-action")).toHaveText("Waiting for the buyer to report payment.");
+      await expect(room.getByRole("button",{name:/^Lock |^Release Bitcoin$/})).toHaveCount(0);
+      await expect(taker.getByRole("button",{name:/^I've sent /})).toBeEnabled({timeout:30000});
+      await expect(maker.locator("[data-wallet-balance]")).toContainText("195,000",{timeout:30000});
+      await expect(taker.locator("[data-wallet-balance]")).toContainText("295,000");
+      expect(f.calls.finalizeArk).toBe(submits+1);
+    }
     if(mode==="prefunded"){
       expect(f.coins.find(c=>c.outpoint.txid===bond.txid&&c.outpoint.vout===1)?.isSpent).toBe(true);
       expect(details(await f.trade(id)).locks.map(l=>l.value).sort((a,b)=>a-b)).toEqual([5000,105000]);

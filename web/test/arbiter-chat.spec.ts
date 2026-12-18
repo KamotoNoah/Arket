@@ -8,7 +8,7 @@ import type { Trade } from "../src/protocol";
 import { details } from "../src/trade/model";
 import { loginFixtureAdmin } from "./amber-fixture";
 import { boardingFixture } from "./boarding-fixture";
-import {createConnectedWallet,receiveArkAddress,setupParticipants,submitStatementWithoutChat} from "./helpers";
+import {interruptApproval,createConnectedWallet,receiveArkAddress,setupParticipants,submitStatementWithoutChat,unlockWallet} from "./helpers";
 import { uiCapture, uiReflow } from "./ui-review";
 
 async function sendMessage(room: Locator, recipient: "buyer" | "seller" | "arbiter", text: string) {
@@ -97,8 +97,16 @@ test("each trader has a separate arbiter conversation, independent of the frozen
     };
     await cannotRuleYet();
     const statement = "Please check the agreed payment.";
-    await submitStatementWithoutChat(buyer, statement);
+    // Lose the receipt, then restart before this wallet can retry. The signed
+    // statement must be recovered without offering a second submission.
+    await buyer.getByLabel("Statement for the platform").fill(statement);
+    await buyer.getByRole("radio", {name: /Share no chat/}).check();
+    const oneStatement = await interruptApproval(f, id, buyer, "evidence", () =>
+      buyer.getByRole("button", {name: "Send my statement", exact: true}).click());
+    await openSavedTrade(buyer, id);
     const receipt = buyer.getByRole("region", {name: "Dispute", exact: true});
+    await expect(receipt.getByRole("heading", {name: "Statement received"})).toBeVisible();
+    await expect(receipt.getByRole("button", {name: "Send my statement"})).toHaveCount(0);
     await expect(receipt).toContainText("both statements arrive or the 24-hour window ends");
     await expect(receipt).toContainText("Manual review can take several days");
     await expect(receipt).not.toContainText("risk losing");
@@ -110,11 +118,16 @@ test("each trader has a separate arbiter conversation, independent of the frozen
     // The case dashboard polls every five seconds and trader threads every six.
     await expect(admin.locator(".evidence-statement")).toHaveText(statement, {timeout: 15_000});
     await cannotRuleYet();
+    oneStatement();
     await submitStatementWithoutChat(seller, "I am still waiting for this payment.");
     await expect(receipt).toContainText("Both statements have arrived.", {timeout: 15_000});
     await expect(receipt).not.toContainText("24-hour");
     await expect(admin.locator(".evidence-statement")).toHaveCount(2, {timeout: 15_000});
     const saved = await f.trade(id), dispute = details(saved);
+    const evidence = f.serviceCalls.filter(call => call.trade === id && call.action === "evidence");
+    expect(new Set(evidence.map(call => call.command))).toEqual(new Set(
+      Object.values(dispute.evidence!).map(entry => entry.command.command_id),
+    ));
     expect(dispute.statementDeadline).toBe(deadline);
     expect(dispute.disputeTranscript).toHaveLength(1);
     const inbox = admin.getByRole("region", {name: "Case messages", exact: true});
@@ -223,6 +236,8 @@ test("each trader has a separate arbiter conversation, independent of the frozen
     await expect(inbox.getByText(sellerReply, {exact: true})).toBeVisible();
     await select("Buyer");
     await expect(inbox.getByText(buyerReply, {exact: true})).toBeVisible();
+    // The seller misses the ruling entirely and reopens the saved case.
+    await seller.goto("about:blank");
     await reviewRuling(admin, {buyer: 45, seller: 50, arbiter: 5});
     await admin.getByRole("dialog", {name: "Confirm ruling"}).getByRole("button", {name: "Confirm ruling", exact: true}).click();
     await expect(admin.getByRole("heading", {name: "Exact ruling saved."})).toBeVisible();
@@ -233,22 +248,46 @@ test("each trader has a separate arbiter conversation, independent of the frozen
     await expect(buyerRoom).not.toContainText(sellerReply);
     await expect(buyerRoom).toContainText("Read-only");
     await expect(buyerRoom.getByRole("textbox")).toHaveCount(0);
+    await seller.goto(f.url);
+    await unlockWallet(seller);
+    await openSavedTrade(seller, id);
     await expect(sellerRoom.getByText(sellerReply, {exact: true})).toBeVisible();
     await expect(sellerRoom.getByRole("textbox")).toHaveCount(0);
     await expect(inbox.getByRole("textbox")).toHaveCount(0);
     await admin.getByRole("button", {name: "Sign out of dashboard", exact: true}).click();
     await expect(admin.getByText(buyerReply)).toHaveCount(0);
-    await buyer.getByRole("button", {name: "Approve dispute payment", exact: true}).click();
+    // Both traders review the same ruling. Only one approval may settle it.
+    const {submitArk, finalizeArk} = f.calls;
+    for (const page of [seller, buyer]) {
+      await page.getByRole("button", {name: "Approve dispute payment", exact: true}).click();
+      await expect(page.getByRole("dialog").getByRole("button", {name: "Confirm dispute payment"})).toBeEnabled();
+    }
     await buyer.getByRole("dialog").getByRole("button", {name: "Confirm dispute payment", exact: true}).click();
-    for (const [page,room,reply,other] of [[buyer,buyerRoom,buyerReply,sellerReply],[seller,sellerRoom,sellerReply,buyerReply]] as const) {
+    const staleReview = seller.getByRole("dialog", {name: "Approve dispute payment?"});
+    await expect(staleReview.getByRole("button", {name: "Confirm dispute payment"})).toBeDisabled({timeout: 30_000});
+    await expect(staleReview).toContainText("This trade changed");
+    await staleReview.getByRole("button", {name: "Back to trade"}).click();
+    for (const [page,room,reply,other,award,balance] of [
+      [buyer,buyerRoom,buyerReply,sellerReply,"49,500","344,500"],
+      [seller,sellerRoom,sellerReply,buyerReply,"55,000","250,000"],
+    ] as const) {
       await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","resolved",{timeout:30_000});
       await expect(room.getByText(reply, {exact:true})).toBeVisible();
+      await page.reload();
+      await unlockWallet(page);
       await navigate(page, "Home");
+      await expect(page.locator("[data-wallet-balance]")).toContainText(balance, {timeout: 30_000});
       await openSavedTrade(page, id, true);
+      const settlement = page.locator(".trade-actions .receipt");
+      await expect(settlement).toContainText("Dispute settled.");
+      await expect(settlement.locator("div").filter({hasText: "You received"}).locator("dd")).toHaveText(`${award} sats`);
+      await expect(page.getByRole("button", {name: /Approve dispute payment|Send my statement/})).toHaveCount(0);
       await expect(room.getByText(reply, {exact:true})).toBeVisible();
       await expect(room).not.toContainText(other);
       await expect(room.getByRole("textbox")).toHaveCount(0);
     }
+    expect(f.calls.submitArk).toBe(submitArk + 1);
+    expect(f.calls.finalizeArk).toBe(finalizeArk + 1);
     expect(errors).toEqual([]);
   } finally {
     await Promise.all(contexts.map(context => context.close()));

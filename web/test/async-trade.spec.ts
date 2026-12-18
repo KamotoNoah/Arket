@@ -174,17 +174,46 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
   }else seller=await reopen(sellerContext,id);
   await expect(seller.locator(".chat-message > p").filter({hasText:"Already agreed."})).toHaveText("Already agreed.\nThe peer can read this after reopening.");
   if(outcome==="refund"){
-   // Both requester orderings: buyer request carries its signature; seller
-   // request gets that signature with the buyer's later independent consent.
+   // A stale review cannot release a payment or refund it after the
+   // counterparty has changed the agreement.
+   const paid=details(await f.trade(id)),{submitArk,finalizeArk}=f.calls;
+   buyer=await reopen(buyerContext,id);
+   const requester=makerRole==="buyer"?buyer:seller;
+   const release=seller.getByRole("button",{name:"Release Bitcoin",exact:true});
+   const agreement="Agree to cancel and return funds";
+   const staleReview=async(name:string)=>{
+    const review=seller.getByRole("dialog");
+    await expect(review).toContainText("This trade changed");
+    await expect(review.getByRole("button",{name,exact:true})).toBeDisabled();
+    await review.getByRole("button",{name:"Back to trade"}).click();
+   };
+   if(makerRole==="buyer")await release.click();
+   await confirmTradeAction(requester,"Ask to cancel");
    if(makerRole==="buyer"){
-    await close(sellerContext);buyer=await reopen(buyerContext,id);
-    await confirmTradeAction(buyer,"Ask to cancel");await expect.poll(async()=>(await f.trade(id)).state).toBe("cancelling");
-    await close(buyerContext);seller=await reopen(sellerContext,id);
-    await confirmTradeAction(seller,"Agree to cancel and return funds");
+    await staleReview("Confirm payment and release");
+    await seller.getByRole("button",{name:agreement,exact:true}).click();
+    await expect(seller.getByRole("button",{name:"Agree and return funds",exact:true})).toBeEnabled();
+    await buyer.getByRole("button",{name:"Withdraw my request",exact:true}).click();
+    await staleReview("Agree and return funds");
    }else{
-    await confirmTradeAction(seller,"Ask to cancel");await expect.poll(async()=>(await f.trade(id)).state).toBe("cancelling");
+    await buyer.getByRole("button",{name:"Decline and continue trade",exact:true}).click();
+   }
+   await expect(release).toBeEnabled();
+   await expect(buyer.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","payment_sent");
+   await expect(buyer.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
+   expect(details(await f.trade(id))).toMatchObject({locks:paid.locks,paymentReport:paid.paymentReport,deadline:paid.deadline});
+   expect(f.calls).toMatchObject({submitArk,finalizeArk});
+   // A fresh agreement still works with only one wallet online at a time.
+   const peerContext=makerRole==="buyer"?sellerContext:buyerContext;
+   await close(peerContext);
+   await confirmTradeAction(requester,"Ask to cancel");
+   await expect.poll(async()=>(await f.trade(id)).state).toBe("cancelling");
+   if(makerRole==="buyer"){
+    await close(buyerContext);seller=await reopen(sellerContext,id);
+    await confirmTradeAction(seller,agreement);
+   }else{
     await close(sellerContext);buyer=await reopen(buyerContext,id);
-    await confirmTradeAction(buyer,"Agree to cancel and return funds");
+    await confirmTradeAction(buyer,agreement);
     await expect.poll(async()=>(await f.trade(id)).state).toBe("refunding");
     // The seller's worker can finish the return during unlock, before the
     // active trade list opens. Let it settle without opening the room.

@@ -2,7 +2,7 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {routeExecutor} from "./executor-fixture";
-import {receiveArkAddress,createWallet,unlockWallet,connectWallet,restoreWallet} from "./helpers";
+import {interruptApproval,receiveArkAddress,createWallet,unlockWallet,connectWallet,restoreWallet} from "./helpers";
 import {navigate,confirmOffer,prepareOfferReview,confirmTradeAction,openDisclosure,openSavedTrade} from "../../scripts/live-browser";
 import {uiCapture,uiReflow} from "./ui-review";
 import {deriveKeys} from "../src/wallet/keys";
@@ -33,6 +33,12 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
   await other.locator(`[data-offer-id="${id}"]`).click();
   const accept=other.getByRole("button",{name:`Lock ${maker==="buyer"?"105,000":"5,000"} sats and accept offer`,exact:true});
   await expect(accept).toBeEnabled();
+  // Leave the seller's full contribution open for review as the offer goes
+  // private. No confirmation from this review can reach the wallet.
+  if(maker==="buyer"){
+   await accept.click();
+   await expect(other.getByRole("dialog").getByRole("button",{name:"Lock 105,000 sats to escrow"})).toBeEnabled();
+  }
   const effects={submit:f.calls.submitArk,finalize:f.calls.finalizeArk,register:f.calls.register},calls:string[]=[];
   const stop=f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="command"){const action=JSON.parse(request.payload).command.action;if(["pause","resume"].includes(action))calls.push(action);}});
   const held=f.holdVtxoReadAfter(0);
@@ -52,6 +58,11 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
   console.info(JSON.stringify({fixture:"pause with SDK read held",maker,elapsedMs:performance.now()-started,extraArkSubmissions:f.calls.submitArk-effects.submit,extraBatchRegistrations:f.calls.register-effects.register,extraCoordinatorVtxoReads:f.calls.coordinatorVtxos-coordinatorReads}));
   expect(f.calls.coordinatorVtxos).toBe(coordinatorReads);
   expect({submit:f.calls.submitArk,finalize:f.calls.finalizeArk,register:f.calls.register}).toEqual(effects);expect(calls).toEqual(["pause"]);
+  if(maker==="buyer"){
+   await expect(other.getByText("This offer is no longer available.",{exact:true})).toBeVisible();
+   await expect(other.getByRole("dialog")).toHaveCount(0);
+   expect(f.serviceCalls.some(call=>call.trade===id&&call.takePhase==="prepare")).toBe(false);
+  }
   await expect(other.getByRole("button",{name:/^Lock [\d,]+ sats and accept offer$/})).toHaveCount(0);
   await expect(other.getByRole("button",{name:/^Receive [\d,]+ sats$/})).toHaveCount(0);
   await expect(own).toContainText("5,000 sats locked");
@@ -97,6 +108,10 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
   await own.getByRole("button",{name:"Check saved result",exact:true}).click();
   await expect(own.getByRole("button",{name:"Pause offer",exact:true})).toBeVisible();resumes();
   expect(new Set(resumeBodies).size).toBe(1);expect(new Set(resumeRequests).size).toBe(2);
+  if(maker==="buyer"){
+   await expect(accept).toBeEnabled({timeout:15000});
+   await expect(other.getByRole("dialog")).toHaveCount(0);
+  }
   await navigate(other,"Market");await expect(other.locator(`[data-offer-id="${id}"]`)).toBeVisible();
   let drop=true;
   const retried:string[]=[],lose=f.serviceHook(async(request,phase)=>{
@@ -135,7 +150,7 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
  }finally{await context.close();await otherContext.close();await f.close();}
 });
 
-test("short funded listing stays private through lost publish reply and reload, then returns the exact deposit",async({browser})=>{
+test("short funded listing stays private and returns its bond through lost publish and withdrawal replies",async({browser})=>{
  test.setTimeout(120000);
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
  try{
@@ -213,9 +228,16 @@ test("short funded listing stays private through lost publish reply and reload, 
   await expect(room).toHaveAttribute("data-trade-state","paused");
   await expect(page.getByText(/Offer wasn't published/)).toBeVisible();
   await expect(page.getByRole("button",{name:"Resume offer"})).toHaveCount(0);
-  await confirmTradeAction(page,"Close offer");
-  await expect(room).toHaveAttribute("data-trade-state","withdrawn",{timeout:30000});
+  const oneWithdrawal=await interruptApproval(f,id,page,"withdraw",()=>confirmTradeAction(page,"Close offer"));
+  // Unlock can finish the return while the active list is opening. Verify
+  // recovery without selecting the offer, then open the settled receipt.
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("withdrawn");
+  await openSavedTrade(page,id,true);
+  await expect(room).toHaveAttribute("data-trade-state","withdrawn");
+  oneWithdrawal();
   await expect(page.locator(".receipt")).toContainText(/Deposit returned\s*5,000 sats/);
+  await navigate(page,"Home");
+  await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
   expect(f.calls.submitArk).toBe(2);expect(f.calls.finalizeArk).toBe(2);
  }finally{await context.close();await f.close();}
 });
