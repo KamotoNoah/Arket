@@ -19,11 +19,9 @@ func (s *ServiceChannel) MonitorReadiness(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		now := time.Now()
-		message, err := newServiceMessage(randomToken(), now.Unix()+40)
-		if err == nil {
-			s.readiness.expected.Store(&message.group)
-			s.publish(ctx, message, s.secret.Public(), now.Add(5*time.Second))
-		}
+		message := serviceFrames([]byte(randomToken()), "request", "", now.Unix()+40)
+		s.readiness.expected.Store(&message.group)
+		s.publish(ctx, message, s.secret.Public(), now.Add(5*time.Second))
 		select {
 		case <-ctx.Done():
 			return

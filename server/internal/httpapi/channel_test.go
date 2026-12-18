@@ -26,7 +26,7 @@ import (
 )
 
 // Collect the production frame stream only for envelope interoperability tests.
-func wrapService(value any, secret nostr.SecretKey, recipient nostr.PubKey) ([]nostr.Event, error) {
+func wrapServiceReply(value wire.ServiceResponse, secret nostr.SecretKey, recipient nostr.PubKey) ([]nostr.Event, error) {
 	message, err := newServiceMessage(value, time.Now().Unix()+120)
 	if err != nil {
 		return nil, err
@@ -54,74 +54,96 @@ func wrapService(value any, secret nostr.SecretKey, recipient nostr.PubKey) ([]n
 	return events, nil
 }
 
+func serviceTestHeader(service, author nostr.PubKey, op wire.ServiceRequestHeaderOperation, body []byte) wire.ServiceRequestHeader {
+	return wire.ServiceRequestHeader{
+		Protocol: "arket.service.v1", Network: market.Network, Service: service.Hex(),
+		Id: "00000001-0000-4000-8000-000000000001", Operation: op, Digest: serviceDigestBytes(body),
+		Reply: author.Hex(), Expires: time.Now().Unix() + 60,
+	}
+}
+
 func TestServiceEnvelopeInteropWithPinnedNostrTools(t *testing.T) {
 	sender, recipient := nostr.Generate(), nostr.Generate()
-	// The executable TS functions generate the same persistent NIP-59 wraps
-	// used by the worker; Go authenticates their seal before assembly.
-	script := `import {wrapService,openService,ServiceAssembly} from './web/src/service.ts';const sk=Uint8Array.from(Buffer.from(process.argv[1],'hex'));const recipient=process.argv[2];const input=JSON.parse((await import("node:fs")).readFileSync(0,"utf8"));if(input.events){const a=new ServiceAssembly();let value;for(const e of input.events){const r=openService(e,sk,input.author);if(!r)throw Error('auth');value=a.add(r.author,r.part)??value;}console.log(JSON.stringify(value));}else console.log(JSON.stringify(wrapService(input,sk,recipient)));`
-	payload := map[string]any{"message": "UTF-8: café 日本語", "large": string(make([]byte, 50000))}
-	raw, _ := json.Marshal(payload)
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", script, sender.Hex(), recipient.Public().Hex())
-	cmd.Dir = "../../.."
-	cmd.Stdin = strings.NewReader(string(raw))
-	result, err := cmd.Output()
-	if err != nil {
-		t.Fatal("TS wrap failed", err)
+	script := `import {sealServiceRequest,serviceAttemptEvents,openService,ServiceAssembly} from './web/src/service.ts';
+const sk=Uint8Array.from(Buffer.from(process.argv[1],'hex'));
+const input=JSON.parse((await import("node:fs")).readFileSync(0,"utf8"));
+if(input.events){
+ const a=new ServiceAssembly();let value;
+ for(const e of input.events){
+  const r=openService(e,sk,input.author);if(!r)throw Error('auth');
+  value=a.add(r.author,r.part)??value;
+ }
+ console.log(JSON.stringify(value));
+}else{
+ const attempt=sealServiceRequest(input.header,input.payload,sk);
+ const route={service:input.header.service};
+ console.log(JSON.stringify(Array.from(serviceAttemptEvents({...attempt,route},sk))));
+}`
+	run := func(key nostr.SecretKey, value any, out any) {
+		t.Helper()
+		data, _ := json.Marshal(value)
+		cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", script, key.Hex())
+		cmd.Dir = "../../.."
+		cmd.Stdin = strings.NewReader(string(data))
+		result, err := cmd.CombinedOutput()
+		if err != nil || json.Unmarshal(result, out) != nil {
+			t.Fatalf("TS envelope exchange failed: %v", err)
+		}
 	}
+	// Repeated high-entropy fields keep the compact input multipart. Verify
+	// exact non-ASCII bytes after out-of-order delivery, including a duplicate.
+	var block strings.Builder
+	for range 380 {
+		block.WriteString(randomToken())
+	}
+	session := randomToken()
+	payload := map[string]any{"command": map[string]string{"action": "funding", "payload": "café 日本語\n" + strings.Repeat(block.String(), 3)}}
+	raw, _ := json.Marshal(payload)
+	header := serviceTestHeader(recipient.Public(), sender.Public(), "command", raw)
+	header.Session = &session
 	var events []nostr.Event
-	if json.Unmarshal(result, &events) != nil {
-		t.Fatal("invalid TS events")
+	run(sender, map[string]any{"header": header, "payload": payload}, &events)
+	if len(events) < 2 {
+		t.Fatal("expected multiple sealed request parts")
 	}
 	var assembly serviceAssembly
 	var decoded []byte
 	for i := len(events) - 1; i >= 0; i-- {
-		author, p, e := openService(events[i], recipient, "request")
-		if e != nil || author != sender.Public() {
-			t.Fatal("Go could not authenticate TS wrap", e)
+		author, p, err := openService(events[i], recipient, "request")
+		if err != nil || author != sender.Public() || p.Expires != header.Expires {
+			t.Fatal("Go could not authenticate TS wrap", err)
 		}
-		value, e := assembly.add(author, p)
-		if e != nil {
-			t.Fatal(e)
+		if i == len(events)-1 {
+			if value, err := assembly.add(author, p); err != nil || value != nil {
+				t.Fatal("incomplete request admitted", err)
+			}
 		}
-		if value != nil {
-			decoded = value
+		decoded, err = assembly.add(author, p)
+		if err != nil || (decoded != nil) != (i == 0) {
+			t.Fatal("request assembly failed", err)
 		}
 	}
-	var got map[string]any
-	if json.Unmarshal(decoded, &got) != nil || got["message"] != payload["message"] {
-		t.Fatal("cross-language payload changed")
+	got, input, ok := parseServiceRequest(decoded, header.Expires)
+	if !ok || !validServiceHeader(got, sender.Public(), recipient.Public()) || serviceRequestDigest(got) != serviceRequestDigest(header) || input.expanded != len(raw) || len(decoded) >= len(raw) {
+		t.Fatal("compact request envelope changed")
 	}
-	wraps, err := wrapService(payload, sender, recipient.Public())
-	if err != nil {
-		t.Fatal(err)
+	if text, ok := input.open(got.Digest); !ok || text != string(raw) {
+		t.Fatal("cross-language request changed")
 	}
-	input, _ := json.Marshal(map[string]any{"events": wraps, "author": sender.Public().Hex()})
-	cmd = exec.Command("node", "--import", "tsx", "--input-type=module", "-e", script, recipient.Hex(), sender.Public().Hex())
-	cmd.Dir = "../../.."
-	cmd.Stdin = strings.NewReader(string(input))
-	result, err = cmd.Output()
-	if err != nil || json.Unmarshal(result, &got) != nil || got["message"] != payload["message"] {
-		t.Fatal("TS could not authenticate Go wrap", err)
-	}
-	if _, _, err := openService(wraps[0], nostr.Generate(), "request"); err == nil {
+	if _, _, err := openService(events[0], nostr.Generate(), "request"); err == nil {
 		t.Fatal("wrong recipient accepted")
 	}
-	// Check the actual Go wire bytes against the wallet decoder, including
-	// non-ASCII text and the duplicate details found in signed match receipts.
-	reply := wire.ServiceResponse{Operation: "trade", Status: 200, Id: "00000001-0000-4000-8000-000000000001",
-		Payload: strings.Repeat(string(raw), 2)}
-	wraps, err = wrapService(reply, sender, recipient.Public())
-	if err != nil || len(wraps) != 1 {
-		t.Fatalf("compact trade reply: got %d parts, %v", len(wraps), err)
-	}
-	input, _ = json.Marshal(map[string]any{"events": wraps, "author": sender.Public().Hex()})
-	cmd = exec.Command("node", "--import", "tsx", "--input-type=module", "-e", script, recipient.Hex(), sender.Public().Hex())
-	cmd.Dir = "../../.."
-	cmd.Stdin = strings.NewReader(string(input))
-	result, err = cmd.Output()
-	var received wire.ServiceResponse
-	if err != nil || json.Unmarshal(result, &received) != nil || received != reply {
-		t.Fatal("compact reply changed in transit", err)
+	for _, operation := range []string{"chat", "trade"} {
+		reply := wire.ServiceResponse{Operation: operation, Status: 200, Id: header.Id, Payload: strings.Repeat("café 日本語", 5000)}
+		wraps, err := wrapServiceReply(reply, sender, recipient.Public())
+		if err != nil || (len(wraps) == 1) != (operation == "trade") {
+			t.Fatalf("%s reply: got %d parts, %v", operation, len(wraps), err)
+		}
+		var received wire.ServiceResponse
+		run(recipient, map[string]any{"events": wraps, "author": sender.Public().Hex()}, &received)
+		if received != reply {
+			t.Fatal("reply changed in transit")
+		}
 	}
 }
 
@@ -148,11 +170,11 @@ func TestServiceSessionBindsActorToReplyKey(t *testing.T) {
 	actor := hex.EncodeToString(key.Public().(ed25519.PublicKey))
 	call := func(operation string, payload any, token string, author nostr.PubKey) wire.ServiceResponse {
 		raw, _ := json.Marshal(payload)
-		in := wire.ServiceRequest{Protocol: "arket.service.v1", Network: market.Network, Service: service.Public().Hex(), Id: "00000001-0000-4000-8000-000000000001", Operation: wire.ServiceRequestOperation(operation), Payload: string(raw), Digest: serviceDigest(string(raw)), Reply: author.Hex(), Expires: time.Now().Unix() + 60}
+		in := serviceTestHeader(service.Public(), author, wire.ServiceRequestHeaderOperation(operation), raw)
 		if token != "" {
 			in.Session = &token
 		}
-		return api.serviceCall(context.Background(), in, author, service.Public())
+		return api.serviceCall(context.Background(), in, serviceInput{body: raw}, author, service.Public())
 	}
 	challenge := call("challenge", struct{}{}, "", client.Public())
 	var c wire.Challenge
@@ -171,6 +193,32 @@ func TestServiceSessionBindsActorToReplyKey(t *testing.T) {
 	}
 	if out := call("snapshot", snapshotInput{Listed: true}, session.Token, nostr.Generate().Public()); out.Status != 401 {
 		t.Fatal("substituted reply key admitted", out.Status)
+	}
+	// The outer operation alone cannot authorize compression of a chat
+	// command or a status read. A missing session must fail before inflation.
+	for _, op := range []wire.ServiceRequestHeaderOperation{"command", "take"} {
+		signed := wire.SignedTradeCommand{Command: wire.TradeCommand{Action: "chat", Payload: strings.Repeat(randomToken()+randomToken()+randomToken()+randomToken(), 20)}}
+		var value any = signed
+		if op == "take" {
+			signed.Command.Action = "match"
+			value = wire.TakeRequest{Phase: "status", Signed: signed}
+		}
+		raw, _ := json.Marshal(value)
+		header := serviceTestHeader(service.Public(), client.Public(), op, raw)
+		header.Session = &session.Token
+		line, _ := json.Marshal(header)
+		h, input, ok := parseServiceRequest(append(append(line, '\n'), gzipInput(t, raw)...), header.Expires)
+		if !ok || input.expanded == 0 {
+			t.Fatal("expected compact input")
+		}
+		if out := api.serviceCall(context.Background(), h, input, client.Public(), service.Public()); out.Status != 400 || !strings.Contains(out.Payload, "invalid_envelope") {
+			t.Fatal("compressed non-financial input reached the application", out.Status)
+		}
+		h.Session = nil
+		input.body[len(input.body)-8] ^= 1
+		if out := api.serviceCall(context.Background(), h, input, client.Public(), service.Public()); out.Status != 401 {
+			t.Fatal("input opened before session verification", out.Status)
+		}
 	}
 }
 
@@ -209,12 +257,21 @@ func TestServiceRejectsEnvelopeSubstitutionBeforeApplicationWork(t *testing.T) {
 	service, client := nostr.Generate(), nostr.Generate()
 	api := &API{} // Invalid frames must never reach SQL or another business owner.
 	raw := "{}"
-	base := wire.ServiceRequest{Protocol: "arket.service.v1", Network: market.Network, Service: service.Public().Hex(), Id: "00000001-0000-4000-8000-000000000001", Operation: "configuration", Payload: raw, Digest: serviceDigest(raw), Reply: client.Public().Hex(), Expires: time.Now().Unix() + 60}
-	cases := []func(*wire.ServiceRequest){func(r *wire.ServiceRequest) { r.Protocol = "other" }, func(r *wire.ServiceRequest) { r.Operation = "not-a-service-operation" }, func(r *wire.ServiceRequest) { r.Network = "bitcoin" }, func(r *wire.ServiceRequest) { r.Service = nostr.Generate().Public().Hex() }, func(r *wire.ServiceRequest) { r.Reply = nostr.Generate().Public().Hex() }, func(r *wire.ServiceRequest) { r.Digest = strings.Repeat("0", 64) }, func(r *wire.ServiceRequest) { r.Expires = time.Now().Unix() - 1 }, func(r *wire.ServiceRequest) { r.Expires = time.Now().Unix() + 121 }}
+	base := serviceTestHeader(service.Public(), client.Public(), "configuration", []byte(raw))
+	cases := []func(*wire.ServiceRequestHeader){
+		func(r *wire.ServiceRequestHeader) { r.Protocol = "other" },
+		func(r *wire.ServiceRequestHeader) { r.Operation = "not-a-service-operation" },
+		func(r *wire.ServiceRequestHeader) { r.Network = "bitcoin" },
+		func(r *wire.ServiceRequestHeader) { r.Service = nostr.Generate().Public().Hex() },
+		func(r *wire.ServiceRequestHeader) { r.Reply = nostr.Generate().Public().Hex() },
+		func(r *wire.ServiceRequestHeader) { r.Digest = strings.Repeat("0", 64) },
+		func(r *wire.ServiceRequestHeader) { r.Expires = time.Now().Unix() - 1 },
+		func(r *wire.ServiceRequestHeader) { r.Expires = time.Now().Unix() + 121 },
+	}
 	for i, change := range cases {
 		request := base
 		change(&request)
-		if result := api.serviceCall(context.Background(), request, client.Public(), service.Public()); result.Status != 400 {
+		if result := api.serviceCall(context.Background(), request, serviceInput{body: []byte(raw)}, client.Public(), service.Public()); result.Status != 400 {
 			t.Fatalf("case %d admitted", i)
 		}
 	}
@@ -252,14 +309,14 @@ func TestServiceConfigurationTransportObservations(t *testing.T) {
 func TestServiceRequestCoalescingBindsExactAuthenticatedContent(t *testing.T) {
 	channel := &ServiceChannel{requests: make(map[serviceRequestKey]*serviceRequestResult)}
 	author := nostr.Generate().Public()
-	request := wire.ServiceRequest{Id: "00000001-0000-4000-8000-000000000001", Expires: time.Now().Unix() + 60}
-	raw := []byte(`{"session":"bound","operation":"authenticate"}`)
+	request := wire.ServiceRequestHeader{Id: "00000001-0000-4000-8000-000000000001", Expires: time.Now().Unix() + 60}
+	fingerprint := serviceDigest(`{"session":"bound","operation":"authenticate"}`)
 	const workers = 12
 	var owners atomic.Int32
 	var group sync.WaitGroup
 	for range workers {
 		group.Go(func() {
-			entry, owner, err := channel.admit(request, author, raw)
+			entry, owner, err := channel.admit(request, author, fingerprint)
 			if err != nil {
 				t.Error(err)
 			}
@@ -277,17 +334,17 @@ func TestServiceRequestCoalescingBindsExactAuthenticatedContent(t *testing.T) {
 	}
 	channel.mu.Lock()
 	original := channel.requests[serviceRequestKey{author, request.Id}]
-	original.response, _ = newServiceMessage(map[string]any{"status": 200, "payload": "same login"}, request.Expires)
+	original.response, _ = newServiceMessage(wire.ServiceResponse{Status: 200, Payload: "same login"}, request.Expires)
 	original.running = false
 	channel.mu.Unlock()
-	replay, owner, err := channel.admit(request, author, raw)
+	replay, owner, err := channel.admit(request, author, fingerprint)
 	if err != nil || owner || replay != original {
 		t.Fatal("exact retry lost its original reply", err)
 	}
-	if _, _, err = channel.admit(request, author, []byte(`{"session":"changed","operation":"authenticate"}`)); err == nil {
+	if _, _, err = channel.admit(request, author, serviceDigest(`{"session":"changed","operation":"authenticate"}`)); err == nil {
 		t.Fatal("changed request reused a response")
 	}
-	other, owner, err := channel.admit(request, nostr.Generate().Public(), raw)
+	other, owner, err := channel.admit(request, nostr.Generate().Public(), fingerprint)
 	if err != nil || !owner || other == original {
 		t.Fatal("authors share a request identity", err)
 	}
@@ -297,13 +354,13 @@ func TestServiceResponseRetentionBoundsAndExpiry(t *testing.T) {
 	channel := &ServiceChannel{requests: make(map[serviceRequestKey]*serviceRequestResult)}
 	author := nostr.Generate().Public()
 	for i := range serviceResultBytes / serviceMessageChars {
-		request := wire.ServiceRequest{Id: strconv.Itoa(i), Expires: time.Now().Unix() + 60}
-		if _, owner, err := channel.admit(request, author, []byte(request.Id)); err != nil || !owner {
+		request := wire.ServiceRequestHeader{Id: strconv.Itoa(i), Expires: time.Now().Unix() + 60}
+		if _, owner, err := channel.admit(request, author, serviceDigest(request.Id)); err != nil || !owner {
 			t.Fatal("capacity refused", err)
 		}
 	}
-	request := wire.ServiceRequest{Id: "overflow", Expires: time.Now().Unix() + 60}
-	if _, _, err := channel.admit(request, author, []byte("overflow")); err == nil {
+	request := wire.ServiceRequestHeader{Id: "overflow", Expires: time.Now().Unix() + 60}
+	if _, _, err := channel.admit(request, author, serviceDigest("overflow")); err == nil {
 		t.Fatal("unbounded in-flight response capacity")
 	}
 	channel.mu.Lock()
@@ -312,7 +369,7 @@ func TestServiceResponseRetentionBoundsAndExpiry(t *testing.T) {
 		entry.running = false
 	}
 	channel.mu.Unlock()
-	if _, owner, err := channel.admit(request, author, []byte("overflow")); err != nil || !owner {
+	if _, owner, err := channel.admit(request, author, serviceDigest("overflow")); err != nil || !owner {
 		t.Fatal("expired result capacity not reclaimed", err)
 	}
 	if len(channel.requests) != 1 || channel.resultBytes != serviceMessageChars {
@@ -561,8 +618,8 @@ func testServiceStalledWrites(t *testing.T, healthy string) {
 	// occupying an execution semaphore. All publication references share these bytes.
 	author := nostr.Generate().Public()
 	for index := range 4 {
-		request := wire.ServiceRequest{Id: fmt.Sprintf("00000001-0000-4000-8000-%012d", index), Expires: time.Now().Unix() + 60}
-		entry, _, err := channel.admit(request, author, []byte(request.Id))
+		request := wire.ServiceRequestHeader{Id: fmt.Sprintf("00000001-0000-4000-8000-%012d", index), Expires: time.Now().Unix() + 60}
+		entry, _, err := channel.admit(request, author, serviceDigest(request.Id))
 		if err != nil {
 			t.Fatal(err)
 		}

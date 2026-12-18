@@ -15,7 +15,7 @@ import {
 import {boardingFixture} from "./boarding-fixture";
 import {seedCommandRows} from "./command-rows";
 import {COORDINATOR, NETWORK, POLICY, hex, sessionActorBytes, type Receipt, type Trade} from "../src/protocol";
-import {CoordinatorChannel,channelSessionBytes,savedServiceAttempt,type ServiceConnection} from "../src/service";
+import {CoordinatorChannel,channelSessionBytes,savedServiceAttempt,restoreServiceAttempt,type ServiceConnection} from "../src/service";
 import {labOfferPolicy} from "../src/dev/offer-policy";
 import {ESCROW_RESERVE} from "../src/trade/payment-timing";
 import {
@@ -179,6 +179,24 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
               await assert.rejects(takeCall("prepare",missing),/recovery is missing/);
               await assert.rejects(p.channel.call("command",signed),/recovery record was not retained/);
               assert.deepEqual(await takeCall("status",signed),{state:"unknown",otherWinner:false});
+              // Interrupt a real compact, multi-part Take. No incomplete
+              // preparation may be visible, even on the same session.
+              if(i===0){
+                const input={phase:"prepare",signed};
+                const transport=p.channel.prepare("take",input);
+                assert.ok(transport.seals.length>1);
+                const retained=savedServiceAttempt(transport);
+                let writes=0;
+                await assert.rejects(p.channel.send(transport,undefined,()=>{
+                  if(++writes===2)throw new Error("Interrupted Take");
+                }),/Interrupted Take/);
+                assert.deepEqual(await takeCall("status",signed),{state:"unknown",otherWinner:false});
+                const restored=restoreServiceAttempt(retained,input,p.channel.publicKey);
+                assert.deepEqual(restored.seals,transport.seals);
+                const resumed=await p.channel.send(restored);
+                assert.equal(resumed.status,200);
+                assert.equal((await p.channel.send(transport)).payload,resumed.payload);
+              }
               const saved=await takeCall<{signature:string}>("prepare",signed);
               assert.deepEqual(Object.keys(saved),["signature"]);
               verifyCoordinatorReceipt(signed.recovery!,saved.signature);

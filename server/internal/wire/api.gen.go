@@ -29,32 +29,32 @@ const (
 	Slow    PaymentMethodPolicyClass = "slow"
 )
 
-// Defines values for ServiceRequestOperation.
+// Defines values for ServiceRequestHeaderOperation.
 const (
-	ServiceRequestOperationAdmin         ServiceRequestOperation = "admin"
-	ServiceRequestOperationArbiter       ServiceRequestOperation = "arbiter"
-	ServiceRequestOperationAuthenticate  ServiceRequestOperation = "authenticate"
-	ServiceRequestOperationAuthorize     ServiceRequestOperation = "authorize"
-	ServiceRequestOperationCaseChat      ServiceRequestOperation = "case_chat"
-	ServiceRequestOperationChallenge     ServiceRequestOperation = "challenge"
-	ServiceRequestOperationChanges       ServiceRequestOperation = "changes"
-	ServiceRequestOperationChat          ServiceRequestOperation = "chat"
-	ServiceRequestOperationCommand       ServiceRequestOperation = "command"
-	ServiceRequestOperationConfiguration ServiceRequestOperation = "configuration"
-	ServiceRequestOperationExecute       ServiceRequestOperation = "execute"
-	ServiceRequestOperationListing       ServiceRequestOperation = "listing"
-	ServiceRequestOperationRates         ServiceRequestOperation = "rates"
-	ServiceRequestOperationReceipt       ServiceRequestOperation = "receipt"
-	ServiceRequestOperationSnapshot      ServiceRequestOperation = "snapshot"
-	ServiceRequestOperationTake          ServiceRequestOperation = "take"
-	ServiceRequestOperationTelegram      ServiceRequestOperation = "telegram"
-	ServiceRequestOperationTrade         ServiceRequestOperation = "trade"
-	ServiceRequestOperationWriter        ServiceRequestOperation = "writer"
+	ServiceRequestHeaderOperationAdmin         ServiceRequestHeaderOperation = "admin"
+	ServiceRequestHeaderOperationArbiter       ServiceRequestHeaderOperation = "arbiter"
+	ServiceRequestHeaderOperationAuthenticate  ServiceRequestHeaderOperation = "authenticate"
+	ServiceRequestHeaderOperationAuthorize     ServiceRequestHeaderOperation = "authorize"
+	ServiceRequestHeaderOperationCaseChat      ServiceRequestHeaderOperation = "case_chat"
+	ServiceRequestHeaderOperationChallenge     ServiceRequestHeaderOperation = "challenge"
+	ServiceRequestHeaderOperationChanges       ServiceRequestHeaderOperation = "changes"
+	ServiceRequestHeaderOperationChat          ServiceRequestHeaderOperation = "chat"
+	ServiceRequestHeaderOperationCommand       ServiceRequestHeaderOperation = "command"
+	ServiceRequestHeaderOperationConfiguration ServiceRequestHeaderOperation = "configuration"
+	ServiceRequestHeaderOperationExecute       ServiceRequestHeaderOperation = "execute"
+	ServiceRequestHeaderOperationListing       ServiceRequestHeaderOperation = "listing"
+	ServiceRequestHeaderOperationRates         ServiceRequestHeaderOperation = "rates"
+	ServiceRequestHeaderOperationReceipt       ServiceRequestHeaderOperation = "receipt"
+	ServiceRequestHeaderOperationSnapshot      ServiceRequestHeaderOperation = "snapshot"
+	ServiceRequestHeaderOperationTake          ServiceRequestHeaderOperation = "take"
+	ServiceRequestHeaderOperationTelegram      ServiceRequestHeaderOperation = "telegram"
+	ServiceRequestHeaderOperationTrade         ServiceRequestHeaderOperation = "trade"
+	ServiceRequestHeaderOperationWriter        ServiceRequestHeaderOperation = "writer"
 )
 
-// Defines values for ServiceRequestProtocol.
+// Defines values for ServiceRequestHeaderProtocol.
 const (
-	ServiceRequestProtocolArketServiceV1 ServiceRequestProtocol = "arket.service.v1"
+	ServiceRequestHeaderProtocolArketServiceV1 ServiceRequestHeaderProtocol = "arket.service.v1"
 )
 
 // Defines values for ServiceResponseProtocol.
@@ -475,27 +475,25 @@ type ServiceConnection struct {
 	Service          string            `json:"service"`
 }
 
-// ServiceRequest defines model for ServiceRequest.
-type ServiceRequest struct {
-	Digest    string                  `json:"digest"`
-	Expires   int64                   `json:"expires"`
-	Id        string                  `json:"id"`
-	Network   DeploymentNetwork       `json:"network"`
-	Operation ServiceRequestOperation `json:"operation"`
-
-	// Payload Exact JSON input
-	Payload  string                 `json:"payload"`
-	Protocol ServiceRequestProtocol `json:"protocol"`
-	Reply    string                 `json:"reply"`
-	Service  string                 `json:"service"`
-	Session  *string                `json:"session,omitempty"`
+// ServiceRequestHeader One UTF-8 JSON line followed by LF and the exact JSON input or its single gzip member. Only the input can be compressed.
+type ServiceRequestHeader struct {
+	// Digest Lowercase SHA-256 of the exact uncompressed input bytes
+	Digest    string                        `json:"digest"`
+	Expires   int64                         `json:"expires"`
+	Id        string                        `json:"id"`
+	Network   DeploymentNetwork             `json:"network"`
+	Operation ServiceRequestHeaderOperation `json:"operation"`
+	Protocol  ServiceRequestHeaderProtocol  `json:"protocol"`
+	Reply     string                        `json:"reply"`
+	Service   string                        `json:"service"`
+	Session   *string                       `json:"session,omitempty"`
 }
 
-// ServiceRequestOperation defines model for ServiceRequest.Operation.
-type ServiceRequestOperation string
+// ServiceRequestHeaderOperation defines model for ServiceRequestHeader.Operation.
+type ServiceRequestHeaderOperation string
 
-// ServiceRequestProtocol defines model for ServiceRequest.Protocol.
-type ServiceRequestProtocol string
+// ServiceRequestHeaderProtocol defines model for ServiceRequestHeader.Protocol.
+type ServiceRequestHeaderProtocol string
 
 // ServiceResponse defines model for ServiceResponse.
 type ServiceResponse struct {

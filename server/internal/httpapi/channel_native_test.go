@@ -114,7 +114,7 @@ func TestNativeReplyGenerationsRecoverMissingPositions(t *testing.T) {
 		raw, _ := os.ReadFile(stderr.Name())
 		t.Fatal("missing Chromium reply owner", string(raw))
 	}
-	var request wire.ServiceRequest
+	var request wire.ServiceRequestHeader
 	if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
 		raw, _ := os.ReadFile(stderr.Name())
 		t.Fatal("invalid Chromium reply owner", err, string(raw))

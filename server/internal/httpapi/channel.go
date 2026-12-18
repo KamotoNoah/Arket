@@ -21,29 +21,32 @@ import (
 func decodeService(payload string, out any) *applicationError {
 	d := json.NewDecoder(strings.NewReader(payload))
 	d.DisallowUnknownFields()
-	if len(payload) > 8<<20 || d.Decode(out) != nil || d.Decode(new(any)) != io.EOF {
+	if len(payload) > serviceInputBytes || d.Decode(out) != nil || d.Decode(new(any)) != io.EOF {
 		return &applicationError{400, "invalid_input", "Invalid service input."}
 	}
 	return nil
 }
-func serviceDigest(value string) string {
-	h := sha256.Sum256([]byte(value))
+func serviceDigest(value string) string { return serviceDigestBytes([]byte(value)) }
+func serviceDigestBytes(value []byte) string {
+	h := sha256.Sum256(value)
 	return hex.EncodeToString(h[:])
 }
-func serviceRequestDigest(in wire.ServiceRequest) string {
+func serviceRequestDigest(in wire.ServiceRequestHeader) string {
 	session := ""
 	if in.Session != nil {
 		session = *in.Session
 	}
 	encoded, _ := json.Marshal([]any{in.Protocol, in.Network, in.Service, in.Id, in.Operation, in.Digest, in.Reply, in.Expires, serviceDigest(session)})
-	return serviceDigest(string(encoded))
+	return serviceDigestBytes(encoded)
 }
 func channelSessionBytes(nonce, actor, channel string) []byte {
 	b, _ := json.Marshal([]string{"arket.session-channel.v1", market.Network, market.Coordinator, nonce, actor, channel})
 	return b
 }
-func validServiceRequest(in wire.ServiceRequest, author, service nostr.PubKey) bool {
-	if in.Protocol != "arket.service.v1" || in.Network != market.Network || in.Service != service.Hex() || in.Reply != author.Hex() || !market.ValidID(in.Id) || in.Digest != serviceDigest(in.Payload) || in.Expires < time.Now().Unix() || in.Expires > time.Now().Unix()+120 {
+func validServiceHeader(in wire.ServiceRequestHeader, author, service nostr.PubKey) bool {
+	now := time.Now().Unix()
+	if in.Protocol != "arket.service.v1" || in.Network != market.Network || in.Service != service.Hex() || in.Reply != author.Hex() ||
+		!market.ValidID(in.Id) || !market.ValidKey(in.Digest) || in.Expires < now || in.Expires > now+120 {
 		return false
 	}
 	switch in.Operation {
@@ -54,7 +57,7 @@ func validServiceRequest(in wire.ServiceRequest, author, service nostr.PubKey) b
 	return true
 }
 
-func requiresObserverSession(op wire.ServiceRequestOperation) bool {
+func requiresObserverSession(op wire.ServiceRequestHeaderOperation) bool {
 	switch op {
 	case "configuration", "rates", "challenge", "authenticate", "writer", "execute", "arbiter", "admin", "receipt":
 		return false
@@ -63,9 +66,9 @@ func requiresObserverSession(op wire.ServiceRequestOperation) bool {
 	}
 }
 
-func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author nostr.PubKey, service nostr.PubKey) (out wire.ServiceResponse) {
+func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, input serviceInput, author nostr.PubKey, service nostr.PubKey) (out wire.ServiceResponse) {
 	out = wire.ServiceResponse{Protocol: "arket.service.v1", Network: market.Network, Service: service.Hex(), Id: in.Id, Operation: string(in.Operation), Digest: serviceRequestDigest(in), Status: 400, Payload: `{"code":"invalid_envelope","message":"Invalid service request."}`}
-	if !validServiceRequest(in, author, service) {
+	if !validServiceHeader(in, author, service) {
 		return
 	}
 	var session authSession
@@ -117,8 +120,13 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 	}
 	if failure == nil {
 		metadata.actor = session.Actor
-	}
-	if failure == nil {
+		if ctx.Err() != nil || in.Expires < time.Now().Unix() {
+			return
+		}
+		payload, ok := input.open(in.Digest)
+		if !ok {
+			return
+		}
 		switch in.Operation {
 		case "configuration":
 			respond(a.walletNetworkCall())
@@ -126,7 +134,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			var p struct {
 				Currency string `json:"currency"`
 			}
-			if failure = decodeService(in.Payload, &p); failure == nil {
+			if failure = decodeService(payload, &p); failure == nil {
 				v, e := a.exchangeRateCall(ctx, p.Currency)
 				failure = e
 				if e == nil {
@@ -141,7 +149,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			}
 		case "authenticate":
 			var proof wire.SessionProof
-			if failure = decodeService(in.Payload, &proof); failure != nil {
+			if failure = decodeService(payload, &proof); failure != nil {
 				break
 			}
 			v, e := a.openSessionCall(ctx, proof, author.Hex())
@@ -150,14 +158,14 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 				respond(v)
 			}
 		case "telegram":
-			v, e := a.telegramCall(ctx, in.Service, author.Hex(), session.Actor, in.Payload)
+			v, e := a.telegramCall(ctx, in.Service, author.Hex(), session.Actor, payload)
 			failure = e
 			if e == nil {
 				respond(v)
 			}
 		case "authorize":
 			var proof wire.SessionProof
-			if failure = decodeService(in.Payload, &proof); failure == nil {
+			if failure = decodeService(payload, &proof); failure == nil {
 				failure = a.authorizeActorCall(ctx, session, proof)
 				if failure == nil {
 					out.Status = 204
@@ -166,7 +174,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			}
 		case "snapshot":
 			var p snapshotInput
-			if failure = decodeService(in.Payload, &p); failure == nil {
+			if failure = decodeService(payload, &p); failure == nil {
 				v, e := a.snapshotCall(ctx, session, p)
 				failure = e
 				if e == nil {
@@ -174,7 +182,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 				}
 			}
 		case "case_chat":
-			v, e := a.caseChatCall(ctx, session, in.Payload)
+			v, e := a.caseChatCall(ctx, session, payload)
 			failure = e
 			if e == nil {
 				respond(v)
@@ -187,7 +195,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 				StandingActor string                         `json:"standing_actor"`
 				Standing      *market.StandingWindowEnvelope `json:"standing_window"`
 			}
-			if failure = decodeService(in.Payload, &p); failure != nil {
+			if failure = decodeService(payload, &p); failure != nil {
 				break
 			}
 			switch in.Operation {
@@ -277,7 +285,10 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			}
 		case "command":
 			var p wire.SignedTradeCommand
-			if failure = decodeService(in.Payload, &p); failure == nil {
+			if failure = decodeService(payload, &p); failure == nil {
+				if input.expanded != 0 && !compressedTradeAction(p.Command.Action) {
+					return
+				}
 				r, e := a.applyTradeCall(ctx, session, p)
 				if e == nil || e.Code != "trade_signature" {
 					metadata.actor = p.Command.Actor
@@ -288,7 +299,10 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			}
 		case "take":
 			var p wire.TakeRequest
-			if failure = decodeService(in.Payload, &p); failure == nil {
+			if failure = decodeService(payload, &p); failure == nil {
+				if input.expanded != 0 && (p.Signed.Command.Action != "match" || p.Phase != "prepare" && p.Phase != "return") {
+					return
+				}
 				v, e := a.directTakeCall(ctx, session, p)
 				failure = e
 				if e == nil {
@@ -297,7 +311,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			}
 		case "receipt":
 			var p wire.SignedTradeCommand
-			if failure = decodeService(in.Payload, &p); failure != nil {
+			if failure = decodeService(payload, &p); failure != nil {
 				break
 			}
 			if _, ok := a.tradeAuthorization(authSession{}, p); !ok {
@@ -314,7 +328,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			result(r, e)
 		case "writer":
 			var p wire.SignedWriterCommand
-			if failure = decodeService(in.Payload, &p); failure == nil {
+			if failure = decodeService(payload, &p); failure == nil {
 				r, e := a.writerCall(ctx, p)
 				if e == nil {
 					metadata.actor = p.Command.Key
@@ -327,7 +341,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			}
 		case "execute":
 			var p wire.WriterExecution
-			if failure = decodeService(in.Payload, &p); failure == nil {
+			if failure = decodeService(payload, &p); failure == nil {
 				r, e := a.executeWriterCall(ctx, p)
 				if e == nil {
 					metadata.actor = p.Authorization.Command.Key
@@ -340,7 +354,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			}
 		case "arbiter":
 			var p wire.SignedTradeCommand
-			if failure = decodeService(in.Payload, &p); failure == nil {
+			if failure = decodeService(payload, &p); failure == nil {
 				r, e := a.arbiterCall(ctx, p)
 				if e == nil || e.Code != "arbiter_signature" && e.Code != "trade_signature" {
 					metadata.actor = p.Command.Actor
@@ -351,7 +365,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			}
 		case "admin":
 			var p wire.SignedTradeCommand
-			if failure = decodeService(in.Payload, &p); failure == nil {
+			if failure = decodeService(payload, &p); failure == nil {
 				v, e := a.adminCall(ctx, p)
 				if e == nil || e.Code != "admin_signature" {
 					metadata.actor = p.Command.Actor
@@ -369,7 +383,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 				Before  string   `json:"before"`
 				Heads   []string `json:"heads"`
 			}
-			if failure = decodeService(in.Payload, &p); failure != nil {
+			if failure = decodeService(payload, &p); failure != nil {
 				break
 			}
 			if p.History || len(p.Heads) != 0 {

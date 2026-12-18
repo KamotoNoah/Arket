@@ -34,9 +34,10 @@ components:
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
         relays: { type: array, minItems: 1, maxItems: 3, items: { type: string } }
         expirationRelays: { type: array, maxItems: 3, items: { type: string }, description: Configured routes advertising NIP-40 in NIP-11 }
-    ServiceRequest:
+    ServiceRequestHeader:
+      description: One UTF-8 JSON line followed by LF and the exact JSON input or its single gzip member. Only the input can be compressed.
       type: object
-      required: [protocol, network, service, id, operation, digest, reply, expires, payload]
+      required: [protocol, network, service, id, operation, digest, reply, expires]
       additionalProperties: false
       properties:
         protocol: { type: string, enum: [arket.service.v1] }
@@ -46,11 +47,10 @@ components:
         operation:
           type: string
           enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, case_chat, changes, telegram, admin, arbiter]
-        digest: { type: string }
+        digest: { type: string, description: Lowercase SHA-256 of the exact uncompressed input bytes }
         reply: { type: string }
         expires: { type: integer, format: int64 }
         session: { type: string }
-        payload: { type: string, description: Exact JSON input, bound by digest; inner signed commands stay unchanged }
     ServiceResponse:
       type: object
       required: [protocol, network, service, id, operation, digest, status, payload]

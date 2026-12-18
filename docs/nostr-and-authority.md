@@ -121,9 +121,17 @@ The rumor is an unsigned inner event. Its authenticated seal carries the
 sender identity. Arket uses the pinned library constructors and verifies the
 seal author explicitly.
 
+The wallet can gzip [selected financial inputs](../api/signing.md#fixed-service-nostr-envelopes)
+of at least 4 KiB when this saves bytes. The session and reply key stay in
+the encrypted header, outside gzip. The coordinator admits the complete sealed
+group and checks any required session before expanding the body. It limits
+the input to 8 MiB and expansion to 32 times the encoded size, verifies a
+single member through its checksum and checks the exact input digest before
+dispatch. Exact retries reuse the original group and cached result.
+
 The coordinator can gzip successful market replies of at least 4 KiB before
-framing when it reduces their size. Requests, session credentials, chat reads
-and archive pages stay outside this encoding. The wallet authenticates every
+framing when it reduces their size. Session credentials, chat reads and
+archive pages stay outside this encoding. The wallet authenticates every
 part and checks the assembled digest before decoding. The same 9 MiB limit
 applies to JSON before compression and to the actual decompressed output.
 

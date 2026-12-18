@@ -1,7 +1,9 @@
+import {RequestAssembly} from "../../test/service-request";
 import "fake-indexeddb/auto";
 import {COORDINATOR,NETWORK,sessionActorBytes,hex} from "../protocol";
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import {gunzipSync} from "node:zlib";
 import {gzipSync} from "fflate";
 import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
 import {SimplePool,useWebSocketImplementation} from "nostr-tools/pool";
@@ -10,8 +12,8 @@ import {RecoveryReplicas,recoveryBundle} from "./recovery";
 import {WalletRelayPool} from "../relay-route";
 import {
   serviceRequestDigest,CoordinatorChannel,coordinatorPool,closeCoordinator,fetchServiceConnection,
-  ServiceAssembly,ServiceBackpressure,openService,wrapService,replyToken,digest,
-  savedServiceAttempt,restoreServiceAttempt,protectedServiceSeals,serviceAttemptEvents,
+  ServiceAssembly,ServiceBackpressure,openService,wrapServiceReply,replyToken,digest,
+  savedServiceAttempt,restoreServiceAttempt,sealServiceRequest,serviceAttemptEvents,
   type ServiceRequest,type ServiceResponse,channelSessionBytes,
 } from "../service";
 const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -26,14 +28,14 @@ test("service connections require the selected coordinator even on Mutinynet",()
 });
 
 async function fixture(extra:string[]=[]){
- const relay=await relayFixture(),key=generateSecretKey(),assembly=new ServiceAssembly();
+ const relay=await relayFixture(),key=generateSecretKey(),assembly=new RequestAssembly();
  const channel=new CoordinatorChannel({network:NETWORK,coordinator:COORDINATOR,service:getPublicKey(key),relays:[relay.url,...extra]});
  const requests:ServiceRequest[]=[];
  const reply=(request:ServiceRequest,payload:unknown,over:Partial<ServiceResponse>={})=>{
   const response:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:getPublicKey(key),id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status:200,payload:JSON.stringify(payload),...over};
-  for(const event of wrapService(response,key,request.reply))relay.publish(event);
+  for(const event of wrapServiceReply(response,key,request.reply))relay.publish(event);
  };
- relay.changes.on("event",event=>{const opened=openService(event,key);if(!opened)return;const request=assembly.add(opened.author,opened.part) as ServiceRequest|undefined;if(request)requests.push(request);});
+ relay.changes.on("event",event=>{const opened=openService(event,key);if(!opened)return;const request=assembly.add(opened.author,opened.part);if(request)requests.push(request);});
  return {relay,key,channel,requests,reply,async close(){channel.close();key.fill(0);await relay.close();}};
 }
 
@@ -208,7 +210,7 @@ test("a silent live gap recovers a stored command reply without resending the co
   await until(()=>f.requests.length===2);
   const response:ServiceResponse={protocol:"arket.service.v1",network:NETWORK,service:request.service,
     id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status:200,payload:JSON.stringify("x".repeat(50000))};
-  const events=wrapService(response,f.key,request.reply);
+  const events=wrapServiceReply(response,f.key,request.reply);
   assert.ok(events.length>1);
   for(const [i,event] of events.entries()){
    if(i===1)f.relay.records.set(event.id,event);
@@ -245,8 +247,8 @@ test("reply authentication binds service, operation, digest and current pending 
   await until(()=>f.requests.length===1);const request=f.requests[0]!;
   let finished=false;void result.then(()=>finished=true);
   for(const over of [{network:"mainnet" as ServiceResponse["network"]},{service:getPublicKey(generateSecretKey())},{digest:"0".repeat(64)},{operation:"admin"},{id:crypto.randomUUID()}])f.reply(request,{},over);
-  const forged={protocol:"arket.service.v1",network:"mutinynet",service:f.channel.connection.service,id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status:200,payload:"{}"};
-  for(const e of wrapService(forged,generateSecretKey(),request.reply))f.relay.publish(e);
+  const forged:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:f.channel.connection.service,id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status:200,payload:"{}"};
+  for(const e of wrapServiceReply(forged,generateSecretKey(),request.reply))f.relay.publish(e);
   await wait(60);assert.equal(finished,false);
   await assert.rejects(f.channel.send(attempt),/already awaiting/);
   f.reply(request,{correct:true});assert.equal((await result).payload,'{"correct":true}');
@@ -256,10 +258,15 @@ test("reply authentication binds service, operation, digest and current pending 
  }finally{await f.close();}
 });
 
+function replyFixture(payload:unknown):ServiceResponse{
+ return {protocol:"arket.service.v1",network:NETWORK,service:"a".repeat(64),id:crypto.randomUUID(),
+   operation:"configuration",digest:"b".repeat(64),status:200,payload:JSON.stringify(payload)};
+}
+
 test("multipart service admission reserves completion capacity and resumes deferred groups",()=>{
  const key=generateSecretKey(),receiver=generateSecretKey(),pub=getPublicKey(receiver);
- const values=Array.from({length:3},(_,i)=>({i,text:"x".repeat(70000)}));
- const groups=values.map(value=>wrapService(value,key,pub).map(e=>openService(e,receiver,getPublicKey(key))!));
+ const values=Array.from({length:3},(_,i)=>replyFixture({i,text:"x".repeat(70000)}));
+ const groups=values.map(value=>wrapServiceReply(value,key,pub).map(e=>openService(e,receiver,getPublicKey(key))!));
  const max=groups[0]!.length,bound=max*16000,assembly=new ServiceAssembly(bound);let completed=0,refused=0;
  for(let pass=0;pass<3;pass++)for(let i=max-1;i>=0;i--)for(const group of groups){if(!group.length)continue;try{const part=group[i];if(!part)continue;const value=assembly.add(part.author,part.part);if(value){assert.deepEqual(value,values[completed]);completed++;group.length=0;}}catch(error){assert.ok(error instanceof ServiceBackpressure);refused++;}}
  assert.equal(completed,3);assert.ok(refused>0);key.fill(0);receiver.fill(0);
@@ -294,7 +301,7 @@ test("a hint arriving during a failed cursor read retains one immediate follow-u
   const stop=f.channel.observe("0",()=>events++,()=>states++);
   await until(()=>f.requests.length===1);
   const hint:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:f.channel.connection.service,id:"",operation:"hint",digest:"",status:200,payload:"null"};
-  for(const e of wrapService(hint,f.key,f.channel.publicKey))f.relay.publish(e);
+  for(const e of wrapServiceReply(hint,f.key,f.channel.publicKey))f.relay.publish(e);
   await wait(30);f.reply(f.requests[0]!,{code:"unavailable",message:"Fixture read failed"},{status:503});
   await until(()=>f.requests.length===2);f.reply(f.requests[1]!,{events:[{seq:"1",change:{kind:"chat_changed",trade_id:crypto.randomUUID()}}],cursor:"1",more:false});
   await until(()=>events===1);assert.equal(states,2);stop();
@@ -457,8 +464,9 @@ test("two relays coalesce login and actor grants, including exact lost-reply ret
   await wait(400);
   assert.deepEqual([...statuses.get(attempt.request.id)??[]],[200]);
   assert.deepEqual([...statuses.get(authorize.request.id)??[]],[204]);
-  const changed={...attempt.request,session:"changed"};
-  const refused=await channel.send({...attempt,request:changed,seals:protectedServiceSeals(changed,channel.secret,connection.service)},AbortSignal.timeout(1500));
+  const {payload,digest:_digest,...fields}=attempt.request;
+  const changed=sealServiceRequest({...fields,session:"changed"},JSON.parse(payload),channel.secret);
+  const refused=await channel.send({...attempt,...changed},AbortSignal.timeout(1500));
   assert.equal(refused.status,409);
   assert.equal(JSON.parse(refused.payload).code,"request_conflict");
  }finally{
@@ -513,7 +521,7 @@ test("a stalled frame retains only its own route capacity after healthy replies"
   // The healthy fixture signs replies for this channel too.
   f.relay.changes.on("event",event=>{
    const opened=openService(event,f.key);if(!opened)return;
-   const request=new ServiceAssembly().add(opened.author,opened.part) as ServiceRequest;
+   const request=new RequestAssembly().add(opened.author,opened.part);
    if(request?.reply===channel.publicKey)f.reply(request,{});
   });
   for(let i=0;i<40;i++)assert.equal((await channel.send(channel.prepare("configuration",{}),AbortSignal.timeout(2000))).status,200);
@@ -613,6 +621,48 @@ test("healthy route admits repeated reads and authentication while another hands
  }finally{channel.close();await f.close();await stalled.close();}
 });
 
+test("only worthwhile financial inputs are compressed, independently of the sealed session",async()=>{
+ const f=await fixture();
+ try{
+  const sample=Array.from({length:24},()=>crypto.randomUUID()).join("")+" café 日本語\n";
+  const command=(action:string,payload=sample.repeat(8))=>({command:{action,payload}});
+  const inspect=(op:ServiceRequest["operation"],input:unknown,compressed:boolean)=>{
+   const attempt=f.channel.prepare(op,input);
+   const parts=Array.from(serviceAttemptEvents(attempt,f.channel.secret),event=>openService(event,f.key)!.part);
+   const encoded=parts.map(p=>p.t).join("");
+   assert.equal(parts[0].g,digest(encoded));
+   const frame=Buffer.from(encoded,"base64"),end=frame.indexOf(10);
+   assert.ok(end>0&&end<=1024);
+   const header=JSON.parse(frame.subarray(0,end).toString()),body=frame.subarray(end+1);
+   const {payload,...expected}=attempt.request;
+   assert.deepEqual(header,expected);
+   assert.equal(header.digest,digest(JSON.stringify(input)));
+   assert.equal(body[0]===0x1f,compressed,op);
+   if(compressed)assert.ok(body.length<Buffer.byteLength(payload));
+   assert.equal((compressed?gunzipSync(body):body).toString(),payload);
+   return body;
+  };
+  f.channel.session=digest("first");
+  const funding=inspect("command",command("funding"),true);
+  f.channel.session=digest("second");
+  assert.deepEqual(inspect("command",command("funding"),true),funding);
+  for(const action of ["publish","pair_bond","payout","prepared","release"])
+   inspect("command",command(action),true);
+  for(const action of ["draft","chat","evidence","review","dispute","paid"])
+   inspect("command",command(action),false);
+  for(const phase of ["prepare","return","status"])
+   inspect("take",{phase,signed:command("match")},phase!=="status");
+  inspect("execute",{authorization:command("dispatch")},true);
+  for(const op of ["authenticate","authorize","chat","case_chat","admin","arbiter","writer","receipt","telegram"] as const)
+   inspect(op,command("funding"),false);
+  inspect("command",command("funding","small"),false);
+  inspect("command",command("funding","x".repeat(100000)),false);
+  assert.throws(()=>f.channel.prepare("command",command("funding","漢".repeat(3<<20))),/supported size/);
+  f.channel.session="x".repeat(1024);
+  assert.throws(()=>f.channel.prepare("configuration",{}),/supported size/);
+ }finally{await f.close();}
+});
+
 test("only complete, digest-checked replies can expand, within the original message limit",()=>{
  const assembly=new ServiceAssembly(),value={scope:"trade",description:"入金".repeat(3000)};
  const data=gzipSync(new TextEncoder().encode(JSON.stringify(value)));
@@ -632,12 +682,12 @@ test("only complete, digest-checked replies can expand, within the original mess
 
 test("expired signed chunks cannot enter an assembly in a new session",()=>{
  const key=generateSecretKey(),recipient=generateSecretKey();
- const events=wrapService({large:"x".repeat(80000)},key,getPublicKey(recipient),Math.floor(Date.now()/1000)-1);
+ const events=wrapServiceReply(replyFixture({large:"x".repeat(80000)}),key,getPublicKey(recipient),Math.floor(Date.now()/1000)-1);
  for(const event of events)assert.equal(openService(event,recipient,getPublicKey(key)),undefined);
- const current=wrapService({current:true},key,getPublicKey(recipient));
+ const value=replyFixture({current:true}),current=wrapServiceReply(value,key,getPublicKey(recipient));
  const assembly=new ServiceAssembly();let result;
  for(const event of current){const opened=openService(event,recipient,getPublicKey(key))!;result=assembly.add(opened.author,opened.part);}
- assert.deepEqual(result,{current:true});
+ assert.deepEqual(result,value);
  key.fill(0);recipient.fill(0);
 });
 

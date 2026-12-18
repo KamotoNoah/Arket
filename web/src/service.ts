@@ -10,27 +10,26 @@ import {nativeOnionWebSocket} from "./tor-capability";
 import {onionHost,onionWebSocket,WalletRelayPool} from "./relay-route";
 import {normalizeURL} from "nostr-tools/utils";
 import {sha256} from "@noble/hashes/sha2.js";
+import {gzipSync} from "fflate";
 import { hex, toBase64, fromBase64, NETWORK, COORDINATOR } from "./protocol";
 import {diagnosticStage,diagnosticTap} from "./diagnostics/tap";
 import {decodeGzipText} from "./gzip";
 import type { components } from "./api.gen";
 export type ServiceConnection = components["schemas"]["ServiceConnection"];
-export type ServiceRequest = components["schemas"]["ServiceRequest"];
+type ServiceRequestHeader = components["schemas"]["ServiceRequestHeader"];
+export type ServiceRequest = ServiceRequestHeader & {payload:string};
 export type ServiceResponse = components["schemas"]["ServiceResponse"];
 export type ServiceOperation = ServiceRequest["operation"];
 
 const PART_CHARS = 16000;
 const MAX_MESSAGE_CHARS = 12 * 1024 * 1024;
 const MAX_EVENT_BYTES = 128 * 1024;
+const MAX_HEADER_BYTES = 1024;
+const MAX_INPUT_BYTES = 8 * 1024 * 1024;
+const MAX_EXPANSION = 32;
 // Receivers reject expiries more than 120s ahead of their own clock.
 // Leave room for skew when preparing new attempts, without touching saved seals.
 const NEW_REQUEST_LIFETIME_SECONDS = 110;
-function messageType(value: unknown): MessageType {
-  const response = value as Partial<ServiceResponse>;
-  if (response?.operation === "hint") return "hint";
-  return typeof response?.status === "number" ? "reply" : "request";
-}
-
 export const replyToken = (id: string, index: number) => digest(`arket.reply.v1:${id}:${index}`);
 
 function wrapServiceSeal(seal: Event, recipient: string, expires: number | undefined, token?: string) {
@@ -79,57 +78,93 @@ export const channelSessionBytes = (nonce: string, actor: string, channel: strin
 type Part = { g: string; i: number; n: number; t: string; e: number; r?: string };
 
 function* serviceSeals(
-  value: unknown,
+  data: Uint8Array,
   secret: Uint8Array,
   recipient: string,
-  expires = (value as Partial<ServiceRequest>)?.expires ?? Math.floor(Date.now() / 1000) + 120,
+  expires: number,
+  type: MessageType,
+  reply?: string,
 ): Generator<Event> {
-  const text = toBase64(new TextEncoder().encode(JSON.stringify(value)));
+  const text = toBase64(data);
   if (text.length > MAX_MESSAGE_CHARS)
     throw new Error("This service request exceeds the supported size.");
   const g = digest(text);
   const n = Math.ceil(text.length / PART_CHARS);
-  const e = expires;
-  const replyID =
-    typeof (value as ServiceResponse)?.status === "number" && (value as ServiceResponse).id
-      ? { r: (value as ServiceResponse).id }
-      : {};
   for (let i = 0; i < n; i++) {
     const part: Part = {
       g,
       i,
       n,
       t: text.slice(i * PART_CHARS, (i + 1) * PART_CHARS),
-      e,
-      ...replyID,
+      e: expires,
+      r: reply,
     };
-    const rumor = createRumor({ kind: ARKET_RUMOR_KIND, tags: rumorTags(messageType(value)), content: JSON.stringify(part) }, secret);
+    const rumor = createRumor({ kind: ARKET_RUMOR_KIND, tags: rumorTags(type), content: JSON.stringify(part) }, secret);
     yield createSeal(rumor, secret, recipient);
   }
 }
 
-export function wrapService(
-  value: unknown,
+export function wrapServiceReply(
+  value: ServiceResponse,
   secret: Uint8Array,
   recipient: string,
-  expires = (value as Partial<ServiceRequest>)?.expires ?? Math.floor(Date.now()/1000) + 120,
+  expires = Math.floor(Date.now()/1000) + 120,
 ): Event[] {
-  return Array.from(serviceSeals(value, secret, recipient, expires), (seal, index) =>
-    wrapServiceSeal(seal, recipient, expires, messageType(value) === "reply" ? replyToken((value as ServiceResponse).id, index) : undefined),
+  const data = new TextEncoder().encode(JSON.stringify(value));
+  const reply = value.operation === "hint" ? undefined : value.id;
+  return Array.from(serviceSeals(data, secret, recipient, expires, reply ? "reply" : "hint", reply), (seal, index) =>
+    wrapServiceSeal(seal, recipient, expires, reply ? replyToken(reply, index) : undefined),
   );
+}
+
+function financialInput(operation: ServiceOperation, input: unknown) {
+  switch (operation) {
+    case "execute":
+      return (input as components["schemas"]["WriterExecution"])?.authorization?.command?.action === "dispatch";
+    case "take": {
+      const take = input as components["schemas"]["TakeRequest"];
+      return (take?.phase === "prepare" || take?.phase === "return") && take.signed?.command?.action === "match";
+    }
+    case "command":
+      return ["funding", "publish", "pair_bond", "payout", "prepared", "release"].includes(
+        (input as components["schemas"]["SignedTradeCommand"])?.command?.action,
+      );
+    default:
+      return false;
+  }
 }
 
 // The saved attempt exposes neither the sealed author nor the session. Its
 // channel key is memory-only; a different channel reconciles the command first.
-export function protectedServiceSeals(
-  value: unknown,
+export function sealServiceRequest(
+  fields: Omit<ServiceRequestHeader, "digest">,
+  input: unknown,
   secret: Uint8Array,
-  recipient: string,
-): string[] {
+) {
+  const encoder = new TextEncoder();
+  const payload = JSON.stringify(input);
+  let body = encoder.encode(payload);
+  if (!body.length || body.length > MAX_INPUT_BYTES)
+    throw new Error("This service request exceeds the supported size.");
+  const header = {...fields, digest: hex(sha256(body))};
+  const line = encoder.encode(JSON.stringify(header) + "\n");
+  if (line.length > MAX_HEADER_BYTES + 1)
+    throw new Error("This service request exceeds the supported size.");
+  // Only the exact input enters gzip. The session and reply key stay in
+  // the separately delimited header, inside the same authenticated group.
+  if (body.length >= 4096 && financialInput(header.operation, input)) {
+    const packed = gzipSync(body, {mtime:0});
+    if (packed.length < body.length && body.length <= packed.length * MAX_EXPANSION)
+      body = packed;
+  }
+  const data = new Uint8Array(line.length + body.length);
+  data.set(line);
+  data.set(body, line.length);
   const key = getConversationKey(secret, getPublicKey(secret));
-  return Array.from(serviceSeals(value, secret, recipient), (seal) =>
+  const seals = Array.from(serviceSeals(data, secret, header.service, header.expires, "request"), (seal) =>
     encrypt(JSON.stringify(seal), key),
   );
+  return {request: {...header, payload}, seals};
 }
 
 export function* serviceAttemptEvents(
@@ -221,7 +256,7 @@ export class ServiceAssembly {
   private groups = new Map<string, { parts: Map<number, string>; n: number; e: number; r?: string }>();
   private reserved = 0;
   constructor(private bound = 64 * 1024 * 1024) {}
-  add(author: string, p: Part): unknown {
+  protected assemble(author: string, p: Part) {
     const now = Math.floor(Date.now() / 1000);
     for (const [id, g] of this.groups)
       if (g.e < now) {
@@ -246,9 +281,12 @@ export class ServiceAssembly {
     this.reserved -= g.n * PART_CHARS;
     if (text.length > MAX_MESSAGE_CHARS || digest(text) !== p.g)
       throw new Error("Service response failed verification.");
-    const data=fromBase64(text);
-    // The gzip magic cannot prefix a JSON document. Only authenticated
-    // coordinator replies use it, with the same uncompressed message limit.
+    return fromBase64(text);
+  }
+  add(author: string, p: Part): unknown {
+    const data=this.assemble(author,p);
+    if(!data)return;
+    // The gzip magic cannot prefix a JSON document. Hints stay uncompressed.
     return JSON.parse(p.r&&data[0]===0x1f&&data[1]===0x8b
       ?decodeGzipText(data,MAX_MESSAGE_CHARS*3/4)
       :new TextDecoder("utf-8",{fatal:true}).decode(data));
@@ -387,7 +425,7 @@ export class CoordinatorChannel{
   if(!value)return;
   for(const [id,pending]of this.pending)if(pending.deferred){pending.deferred=false;this.readReply(id);}
   if(value.protocol!=="arket.service.v1"||value.network!==NETWORK||value.service!==this.connection.service)return;
-  if(messageType(value)!==opened.type)return;
+  if((value.operation==="hint")!==(opened.type==="hint")||typeof value.status!=="number")return;
   if(value.operation==="hint"){for(const hint of this.hints.keys())hint();return;}
   const pending=this.pending.get(value.id);if(!pending||value.digest!==pending.binding||value.operation!==pending.request.operation)return;
   pending.resolve(value);
@@ -419,8 +457,10 @@ export class CoordinatorChannel{
  }
  prepare(operation:ServiceOperation,payload:unknown):ServiceAttempt{
   const started=performance.now();
-  const encoded=JSON.stringify(payload),request:ServiceRequest={protocol:"arket.service.v1",network:NETWORK,service:this.connection.service,id:crypto.randomUUID(),operation,payload:encoded,digest:digest(encoded),reply:this.publicKey,expires:Math.floor(Date.now()/1000)+NEW_REQUEST_LIFETIME_SECONDS,...(this.session?{session:this.session}:{})};
-  const seals=protectedServiceSeals(request,this.secret,this.connection.service);
+  const {request,seals}=sealServiceRequest({
+   protocol:"arket.service.v1",network:NETWORK,service:this.connection.service,id:crypto.randomUUID(),operation,
+   reply:this.publicKey,expires:Math.floor(Date.now()/1000)+NEW_REQUEST_LIFETIME_SECONDS,session:this.session,
+  },payload,this.secret);
   diagnosticStage("service.prepare",started,{op:operation,chunks:seals.length});
   return {request,seals,route:this.connection};
  }

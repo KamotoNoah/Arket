@@ -50,7 +50,7 @@ type serviceMessage struct {
 var replyWriters = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 
 // Only compact successful market replies with repeated signed terms and PSBTs.
-// Never compress client requests, session credentials, backups or chat messages.
+// Session credentials, backups and chat messages stay outside this encoding.
 func encodeTradeReply(response wire.ServiceResponse, raw []byte) []byte {
 	if response.Status != 200 || len(raw) < 4096 {
 		return raw
@@ -73,24 +73,23 @@ func encodeTradeReply(response wire.ServiceResponse, raw []byte) []byte {
 	return buf.Bytes()
 }
 
-func newServiceMessage(value any, expires int64) (*serviceMessage, error) {
-	raw, err := json.Marshal(value)
+func newServiceMessage(response wire.ServiceResponse, expires int64) (*serviceMessage, error) {
+	raw, err := json.Marshal(response)
 	if err != nil {
 		return nil, err
 	}
 	if base64.StdEncoding.EncodedLen(len(raw)) > serviceMessageChars {
 		return nil, errors.New("service message too large")
 	}
-	reply, messageType := "", "request"
-	if response, ok := value.(wire.ServiceResponse); ok {
-		reply, messageType = response.Id, "reply"
-		raw = encodeTradeReply(response, raw)
-		if response.Operation == "hint" {
-			messageType = "hint"
-		}
+	messageType := "reply"
+	if response.Operation == "hint" {
+		messageType = "hint"
 	}
+	return serviceFrames(encodeTradeReply(response, raw), messageType, response.Id, expires), nil
+}
+func serviceFrames(raw []byte, messageType, reply string, expires int64) *serviceMessage {
 	text := base64.StdEncoding.EncodeToString(raw)
-	return &serviceMessage{text: text, group: serviceDigest(text), reply: reply, messageType: messageType, expires: expires}, nil
+	return &serviceMessage{text: text, group: serviceDigest(text), reply: reply, messageType: messageType, expires: expires}
 }
 func (m *serviceMessage) count() int { return (len(m.text) + servicePartChars - 1) / servicePartChars }
 func (m *serviceMessage) frame(secret nostr.SecretKey, recipient nostr.PubKey, key [32]byte, index int, expiration bool) ([]byte, error) {
@@ -212,7 +211,7 @@ func (b *serviceAssembly) add(author nostr.PubKey, p servicePart) ([]byte, error
 	if text.Len() > serviceMessageChars || serviceDigest(text.String()) != p.Group {
 		return nil, errors.New("invalid assembled message")
 	}
-	return base64.StdEncoding.DecodeString(text.String())
+	return base64.StdEncoding.Strict().DecodeString(text.String())
 }
 
 // One configured channel on the existing application. Partial requests and
@@ -359,7 +358,7 @@ type serviceRequestResult struct {
 
 // Returns a single execution owner or the exact prior response. Running duplicates
 // share its publication and consume no application worker or one-use challenge.
-func (s *ServiceChannel) admit(request wire.ServiceRequest, author nostr.PubKey, raw []byte) (*serviceRequestResult, bool, error) {
+func (s *ServiceChannel) admit(request wire.ServiceRequestHeader, author nostr.PubKey, fingerprint string) (*serviceRequestResult, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.seen == nil {
@@ -384,7 +383,7 @@ func (s *ServiceChannel) admit(request wire.ServiceRequest, author nostr.PubKey,
 		}
 	}
 	key := serviceRequestKey{author, request.Id}
-	fingerprint := serviceDigest(string(raw))
+	// Assembly already verified the group SHA-256 over the exact encoded bytes.
 	if entry := s.requests[key]; entry != nil {
 		s.metrics.duplicates.Add(1)
 		if entry.fingerprint != fingerprint {
@@ -407,6 +406,7 @@ func (s *ServiceChannel) admit(request wire.ServiceRequest, author nostr.PubKey,
 
 func (s *ServiceChannel) run(ctx context.Context) {
 	defer s.pool.Close("service stopped")
+	service := s.secret.Public()
 	events := make(chan nostr.Event, 16)
 	for _, route := range s.routes {
 		go s.watch(ctx, route.url, events)
@@ -423,10 +423,10 @@ func (s *ServiceChannel) run(ctx context.Context) {
 			author, part, err := openService(msg, s.secret, "request")
 			s.metrics.verificationMicros.Add(time.Since(verifiedAt).Microseconds())
 			s.metrics.verified.Add(1)
-			if err != nil {
+			if err != nil || part.Reply != "" {
 				continue
 			}
-			if author == s.secret.Public() {
+			if author == service {
 				expected := s.readiness.expected.Load()
 				if expected != nil && part.Count == 1 && part.Group == *expected && serviceDigest(part.Text) == *expected && s.readiness.expected.CompareAndSwap(expected, nil) {
 					s.readiness.lastEcho.Store(time.Now().Unix())
@@ -439,11 +439,11 @@ func (s *ServiceChannel) run(ctx context.Context) {
 			if err != nil || raw == nil {
 				continue
 			}
-			var request wire.ServiceRequest
-			if json.Unmarshal(raw, &request) != nil || !validServiceRequest(request, author, s.secret.Public()) {
+			request, input, valid := parseServiceRequest(raw, part.Expires)
+			if !valid || !validServiceHeader(request, author, service) {
 				continue
 			}
-			entry, execute, err := s.admit(request, author, raw)
+			entry, execute, err := s.admit(request, author, part.Group)
 			if err != nil {
 				s.refuse(ctx, request, author, err)
 				continue
@@ -482,7 +482,7 @@ func (s *ServiceChannel) run(ctx context.Context) {
 				defer stop()
 				if execute {
 					applicationAt := time.Now()
-					response := s.api.serviceCall(call, request, author, s.secret.Public())
+					response := s.api.serviceCall(call, request, input, author, service)
 					s.metrics.applicationMicros.Add(time.Since(applicationAt).Microseconds())
 					s.metrics.executions.Add(1)
 					message, err := newServiceMessage(response, request.Expires)
@@ -574,7 +574,7 @@ func (s *ServiceChannel) watch(ctx context.Context, url string, events chan<- no
 
 // Refusal precedes application admission. An exact later retry may be admitted
 // when capacity returns; no one-use challenge or financial effect was consumed.
-func (s *ServiceChannel) refuse(ctx context.Context, request wire.ServiceRequest, author nostr.PubKey, reason error) {
+func (s *ServiceChannel) refuse(ctx context.Context, request wire.ServiceRequestHeader, author nostr.PubKey, reason error) {
 	status, code, message := 503, "service_busy", "The trade service is busy. Retry the saved request shortly."
 	if reason == serviceRequestConflict {
 		status, code, message = 409, "request_conflict", "This request ID already belongs to different content."

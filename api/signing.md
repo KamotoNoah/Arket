@@ -296,16 +296,28 @@ cursor ahead of the database emits `reset`, requiring new snapshots.
 ## Fixed-service Nostr envelopes
 
 The app-hosted `/service.json` pins one service public key and one to three relay
-URLs. Generated `ServiceRequest`/`ServiceResponse` schemas are the current wire
-contract. Requests bind protocol/network/service, UUID, operation, exact payload
+URLs. The generated `ServiceRequestHeader` and `ServiceResponse` schemas describe
+the envelope fields. Requests bind protocol/network/service, UUID, operation, exact payload
 SHA-256, reply key and a two-minute expiry. Responses bind the same UUID, operation
 and canonical request digest defined above. Actor/arbiter signatures above remain separate authorization.
 
-Pinned NIP-44/NIP-59 libraries transport custom kind 58724 rumors. UTF-8 JSON is
-base64 encoded, split into 16,000-character parts `{g,i,n,t,e,r?}`: group SHA-256,
+Every request consists of a single UTF-8 JSON header (at most 1 KiB), one LF byte,
+and the exact UTF-8 JSON input (at most 8 MiB). The header carries the optional
+session and the lowercase SHA-256 of the uncompressed input. Its expiry must equal
+the part expiry. The input may instead be a single gzip member (`1f 8b 08 00`,
+no optional fields) when the original is at least 4 KiB, the member is smaller,
+and the original is at most 32 times the member size. Only these inputs qualify.
+
+- `execute` with a signed `dispatch`
+- `take` with a signed `match` in the `prepare` or `return` phase
+- `command` with action `funding`, `publish`, `pair_bond`, `payout`, `prepared` or `release`
+
+Pinned NIP-44/NIP-59 libraries transport custom kind 58724 rumors. Base64 encode
+the complete message once and split it into 16,000-character parts
+`{g,i,n,t,e,r?}` carrying the group SHA-256 over the entire base64 text,
 zero-based index/count, ASCII text, expiry, and response request UUID. Each part
 has its own library-built seal/gift wrap. Reply chunk expiry equals the original
-request expiry; retained result bytes, group and count remain stable across retries.
+request expiry. Retained result bytes, group and count remain stable across retries.
 The encrypted rumor has exactly one tag, `["t","arket.v1/request"]`,
 `["t","arket.v1/reply"]` or `["t","arket.v1/hint"]`. Verify the rumor
 ID and require its author to match the signed kind-13 seal. Kind 58724 is an

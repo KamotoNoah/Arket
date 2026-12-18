@@ -165,11 +165,11 @@ func fixtureRequest(api *API, author nostr.PubKey, token, operation string, inpu
 	}
 	raw, _ := json.Marshal(input)
 	id := randomToken()
-	request := wire.ServiceRequest{Protocol: "arket.service.v1", Network: market.Network, Service: fixtureService.Hex(), Id: id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:32], Operation: wire.ServiceRequestOperation(operation), Payload: string(raw), Digest: serviceDigest(string(raw)), Reply: author.Hex(), Expires: time.Now().Unix() + 60}
+	request := wire.ServiceRequestHeader{Protocol: "arket.service.v1", Network: market.Network, Service: fixtureService.Hex(), Id: id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:32], Operation: wire.ServiceRequestHeaderOperation(operation), Digest: serviceDigestBytes(raw), Reply: author.Hex(), Expires: time.Now().Unix() + 60}
 	if token != "" {
 		request.Session = &token
 	}
-	return api.serviceCall(context.Background(), request, author, fixtureService)
+	return api.serviceCall(context.Background(), request, serviceInput{body: raw}, author, fixtureService)
 }
 func fixtureResult(w http.ResponseWriter, r wire.ServiceResponse) {
 	if r.Recovery != nil {

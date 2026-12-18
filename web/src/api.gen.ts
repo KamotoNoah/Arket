@@ -51,7 +51,8 @@ export interface components {
             /** @description Configured routes advertising NIP-40 in NIP-11 */
             expirationRelays?: string[];
         };
-        ServiceRequest: {
+        /** @description One UTF-8 JSON line followed by LF and the exact JSON input or its single gzip member. Only the input can be compressed. */
+        ServiceRequestHeader: {
             /** @enum {string} */
             protocol: "arket.service.v1";
             network: components["schemas"]["DeploymentNetwork"];
@@ -59,13 +60,12 @@ export interface components {
             id: string;
             /** @enum {string} */
             operation: "configuration" | "rates" | "challenge" | "authenticate" | "authorize" | "snapshot" | "listing" | "trade" | "command" | "take" | "receipt" | "writer" | "execute" | "chat" | "case_chat" | "changes" | "telegram" | "admin" | "arbiter";
+            /** @description Lowercase SHA-256 of the exact uncompressed input bytes */
             digest: string;
             reply: string;
             /** Format: int64 */
             expires: number;
             session?: string;
-            /** @description Exact JSON input */
-            payload: string;
         };
         ServiceResponse: {
             /** @enum {string} */

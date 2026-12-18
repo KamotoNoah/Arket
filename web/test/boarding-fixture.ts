@@ -1,6 +1,7 @@
+import {RequestAssembly} from "./service-request";
 import {join,resolve} from "node:path";
 import {
-  CoordinatorChannel,openService,wrapService,ServiceAssembly,serviceRequestDigest,replyToken,
+  CoordinatorChannel,openService,wrapServiceReply,serviceRequestDigest,replyToken,
   type ServiceRequest,type ServiceResponse,
 } from "../src/service";
 import {relayFixture} from "./relay-fixture";
@@ -439,7 +440,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
     // its own relays. Fresh fixture records must never reach public backups.
     const ready=await rpc({Kind:"serve",Endpoint:endpoint,Signer:signer,Script:info.checkpointTapscript,Key:hex(arbiterKey),WebRoot:webRoot,RecoveryRelays:options.recoveryRelays??["ws://127.0.0.1:1","ws://127.0.0.1:2"],ServiceRelays:[serviceRelay.url,...options.extraServiceRelays??[]],Executor:options.executor===true,BitcoinDisputes:options.bitcoinDisputes===true,Telegram:options.telegram===true});
     let closed=false;
-    const assembly=new ServiceAssembly(),activeRequests=new Map<string,ServiceRequest>();
+    const assembly=new RequestAssembly(),activeRequests=new Map<string,ServiceRequest>();
     const serviceCalls:{operation:string;action?:string;trade?:string;command?:string;takePhase?:string}[]=[];
     const serviceHooks=new Set<(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>Promise<boolean|void>>();
     serviceRelay.beforeMessage=async message=>{
@@ -448,7 +449,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       // Replies are addressed to the client. The relay still verifies them,
       // but the fixture only needs their reply token to dispatch its hooks.
       const opened=event.tags.some(tag=>tag[0]==="p"&&tag[1]===serviceRecipient)?openService(event,arbiterKey):undefined;
-      if(opened){const request=assembly.add(opened.author,opened.part) as ServiceRequest|undefined;if(!request)return;
+      if(opened){const request=assembly.add(opened.author,opened.part);if(!request)return;
         for(const [id,old]of activeRequests)if(old.expires<Date.now()/1000)activeRequests.delete(id);
         if(activeRequests.size>=1024||[...activeRequests.values()].reduce((n,r)=>n+r.payload.length,request.payload.length)>32*1024*1024)throw new Error("Fixture request budget exceeded");activeRequests.set(replyToken(request.id,0),request);
         const payload=JSON.parse(request.payload);
@@ -461,7 +462,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       const request=id?activeRequests.get(id):undefined;
       if(request){for(const hook of serviceHooks)if(await hook(request,"reply")===false)return false;for(const hook of serviceHooks)await hook(request,"delivered");}
     };
-    return {webFile:(name:string)=>join(webRoot,name),serviceRelay,serviceCalls,loseServiceAcks(value=true){serviceRelay.loseAcks=value;},pauseService:()=>rpc({Kind:"pause-service"}),resumeService:()=>rpc({Kind:"resume-service"}),disconnectServiceRelay:()=>serviceRelay.disconnect(),commandResult:async(command:unknown)=>(await rpc({Kind:"inspect-command",Command:command})).result!,async fulfillService(request:ServiceRequest,status:number,payload:unknown){const response:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:request.service,id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status,payload:JSON.stringify(payload)};for(const event of wrapService(response,arbiterKey,request.reply))serviceRelay.publish(event);},waitCommand(action:string){return new Promise<ServiceRequest>(resolve=>{const hook=async(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.action===action){serviceHooks.delete(hook);resolve(request);}};serviceHooks.add(hook);});},serviceHook(hook:(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>Promise<boolean|void>){serviceHooks.add(hook);return ()=>serviceHooks.delete(hook);},configuration:async()=>{const channel=new CoordinatorChannel(await(await fetch(ready.url!+"/service.json")).json());try{const config=await channel.call<import("../src/api.gen").components["schemas"]["WalletNetwork"]>("configuration");if(!config.feeAddress||!config.arbiter)throw new Error("Fixture financial configuration unavailable");return {...config,feeAddress:config.feeAddress,arbiter:config.arbiter};}finally{channel.close();}},trade:async(id:string)=>(await rpc({Kind:"inspect-trade",ID:id})).trade!,bitcoinURL:endpoint+"/api",arbiterKey,url:ready.url!,calls,bitcoinRequests,get registration(){return batch?.intent;},forfeitCounts,coins,info,fundVirtual,hint,quietHints:(value:boolean)=>{quietHints=value;},
+    return {webFile:(name:string)=>join(webRoot,name),serviceRelay,serviceCalls,loseServiceAcks(value=true){serviceRelay.loseAcks=value;},pauseService:()=>rpc({Kind:"pause-service"}),resumeService:()=>rpc({Kind:"resume-service"}),disconnectServiceRelay:()=>serviceRelay.disconnect(),commandResult:async(command:unknown)=>(await rpc({Kind:"inspect-command",Command:command})).result!,async fulfillService(request:ServiceRequest,status:number,payload:unknown){const response:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:request.service,id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status,payload:JSON.stringify(payload)};for(const event of wrapServiceReply(response,arbiterKey,request.reply))serviceRelay.publish(event);},waitCommand(action:string){return new Promise<ServiceRequest>(resolve=>{const hook=async(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.action===action){serviceHooks.delete(hook);resolve(request);}};serviceHooks.add(hook);});},serviceHook(hook:(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>Promise<boolean|void>){serviceHooks.add(hook);return ()=>serviceHooks.delete(hook);},configuration:async()=>{const channel=new CoordinatorChannel(await(await fetch(ready.url!+"/service.json")).json());try{const config=await channel.call<import("../src/api.gen").components["schemas"]["WalletNetwork"]>("configuration");if(!config.feeAddress||!config.arbiter)throw new Error("Fixture financial configuration unavailable");return {...config,feeAddress:config.feeAddress,arbiter:config.arbiter};}finally{channel.close();}},trade:async(id:string)=>(await rpc({Kind:"inspect-trade",ID:id})).trade!,bitcoinURL:endpoint+"/api",arbiterKey,url:ready.url!,calls,bitcoinRequests,get registration(){return batch?.intent;},forfeitCounts,coins,info,fundVirtual,hint,quietHints:(value:boolean)=>{quietHints=value;},
       vtxoOutage(value:boolean){vtxoUnavailable=value;},
       holdArkSubmit(amount?:number){
         arkSubmitAmount=amount;

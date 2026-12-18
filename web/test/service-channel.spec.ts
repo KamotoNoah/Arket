@@ -1,9 +1,10 @@
+import {RequestAssembly} from "./service-request";
 import {receiveArkAddress,createWallet,unlockWallet} from "./helpers";
 import {navigate,prepareOfferReview,confirmOffer,confirmTradeAction} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
 import {paymentCommandFixture,tradeCryptoFixture} from "./trade-fixture";
-import {CoordinatorChannel,channelSessionBytes,serviceAttemptEvents,openService,ServiceAssembly,digest,replyToken} from "../src/service";
+import {CoordinatorChannel,channelSessionBytes,serviceAttemptEvents,openService,digest,replyToken} from "../src/service";
 import {ArkAddress,SingleKey} from "@arkade-os/sdk";
 import {signTrade} from "../src/wallet/keys";
 import type {TradeUpdate,TradeUpdatePage} from "../src/trade/update-view";
@@ -136,7 +137,7 @@ test("stock relay: browser reopen reconciles an accepted command after lost repl
  const native=process.env.ARKET_SERVICE_RELAYS!.split(",")[0]!;
  const {WebSocket,WebSocketServer}=await import("ws"),{once}=await import("node:events");
  const f=await boardingFixture({extraServiceRelays:[native]}),context=await browser.newContext();let page=await context.newPage();
- const assembly=new ServiceAssembly(),sockets=new Set<InstanceType<typeof WebSocket>>(),commands:{id:string;digest:string;reply:string}[]=[],receipts:typeof commands=[];
+ const assembly=new RequestAssembly(),sockets=new Set<InstanceType<typeof WebSocket>>(),commands:{id:string;digest:string;reply:string}[]=[],receipts:typeof commands=[];
  let drop=false,routed=0,droppedReplies=0;const blocked=new Set<string>();
  // Playwright does not intercept worker WebSockets. Forward frames without
  // storing/acknowledging anything: stock strfry still owns every relay effect.
@@ -151,7 +152,7 @@ test("stock relay: browser reopen reconciles an accepted command after lost repl
    const frame=JSON.parse(String(message));
    if(frame[0]==="EVENT"){
     const opened=openService(frame[1],f.arbiterKey);
-    if(opened){const request=assembly.add(opened.author,opened.part) as import("../src/service").ServiceRequest|undefined;
+    if(opened){const request=assembly.add(opened.author,opened.part);
      if(request&&["command","receipt"].includes(request.operation)&&JSON.parse(request.payload).command?.action==="pause"){
       (request.operation==="command"?commands:receipts).push({id:request.id,digest:digest(request.payload),reply:request.reply});
       if(drop&&request.operation==="command")blocked.add(replyToken(request.id,0));
