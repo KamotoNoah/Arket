@@ -1,5 +1,9 @@
 # Contributing to Arket
 
+Read the [code of conduct](CODE_OF_CONDUCT.md). For a first change, describe the issue,
+the behavior you expect and how a reviewer can reproduce it. Include the network
+and build type for wallet or deployment changes.
+
 Use the [local setup guide](docs/setup.md#local-development) and test with synthetic data on an isolated database and relay. Reuse the existing wallet and coordinator entry points. Keep wallet keys, signing material, live account records, and provider credentials out of source, fixtures, and logs.
 
 - Run `npm run typecheck` and the tests for the behavior you changed.
@@ -13,9 +17,13 @@ Use the [local setup guide](docs/setup.md#local-development) and test with synth
 
 For deployment builds, set [the network release profiles](docs/setup.md#release-status) before qualification. Without them the package checks use test keys and example origins.
 
-Run `npm run qualify -- <commit>` on Linux with Docker and Chromium available. The command checks out the commit in a disposable worktree, installs its locked dependencies, provisions Bitcoin Core 29.2 for regtest, and runs the full acceptance suite. A pass publishes the tested web/service archive, commit ID, log, and SHA-256 manifest under `$ARKET_ARTIFACTS/qualification/<full-commit>/`. Failed runs retain their logs in the adjacent run directory. Verify the published files with `sha256sum -c SHA256SUMS` there.
+Run `npm run qualify -- <commit>` on Linux with Docker and Chromium available. The command checks out the commit in a disposable worktree, installs its locked dependencies, provisions Bitcoin Core 29.2 for regtest, and runs the full acceptance suite. A pass writes the tested archives, commit ID, log and SHA-256 manifest under `$ARKET_ARTIFACTS/qualification/<full-commit>/`. Failed runs retain their logs in the adjacent run directory. Verify the local files with `sha256sum -c SHA256SUMS` there.
 
-Coordinated Linux and Android builds consume that archive and build the apps from the same commit. Keep the local run directory private. The downloadable CI bundle contains the two network-specific archives, their commit ID and a separate checksum manifest. It omits the unpinned development bundle and the diagnostic log.
+Keep the local run directory private. The [coordinated development helper](scripts/build-coordinated.sh)
+uses only the unpinned Mutinynet archive. The GitHub `ci-fixtures-*` download contains two
+network-specific archives with example origins and keys. Never deploy them. For a real
+release, [build with your own pins](docs/setup.md#build-and-run-the-app-bundle) and
+verify the network, commit and checksums before distribution.
 
 Manual native CI releases depend on acceptance for their workflow commit. Android release signing takes place on a fresh runner after the build. The signing job receives the unsigned APK and checks its signature and alignment after signing. Local development previews can still be built directly. An ordinary preview build or a focused test run supplies no release qualification.
 
