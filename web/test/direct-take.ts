@@ -304,11 +304,12 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     const saved:SavedCommand={id:tradeCommandSlot(win.signed.command),signed:win.signed,status:"pending"};
     const previous={arbiter:walletNetwork.arbiter,signer:walletNetwork.signer,feeAddress:walletNetwork.feeAddress};
     Object.assign(walletNetwork,{arbiter,signer:f.info.signerPubkey,feeAddress});
-    const session=tradeSession({
+    const winnerSession=()=>tradeSession({
       keys:win.p.keys,sessionActor:win.p.keys.coordinationPublicKey,access:async()=>win.p.channel,
       connection:{wallet:win.p.wallet},journal:new FinancialJournal(win.p.keys.accountID,win.p.keys.recovery),
       standing:{},capture(){},refresh:async()=>{},
     } as unknown as Parameters<typeof tradeSession>[0]);
+    const session=winnerSession();
     try{
       await writeMember(win.owner);
       await writeCommand(saved,()=>{});
@@ -367,6 +368,17 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       assert.deepEqual(combinedSaved.receipt,recovered.receipt);
       assert.deepEqual(combinedSaved.transport,refreshedAttempt);
       assert.deepEqual(await session.action({trade:displayed,action:"sync"}),displayed);
+      if(makerRole==="seller"){
+        // A real participant must still match the exact signed payout address,
+        // even if the same wallet owns the replacement address.
+        const other=await newTradeMember(win.p.wallet,win.p.keys,id,generation,arbiter);
+        assert.notEqual(other.address,win.owner.address);
+        await writeMember(other);
+        const reopened=winnerSession();
+        try{
+          await assert.rejects(reopened.action({trade:displayed,action:"sync"}),/exact keys or payout destination/);
+        }finally{reopened.close();await writeMember(win.owner);}
+      }
       assert.deepEqual(f.serviceCalls.slice(combinedStart).map(call=>call.operation),["trade"]);
       assert.deepEqual([f.calls.submitArk,f.calls.finalizeArk],before);
     }finally{session.close();Object.assign(walletNetwork,previous);}
@@ -475,12 +487,22 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
         const journal=new FinancialJournal(restored.keys.accountID,restored.keys.recovery);
         const session=tradeSession({
           keys:restored.keys,sessionActor:restored.keys.coordinationPublicKey,access:async()=>restored.channel,
-          connection:{wallet:restored.wallet},journal,standing:{reject:async()=>{}},progress(){},capture(){},refresh:async()=>{},
+          connection:{wallet:restored.wallet},journal,standing:{reject:async()=>{}},progress(){},
+          capture(){assert.fail("A returned taker is not a participant");},refresh:async()=>{},
         } as unknown as Parameters<typeof tradeSession>[0]);
         try{
+          Object.assign(walletNetwork,{arbiter,signer:f.info.signerPubkey,feeAddress});
+          await writeMember(recoveredOwner);
           await session.action({trade:current,action:"sync"});
           assert.equal((await read<SavedCommand>("commands",tradeCommandSlot(recovered.command)))?.status,"rejected");
-        }finally{session.close();}
+          // A queued progress check can arrive after the exact return, with
+          // either the original listing or the other taker's winning trade.
+          const requests=f.serviceCalls.length;
+          for(const trade of [listed,current]){
+            assert.equal(await session.action({trade,action:"sync"}),trade);
+          }
+          assert.equal(f.serviceCalls.length,requests);
+        }finally{session.close();Object.assign(walletNetwork,previous);}
         const receipt=await returnCall<{returned:string;commitment:string}>(exact);
         assert.deepEqual(await restored.channel.call("take",takeStatusRequest(exact)),{state:"return_authorized",otherWinner:true,batch:receipt});
         assert.equal(f.calls.register,before+1);

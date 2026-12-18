@@ -205,7 +205,7 @@ function ReadyTradeRoom({
     return ()=>setCommand(active=>active===next?undefined:active);
   }
   const feedback=state.tradeFeedback?.[trade.id]??(state.tradeProgress?.id===trade.id?state.tradeProgress:undefined);
-  const staleFeedback=isParticipant&&feedback&&(
+  const staleFeedback=feedback&&(isParticipant||!feedback.pending)&&(
     feedback.revision?BigInt(feedback.revision)<BigInt(trade.revision):feedback.phase&&feedback.phase!==trade.state
   );
   // A receipt can be published while its command still owns the wallet.
@@ -221,15 +221,16 @@ function ReadyTradeRoom({
     error:Error;
     fundingAction?:FundingRequest["action"];
     earlyAction?:"cancel_early"|"return_cancelled";
-    publicationRevision?:string;
+    revision?:string;
   }>();
   // A failure may arrive on either side of the signed transition. Preserve
   // the retry through same-phase updates, never across a later step.
-  const actionError=failedAction?.phase===trade.state?failedAction:undefined;
+  const actionError=failedAction?.phase===trade.state&&
+    (failedAction.fundingAction!=="match"||failedAction.revision===trade.revision)?failedAction:undefined;
   const methods=useMemo(()=>d.paymentOptions.map(o=>o.method),[d.paymentOptions]);
   const [selectedMethod,setSelectedMethod]=useState(d.taker || methods.length===1 ? d.paymentMethod : preferredMethod && methods.includes(preferredMethod)?preferredMethod:"");
   const fundingContext={terms:d,available,pending:!!(progress?.pending&&progress.funding),now:at};
-  const {action:fundingAction,targets,pendingFunding,retiredOffer,retiredDraft,draftInactive,fundingTermsAvailable,
+  const {action:fundingAction,targets,pendingFunding,retiredOffer,retiredDraft,draftInactive,
     offerAvailable,fundingWindowClosed,waitingForMakerPairing,sellerSecureReview}=useMemo(()=>
     fundingReviewState(trade,actor,{...fundingContext,now}),[trade,actor,d,available,fundingContext.pending,now]);
   const [openedReview,setConfirmation]=useState<TradeReview>();
@@ -461,7 +462,7 @@ function ReadyTradeRoom({
         setActionError({
           phase:before.state,error:failure,
           ...(isFundingAction(action)?{fundingAction:action}:{}),
-          ...(action==="publish"?{publicationRevision:before.revision}:{}),
+          revision:before.revision,
           ...(action==="cancel_early"||action==="return_cancelled"?{earlyAction:action}:{}),
         });
         feedbackCue("reject");
@@ -561,11 +562,10 @@ function ReadyTradeRoom({
   const failure = actionError?.error || (!savedTake&&(error instanceof FinancialPending||workerFailure||!connectionProblem)
     ? error || (progress?.error?new Error(progress.error):undefined) : undefined);
   const checking = failure instanceof FinancialPending;
-  const continueTake = offerAvailable&&!role&&checking;
   const retryFunding = actionError?.fundingAction===fundingAction?fundingAction:undefined;
   const publishIssue=retryFunding==="publish"&&failure instanceof PublishRefusal?failure.issue:undefined;
   const editTiming=publishIssue?.kind==="timing"&&onEditOfferTiming&&
-    actionError?.publicationRevision===trade.revision;
+    actionError?.revision===trade.revision;
   const suggestion=publishIssue?.kind==="timing"?publishIssue.suggestion:undefined;
   const publishWaiting=checking&&trade.state==="draft";
   const publishFeedback=useRef<HTMLDivElement>(null);
@@ -1145,8 +1145,8 @@ function ReadyTradeRoom({
     </div></section></>;
   }
   if(d.rollover)return <>{heading}<section role="status"><h2>Renewing offer…</h2></section></>;
-  if (!role && trade.state==="completed") {
-    return <>{heading}<Empty title="This offer is no longer available">Return to Market to choose another offer.</Empty></>;
+  if(!role&&!taking&&savedTake!=="returned"){
+    return <>{heading}<section className="trade-actions"><p role="status">This offer is no longer available.</p></section></>;
   }
   const selfPortrait = (
     <div className="trade-persona is-own">
@@ -1220,7 +1220,6 @@ function ReadyTradeRoom({
         {paused&&<Notice tone="caution" role="status">Wallet checks are paused. <Button onClick={onWallet}>Open wallet</Button></Notice>}
         {draftInactive?<p role="status">This draft has expired. Create a new offer.</p>
           :retiredDraft&&<p role="status">Ark changed its signing key. Create a new offer.</p>}
-        {!role&&!takePending&&!savedTake&&(!available||trade.state==="listed"&&!fundingTermsAvailable)&&<p role="status">This offer is no longer available. Return to the market to choose another.</p>}
         {taking && !takePending && (
           <>
           {!fixedMethod && <MethodChoices receiving={ownRole==="seller"} methods={methods} selected={selectedMethod}
@@ -1426,7 +1425,7 @@ function ReadyTradeRoom({
               {!needsFunds&&<Button disabled={busy||!fundingReady} onClick={()=>ask("publish")}>Try again</Button>}
             </>:
             publishIssue?.kind==="wallet"?<Button disabled={busy||!fundingReady} onClick={()=>ask("publish")}>Try again</Button>:
-            failure instanceof WalletPaymentPending || progress?.blocked==="wallet-payment" ? <Button onClick={onWallet}>Check wallet payment</Button> : !retryFunding && !retryEarly && !continueTake && (actionError||checking||reconcilePairing) && !needsRulingConsent && (
+            failure instanceof WalletPaymentPending || progress?.blocked==="wallet-payment" ? <Button onClick={onWallet}>Check wallet payment</Button> : role && !retryFunding && !retryEarly && (actionError||checking||reconcilePairing) && !needsRulingConsent && (
               <Button disabled={busy} onClick={() => void run("sync")}>Check progress</Button>
             )}
           </Notice>

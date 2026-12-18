@@ -87,6 +87,63 @@ func TestStandingWindowAccounting(t *testing.T) {
 	refused(err)
 }
 
+func TestStandingWindowRetakeAfterReturn(t *testing.T) {
+	s := standingTestStore(t)
+	ctx := t.Context()
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const trade, actor, writer = "standing-retake", "fixture-taker", "fixture-writer"
+	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture)
+VALUES ($1,'listed','buyer','maker',15000,'EUR',1000,$2,true)`, trade, market.PolicyID)
+	must(err)
+	first, next := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	must(openStandingWindow(ctx, tx, first, 4))
+	must(openStandingWindow(ctx, tx, next, 4))
+	admit := func(key, operation, owner string, want error) {
+		t.Helper()
+		_, err := admitStandingWindowTrade(ctx, tx, key, trade, actor, operation, owner)
+		if !errors.Is(err, want) {
+			t.Fatalf("admit %s in %s: got %v, want %v", operation, key, err, want)
+		}
+	}
+	admit(first, "returned", writer, nil)
+	admit(first, "retry", writer, errStandingWindow)
+	admit(next, "retry", writer, errStandingWindow)
+	must(finishStandingWindowTrade(ctx, tx, first, trade, actor, standingPreserve))
+
+	// A refund frees one active slot without reopening the old operation.
+	admit(first, "returned", writer, errStandingWindow)
+	admit(next, "returned", writer, errStandingWindow)
+	admit(first, "retry", writer, nil)
+	admit(first, "retry", writer, nil)
+	admit(first, "retry", "other-writer", errStandingWindow)
+	admit(first, "returned", writer, errStandingWindow)
+	must(finishStandingWindowTrade(ctx, tx, first, trade, actor, standingPreserve))
+	must(closeStandingWindow(ctx, tx, first, 4))
+
+	admit(next, "fresh", writer, nil)
+	admit(next, "fresh", writer, nil)
+	must(finishStandingWindowTrade(ctx, tx, next, trade, actor, standingEarn))
+	must(closeStandingWindow(ctx, tx, next, 5))
+	var preserved, earned int
+	must(tx.QueryRow(ctx, `SELECT
+ count(*) FILTER (WHERE window_key=$3 AND outcome=0 AND operation IN ('returned','retry')),
+ count(*) FILTER (WHERE window_key=$4 AND outcome=1 AND operation='fresh')
+ FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2`, trade, actor, first, next).Scan(&preserved, &earned))
+	if preserved != 2 || earned != 1 {
+		t.Fatalf("expected two retained returns and one earned outcome, got %d and %d", preserved, earned)
+	}
+}
+
 func TestStandingWindowJoinAndCloseRace(t *testing.T) {
 	s := standingTestStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

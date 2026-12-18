@@ -2128,6 +2128,9 @@ export function tradeSession(s:Session){
         if(accepted.taker!==actor)return accepted;
         if(BigInt(accepted.revision)>BigInt(trade.revision))trade=accepted;
       }
+      // A queued check can outlive a refused or refunded take. Its saved
+      // receiving contract does not make this wallet a participant.
+      if(!roleOf(trade,actor)){verifyTerms(trade);return trade;}
     }
     const {member,terms}=await memberFor(trade);
     if(action==="renew_offer"){

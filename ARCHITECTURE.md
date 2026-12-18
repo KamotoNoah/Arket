@@ -1179,6 +1179,11 @@ completion increments once (capped at 10), forfeiture resets to zero and neutral
 preserve the count. When no admitted participation remains outstanding, the window closes
 atomically with the replacement blind-pass receipt.
 
+Each funding operation has its own standing record. Only one operation per
+trade and participant can remain open. Authorizing a losing take’s return
+closes its record without changing the count. If the maker resumes the offer,
+the same taker can approve a fresh deposit after the wallet verifies the refund.
+
 The outbox retries failed claims until the wallet saves the exact closing request.
 An immediate relisting shares the withdrawal's in-flight request. Each listing
 generation closes separately, even when the offer ID remains the same.

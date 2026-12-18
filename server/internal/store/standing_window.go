@@ -52,7 +52,11 @@ func admitStandingWindowTrade(ctx context.Context, tx pgx.Tx, key, trade, actor,
 	tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.standing_window_trades(trade_id,actor,window_key,operation,writer_key) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, trade, actor, key, operation, writerKey)
 	if err == nil && tag.RowsAffected() == 0 {
 		var exact bool
-		err = tx.QueryRow(ctx, `SELECT window_key=$3 AND operation=$4 AND writer_key=$5 AND outcome IS NULL FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2`, trade, actor, key, operation, writerKey).Scan(&exact)
+		// A previous return keeps its own outcome. Only the exact open
+		// operation can reuse a reservation without a fresh admission.
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.standing_window_trades
+ WHERE trade_id=$1 AND actor=$2 AND window_key=$3 AND operation=$4 AND writer_key=$5 AND outcome IS NULL)`,
+			trade, actor, key, operation, writerKey).Scan(&exact)
 		if err == nil && !exact {
 			return 0, errStandingWindow
 		}

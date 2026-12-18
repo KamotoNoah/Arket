@@ -100,8 +100,10 @@ CREATE TABLE arket_v1.standing_window_trades (
  operation text NOT NULL,
  writer_key text NOT NULL,
  outcome smallint CHECK (outcome IN (-1,0,1)),
- PRIMARY KEY (trade_id, actor)
+ PRIMARY KEY (trade_id, actor, operation)
 );
+-- Keep settled attempts for recovery. Only one contribution can be outstanding.
+CREATE UNIQUE INDEX standing_window_active_participant ON arket_v1.standing_window_trades(trade_id, actor) WHERE outcome IS NULL;
 CREATE INDEX standing_window_open_trades ON arket_v1.standing_window_trades(window_key) WHERE outcome IS NULL;
 CREATE TABLE arket_v1.events (
  seq bigserial PRIMARY KEY,

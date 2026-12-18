@@ -170,7 +170,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
 });
 
 
-for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(`approved contribution continues through ${mode} without a replacement`,async({browser})=>{
+for(const mode of ['navigation','lost acceptance','offer paused','offer closed after refusal'] as const)test(`approved contribution continues through ${mode} without a replacement`,async({browser})=>{
  test.setTimeout(120000);const role=mode==='navigation'?'buyer':'seller',f=await boardingFixture(),contexts=await Promise.all([browser.newContext(),browser.newContext({viewport:{width:390,height:844}})]),pages=await Promise.all(contexts.map(c=>c.newPage()));
  let held:ReturnType<typeof f.holdArkSubmit>|undefined;const matchIDs=new Set<string>();
  let droppedReceipt=false;
@@ -202,6 +202,10 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
    if(mode==='navigation'&&request.operation==='writer'&&phase==='reply'&&data.command?.action==='release'&&data.command.scope?.trade_id===id){
     releaseStarted();await holdRelease;return false;
    }
+   if(mode==='offer closed after refusal'&&phase==='request'&&request.operation==='take'&&data.phase==='prepare'&&data.signed?.command?.trade_id===id){
+    await f.fulfillService(request,409,{code:'take_admission',message:'The listing or standing pass is no longer available.'});
+    return false;
+   }
    if(request.operation==='take'&&data.phase==='status'&&data.signed?.command?.trade_id===id){
     matchIDs.add(data.signed.command.command_id);
     if(mode==='lost acceptance'&&!droppedReceipt&&phase==='reply'&&(await f.trade(id)).state==='matched'){droppedReceipt=true;return false;}
@@ -210,6 +214,20 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
   await taker.locator(`[data-offer-id="${id}"]`).click();
   expect(f.serviceCalls.filter(c=>c.operation==='command'&&c.action==='match')).toHaveLength(0);
   await reviewFundedTake(taker);
+  if(mode==='offer closed after refusal'){
+   await confirmFundedTake(taker);
+   const room=taker.locator('[data-trade-panel]');
+   await expect(room.getByText(/No funds were sent/)).toBeVisible();
+   expect(f.calls.submitArk).toBe(1);
+   await confirmTradeAction(maker,'Close offer');
+   await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','withdrawn');
+   await expect(room.getByText(/This offer is no longer available/)).toBeVisible();
+   await expect(room.getByText(/No funds were sent|couldn’t be accepted|\bkeys\b/i).filter({visible:true})).toHaveCount(0);
+   await expect(room.getByRole('button',{name:/Check progress|accept offer/i})).toHaveCount(0);
+   await expect(taker.locator('[data-wallet-balance]')).toContainText('300,000');
+   expect(f.calls.submitArk).toBe(2);
+   return;
+  }
   if(mode!=='lost acceptance')held=f.holdArkSubmit();await lockApprovedTake(taker);
   if(mode==='offer paused'){
    await held!.entered;
@@ -218,11 +236,28 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
    await maker.getByRole('button',{name:'Pause offer',exact:true}).click();
    await expect.poll(async()=>(await f.trade(id)).state).toBe('paused');
    held!.release();
+   await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(3);
    await expect(taker.locator('[data-wallet-balance]')).toContainText('300,000',{timeout:30000});
-   await expect.poll(()=>f.calls.finalizeArk).toBe(3);
    expect(f.calls.submitArk).toBe(3);
    expect(f.serviceCalls.some(c=>c.takePhase==='return'&&c.trade===id)).toBe(true);
-   expect((await f.trade(id)).taker).toBeFalsy();
+   const paused=await f.trade(id);
+   expect(paused.taker).toBeFalsy();
+   // Resume the same listing without resetting the refunded taker's wallet.
+   await maker.getByRole('button',{name:'Resume offer',exact:true}).click();
+   await expect.poll(async()=>(await f.trade(id)).state).toBe('listed');
+   await navigate(taker,'Market');
+   await taker.locator(`[data-offer-id="${id}"]`).click();
+   await reviewFundedTake(taker);
+   expect(f.calls.submitArk).toBe(3);
+   await confirmFundedTake(taker);
+   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe('matched');
+   const matched=details(await f.trade(id));
+   expect(matched.generation).toBe(details(paused).generation);
+   expect(matched.locks.map(lock=>lock.value)).toEqual([5000,5000]);
+   expect(new Set(f.serviceCalls.filter(c=>c.takePhase==='prepare'&&c.trade===id).map(c=>c.command)).size).toBe(2);
+   await expect(taker.locator('[data-wallet-balance]')).toContainText('295,000',{timeout:30000});
+   expect(f.calls.submitArk).toBe(4);
+   expect(f.calls.finalizeArk).toBe(4);
    return;
   }
   if(held){

@@ -334,7 +334,7 @@ test(`expanded lab scenario is explicit and isolated: ${scenario}`,async({browse
   if(scenario==="empty")await expect(page.getByRole("heading",{name:"No offers yet",exact:true})).toBeVisible();
   else if(scenario==="loading")await expect(page.getByRole("status").filter({hasText:"Loading your offers"})).toBeVisible();
   else if(scenario==="paused"){await expect(page.getByRole("button",{name:"Pause offer",exact:true})).toHaveCount(0);await expect(page.getByRole("button",{name:"Resume offer",exact:true})).toHaveCount(5);}
-  else if(scenario==="stale"){await expect(page.getByText("This offer is no longer available. Return to the market to choose another.")).toBeVisible();await expect(page.getByRole("button",{name:/sats and accept offer/})).toHaveCount(0);}
+  else if(scenario==="stale"){await expect(page.getByText("This offer is no longer available.")).toBeVisible();await expect(page.getByRole("button",{name:/sats and accept offer/})).toHaveCount(0);}
   else if(scenario==="taken"){
    const row=page.locator("[data-owned-offer]").first(),id=await row.getAttribute("data-owned-offer");
    await row.getByRole("button",{name:"Pause offer",exact:true}).click();

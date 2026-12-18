@@ -121,7 +121,7 @@ SELECT trade_id,actor,window_key,operation,writer_key,outcome FROM arket_v1.stan
 	if err != nil {
 		return fmt.Errorf("coordinator schema is incomplete: %w", err)
 	}
-	var activeSubmit, availability, policy, publicationKey bool
+	var activeSubmit, availability, policy, publicationKey, standingAttempts bool
 	if err = s.Pool.QueryRow(ctx, `SELECT
  EXISTS (SELECT 1 FROM pg_index WHERE indrelid='arket_v1.writer_operations'::regclass AND indexrelid=to_regclass('arket_v1.writer_active_submit')
    AND indisunique AND indisvalid AND indnkeyatts=1 AND pg_get_indexdef(indexrelid,1,true)='key'
@@ -131,11 +131,20 @@ SELECT trade_id,actor,window_key,operation,writer_key,outcome FROM arket_v1.stan
    AND pg_get_expr(conbin,conrelid)=format('(policy_id = %L::text)', $1::text)),
  EXISTS (SELECT 1 FROM pg_index WHERE indrelid='arket_v1.commands'::regclass AND indexrelid=to_regclass('arket_v1.commands_publication_key')
    AND indisunique AND indisvalid AND indnkeyatts=1 AND pg_get_indexdef(indexrelid,1,true)='publication_key'
-   AND pg_get_expr(indpred,indrelid)='(publication_key IS NOT NULL)')`, market.PolicyID).Scan(&activeSubmit, &availability, &policy, &publicationKey); err != nil {
+   AND pg_get_expr(indpred,indrelid)='(publication_key IS NOT NULL)'),
+ EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='arket_v1.standing_window_trades'::regclass
+   AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (trade_id, actor, operation)')
+ AND EXISTS (SELECT 1 FROM pg_index WHERE indrelid='arket_v1.standing_window_trades'::regclass
+   AND indexrelid=to_regclass('arket_v1.standing_window_active_participant')
+   AND indisunique AND indisvalid AND indnkeyatts=2 AND pg_get_indexdef(indexrelid,1,true)='trade_id'
+   AND pg_get_indexdef(indexrelid,2,true)='actor' AND pg_get_expr(indpred,indrelid)='(outcome IS NULL)')`, market.PolicyID).Scan(&activeSubmit, &availability, &policy, &publicationKey, &standingAttempts); err != nil {
 		return err
 	}
 	if !activeSubmit {
 		return errors.New("missing unique writer_active_submit index for pending submissions")
+	}
+	if !standingAttempts {
+		return errors.New("standing reservations require per-operation history and one active attempt per participant")
 	}
 	if !policy {
 		return fmt.Errorf("incompatible trade policy: use a fresh database for %s", market.PolicyID)

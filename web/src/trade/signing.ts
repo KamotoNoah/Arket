@@ -40,7 +40,7 @@ export function fundingReviewState(trade:Trade,actor:string,{terms:d=details(tra
   if(targets.length&&trade.state==="draft"&&actor===trade.maker&&!d.locks.length&&!draftInactive&&!retiredOffer)action="publish";
   if(targets.length&&sellerSecureReview&&!fundingWindowClosed)action="lock";
  }
- return {action,targets,pendingFunding,retiredOffer,retiredDraft,draftInactive,fundingTermsAvailable,offerAvailable,
+ return {action,targets,pendingFunding,retiredOffer,retiredDraft,draftInactive,offerAvailable,
   fundingWindowClosed,waitingForMakerPairing,sellerSecureReview};
 }
 
