@@ -6,7 +6,7 @@ import {execFileSync} from "node:child_process";
 import {chromium} from "@playwright/test";
 
 const profiles=process.env.ARKET_RELEASE_PROFILES?JSON.parse(process.env.ARKET_RELEASE_PROFILES):{
-  mutinynet:{origin:"https://mutynynet.market.example",network:"mutinynet",coordinator:"arket-local-v1",service:"34".repeat(32)},
+  mutinynet:{origin:"https://mutinynet.market.example",network:"mutinynet",coordinator:"arket-local-v1",service:"34".repeat(32)},
   mainnet:{origin:"https://market.example",network:"mainnet",coordinator:"arket-mainnet-v1",service:"12".repeat(32)},
 };
 const proxyPreview={network:"mutinynet",coordinator:"arket-local-v1",service:profiles.mutinynet.service};

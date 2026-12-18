@@ -22,7 +22,7 @@ trap cleanup EXIT
   cd "$stage/source"
   unset ARKET_TRADE_PROFILE ARKET_WEB_RELEASE ARKET_WEB_PROXY_PREVIEW
   export ARKET_BITCOIND
-  ARKET_BITCOIND=$(bash "$repo/scripts/prepare-regtest.sh")
+  ARKET_BITCOIND=$(bash scripts/prepare-regtest.sh)
   npm ci
   ./scripts/check.sh
   git diff --exit-code HEAD --

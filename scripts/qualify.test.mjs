@@ -35,6 +35,8 @@ cp payload .local/arket-fixture.tar.gz
   git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
   const commit=git('rev-parse','HEAD');
   writeFileSync(join(cwd,'payload'),'working copy');
+  // A local helper must not affect qualification of the committed code.
+  writeFileSync(join(cwd,'scripts/prepare-regtest.sh'),'exit 1\n');
   run('bash',['scripts/qualify.sh',commit]);
   const published=join(artifacts,'qualification',commit);
   assert.equal(readFileSync(join(published,'COMMIT'),'utf8').trim(),commit);

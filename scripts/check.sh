@@ -3,7 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/test-services.sh
 start_test_services
-node --test scripts/qualify.test.mjs
+node --test scripts/qualify.test.mjs scripts/native-bootstrap.test.mjs
+node scripts/check-chain-profiles.mjs
 npm run generate
 build_boarding_fixture
 npm test
@@ -12,7 +13,7 @@ npm run package
 (cd server && go test -race -count=1 ./...)
 # Exercise the mainnet funding, recovery and signer rules with local fixtures.
 (cd server && go test -count=1 -tags arket_mainnet \
-  -run '^Test.*(WalletCoordinatorFundingBoundaries|Renew|Refresh|SignerRotation|SponsoredEscrow|SweptMakerBond|BitcoinDisputeExactAuthorityReceipt)' \
+  -run '^Test.*(DatabaseDeploymentBoundary|SharedVector|LiveWalletFeatures|FrontendEntryRevalidatesWithoutDisablingHashedAssetCaching|WalletCoordinatorFundingBoundaries|Renew|Refresh|SignerRotation|SponsoredEscrow|SweptMakerBond|BitcoinDisputeExactAuthorityReceipt)' \
   ./internal/market ./internal/store ./internal/ark ./internal/httpapi)
 (cd server && go test -race -count=1 -run '^TestSubscriptionCloseDuringDispatch$' fiatjaf.com/nostr)
 # Public SDK SSE needs Node's EventSource. Cover native maintenance durability,
