@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
 import {tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
 import {pendingTakeFor} from "./pending-takes";
-import {PairingObservationPending} from "./types";
+import {PairingObservationPending,tradeProgressText,type TradeProgress} from "./types";
 import {deriveKeys,newPhrase,tradeIdentity,signTrade} from "./keys";
 import {pendingCommands,all,read,writeCommand,writeMember} from "../trade/storage";
 import {COORDINATOR,NETWORK,hex,type Trade} from "../protocol";
@@ -1283,7 +1283,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
  channel.prepare=(op,payload)=>{const attempt=prepare(op,payload);attempt.request.digest=digest(JSON.stringify(payload));return attempt;};
 
  const journal=new FinancialJournal(maker.accountID,maker.recovery);
- const stages:string[]=[];
+ const stages:TradeProgress[]=[];
  const wallet={
   ...f.wallet,
   identity:maker.bitcoin,
@@ -1358,7 +1358,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
   journal,
   standing:{async admit(){return undefined;}} as unknown as import("./standing-store").StandingOwner,
   outbox:{wake(){}} as unknown as import("./recovery-outbox").RecoveryOutbox,
-  progress(_id:string,stage:string,pending:boolean){if(pending)stages.push(stage);},
+  progress(value:TradeProgress){if(value.pending)stages.push(value);},
   chatResult(){},
   capture(){},
   beforeFunding(){},
@@ -1375,7 +1375,8 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
      assert.equal(preparations,0,"a manual sale needs a fresh approval");
     }
     const secured=mode==="seller fresh"?await lock():await session.action({trade:currentTrade,action:"sync"});
-    assert.deepEqual(stages,["Preparing your Bitcoin for escrow…","Locking your Bitcoin in escrow…","Confirming the escrow lock…"]);
+    assert.deepEqual(stages.map(row=>row.trade?.revision),[f.trade.revision,"5"]);
+    assert.ok(stages.every(row=>row.funding&&row.intent==="secure"&&row.stage===tradeProgressText.secure));
     assert.deepEqual(details(secured).locks,pairedLocks);
     assert.equal(details(secured).makerBondPaired,true);
     await assert.rejects(session.action({trade:secured,action:"lock"}),/does not need seller funding/);
@@ -1389,7 +1390,8 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
     assert.equal(tradePayoutCalls,1);
    }else{
     await assert.rejects(lock(),mode==="seller lost reservation reply"?/Uncertain reservation/:mode==="seller stale revision"?/Concurrent update/:/authorized output/);
-    assert.deepEqual(stages,["Preparing your Bitcoin for escrow…"]);
+    assert.deepEqual(stages.map(row=>row.trade?.revision),[f.trade.revision]);
+    assert.equal(stages[0].intent,"secure");
     assert.equal(tradePayoutCalls,0);
     assert.equal(completeCalls,0);
     assert.deepEqual(journal.reservations.inputs,mode==="seller stale revision"?[]:mixed!.coins.map(({txid,vout})=>({txid,vout})));
@@ -1535,7 +1537,7 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
 
  const journal=new FinancialJournal(f.seller.accountID,f.seller.recovery);
  let lockReads=0,missingLock=false;
- const stages:string[]=[];
+ const stages:TradeProgress[]=[];
  const wallet={
   ...f.wallet,
   indexerProvider:{async getVtxos(){lockReads++;return {vtxos:f.data.locks.slice(missingLock?1:0).map(lock=>({...lock,createdAt:new Date(),expiresAt:new Date(Date.now()+3600000),status:{confirmed:true}}))};}},
@@ -1604,7 +1606,7 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
   journal,
   standing:{async admit(){return undefined;}} as unknown as import("./standing-store").StandingOwner,
   outbox:{wake(){}} as unknown as import("./recovery-outbox").RecoveryOutbox,
-  progress(_id:string,stage:string,pending:boolean){if(pending)stages.push(stage);},
+  progress(value:TradeProgress){if(value.pending)stages.push(value);},
   chatResult(){},
   capture(){},
   beforeFunding(){},
@@ -1657,7 +1659,8 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
   assert.equal(saved?.status,"done");
   assert.equal(result.state,"completed");
   assert.equal(result.revision,"17");
-  assert.deepEqual(stages,["Preparing the Bitcoin transfer…","Sending Bitcoin to the buyer…","Updating the trade receipt…"]);
+  assert.deepEqual(stages.map(row=>row.trade?.revision),["15","16"]);
+  assert.ok(stages.every(row=>row.intent==="release"&&row.stage===tradeProgressText.release));
   assert.equal(releaseCommands,fresh||mode==="lost reply"?1:0);
   assert.equal(releaseReceiptReads,mode==="lost reply"?1:0);
   assert.equal(tradeReads,fresh?0:1,"only restored ready() reads trade; completeArk must not need a 409 recovery read");
@@ -1698,13 +1701,14 @@ for(const competing of [false,true])test(`an attempted take claims the idle writ
   return Response.json({device:hex(ed25519.getPublicKey(device)),fence:"2",active_operation:"",expires_at:new Date(Date.now()+120000).toISOString()});
  });
  channel.grant=async()=>{};
- const resumed:string[]=[],stages:string[]=[];
+ const resumed:string[]=[],stages:TradeProgress[]=[];
  const session=tradeSession({keys,device,standing:{},connection:{wallet:{},resume:async(id:string)=>{resumed.push(id);}},
   journal:{invalidateFinalize(){},operations:new Map(),saved:async()=>submit,phase:async()=>({record:{dispatch:{state:"attempted"}}}),observe:async()=>false},
-  reservationsKnown:()=>true,progress(_id:string,stage:string){stages.push(stage);},access:async()=>channel} as unknown as Parameters<typeof tradeSession>[0]);
+  reservationsKnown:()=>true,progress(value:TradeProgress){stages.push(value);},access:async()=>channel} as unknown as Parameters<typeof tradeSession>[0]);
  try{
   await assert.rejects(session.action({trade,action:"match"}),competing?{code:"writer_stale"}:/Checking your saved contribution/);
-  assert.deepEqual(stages,["Checking the offer…","Checking your saved contribution…"]);
+  assert.deepEqual(stages.map(row=>!!row.funding),[false,true]);
+  assert.ok(stages.every(row=>row.intent==="match"&&row.stage===tradeProgressText.match));
   assert.deepEqual(actions,["status","claim"]);
   assert.deepEqual(resumed,competing?[]:[operation]);
   assert.deepEqual(await read<SavedCommand>("commands",saved.id),saved);

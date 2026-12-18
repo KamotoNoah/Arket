@@ -60,7 +60,7 @@ import {validateBitcoinRecords} from "./bitcoin-journal";
 import type {BoardingInput} from "./boarding-recovery";
 import { ExitCollector } from "./exit-collector";
 import type {EscrowBinding} from "./contracts";
-import {tradeFollowUp,tradeRetention,retainTradeFeedback,retainTradeContext as saveTradeContext} from "./trade-follow-up";
+import {tradeFollowUp,tradeRetention,failedTradeProgress,retainTradeFeedback,retainTradeContext as saveTradeContext} from "./trade-follow-up";
 import {tradeSession,tradeCommands,needsPendingDetail,type SavedCommand} from "./trade-runtime";
 import {discoverMatch} from "./pending-takes";
 import {recipientRecoveryRequired,installTradeMember} from "./trade";
@@ -68,7 +68,7 @@ import {closedTrade} from "../trade/view";
 import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
 import {activityPage,observeWallet,walletActivity,type ActivityRequest} from "./activity";
-import { FinancialBusy,WalletPaymentPending,FinancialPending,PairingObservationPending,ProviderConfirmationRequired,RecoveryFailure,TradeFundsUnavailable,WalletRefusal,type WalletCommand,type WalletReply,type WalletState } from "./types";
+import { FinancialBusy,WalletPaymentPending,FinancialPending,PairingObservationPending,ProviderConfirmationRequired,RecoveryFailure,TradeFundsUnavailable,WalletRefusal,type TradeProgress,type WalletCommand,type WalletReply,type WalletState } from "./types";
 
 // Optional diagnostics loads independently, never holding normal worker messages.
 let diagnosticControl:Promise<(command:unknown)=>void>|undefined;
@@ -143,32 +143,35 @@ let sessionWallet:typeof connection;
 let opening:Promise<void>|undefined;
 let withdrawals:ReturnType<typeof withdrawalSession>|undefined;
 let tradeQueue:ReturnType<typeof tradeFollowUp>|undefined;
-function recordTradeProgress(progress:NonNullable<WalletState["tradeProgress"]>){
-  state={...state,tradeProgress:progress,tradeFeedback:retainTradeFeedback(state.tradeFeedback,progress)};
+function recordTradeProgress(progress:TradeProgress){
+  const tradeFeedback=retainTradeFeedback(state.tradeFeedback,progress);
+  if(tradeFeedback===state.tradeFeedback)return false;
+  const message=tradeFeedback[progress.id];
+  state={...state,tradeProgress:progress.trade?{...message,trade:progress.trade}:message,tradeFeedback};
+  return true;
 }
-function tradeProgressBlock(error:unknown):NonNullable<WalletState["tradeProgress"]>["blocked"]{
+function tradeProgressBlock(error:unknown):TradeProgress["blocked"]{
   if(error instanceof TradeFundsUnavailable)return "funds";
   if(error instanceof WalletPaymentPending)return "wallet-payment";
   if(error instanceof WalletRefusal)return "wallet-read";
 }
 function awaitPairing(owner:WalletKeys,error:PairingObservationPending){
   tradeFollowUpFor(owner,state.sessionActor).observe(error.trade);
-  recordTradeProgress({id:error.trade.id,stage:error.message,pending:false,trade:error.trade});
+  recordTradeProgress({id:error.trade.id,intent:"secure",stage:error.message,pending:false,trade:error.trade});
 }
 function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
   if(tradeQueue)return tradeQueue;
   const current=()=>keys===owner&&state.sessionActor===session&&state.status==="unlocked";
   const busy=()=>!current()||admission.foreground>0||state.marketRecoveryRequired===true||admission.busy();
-  function failed(trade:Trade,error:unknown,failures:number){
+  function failed(trade:Trade,error:unknown,failures:number,progress?:TradeProgress){
     if(!current())return;
-    const previous=state.tradeFeedback?.[trade.id];
     if(error instanceof PairingObservationPending){
       awaitPairing(owner,error);
     }else{
       if(error instanceof WalletPaymentPending)state={...state,ordinaryCheckNeeded:true};
       const blocked=tradeProgressBlock(error);
       const message=walletErrorMessage(error)??(failures===1?undefined:"The next trade step couldn’t be verified. Your saved records are intact.");
-      recordTradeProgress({id:trade.id,stage:previous?.stage??"Checking your trade",pending:false,blocked,error:message});
+      recordTradeProgress(failedTradeProgress(trade,progress,message,blocked));
     }
     self.postMessage({state});
   }
@@ -381,12 +384,9 @@ function trades(){
     reservationsKnown:()=>current()&&!state.marketRecoveryRequired,
     pendingTrade:id=>current()?tradeQueue?.pendingTrade(id):undefined,
     currentProgress:id=>current()?state.tradeFeedback?.[id]:undefined,
-    progress:(id,stage,pending,funding,trade,takeRecovery)=>{
-      if(!current())return;
-      const progress={id,stage,pending,funding,trade,takeRecovery};
-      if(tradeQueue&&!tradeQueue.acceptProgress(progress))return;
+    progress:progress=>{
+      if(!current()||tradeQueue&&!tradeQueue.acceptProgress(progress)||!recordTradeProgress(progress))return;
       state={...state,timings:{...timings}};
-      recordTradeProgress(progress);
       self.postMessage({state});
     },
     refresh:async()=>{if(!current())return;await observation?.refresh().catch(()=>{});if(current()){publishFinancialRecovery();trading?.reconcile();}},
@@ -841,6 +841,7 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
   if(!connection)await handle({method:"connect"});
   const owner=keys;
   if(!owner)throw new Error("Wallet session changed.");
+  const initial=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
   try{
     if(command.method==="tradeStart")return {trade:await trades().start(command.terms)};
     if(command.method==="escrowRenewal")return trades().sponsoredRenewal(command.trade,command.reviewID);
@@ -870,15 +871,15 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
     // command must not replace that progress with a second acceptance prompt.
     const recovering=feedback?.takeRecovery&&feedback.pending&&error instanceof FinancialPending;
     if(keys===owner&&command.method==="tradeAction"&&!recovering&&!(error instanceof FinancialBusy)){
-      recordTradeProgress({id:command.trade.id,stage:feedback?.stage??"Checking your trade",funding:feedback?.funding,pending:false,
-        blocked:tradeProgressBlock(error),
-        error:walletErrorMessage(error)??"The next trade step couldn’t be verified. Your saved records are intact."});self.postMessage({state});
+      recordTradeProgress(failedTradeProgress(command.trade,feedback===initial?undefined:feedback,
+        walletErrorMessage(error)??"The next trade step couldn’t be verified. Your saved records are intact.",tradeProgressBlock(error)));
+      self.postMessage({state});
     }
     throw error;
   }finally{
     if(keys===owner){
       const feedback=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
-      if(feedback?.pending&&!feedback.takeRecovery)recordTradeProgress({...feedback,pending:false});
+      if(feedback!==initial&&feedback?.pending&&!feedback.takeRecovery)recordTradeProgress({...feedback,pending:false});
       state={...state,timings:{...timings}};self.postMessage({state});
     }
   }

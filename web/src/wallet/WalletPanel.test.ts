@@ -18,7 +18,7 @@ import type {WalletState} from "./types";
 
 test("a saved balance keeps its scene and never grants permission to spend",()=>{
   Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
-  const render=(online:boolean,phase:"connecting"|"paused",connected=false)=>{
+  const render=(online:boolean,phase:"connecting"|"paused"|"ready",connected=false)=>{
     const state:WalletState={status:"unlocked",connected,totalSats:"42241",availableSats:"42000",
       preparation:{phase,message:phase==="paused"?"Wallet provider unavailable.":undefined}};
     const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,online,
@@ -30,13 +30,30 @@ test("a saved balance keeps its scene and never grants permission to spend",()=>
       const control=buttons.find(button=>button[2].replace(/<[^>]*>/g,"").trim().startsWith(label));
       assert.ok(control,label);
       assert.equal(/\bdisabled/.test(control[1]),label==="Send",label);
+      if(label==="Send")assert.match(control[1],/button-primary/);
+      if(label==="Receive")assert.match(control[1],/button-secondary/);
     }
     return html;
   };
   assert.match(render(true,"connecting"),/Updating balance/);
   assert.match(render(true,"paused"),/Wallet provider unavailable.*Retry connection/);
-  for(const offline of [render(false,"paused"),render(false,"connecting",true)])
-    assert.doesNotMatch(offline,/Updating balance|Wallet provider unavailable|Retry connection/);
+  const interrupted=render(true,"ready");
+  assert.match(interrupted,/Retry balance update/);
+  assert.doesNotMatch(interrupted,/Updating balance|Checking wallet balance|Retry connection/);
+  for(const offline of [render(false,"paused"),render(false,"ready"),render(false,"connecting",true)])
+    assert.doesNotMatch(offline,/Updating balance|Wallet provider unavailable|Retry connection|Retry balance update/);
+});
+
+test("offline Home blocks both Send entry shortcuts before the worker detects the lost route",()=>{
+  Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
+  for(const extra of [{lightningEnabled:true,availableSats:"0"},{marketRecoveryRequired:true,totalSats:"42000"}]){
+    const state:WalletState={status:"unlocked",connected:true,...extra};
+    const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,online:false,view:"wallet",onSettings(){},onMarket(){}}));
+    const send=[...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].find(button=>button[2].replace(/<[^>]*>/g,"").trim()==="Send");
+    assert.ok(send);assert.match(send[1],/\bdisabled/);
+    assert.match(html,/Last known balance/);
+    assert.equal(state.connected,true);
+  }
 });
 
 test("an unknown balance stays pending rather than zero, and a failed preparation stops loading with a retry",()=>{
@@ -46,7 +63,7 @@ test("an unknown balance stays pending rather than zero, and a failed preparatio
     const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,view:"wallet",onSettings(){},onMarket(){}})).split('class="settings-page"')[0];
     if(failed){assert.doesNotMatch(html,/class="balance-loading"/);assert.match(html,/Balance unavailable|Retry connection/);}
     else{assert.match(html,/Checking wallet balance/);assert.doesNotMatch(html,/0<span>sats/);}
-    assert.doesNotMatch(html,/Refresh balance|Wallet companion|Reconnecting to your wallet/);
+    assert.doesNotMatch(html,/data-wallet-(?:balance|total)|Refresh balance|Wallet companion|Reconnecting to your wallet/);
   }
 });
 

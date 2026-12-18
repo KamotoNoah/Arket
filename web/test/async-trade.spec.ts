@@ -230,7 +230,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
    const committed=await payoutCommands(seller,commands);
    expect(committed.map(row=>row.id)).toEqual(commands.map(command=>command.command_id));
    expect(committed[1].status).toBe("pending");
-   await expect(seller.locator(".trade-status-milestone")).toHaveText("Release approved");
+   await expect(seller.locator("#trade-next-action")).toHaveText("Sending Bitcoin to the buyer…");
    await expect(seller.getByText("Bitcoin received.",{exact:true})).toHaveCount(0);
    expect(f.calls.finalizeArk).toBe(before);
    if(crash)await close(sellerContext);

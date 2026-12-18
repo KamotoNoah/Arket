@@ -74,8 +74,6 @@ import {walletErrorMessage} from "./command-admission";
 // Invocation-local market hooks; unscoped recovery uses the same checks
 // resolved from the worker's current Trade session.
 export type TradeExecution = {
-  renewing?:()=>void;
-  finalizingFunding?:()=>void;
   funding?: (id:string,submit:SubmitRecord)=>Promise<Trade|undefined|void>;
   payout?: (id:string,trade:Trade)=>Promise<import("./writer").PayoutAuthorization>;
 };
@@ -304,7 +302,6 @@ export class PinnedArkProvider extends RestOperatorProvider {
           const beforeSend=()=>{fence();journal.checkFinalize(arkTxid);};
           beforeSend();
           const recovery=await recoveryRecord(this.account,`financial:${arkTxid}:finalize`);
-          execution?.finalizingFunding?.();
           await writer.execute(fence(),arkTxid,"finalize",{arkTxid,finalCheckpointTxs},recovery,beforeSend,payout);
         },
       };
@@ -660,7 +657,6 @@ export class PinnedArkProvider extends RestOperatorProvider {
         allowRenewal=false;
         const scope=[member.id,terms.generation,action,snapshot.revision].join(":");
         try{
-          execution.renewing?.();
           await this.maintenance!.prepareTradeFunds(decision.points,decision.threshold,scope);
         }catch(error){
           if(error instanceof RenewalPaused&&error.reason==="provider"){
@@ -746,7 +742,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
         return reservedTrade;
       });
       const trade={member,snapshot:checkpointTrade(snapshot),standing,...(retryTag?{retryTag}:{})};
-      this.preparation={kind:"funding",trade,selection,execution:{funding,finalizingFunding:execution.finalizingFunding}};
+      this.preparation={kind:"funding",trade,selection,execution:{funding}};
       this.sdkSince=performance.now();
       const retry=fundingRetryPacket(trade);
       const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];

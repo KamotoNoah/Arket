@@ -31,7 +31,6 @@ import {feedbackCue} from "./ui/feedback";
 import {tradeChats} from "./trade/trade-chat";
 import {type OfferTerms} from "./trade/catalog";
 import type {OfferReviewRequest} from "./trade/TradeRoom";
-import type {DraftStep} from "./trade/OfferWizard";
 const OfferWizard=lazy(()=>import("./trade/OfferWizard").then(module=>({default:module.OfferWizard})));
 const BitcoinDispute=lazy(()=>import("./wallet/BitcoinDispute").then(module=>({default:module.BitcoinDispute})));
 import {BackupIndicator} from "./wallet/BackupStatus";
@@ -171,7 +170,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     navigationVersion.current++;
     wallet.restWhenHidden(false);
   },[]);
-  const [creating, setCreating] = useState<DraftStep>(false),
+  const [creating, setCreating] = useState(false),
     [createError, setCreateError] = useState("");
   const readPolicy=useCallback((refresh=false)=>{
     if(refresh)setCreateError("");
@@ -182,7 +181,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     creatingOffer.current=true;
     feedbackCue("commit");
     const session=identity.sessionActor,navigation=navigationVersion.current;
-    setCreating("wallet");setCreateError("");
+    setCreating(true);setCreateError("");
     void loadTradeRoom().catch(()=>{});
     try {
       await wallet.prepareMarketplace();
@@ -193,7 +192,6 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
         verifyRate(terms.rate,readTradeDetails(offerRevision.trade).arbiter,true);
       }
       if(offerRevision&&!offerRevision.discarded){
-        setCreating("discard");
         const result=await wallet.tradeAction({trade:offerRevision.trade,action:"discard"});
         if(sessionRef.current!==session)return;
         if(result.trade)market.upsert(result.trade);
@@ -201,7 +199,6 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
           throw new Error(result.availabilityFailure??"Couldn’t confirm the original draft was closed. Try again.");
         setOfferRevision({...offerRevision,discarded:true});
       }
-      setCreating("save");
       const reply=await wallet.tradeStart(terms);
       if(reply.trade&&sessionRef.current===session){
         market.rememberActor(reply.trade.id,reply.trade.maker);
@@ -291,7 +288,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     if (marketReview) returnOffer.current = trade.id;
     setPage(marketReview ? "Market" : "Trades", null);
   }
-  const roomNavigation=showTrade?{onBack:closeTrade,backLabel:marketReview?"Back to Market":"Back to your trades"}:undefined;
+  const roomNavigation=showTrade?{onBack:closeTrade,offline:!online,backLabel:marketReview?"Back to Market":"Back to your trades"}:undefined;
   const openingHeader=roomNavigation&&trade&&<TradeNavigation {...roomNavigation} trade={trade} actor={market.ownActor(trade)}
     take={marketReview&&preferredMethod&&trade.maker!==market.ownActor(trade)?{method:preferredMethod}:undefined}/>;
   const fundingHere=funding&&showTrade&&trade?currentFunding(funding,trade,market.ownActor(trade),identity.sessionActor):undefined;
@@ -428,7 +425,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
         aria-label={tradesRoute ? "Your trades" : route}
         className={route === "Home" ? "shell-content shell-content-home" : "shell-content"}
       >
-        {(!online||marketProblem) && (
+        {(online?marketProblem:!showTrade) && (
           <div className="wallet-security-line" role="status">
             <span>{online?"Trade updates are temporarily unavailable.":marketRoute?"You’re offline. Showing saved records.":"You’re offline."}</span>
             {online&&<Button variant="quiet" disabled={market.checking} onClick={market.reconnect}>Retry connection</Button>}

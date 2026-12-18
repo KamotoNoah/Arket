@@ -15,12 +15,12 @@ export function TradeWorking({label="Trade action in progress"}:{label?:string})
 }
 
 export function TradeOpening({offer}:{offer:boolean}){
-  const delay=useProgressDelay(true);
+  const delay=useProgressDelay(true,"opening");
   const label=offer?"Checking offer terms":"Opening trade";
   return <div className="trade-introduction">
     <div className="trade-action-feedback">
       <p className="loading-status" role="status">{label}…</p>
-      {delay>=300&&<TradeWorking label={label}/>}
+      {delay>=250&&<TradeWorking label={label}/>}
     </div>
   </div>;
 }
@@ -59,7 +59,7 @@ export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<
   </span>;
 }
 
-function TradeNumber({id}:{id:string}) {
+function TradeNumber({id,offline}:{id:string;offline?:boolean}) {
   const [result,setResult]=useState<"copied"|"failed">();
   useEffect(()=>{
     if(!result)return;
@@ -72,15 +72,15 @@ function TradeNumber({id}:{id:string}) {
   }
   return <>
     <button type="button" className="trade-number" title={id} aria-label={`Copy trade ID ${id.slice(-6)}`} onClick={copyID}>
-      <span>Trade ID: {id.slice(-6)}</span>
+      <span>{offline?<span className="trade-offline">Offline · </span>:"Trade ID: "}{id.slice(-6)}</span>
       {result==="copied"?<Check aria-hidden="true"/>:<Copy aria-hidden="true"/>}
     </button>
-    <span role="status" className={result==="failed"?"caption":"sr-only"}>{result==="copied"?"Trade ID copied":result==="failed"?"Copy failed":""}</span>
+    <span role="status" className={result==="failed"?"caption":"sr-only"}>{result==="copied"?"Trade ID copied":result==="failed"?"Copy failed":offline?"You’re offline. Showing saved records.":""}</span>
   </>;
 }
 
-export type RoomNavigation={onBack:()=>void;backLabel:string};
-export function TradeNavigation({trade,actor,onBack,backLabel,take}:RoomNavigation&{
+export type RoomNavigation={onBack:()=>void;backLabel:string;offline?:boolean};
+export function TradeNavigation({trade,actor,onBack,backLabel,offline,take}:RoomNavigation&{
   trade?:Trade;actor?:string;
   // A restored take can be pending without a local quote. Never present the listing maximum as its amount.
   take?:{fiat?:string;method?:string}|null;
@@ -107,7 +107,7 @@ export function TradeNavigation({trade,actor,onBack,backLabel,take}:RoomNavigati
       </div>
     </div>
     <div className="detail-context">
-      {trade&&<TradeNumber key={trade.id} id={trade.id}/>}
+      {trade&&<TradeNumber key={trade.id} id={trade.id} offline={offline}/>}
       {!display&&(!trade||!closedTrade(trade))&&<span className="status-label">{trade?tradeStatus(trade):"Review first"}</span>}
     </div>
   </header>;

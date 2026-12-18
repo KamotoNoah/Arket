@@ -225,6 +225,7 @@
 .detail-amount { color: var(--text); font-size: var(--type-size-label); font-weight: var(--type-weight-semibold); font-variant-numeric: var(--type-figures-data); white-space: nowrap; flex: none; }
 .detail-payment-context { margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--type-size-meta); font-weight: var(--type-weight-regular); }
 .detail-heading .button { width: 40px; min-width: 40px; padding: 0; }
+.trade-offline { color: var(--caution); }
 .trade-number { color: var(--muted); font-size: var(--type-size-meta); font-variant-numeric: var(--type-figures-data); }
 .detail-navigation .button {
   flex-shrink: 0;
@@ -274,8 +275,6 @@
     50% { opacity: 1; }
   }
 }
-.trade-presence { display: flex; align-items: center; gap: var(--s3); color: var(--muted); font-size: var(--type-size-label); line-height: var(--type-leading-reading); }
-.trade-introduction > .trade-presence { width: 100%; max-width: 560px; margin-inline: auto; }
 .trade-introduction.is-conversation { --trade-portrait: 72px; padding-block: var(--s4); gap: var(--s3); }
 .trade-introduction.is-conversation .trade-personas { margin-block: 0; }
 .trade-terms {
@@ -346,12 +345,24 @@
   text-align: center;
 }
 .trade-actions:empty { padding: 0; border: 0; }
-/* Keep the chat in place as payout preparation gives way to the clock and payment action. */
-.trade-actions.is-conversation > .trade-action-feedback {
+/* Reserve the button row and the line that becomes the chat deadline.
+   A slow-operation hint grows below the bar without moving it. */
+.trade-actions .trade-progress-copy {
   min-block-size: 48px;
   align-content: center;
 }
-.trade-actions[data-trade-state="matched"] > .trade-action-feedback { min-block-size: calc(48px + 1.5rem); }
+.trade-actions[data-trade-state="matched"] .trade-action-feedback {
+  min-block-size: calc(48px + 1.5rem);
+  align-content: start;
+  gap: var(--s1);
+}
+.trade-actions[data-release] .trade-progress-copy { min-block-size: 3lh; }
+.trade-actions[data-release] > .trade-action-feedback:only-child {
+  min-block-size: calc(3lh + 48px + var(--s3));
+  align-content: start;
+}
+/* Match the space previously taken by the chat deadline. */
+.trade-actions[data-trade-state="releasing"][data-release] { margin-block-start: 1.5rem; }
 .trade-next-action {
   color: var(--text);
   scroll-margin-block: calc(var(--topbar, 56px) + var(--s3)) calc(84px + env(safe-area-inset-bottom));
@@ -367,22 +378,14 @@
   text-align: start;
 }
 .trade-progress-copy {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: var(--s1) var(--s3);
-  min-block-size: 1.6em;
-  margin: 0;
+  display: grid;
+  gap: var(--s2);
+  grid-template-rows: auto 3px;
   text-align: start;
 }
-.trade-progress-copy > .trade-status-transition {
-  order: -1;
+.trade-progress-copy > p {
+  margin: 0;
   font-weight: var(--type-weight-medium);
-}
-.trade-progress-copy > .trade-status-milestone {
-  color: var(--muted);
-  font-size: var(--type-size-meta);
 }
 .trade-status-line {
   display: grid;
@@ -408,6 +411,7 @@
 }
 .trade-actions > .button-primary { min-height: 48px; font-size: var(--type-size-body); }
 .trade-action-help { display: flex; align-items: center; justify-content: center; gap: var(--s2); max-width: 100%; }
+.trade-detail > .trade-action-help,
 .trade-actions > .trade-action-help { flex-wrap: wrap; row-gap: 0; }
 .trade-offer-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s3); }
 .trade-offer-controls > p { flex: 1 0 100%; }
@@ -457,23 +461,34 @@
   margin-bottom: var(--s4);
 }
 .trade-chat-area > header .help-label { margin-inline-end: auto; }
-.trade-chat-area > .chat-hint {
+/* Keep the composer in place between loading, an empty log and new messages.
+   A seller can use the same space for reading until replies unlock. */
+.chat-history {
+  --compact-chat: clamp(84px, 10dvh, 112px);
+  display: flex;
+  flex-direction: column;
+  min-height: var(--compact-chat);
+  margin-bottom: var(--s2);
+}
+.chat-history.is-locked { min-height: calc(var(--compact-chat) + 48px); }
+.chat-history > .chat-hint {
   margin-block-end: var(--s2);
   font-size: var(--type-size-label);
   line-height: var(--type-leading-reading);
 }
 .chat-transcript {
   position: relative;
-  max-height: clamp(128px, 24dvh, 216px);
+  flex: 1 0 54px;
+  min-height: 0;
   overflow: auto;
-  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: var(--s2);
-  margin-bottom: var(--s4);
 }
-.chat-transcript:empty { margin-bottom: 0; }
-.chat-transcript.is-expanded { max-height: min(55dvh, 560px); }
+.chat-transcript[tabindex="0"] { overscroll-behavior: contain; }
+.chat-transcript.is-expanded { flex-basis: auto; max-height: min(55dvh, 560px); }
 .chat-message {
   flex-shrink: 0;
   align-self: flex-start;
@@ -830,7 +845,6 @@
   .trade-persona .identity-name { font-size: var(--type-size-meta); }
   .trade-personas.is-single { --trade-portrait: 72px; }
   .trade-personas.is-single .identity-name { font-size: var(--type-size-label); }
-  .trade-presence { gap: var(--s2); font-size: var(--type-size-meta); }
   .trade-introduction { gap: var(--s3); padding-block: var(--s4); }
   .trade-terms { gap: var(--s2); padding-block: var(--s3); }
   .trade-actions { padding-block: var(--s4); }

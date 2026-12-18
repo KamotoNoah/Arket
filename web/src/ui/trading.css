@@ -383,7 +383,6 @@
   .detail-title h2 > .detail-amount { font-size: var(--type-size-label); }
   .detail-navigation, .detail-heading { gap: 6px; }
   .detail-navigation { padding-block: var(--s2); }
-  .chat-transcript { max-height: clamp(112px, 22dvh, 184px); margin-block-end: var(--s2); }
   .chat-message { max-width: 92%; padding: var(--s2) var(--s3); }
   .chat-message-author .identity-name { font-size: .8125rem; }
 }

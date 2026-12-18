@@ -120,7 +120,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await heldFunding!.entered;
       await expect(seller.getByRole("button",{name:/^Receive [\d,]+ sats$/})).toHaveCount(0);
       const action=seller.getByRole("region",{name:"Next trade action"});
-      await expect(action.getByRole("status")).toHaveText("Locking your funds…");
+      await expect(action.getByRole("status")).toHaveText("Securing your trade…");
       await expect(action.getByRole("button")).toHaveCount(0);
       await expect(action.getByRole("textbox")).toHaveCount(0);
       await expect(heading.locator(".detail-amount")).toHaveText("$123.46 USD");
@@ -146,7 +146,11 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     for (const page of [buyer, seller]) await expect(page.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
     await expect(buyer.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
     await expect(buyer.getByRole("log",{name:"Trade messages"})).toHaveText("Agree with seller on where to send the payment");
-    expect((await buyer.getByRole("log",{name:"Trade messages"}).boundingBox())!.height).toBeLessThan(50);
+    // The compact log reserves room for the first message, including its author.
+    const logHeight=(await buyer.getByRole("log",{name:"Trade messages"}).boundingBox())!.height;
+    expect(logHeight).toBeGreaterThanOrEqual(54);
+    expect(logHeight).toBeLessThanOrEqual(112);
+    await expect(buyer.getByLabel("Message",{exact:true})).toBeInViewport({ratio:1});
     await expect(room).toHaveAttribute("data-trade-state","funded",{timeout:30000});
     const funded = await f.trade(id!);
     expect(funded).toMatchObject({ principal_sats: "123460", fiat_minor: "12346", maker_bond_sats: "10000", taker_bond_sats: "6173", maker_fee_sats: "618", taker_fee_sats: "1235" });

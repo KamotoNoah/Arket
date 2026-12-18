@@ -48,8 +48,11 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
   if(!ordinary){
    await expect.poll(()=>lost).toBe(true);await expect.poll(async()=>(await f.trade(id)).state).toBe("listed");
    await navigate(page,"Home");await navigate(page,"Trades");await openSavedTrade(page,id);
-   await expect(page.getByRole("progressbar",{name:"Trade action in progress"})).toBeVisible();
-   await uiCapture(page,"restore-publish","pending-publication");
+   // The independent listing observation wins over the missing command reply.
+   await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
+   await expect(page.getByRole("progressbar",{name:"Trade action in progress"})).toHaveCount(0);
+   await expect(page.getByRole("button",{name:"Close offer",exact:true})).toBeVisible();
+   await uiCapture(page,"restore-publish","observed-publication");
    await page.reload();await unlockWallet(page);await openSavedTrade(page,id);
   }
   await expect.poll(()=>publishIDs.size).toBe(1);stop();await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed",{timeout:30000});

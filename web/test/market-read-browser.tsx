@@ -64,7 +64,11 @@ export async function tradeFailureProbe(){
  const terms=details(trade);
  const calls:string[]=[];
  const actions:TradeRoomActions={...wallet,prepareMarketplace:async()=>{},
-  tradeAction:async({action})=>{calls.push(action);throw new Error("Financial trade: fixture refusal");},
+  tradeAction:async({action})=>{
+   calls.push(action);
+   if(action==="sync")return {};
+   throw new Error("Financial trade: fixture refusal");
+  },
   tradeChat:async()=>({messages:[]}),
  };
  const availability={state:()=>undefined,change:async()=>{}};
@@ -99,20 +103,25 @@ export async function tradeFailureProbe(){
   const wrongRetry=!!button("Review funding again")||!!button("Retry funding");
   await click("Lock 100,000 sats");await click("Confirm and secure trade");
   const singleFundingRetry=!button("Lock 100,000 sats")&&!button("Check progress");
+  await show({...trade,revision:"2"});
+  const sameStepRetry=!!button("Review funding again")&&host.textContent?.includes("Financial trade: fixture refusal");
   await click("Review funding again");
   const reviewOpen=document.querySelector("dialog[open]")?.textContent?.includes("Secure trade?");
-  await show(trade,state,true);
+  await show({...trade,revision:"2"},state,true);
   const staleApproval=button("Confirm and secure trade")?.disabled;
+  const funded=labFixture({scene:"funded",maker:"seller",viewer:"seller"}).trade;
+  await show({...funded,revision:"3"});
+  const previousFailure=host.textContent?.includes("Financial trade: fixture refusal");
   const approval=labCommand("pair_bond",actor,{securePrincipal:trade.principal_sats});
   const approved={...trade,details:JSON.stringify({...terms,outcome:"pairing",pairingConsent:approval})};
   await act(async()=>root.render(null));
-  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Securing trade funds…",funding:true,pending:true}});
+  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Securing your trade…",intent:"secure",funding:true,pending:true}});
   const duplicateFunding=!!button("Lock 100,000 sats");
   const busyStatus=host.querySelector("#trade-next-action")?.textContent;
-  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Securing trade funds…",funding:true,pending:false,
+  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Securing your trade…",intent:"secure",funding:true,pending:false,
    blocked:"wallet-payment",error:"Check the earlier wallet payment before locking more funds."}},true);
   const blockedStatus=host.querySelector("#trade-next-action")?.textContent;
-  return {offline,paused,opening,freshShortfall,cancellationRetry,wrongRetry,singleFundingRetry,reviewOpen,staleApproval,calls,duplicateFunding,busyStatus,blockedStatus,
+  return {offline,paused,opening,freshShortfall,cancellationRetry,wrongRetry,singleFundingRetry,sameStepRetry,previousFailure,reviewOpen,staleApproval,calls,duplicateFunding,busyStatus,blockedStatus,
    walletAction:!!button("Check wallet payment"),
    exactError:host.textContent?.includes("Check the earlier wallet payment before locking more funds."),
    genericError:host.textContent?.includes("Arket couldn’t check this trade’s progress.")};

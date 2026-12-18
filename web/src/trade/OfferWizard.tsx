@@ -125,7 +125,7 @@ function MethodPicker({value,onChange,currency,swiftProfiles,limits}:{limits:Off
 const SIDE=0,AMOUNT=1,TIMING=2,PAYMENT=3,REVIEW=4;
 const headings=["What would you like to do?","Amount & methods","Offer timing","Time to pay and confirm","Review your offer"];
 function MarketRead({currency}:{currency?:string}){
- const delay=useProgressDelay(true);
+ const delay=useProgressDelay(true,"market");
  const message=delay>=20000?"The market is slow to respond. You can close this form and return while your wallet stays unlocked."
    :delay>=8000?currency?`Waiting for the ${currency} rate. You can still edit the amount and methods.`:"Waiting for the market’s fees and limits. Your selection will stay here."
    :delay>=2000?currency?`Checking the latest ${currency} price…`:"Checking fees, limits and payment windows…"
@@ -133,17 +133,16 @@ function MarketRead({currency}:{currency?:string}){
  return <span className="loading-status" role="status">{message}</span>;
 }
 
-export type DraftStep=false|"wallet"|"discard"|"save";
-export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,onPrepare,creating:stage,error,presetStore,revision,readRate,readPolicy}:{
+export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,onPrepare,creating,error,presetStore,revision,readRate,readPolicy}:{
  readRate:(currency:string,signal:AbortSignal,refresh?:boolean)=>Promise<ExchangeRate>;
  readPolicy:(refresh:boolean)=>Promise<OfferTimingPolicy>;
  revision?:{terms:OfferTerms;review:boolean};
  open:boolean;onClose:()=>void;account?:string;automaticSaleFunding?:boolean;
  onCreate:(terms:OfferTerms,reviewDeposit:boolean)=>Promise<void>;onPrepare?:()=>Promise<void>;
- creating:DraftStep;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>;
+ creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>;
 }) {
  const formID=useId();
- const creating=!!stage,delay=useProgressDelay(creating);
+ const delay=useProgressDelay(creating,"draft");
  const initial=revision?.terms;
  const [step,setStep]=useState(revision?(revision.review?REVIEW:TIMING):SIDE);
  const [reviewEdit,setReviewEdit]=useState(!!revision);
@@ -285,12 +284,8 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
  const disabled=creating||!!revision&&(loading||!!rateError)||
    step===AMOUNT&&(!methodOptions||!rate||loading||!!rateError||!methods.length)||
    step===REVIEW&&(!terms||policyState!=="ready");
- const saving=stage==="wallet"?"Checking wallet…":stage==="discard"?"Closing old draft…":"Saving draft…";
- const progress=delay<2000?undefined:stage==="wallet"
-   ?"Checking your wallet and any reserved funds before saving."
-   :stage==="discard"?"Waiting for confirmation that the old draft is closed."
-   :delay<8000?"Saving your draft with the marketplace. Nothing is published."
-   :"Wallet checked. Waiting for the marketplace to confirm your draft.";
+ const progress=delay>=8000?"Saving is taking longer than usual. Keep your wallet unlocked. Nothing has been published."
+   :delay>=2000?"Saving your draft. Your deposit stays in your wallet.":undefined;
  return (
   <Dialog
     open={open}
@@ -303,9 +298,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
     }
     footer={
       <>
-      {progress&&<p className="caption" role="status">{progress}
-        {delay>=20000&&" This is taking longer than usual. You can close this form and check Your trades. Keep the wallet unlocked."}
-      </p>}
+      {progress&&<p className="caption" role="status">{progress}</p>}
       <div className="offer-wizard-actions">
         {(revision?step===REVIEW:step>SIDE)&&(
           <Button aria-label="Back" disabled={creating} onClick={()=>{goTo(step-1);}}>
@@ -321,7 +314,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
           disabled={disabled}
           aria-busy={creating}
         >
-          {creating&&delay>=300?saving:revision&&step===REVIEW?"Save revised draft":step===REVIEW?"Review deposit":reviewEdit?"Review changes":"Continue"}
+          {creating?"Saving draft…":revision&&step===REVIEW?"Save revised draft":step===REVIEW?"Review deposit":reviewEdit?"Review changes":"Continue"}
           {step<REVIEW&&<ArrowRight aria-hidden="true"/>}
         </Button>
       </div>

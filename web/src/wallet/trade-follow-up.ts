@@ -5,16 +5,33 @@ import type {BackupStatus} from "./backup-status";
 import {RecoveryOutbox} from "./recovery-outbox";
 import type {RecoveryReplicas} from "./recovery";
 import {queueRecovery,type SavedRecord} from "./recovery-store";
-import {FinancialBusy,PairingObservationPending,TradeFundsUnavailable,WalletPaymentPending,type TradeActionRequest,type WalletState} from "./types";
-
-type TradeProgress=NonNullable<WalletState["tradeProgress"]>;
+import {FinancialBusy,PairingObservationPending,TradeFundsUnavailable,WalletPaymentPending,type TradeActionRequest,type TradeProgress,type WalletState} from "./types";
 
 const covers=(result:Trade,latest:Trade)=>result.id===latest.id&&BigInt(result.revision)>=BigInt(latest.revision);
 const nextRetry=(failures:number)=>Date.now()+Math.min(500*2**failures,60000);
 
+// A check can fail before its first update, or after advancing the trade.
+// Only progress emitted by that check can move its failure past the input.
+export function failedTradeProgress(trade:Trade,progress:TradeProgress|undefined,error?:string,blocked?:TradeProgress["blocked"]):TradeProgress{
+  const revision=progress?.trade?.revision??progress?.revision;
+  const live=progress?.pending&&progress.id===trade.id&&revision&&BigInt(revision)>=BigInt(trade.revision)?progress:undefined;
+  return {id:trade.id,revision:live?revision:trade.revision,phase:live?.trade?.state??live?.phase??trade.state,
+    stage:live?.stage??"Checking your trade",funding:live?.funding,pending:false,error,blocked};
+}
+
 export function retainTradeFeedback(previous:WalletState["tradeFeedback"],progress:TradeProgress):NonNullable<WalletState["tradeFeedback"]>{
-  const {trade,...message}=progress;
-  const feedback=trade&&message.pending?{...message,phase:trade.state}:message;
+  const {trade,...feedback}=progress,prior=previous?.[progress.id];
+  const revision=trade?.revision??feedback.revision;
+  if(previous&&prior?.revision&&revision&&BigInt(revision)<BigInt(prior.revision))return previous;
+  // SDK callbacks may carry only a stage. Keep the most recent verified
+  // revision without retaining the trade payload or resetting the action.
+  feedback.revision=revision??prior?.revision;
+  feedback.phase=trade?.state??feedback.phase??(prior?.pending?prior.phase:undefined);
+  if(prior?.pending&&!feedback.intent)feedback.intent=prior.intent;
+  if(previous&&prior?.pending&&feedback.pending&&feedback.intent===prior.intent&&
+    feedback.revision===prior.revision&&feedback.phase===prior.phase&&!!feedback.funding===!!prior.funding&&
+    feedback.takeRecovery===prior.takeRecovery&&feedback.stage===prior.stage&&feedback.error===prior.error&&
+    feedback.blocked===prior.blocked)return previous;
   const entries=Object.entries(previous??{}).filter(([id])=>id!==feedback.id);
   // Trade records own verified milestones. Never evict live feedback to keep recent terminal text.
   return Object.fromEntries([...entries.filter(([,value])=>value.pending),...entries.filter(([,value])=>!value.pending).slice(-15),[feedback.id,feedback]]);
@@ -30,7 +47,7 @@ export function tradeFollowUp(options:{
   role:(trade:Trade)=>Trade["maker_role"]|undefined;
   checkRenewal?:(id:string,generation:string)=>Promise<Trade>;
   completed?:(trade:Trade,stage?:string)=>void;
-  failed:(trade:Trade,error:unknown,failures:number)=>void;
+  failed:(trade:Trade,error:unknown,failures:number,progress?:TradeProgress)=>void;
   syncReady?:(id:string)=>void;
 }){
   const pending=new Map<string,{trade:Trade;failures:number;retryAt:number}>();
@@ -69,22 +86,19 @@ export function tradeFollowUp(options:{
   let deferred:string|undefined;
   let queued=false,closed=false;
   let timer:ReturnType<typeof setTimeout>|undefined;
-  let active:{id:string;completion?:TradeProgress}|undefined;
+  let active:{id:string;progress?:TradeProgress}|undefined;
 
   // A payout or pairing can report its final stage inside sync. Publish that
   // stage with the checked result, once the latest observation is known.
   // Saved Take recovery reports its own outcome independently of follow-up.
   function acceptProgress(progress:TradeProgress){
-    if(closed)return false;
-    if(!active||active.id!==progress.id)return true;
-    if(progress.takeRecovery){
-      active.completion=progress;
-      return true;
-    }
+    if(closed||progress.trade&&progress.trade.id!==progress.id)return false;
     const latest=pending.get(progress.id)?.trade;
-    if(progress.trade&&latest&&!covers(progress.trade,latest))return false;
-    active.completion=progress.pending?undefined:progress;
-    return progress.pending;
+    const revision=progress.trade?.revision??progress.revision;
+    if(latest&&revision&&BigInt(revision)<BigInt(latest.revision))return false;
+    if(!active||active.id!==progress.id)return true;
+    active.progress=progress;
+    return progress.pending||!!progress.takeRecovery;
   }
 
   function wake(){
@@ -143,12 +157,12 @@ export function tradeFollowUp(options:{
             if(deadline>started)item.retryAt=Math.min(item.retryAt,Math.max(Date.now()+500,deadline));
           }
           // A failing trade waits for its own deadline while others can run.
-          options.failed(trade,error,item.failures);
+          options.failed(trade,error,item.failures,active.progress);
           return;
         }
-        const completion=active.completion;
+        const completion=active.progress;
         if(!completion?.takeRecovery)
-          options.completed?.(result,completion?.trade?.revision===result.revision?completion.stage:undefined);
+          options.completed?.(result,!completion?.pending&&completion?.trade?.revision===result.revision?completion.stage:undefined);
       }finally{
         active=undefined;
         queued=false;

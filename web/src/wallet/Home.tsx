@@ -8,19 +8,23 @@ import { Button, HelpTip } from "../ui/controls";
 import type { WalletState } from "./types";
 
 export function HomeBalance({
-  state, online, hideAmounts, onToggle, tradePending, children,
+  state, online, hideAmounts, onToggle, onRetry, tradePending, children,
 }: {
   state: WalletState;
   online: boolean;
   hideAmounts: boolean;
   onToggle: () => void;
+  onRetry: () => void;
   tradePending: boolean;
   children: ReactNode;
 }) {
   const { belowMinimum, receiving, conversion, availableSats } = state;
   const total = state.totalSats ?? availableSats;
   const unverified = !state.connected || !online;
-  const checking = online && (!state.connected || total === undefined) && state.preparation?.phase !== "paused";
+  // A background balance read can fail after opening finished. No new
+  // preparation is running in that case, so offer a retry in the same spot.
+  const retry = online && !state.connected && state.preparation?.phase === "ready";
+  const checking = online && !retry && (!state.connected || total === undefined) && state.preparation?.phase !== "paused";
   const recovering = state.discoveryRequired || state.marketRecoveryRequired;
   const showTotal = recovering || state.ordinaryCheckNeeded || availableSats === undefined;
   const balance = showTotal ? total : availableSats;
@@ -43,15 +47,18 @@ export function HomeBalance({
       <div className="home-balance" data-illustrated={!plain} data-long={long}>
         <div className="balance-heading">
           <h1>{heading}</h1>
-          {checking && balance !== undefined && <span className="balance-sync" role="status" aria-label="Updating balance">
-            <RefreshCw className="pending-icon" aria-hidden="true" />
-          </span>}
           <Button variant="quiet" className="icon-button" aria-label={hideAmounts ? "Show amounts on Home" : "Hide amounts on Home"} onClick={onToggle}>
             {hideAmounts ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
           </Button>
+          {checking && balance !== undefined && <span className="balance-sync" role="status" aria-label="Updating balance">
+            <RefreshCw className="pending-icon" aria-hidden="true" />
+          </span>}
+          {retry && <Button variant="quiet" className="icon-button" aria-label="Retry balance update" onClick={onRetry}>
+            <RefreshCw aria-hidden="true" />
+          </Button>}
         </div>
-        <div className="amount-large" data-wallet-total={balance === total ? "" : undefined}
-          data-wallet-balance={balance === availableSats ? "" : undefined} aria-busy={checking}>
+        <div className="amount-large" data-wallet-total={balance !== undefined && balance === total ? "" : undefined}
+          data-wallet-balance={balance !== undefined && balance === availableSats ? "" : undefined} aria-busy={checking}>
           {balance === undefined
             ? checking ? <span className="balance-loading" role="status" aria-label="Checking wallet balance"><i/><i/><i/></span>
               : <span aria-label="Balance unavailable">—</span>

@@ -56,6 +56,8 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     expect(amountText.right).toBeLessThan(artwork.x + artwork.width * .58);
     const send = wallet.getByRole("button",{name:"Send",exact:true});
     const receive = wallet.getByRole("button",{name:"Receive",exact:true});
+    const sendOffset = async () => (await send.boundingBox())!.y - (await wallet.boundingBox())!.y;
+    const beforeOffer = await sendOffset();
     await expect(send).toHaveClass(/button-primary/);
     expect((await send.boundingBox())!.width).toBeCloseTo((await receive.boundingBox())!.width, 0);
     await wallet.getByRole("button",{name:"Hide amounts on Home"}).click();
@@ -117,31 +119,34 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await draft.getByRole("button",{name:"Continue",exact:true}).click();
     if(width===390){
       const submit=f.holdArkSubmit();
-      let finishPublish!:()=>void,finishDeposit!:()=>void;
+      let finishPublish!:()=>void,finishDeposit!:()=>void,atDeposit=false,atPublish=false;
       const held=new Promise<void>(resolve=>{finishPublish=resolve;});
       const finalizing=new Promise<void>(resolve=>{finishDeposit=resolve;});
       const stop=f.serviceHook(async(request,phase)=>{
         if(phase==="request"&&request.operation==="execute"&&JSON.parse(request.payload).authorization.command.phase==="finalize")
-          await finalizing;
+          {atDeposit=true;await finalizing;}
         if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="publish")
-          await held;
+          {atPublish=true;await held;}
       });
       const status=page.locator("#trade-next-action");
       const bar=page.getByRole("progressbar",{name:"Trade action in progress"});
       try {
         await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
         await submit.entered;
-        await expect(status).toHaveText("Locking your deposit…");
+        await expect(status).toHaveText("Publishing your offer…");
         await expect(bar).toHaveCSS("height","3px");
         await bar.scrollIntoViewIfNeeded();
         await uiCapture(page,"home/390","locking-status",true);
+        const original=await bar.elementHandle(),bounds=await bar.boundingBox();
         submit.release();
-        await expect(status).toHaveText("Confirming your deposit…");
-        await expect(status.locator(".trade-status-milestone")).toHaveCount(0);
+        await expect.poll(()=>atDeposit).toBe(true);
+        await expect(status).toHaveText("Publishing your offer…");
         finishDeposit();
-        await expect(status).toContainText("Offer deposit locked");
-        const current=status.getByText("Publishing the offer…",{exact:true});
-        await expect(current).toBeVisible();
+        await expect.poll(()=>atPublish).toBe(true);
+        await expect(status).toHaveText("Publishing your offer…");
+        expect(await original.evaluate(element=>element.isConnected)).toBe(true);
+        expect(await bar.boundingBox()).toEqual(bounds);
+        const current=status;
         const labelBounds=(await current.boundingBox())!,barBounds=(await bar.boundingBox())!;
         expect(Math.abs(labelBounds.x-barBounds.x)).toBeLessThanOrEqual(1);
         expect(labelBounds.y+labelBounds.height).toBeLessThanOrEqual(barBounds.y);
@@ -154,6 +159,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await navigate(page,"Home");
     const offerPreview=tradesSummary.getByRole("region",{name:"Your public offers",exact:true});
     await expect(offerPreview.locator(`[data-activity-trade="${id}"]`)).toContainText("Open offer");
+    if(width===390)expect(await sendOffset()).toBeCloseTo(beforeOffer,0);
     await expect(tradesSummary.getByRole("region",{name:"Trade in progress",exact:true})).toHaveCount(0);
     await uiCapture(page,`home/${width}`,"public-offer",true);
     const tradeCount=tradesNav.locator(".nav-count");
@@ -245,6 +251,8 @@ test("Home shows the saved balance during a held SDK read and refreshes in place
     await expect(page.getByRole("button",{name:"Send",exact:true})).toBeDisabled();
     await expect(page.getByRole("button",{name:"Create offer",exact:true})).toBeEnabled();
     const before=await scene.boundingBox();
+    const visibility=scene.getByRole("button",{name:"Hide amounts on Home"});
+    const visibilityBefore=await visibility.boundingBox();
     await expect(page.locator(".wallet-security-line")).toHaveCount(0);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
     await expect(page.locator("[data-receive-code]")).toHaveCount(0);
@@ -256,6 +264,7 @@ test("Home shows the saved balance during a held SDK read and refreshes in place
     await expect(scene).toContainText("Available balance");
     await expect(scene.getByRole("status")).toHaveCount(0);
     expect(await scene.boundingBox()).toEqual(before);
+    expect(await visibility.boundingBox()).toEqual(visibilityBefore);
     await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
     await expect(page.getByRole("status",{name:"Checking wallet balance"})).toHaveCount(0);
     await uiCapture(page,"home/loading","resolved",true);

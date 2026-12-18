@@ -93,7 +93,7 @@ const BitcoinRecovery = lazy(() => import("./BitcoinRecovery").then(module => ({
 const TelegramSettings = lazy(() => import("./TelegramSettings"));
 
 export function WalletPanel({
-  state,
+  state: snapshot,
   online = true,
   hideAmounts,
   onToggleAmounts,
@@ -136,6 +136,9 @@ export function WalletPanel({
   onAllTrades?: () => void;
   dismissRestore?: () => void;
 }) {
+  // The browser can go offline before the worker's next balance read.
+  // Keep the snapshot visible and treat it as stale in every payment panel.
+  const state = !online && snapshot.connected ? {...snapshot, connected: false} : snapshot;
   const {current,run,feedback,pending,errors,setErrors}=useWalletActions(state);
   const [deviceAccess,setDeviceAccess]=useDeviceAccess(state,mobileShell&&view==="settings"&&settingsTab==="lock");
   const [password,setPassword]=useState(""), [revealed,setRevealed]=useState("");
@@ -309,11 +312,9 @@ export function WalletPanel({
     !!state.lightningSend?.funding&&!["paid","refunded"].includes(state.lightningSend.phase);
   const conversionActive=!!state.conversion&&(state.conversion.phase!=="completed"||!!state.conversion.pending?.length);
   const recoveryNeedsRecords=state.marketRecoveryRequired&&["incomplete","invalid","unresolved"].includes(state.preparation?.issue?.kind??"");
+  const hasFunds = !state.ordinaryCheckNeeded && !state.marketRecoveryRequired && BigInt(state.availableSats ?? "0") > 0n;
   const canSend =
-    online && state.connected && !state.ordinaryCheckNeeded && !state.marketRecoveryRequired &&
-    state.renewal?.phase !== "running" &&
-    state.withdrawal?.phase !== "running" &&
-    BigInt(state.availableSats ?? "0") > 0n;
+    state.connected && hasFunds && state.renewal?.phase !== "running" && state.withdrawal?.phase !== "running";
   const walletTotal=state.totalSats??state.availableSats;
   const canPreviewLightning=newLightning&&state.connected&&walletTotal==="0"&&!state.ordinaryCheckNeeded&&!state.marketRecoveryRequired;
   const canOpenSend=canSend||canPreviewLightning||state.connected&&state.marketRecoveryRequired&&BigInt(walletTotal??"0")>0n;
@@ -393,6 +394,7 @@ export function WalletPanel({
     setReceiveRail("default");
     setConversionOpen(false);
     setReceive(true);
+    if (!online && state.address) return;
     const opening=receiveOpening.current;
     void run("receive", "Preparing your QR code…", async () => {
       const connected = state.connected ? state : (await wallet.connect()).state;
@@ -477,11 +479,11 @@ export function WalletPanel({
     <>
       <div hidden={view !== "wallet"} className="wallet-overview" data-has-trades={hasTrades}>
         <div className="home-wallet">
-        <HomeBalance state={state} online={online} hideAmounts={hideAmounts} onToggle={onToggleAmounts}
+        <HomeBalance state={state} online={online} hideAmounts={hideAmounts} onToggle={onToggleAmounts} onRetry={()=>void wallet.prepare(true)}
           tradePending={tradePending}>
           <div className="action-row">
             <Button
-              variant={canSend ? "primary" : "secondary"}
+              variant={hasFunds ? "primary" : "secondary"}
               disabled={!canOpenSend || !!pending.send}
               onClick={() => openSend()}
             >
@@ -489,7 +491,7 @@ export function WalletPanel({
               Send
             </Button>
             <Button
-              variant={canSend ? "secondary" : "primary"}
+              variant={hasFunds ? "secondary" : "primary"}
               disabled={!!pending.receive}
               onClick={()=>openReceive()}
             >

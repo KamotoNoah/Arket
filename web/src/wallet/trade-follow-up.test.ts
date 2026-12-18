@@ -6,7 +6,7 @@ import type {Trade} from "../protocol";
 import {ownedTrades} from "../trade/owned-trades";
 import {participantRole} from "../trade/lifecycle";
 import {FinancialBusy,PairingObservationPending,TradeFundsUnavailable} from "./types";
-import {retainTradeFeedback,tradeFollowUp,tradeRetention} from "./trade-follow-up";
+import {failedTradeProgress,retainTradeFeedback,tradeFollowUp,tradeRetention} from "./trade-follow-up";
 
 const trade=(id:string,revision:string)=>({id,revision,state:"matched"} as Trade);
 
@@ -98,11 +98,85 @@ test("a confirmed early return wakes both projections but only its owner claims 
 test("other trades cannot replace a pending trade's feedback or retain its signed trade payload",()=>{
   let feedback=retainTradeFeedback(undefined,{id:"first",stage:"Securing your contribution",pending:true,trade:trade("first","1")});
   for(let i=0;i<25;i++)feedback=retainTradeFeedback(feedback,{id:`other-${i}`,stage:"Checked trade",pending:false});
-  assert.deepEqual(feedback.first,{id:"first",stage:"Securing your contribution",pending:true,phase:"matched"});
+  assert.deepEqual(feedback.first,{id:"first",stage:"Securing your contribution",pending:true,phase:"matched",revision:"1"});
   assert.equal(Object.keys(feedback).length,17);
   feedback=retainTradeFeedback(feedback,{id:"first",stage:"Checking your trade",pending:false,error:"Continue your saved action"});
   assert.equal(feedback.first.error,"Continue your saved action");
   assert.equal(feedback.first.pending,false);
+});
+
+test("one action stays visible through funding and receipt changes without stale or duplicate updates",()=>{
+  const step={id:"sale",stage:"Securing your trade…",intent:"secure" as const,pending:true};
+  const first=retainTradeFeedback(undefined,{...step,trade:trade(step.id,"9"),funding:true});
+  const advanced=retainTradeFeedback(first,{...step,trade:trade(step.id,"10"),funding:true});
+  assert.equal(advanced.sale.revision,"10");
+  assert.equal(retainTradeFeedback(advanced,{...step,trade:trade(step.id,"10"),funding:true}),advanced);
+  assert.equal(retainTradeFeedback(advanced,{...step,pending:false,trade:trade(step.id,"9")}),advanced);
+  assert.equal(retainTradeFeedback(advanced,{...step,revision:"9",error:"Late failure"}),advanced);
+  const approved=retainTradeFeedback(advanced,step);
+  assert.deepEqual(approved.sale,{...step,phase:"matched",revision:"10"});
+  const settled=retainTradeFeedback(approved,{id:step.id,stage:"Payout approved",pending:false,trade:{...trade(step.id,"11"),state:"funded"}});
+  assert.equal(settled.sale.intent,"secure");
+  assert.equal(settled.sale.pending,false);
+  assert.equal(retainTradeFeedback(settled,{...step,revision:"10"}),settled);
+});
+
+test("the newest queued trade rejects older foreground snapshots before the follow-up starts",()=>{
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>true,enqueue:()=>assert.fail(),sync:async t=>t,failed:()=>assert.fail()});
+  const step={id:"sale",stage:"Securing your trade…",pending:true};
+  try{
+    session.observe(trade(step.id,"10"));
+    assert.equal(session.acceptProgress({...step,revision:"9"}),false);
+    assert.equal(session.acceptProgress({...step,trade:trade(step.id,"9")}),false);
+    assert.equal(session.acceptProgress({...step,trade:trade(step.id,"10")}),true);
+    assert.equal(session.acceptProgress({...step,takeRecovery:"returning"}),true);
+  }finally{session.close();}
+});
+
+test("a failure before progress belongs to the attempted revision and cannot displace a newer result",()=>{
+  const before=trade("sale","9"),sale={...before,state:"releasing" as const,revision:"10"};
+  const previous=retainTradeFeedback(undefined,{id:sale.id,stage:"Bitcoin locked",trade:before,pending:false});
+  const failure=failedTradeProgress(sale,undefined,"Continue on the active device.");
+  for(const prior of [undefined,previous]){
+    const feedback=retainTradeFeedback(prior,failure);
+    assert.equal(feedback.sale.revision,"10");
+    assert.equal(feedback.sale.phase,"releasing");
+    assert.equal(feedback.sale.error,failure.error);
+    assert.equal(retainTradeFeedback(feedback,failedTradeProgress(before,undefined,"Late failure")),feedback);
+  }
+  const receipt=retainTradeFeedback(previous,{id:sale.id,stage:"Complete",pending:false,trade:{...sale,state:"completed",revision:"11"}});
+  assert.equal(retainTradeFeedback(receipt,failure),receipt);
+  const live=retainTradeFeedback(previous,{id:sale.id,stage:"Sending Bitcoin",pending:true,trade:sale});
+  const advanced=failedTradeProgress(before,live.sale,"Unavailable");
+  assert.equal(advanced.revision,sale.revision);
+  assert.equal(advanced.phase,sale.state);
+});
+
+test("a follow-up failure follows its own verified advance and yields to a newer observation",async()=>{
+  const queue:(()=>Promise<void>)[]=[],failed:string[]=[];
+  const input=trade("sale","8"),advanced=trade("sale","9"),newer={...trade("sale","10"),state:"funded" as const};
+  const step={id:input.id,stage:"Securing your trade…",trade:advanced,pending:true};
+  const worker=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),
+    sync:async()=>{throw new TradeFundsUnavailable("Unavailable");},
+    failed:(trade,_error,_failures,progress)=>{
+      const result=failedTradeProgress(trade,progress,"Unavailable","funds");
+      assert.equal(result.pending,false);
+      assert.equal(result.blocked,"funds");
+      assert.equal(result.trade,undefined);
+      failed.push(result.revision!);
+    }});
+  try{
+    worker.observe(input);
+    const first=queue.shift()!();
+    assert.equal(worker.acceptProgress(step),true);
+    await first;
+    assert.deepEqual(failed,["9"]);
+    worker.observe(advanced);
+    const second=queue.shift()!();
+    worker.observe(newer);
+    await second;
+    assert.deepEqual(failed,["9"]);
+  }finally{worker.close();}
 });
 
 test("a wallet wake retains both trades and publishes only the current revision of each",async()=>{

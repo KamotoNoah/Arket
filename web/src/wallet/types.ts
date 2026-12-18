@@ -1,4 +1,5 @@
 import type {CorridorSwapRecord} from "@arkade-os/swap";
+import type {Trade} from "../protocol";
 
 // Display facts only: a finalize response is not observed completion. The SDK
 // still owns eligibility, exact resumption and input exclusion independently.
@@ -83,6 +84,25 @@ export class RecoveryFailure extends Error {
 export function recoveryMessage(issue:RecoveryIssue){return recoveryMessages[issue.kind];}
 
 export type TorRoute = "idle" | "connecting" | "retrying" | "ready" | "reconnecting";
+// The same user action can span several provider calls and trade revisions.
+export const tradeProgressText={
+  offer:"Saving draft…",
+  publish:"Publishing your offer…",
+  match:"Securing your trade…",
+  secure:"Securing your trade…",
+  release:"Sending Bitcoin to the buyer…",
+  withdraw:"Returning your deposit…",
+  refund:"Returning your funds…",
+  return:"Returning your funds…",
+  ruling:"Completing the dispute payment…",
+};
+export type TradeProgressIntent=keyof typeof tradeProgressText;
+export type TradeProgress={
+  id:string;stage:string;pending:boolean;funding?:boolean;trade?:Trade;error?:string;
+  intent?:TradeProgressIntent;phase?:Trade["state"];revision?:Trade["revision"];
+  takeRecovery?:"checking"|"returning"|"returned"|"refused";blocked?:"funds"|"wallet-payment"|"wallet-read";
+};
+
 export type WalletState = {
   torRoute?: TorRoute;
   status: "loading" | "empty" | "locked" | "backup" | "unlocked";
@@ -146,9 +166,8 @@ export type WalletState = {
   renewal?:{phase:"running"|"ready"|"paused";stage:string;error?:string;reason?:"provider"|"fee"|"recovery"|"outcome"};
   withdrawal?:{review?:import("./withdrawal").WithdrawalReview;id?:string;address?:string;amount?:string;fee?:string;txid?:string;confirmed?:boolean;
     phase:"review"|"running"|"broadcast"|"confirmed"|"paused";stage:string;error?:string};
-  tradeProgress?:{id:string;stage:string;pending:boolean;funding?:boolean;trade?:import("../protocol").Trade;error?:string;
-    takeRecovery?:"checking"|"returning"|"returned"|"refused";blocked?:"funds"|"wallet-payment"|"wallet-read"};
-  tradeFeedback?:Record<string,Omit<NonNullable<WalletState["tradeProgress"]>,"trade">&{phase?:import("../protocol").Trade["state"]}>;
+  tradeProgress?:TradeProgress;
+  tradeFeedback?:Record<string,Omit<TradeProgress,"trade">>;
   tradeSync?:{id:string;wake:number};
   timings?:typeof import("./timings").timings;
   payment?: { id:string;address:string;amount:string;observed:boolean };

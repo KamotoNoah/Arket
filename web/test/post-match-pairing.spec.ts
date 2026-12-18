@@ -68,6 +68,7 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     const held=new Promise<void>(resolve=>{
       resumeMatch=()=>{coin.isSpent=false;resolve();};
     });
+    let checkingMatch=false;
     const writerActions:string[]=[];
     const unhook=timeout?undefined:f.serviceHook(async(request,phase)=>{
       if(phase==="request"&&request.operation==="take"){
@@ -77,7 +78,7 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
           const command=take.claim?.command;
           if(command?.scope?.trade_id===id)writerActions.push(`prepare:${command.action}:${command.expected_fence}`);
         }
-        if(take.phase==="status")await Promise.race([held,new Promise<void>(resolve=>setTimeout(resolve,8000))]);
+        if(take.phase==="status"){checkingMatch=true;await Promise.race([held,new Promise<void>(resolve=>setTimeout(resolve,8000))]);}
       }
       if(phase==="request"&&request.operation==="writer"){
         const {command}=JSON.parse(request.payload);
@@ -87,11 +88,11 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     await confirmTradeAction(taker,`Lock ${amount} sats and accept offer`);
     if(!timeout){
       const status=taker.locator("#trade-next-action");
-      await expect(status).toContainText("Funds locked");
-      await expect(status).toContainText("Confirming the match…");
-      await expect(status).not.toContainText("Offer accepted");
-      const animation=await status.locator(".trade-status-transition").evaluate(node=>getComputedStyle(node).animationName);
-      expect(animation).toBe(makerRole==="buyer"?"none":"trade-status-arrive");
+      await expect.poll(()=>checkingMatch).toBe(true);
+      await expect(status).toHaveText("Securing your trade…");
+      await expect(status).toHaveCSS("animation-name","none");
+      const animation=await taker.locator(".trade-working").evaluate(bar=>getComputedStyle(bar,"::after").animationName);
+      expect(animation).toBe(makerRole==="buyer"?"none":"trade-working");
       expect(writerActions[0]).toBe("prepare:claim:0");
       expect(writerActions).not.toContain("claim");
       resumeMatch();unhook?.();
@@ -143,8 +144,10 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       return;
     }
     const security=taker.locator("#trade-next-action");
-    await expect(security).toContainText("Offer accepted");
-    await expect(security).toContainText(makerRole==="buyer"?"The buyer’s wallet secures the deposit automatically.":"Waiting for the seller to secure the trade.");
+    await expect(security).toHaveText(makerRole==="buyer"?"Securing your trade…":"Waiting for the seller to secure the trade.");
+    if(makerRole==="buyer"){
+      await expect(taker.getByText(/Waiting for the buyer’s wallet to respond/)).toBeVisible({timeout:10000});
+    }
     if(makerRole==="seller")await expect(taker.getByRole("region",{name:"Chat",exact:true})).toContainText("The seller can reply once they lock their Bitcoin.");
     else await expect(taker.getByText("The seller can reply once they lock their Bitcoin.",{exact:false})).toHaveCount(0);
     await expect(taker.getByRole("progressbar",{name:"Trade action in progress"})).toHaveCount(0);

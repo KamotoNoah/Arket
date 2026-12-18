@@ -9,8 +9,8 @@ test("trade retries retain the original review and wallet failure at phone width
    offline:{lockDisabled:true,topUp:false,checking:false,walletAction:false},
    paused:{lockDisabled:true,topUp:false,checking:false,walletAction:true},
    opening:true,
-   freshShortfall:true,cancellationRetry:true,wrongRetry:false,singleFundingRetry:true,reviewOpen:true,staleApproval:true,calls:["cancel_early","lock"],
-   duplicateFunding:false,busyStatus:"Securing trade funds…",blockedStatus:"Securing this trade is paused.",walletAction:true,exactError:true,genericError:false});
+   freshShortfall:true,cancellationRetry:true,wrongRetry:false,singleFundingRetry:true,sameStepRetry:true,previousFailure:false,reviewOpen:true,staleApproval:true,calls:["cancel_early","lock","sync"],
+   duplicateFunding:false,busyStatus:"Locking your Bitcoin…",blockedStatus:"Securing this trade is paused.",walletAction:true,exactError:true,genericError:false});
 });
 
 test("an overdue disputed trade keeps background renewal quiet and recovers without polling",async({page,moduleURL})=>{

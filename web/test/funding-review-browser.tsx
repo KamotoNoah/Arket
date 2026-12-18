@@ -79,8 +79,8 @@ export async function fundingReviewProbe(scenario:Scenario){
    const reported=labFixture({scene:"payment_sent",maker:"seller",viewer:"seller"});
    const id=reported.trade.id;
    await show({value:reported.trade,owner:reported.actor,next:{...reported.state,
-    tradeFeedback:{[id]:{id,stage:"Securing trade funds…",pending:true,phase:"matched"}}}});
-   return {release:!!button("Release Bitcoin"),stale:host.textContent?.includes("Securing trade funds")};
+    tradeFeedback:{[id]:{id,stage:"Securing your trade…",pending:true,intent:"secure",phase:"matched"}}}});
+   return {release:!!button("Release Bitcoin"),stale:host.textContent?.includes("Locking your Bitcoin")};
   }
   if(scenario==="pending-match"){
    const offer={...trade,minimum_sats:"80000",details:JSON.stringify({...terms,minimumFiat:"8000"})};
@@ -89,7 +89,7 @@ export async function fundingReviewProbe(scenario:Scenario){
    // Removal can race the private match after submission. A later public
    // revision also resets the editable amount, which must not affect review.
    await show({value:{...offer,revision:"2"},available:false,next:{...state,
-    tradeProgress:{id:trade.id,stage:"Confirming the match…",pending:true}}});
+    tradeProgress:{id:trade.id,stage:"Securing your trade…",intent:"match",pending:true}}});
    const result={...snapshot(),amounts:host.querySelector(".trade-principal")?.textContent,
      status:host.querySelector("#trade-next-action")?.textContent,unavailable:host.textContent?.includes("no longer available"),
      editable:!!host.querySelector(".trade-actions input")};
