@@ -79,19 +79,19 @@ export async function fundingReviewProbe(scenario:Scenario){
    const before=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"});
    const paired=labFixture({scene:"seller-funded",maker:"seller",viewer:"seller"});
    const reported=labFixture({scene:"payment_sent",maker:"seller",viewer:"seller"});
-   const status=()=>host.querySelector("#trade-next-action")?.textContent;
+   const quiet=()=>!host.querySelector('[data-trade-state] :is([role="status"],[role="progressbar"])');
    const pending=(value:typeof trade)=>show({value,owner:before.actor,next:{...before.state,
     tradeFeedback:{[value.id]:{id:value.id,stage:"Securing your trade…",pending:true,intent:"secure",phase:"matched"}}}});
    await show({value:before.trade,owner:before.actor,next:before.state});
    await click("Lock 100,000 sats");await click("Confirm and secure trade");
-   const locking=status();
+   const locking=host.querySelector("#trade-next-action")?.textContent;
    await pending(paired.trade);
-   const duringCommand=status();
+   const duringCommand=quiet();
    await act(async()=>release());
-   const duringFeedback=status();
+   const duringFeedback=quiet();
    await act(async()=>root.render(null));
    await show({value:paired.trade,owner:paired.actor,next:paired.state});
-   const reopened=status();
+   const reopened=quiet();
    await pending(reported.trade);
    return {calls,locking,duringCommand,duringFeedback,reopened,release:!!button("Release Bitcoin"),stale:host.textContent?.includes("Locking your Bitcoin")};
   }

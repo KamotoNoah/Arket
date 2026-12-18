@@ -59,8 +59,17 @@ function offerDuration(seconds:number,adjective=false){
 const statusText=(message?:string)=>message&&<span key={message} className="trade-status-transition progress-status-text">{message}</span>;
 const verifiedMilestone=(label?:string)=>label&&<span key={label} className="trade-status-milestone progress-status-text"><Check size={15} aria-hidden="true"/>{label}</span>;
 
-function TradeProgress({message,working,label,hint}:{
-  message:string;working:boolean;label?:string;hint?:string;
+const buyerWalletHint="Waiting for the buyer’s wallet to respond.";
+
+function BuyerWalletWait(){
+  const delay=useProgressDelay(true,"buyerWallet");
+  return <div className="buyer-wallet-wait">
+    {delay>0&&<p className="caption" role="status">{buyerWalletHint}</p>}
+  </div>;
+}
+
+function TradeProgress({message,working,label,waitingForBuyer}:{
+  message:string;working:boolean;label?:string;waitingForBuyer?:boolean;
 }){
   const delay=useProgressDelay(working,"action");
   return (
@@ -69,7 +78,9 @@ function TradeProgress({message,working,label,hint}:{
         <p id="trade-next-action" className="trade-next-action" role="status">{message}</p>
         {delay>=250&&<TradeWorking label={label}/>}
       </div>
-      {delay>=8000&&hint&&<p className="caption" role="status">{hint}</p>}
+      {delay>=8000&&<p className="caption" role="status">
+        {waitingForBuyer?buyerWalletHint:"Still working. Keep Arket open and unlocked."}
+      </p>}
     </div>
   );
 }
@@ -735,7 +746,7 @@ function ReadyTradeRoom({
     if(verifyingSecurity){
       if(failure)return "Securing this trade is paused.";
       if(!state.connected&&!openingWallet)return "Reconnect your wallet to continue securing this trade.";
-      if(waitingForBuyerWallet)return "Your Bitcoin is locked. Waiting for the buyer’s wallet.";
+      if(waitingForBuyerWallet)return openingWallet?"Opening your wallet…":undefined;
     }
     if(checkingFunds){
       if(paused)return;
@@ -839,12 +850,12 @@ function ReadyTradeRoom({
     if(!visible||!log)return;
     if(atBottom.current)log.scrollTop=log.scrollHeight;
     setChatOverflows(log.scrollHeight>log.clientHeight+1);
-  },[visible,conversation,canChat,chatExpanded,messages,chatReady]);
+  },[visible,conversation,canChat,messages,chatReady]);
   useLayoutEffect(()=>{
     const log=messageList.current,field=composer.current;
     if(!visible||!conversation||!log)return;
-    // A pending scroll event can see the new height before ResizeObserver.
-    // Measure against the previous viewport to preserve the reader's place.
+    // Resizing (including expand/collapse) can precede a pending scroll event.
+    // Use the actual position against the old height, not the last scroll flag.
     let previousHeight=log.clientHeight;
     const resize=new ResizeObserver(()=>{
       const height=log.clientHeight;
@@ -1204,10 +1215,9 @@ function ReadyTradeRoom({
         data-locked-outputs={d.locks.length}
         aria-label="Next trade action"
       >
-        {actionStatus && <TradeProgress message={actionStatus} working={running}
-          hint={waitingForBuyerWallet?undefined:waitingOnMaker&&buyerAutoPair
-            ?"Waiting for the buyer’s wallet to respond.":"Still working. Keep Arket open and unlocked."}
-          label={verifyingSecurity?"Securing trade funds":checkingFunds?"Checking available funds":undefined}/>}
+        {actionStatus ? <TradeProgress message={actionStatus} working={running} waitingForBuyer={waitingOnMaker&&buyerAutoPair}
+          label={verifyingSecurity?"Securing trade funds":checkingFunds?"Checking available funds":undefined}/>
+          :visible&&waitingForBuyerWallet&&running&&<BuyerWalletWait key={trade.id}/>}
         {paused&&<Notice tone="caution" role="status">Wallet checks are paused. <Button onClick={onWallet}>Open wallet</Button></Notice>}
         {draftInactive?<p role="status">This draft has expired. Create a new offer.</p>
           :retiredDraft&&<p role="status">Ark changed its signing key. Create a new offer.</p>}
