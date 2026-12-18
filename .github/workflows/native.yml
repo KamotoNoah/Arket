@@ -17,7 +17,7 @@ on:
         options: [all, android, linux, windows, macos, ios]
         default: all
       web_descriptor:
-        description: JSON object keyed by mainnet and mutinynet containing each web service.json
+        description: JSON object keyed by mainnet and mutinynet with public web service descriptors and any treasuryDescriptor
         required: true
       descriptor:
         description: JSON object keyed by mainnet and mutinynet containing each native descriptor
@@ -202,6 +202,7 @@ jobs:
         shell: bash
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
+          TARGET_NETWORK: ${{ matrix.network }}
         run: |
           python - <<'PYTHON'
           import hashlib, os
@@ -215,7 +216,7 @@ jobs:
               digest = hashlib.file_digest(file, "sha256").hexdigest()
           out = Path("packages")
           out.mkdir()
-          package = package.rename(out / package.name)
+          package = package.rename(out / (os.environ["TARGET_NETWORK"] + "-" + package.name))
           (package.parent / "COMMIT").write_text(os.environ["GITHUB_SHA"] + "\n")
           (package.parent / "SHA256SUMS").write_text(f"{digest}  {package.name}\n")
           PYTHON
@@ -253,14 +254,17 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" --ks-key-alias arket --ks-pass stdin \
             --out arket-arm64.apk arket-arm64-unsigned.apk <<< "$PASSWORD"
       - name: Verify signed package and record its digest
+        env:
+          TARGET_NETWORK: ${{ matrix.network }}
         run: |
           mkdir packages
-          mv arket-arm64.apk packages/
+          apk="arket-$TARGET_NETWORK-arm64.apk"
+          mv arket-arm64.apk "packages/$apk"
           cd packages
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify arket-arm64.apk
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 arket-arm64.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
           printf '%s\n' "$GITHUB_SHA" > COMMIT
-          sha256sum arket-arm64.apk > SHA256SUMS
+          sha256sum "$apk" > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: arket-${{ matrix.network }}-android
