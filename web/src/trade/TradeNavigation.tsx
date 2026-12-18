@@ -8,7 +8,7 @@ import {Button} from "../ui/controls";
 import {tradeTitle,closedTrade,tradeStatus} from "./view";
 import type {TradeDetails} from "./model";
 import {readTradeDetails} from "./lifecycle";
-import {fiat,paymentMethod,premiumPercent} from "./catalog";
+import {fiat,paymentMethodLabel,premiumPercent} from "./catalog";
 
 export function TradeWorking({label="Trade action in progress"}:{label?:string}){
   return <div className="trade-working" role="progressbar" aria-label={label}/>;
@@ -102,7 +102,7 @@ export function TradeNavigation({trade,actor,onBack,backLabel,offline,take}:Room
           {fiat(take?.fiat ?? (trade.taker ? trade.fiat_minor : trade.maximum_fiat_minor ?? trade.fiat_minor), trade.fiat_currency)} {trade.fiat_currency}
         </span>}</h2>
         {display&&take!==null&&<p className="detail-payment-context">
-          {method ? paymentMethod(method)?.name : `${methods.length} payment methods`} · {premiumPercent(display.premiumBps)}
+          {method ? paymentMethodLabel(method) : `${methods.length} payment methods`} · {premiumPercent(display.premiumBps)}
         </p>}
       </div>
     </div>

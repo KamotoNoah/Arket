@@ -121,6 +121,10 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   await page.keyboard.press("Escape");
   await expect(currency).toBeFocused();
   await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
+  const options=dialog.getByRole("listbox",{name:"Payment methods",exact:true}).getByRole("option");
+  await expect(options.first()).toHaveAccessibleName("Zelle");
+  await expect(dialog.getByRole("option",{name:"Cash in person",exact:true})).toHaveCount(0);
+  await expect(dialog.getByRole("option",{name:"Cash App",exact:true})).toHaveCount(1);
   await expect(dialog.getByRole("option",{name:"Bank transfer",exact:true})).toHaveCount(0);
   await expect(dialog.getByRole("option",{name:"SEPA transfer",exact:true})).toHaveCount(0);
   await expect(dialog.getByRole("option",{name:"SWIFT international transfer",exact:true})).toHaveCount(0);

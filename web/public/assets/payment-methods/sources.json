@@ -47,14 +47,6 @@
       "recipe": "96px"
     },
     {
-      "id": "cash",
-      "asset": "cash.png",
-      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/cash.png",
-      "sha256": "ea30fc89d3eb04d50b66bff72dbe16cb4e6185faff83f9e2d40539d1cea6d13b",
-      "processedSha256": "f7a3f729f8afb2f2c139600c2a1a702a594d5c1cc63ddc3769ccb8767e5a7493",
-      "recipe": "96px"
-    },
-    {
       "id": "cashapp",
       "asset": "cashapp.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/cashapp.png",

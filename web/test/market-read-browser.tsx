@@ -279,7 +279,7 @@ export async function marketReadProbe(){
   rejectOld(Error("Fixture old account notification rejected."));await flush();await emit("53",20);await flush();
   samples.push({fixture:"pending notifications and account replacement",workerMessages:pendingNotices,latestRevision:market.history[0]?.revision});
   current={...trade("buyer","60"),state:"listed",taker:undefined};
-  const listed=current,publicRow={...listed,details:undefined,listing_display:{methods:["cash"]}};
+  const listed=current,publicRow={...listed,details:undefined,listing_display:{methods:["cash-deposit"]}};
   marketRows=[publicRow];await show("availability");await act(async()=>market.upsert(current));
   // A second observer with no transport can see only the saved public book.
   const reopenOffline=async()=>{
@@ -420,7 +420,7 @@ export async function marketReadProbe(){
   await flush();
   samples.push({fixture:"public market viewers",removed:host.querySelectorAll('[data-offers="0"]').length,listingReads:calls.filter(c=>c.operation==="listing").length-beforeRemoval});
   current={...listed,revision:"62"};
-  const summary={...current,details:undefined,listing_display:{methods:["cash"]}};
+  const summary={...current,details:undefined,listing_display:{methods:["cash-deposit"]}};
   const beforePublish=calls.length,started=performance.now();
   await act(async()=>{for(const w of watches.slice(watchOffset))w.hint({kind:"listing_changed",trade_id:listed.id,revision:"62",listing:summary});});
   await until(()=>host.querySelectorAll('[data-offers="1"]').length===100);
@@ -441,7 +441,7 @@ export async function marketReadWarningProbe(){
  const host=document.body.appendChild(document.createElement("div")),root=createRoot(host);
  const detail=labFixture({scene:"matched",maker:"seller",viewer:"buyer"}).trade;
  const offer={...labFixture({scene:"listed",maker:"seller",viewer:"buyer"}).trade,id:crypto.randomUUID()};
- const summary={...offer,details:undefined,listing_display:{methods:["cash"]}};
+ const summary={...offer,details:undefined,listing_display:{methods:["cash-deposit"]}};
  const other=crypto.randomUUID();
  let market!:ReturnType<typeof useMarket>,hint!:(change:Change)=>void;
  let detailFails=true,openingFails=true,staleListing=false,omitSelected=false;

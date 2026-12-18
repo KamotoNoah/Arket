@@ -4,7 +4,7 @@ import {CHAIN} from "../deployment";
 import {diagnosticStage} from "../diagnostics/tap";
 import {captureTradeReview,fundingReviewState,isFundingAction,reviewAfterRenewalApproval,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft,useNow,useProgressDelay} from "../ui/time";
-import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethod,expiredOffer,premiumLabel,premiumPercent,exchangeRateLabel,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethodLabel,expiredOffer,premiumLabel,premiumPercent,exchangeRateLabel,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {marketRates} from "./client";
 import {takeRateUsable,verifyRate} from "./rates";
 import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,type ComponentProps,type ReactNode} from "react";
@@ -1159,7 +1159,7 @@ function ReadyTradeRoom({
             <p>{role==="buyer" ? "Your Bitcoin is ready to spend." : "The buyer received the Bitcoin."}</p>
             <dl className="value-list">
               <div><dt>Agreed payment</dt><dd>{fiat(trade.fiat_minor,trade.fiat_currency)} {trade.fiat_currency}</dd></div>
-              <div><dt>Payment method</dt><dd>{paymentMethod(d.paymentMethod)?.name ?? d.paymentMethod}</dd></div>
+              <div><dt>Payment method</dt><dd>{paymentMethodLabel(d.paymentMethod)}</dd></div>
               <div><dt>Premium</dt><dd>{premiumPercent(d.premiumBps??0)}</dd></div>
               <div><dt>Platform fee</dt><dd>{sats(String(myFee))} sats</dd></div>
               <div><dt>{myFee?"Deposit returned after fee":"Deposit returned"}</dt><dd>{sats(String(deposit - myFee))} sats</dd></div>
@@ -1263,7 +1263,7 @@ function ReadyTradeRoom({
             role={actionError && !checking ? "alert" : "status"}
           >
             <p>{suggestion
-              ? suggestion.paymentOptions ? `Your deposit can cover ${suggestion.paymentOptions.map(o=>`${paymentMethod(o.method)?.name} for ${formatWindow(o.seconds)}`).join(", ")} with a ${offerDuration(suggestion.publicDuration,true)} listing.` : `List for ${offerDuration(suggestion.publicDuration)} instead? You can keep the full chat time.`
+              ? suggestion.paymentOptions ? `Your deposit can cover ${suggestion.paymentOptions.map(o=>`${paymentMethodLabel(o.method)} for ${formatWindow(o.seconds)}`).join(", ")} with a ${offerDuration(suggestion.publicDuration,true)} listing.` : `List for ${offerDuration(suggestion.publicDuration)} instead? You can keep the full chat time.`
               : publishWaiting&&!(failure instanceof WalletPaymentPending)?"Waiting for wallet confirmation…":actionError||checking||reconcilePairing ? failure.message : workerFailure??"Arket couldn’t check this trade’s progress."}</p>
             {publishIssue?.kind==="recovery"?<Button onClick={onRecovery}>Open backup &amp; recovery</Button>
             :publishIssue?.kind==="timing"? editTiming&&<>
@@ -1446,14 +1446,14 @@ function ReadyTradeRoom({
                 <dd>{fiat(financialReview.terms.minimumFiat,financialReview.trade.fiat_currency)}{financialReview.terms.minimumFiat!==financialReview.trade.maximum_fiat_minor?`–${fiat(financialReview.trade.maximum_fiat_minor!,financialReview.trade.fiat_currency)}`:""} {financialReview.trade.fiat_currency}</dd>
               </div>
               {financialReview.terms.paymentOptions.map(option=><div key={option.method}>
-                <dt>{paymentMethod(option.method)?.name??option.method}</dt>
+                <dt>{paymentMethodLabel(option.method)}</dt>
                 <dd>{formatWindow(option.seconds)}{option.chatSeconds&&option.chatSeconds!==option.seconds&&` · Chat ${formatWindow(option.chatSeconds)}`}</dd>
               </div>)}
             </dl>}
             {financialReview.action==="match"&&<>
               <dl className="value-list" aria-label="Offer to accept">
                 {financialReview.trade.maker_role==="seller"&&<div><dt>You buy</dt><dd>{sats(financialReview.trade.principal_sats)} sats</dd></div>}
-                <div><dt>{paymentMethod(financialReview.choice.method)?.name??financialReview.choice.method}</dt>
+                <div><dt>{paymentMethodLabel(financialReview.choice.method)}</dt>
                   <dd>{fiat(financialReview.trade.fiat_minor,financialReview.trade.fiat_currency)} {financialReview.trade.fiat_currency}</dd>
                 </div>
                 {reviewFee}
@@ -1508,7 +1508,7 @@ function ReadyTradeRoom({
               <li>Arket sets both payouts and its dispute fee from escrow. Neither trader is guaranteed a payout. No separate trade fee applies.</li>
             </ul>
           :confirmation?.action==="paid"?<>
-            <p>Confirm you sent {fiat(confirmation.trade.fiat_minor,confirmation.trade.fiat_currency)} {confirmation.trade.fiat_currency} to the seller via {paymentMethod(confirmation.terms.paymentMethod)?.name??confirmation.terms.paymentMethod}.</p>
+            <p>Confirm you sent {fiat(confirmation.trade.fiat_minor,confirmation.trade.fiat_currency)} {confirmation.trade.fiat_currency} to the seller via {paymentMethodLabel(confirmation.terms.paymentMethod)}.</p>
             <div className="help-label">
               <span>The Bitcoin stays in escrow until release.</span>
               <HelpTip label="payout approval">You authorize the seller and Arket’s arbitrator to release the same payout after escrow renewal without you signing again. Amounts and destinations stay fixed.</HelpTip>
@@ -1520,7 +1520,7 @@ function ReadyTradeRoom({
           </>:confirmation?.action==="withdraw"?<p>Close this offer and return your locked deposit. No fee.</p>
           :confirmation?.action==="cancel"?<p>If you both agree, each trader gets their locked funds back without a fee or penalty. {confirmation.trade.state==="payment_sent"&&"The buyer reported payment. Don’t cancel while a transfer is pending. "}{!chatReadOnly&&"You can keep using chat."}</p>
           :confirmation?.action==="release"?<>
-            <p>Only release Bitcoin after you’ve received {fiat(confirmation.trade.fiat_minor,confirmation.trade.fiat_currency)} {confirmation.trade.fiat_currency} via {paymentMethod(confirmation.terms.paymentMethod)?.name??confirmation.terms.paymentMethod}.</p>
+            <p>Only release Bitcoin after you’ve received {fiat(confirmation.trade.fiat_minor,confirmation.trade.fiat_currency)} {confirmation.trade.fiat_currency} via {paymentMethodLabel(confirmation.terms.paymentMethod)}.</p>
             {confirmation.terms.readinessProof&&!confirmation.terms.payout&&confirmation.terms.paymentReport&&<p>Arket’s arbitrator co-signs the buyer’s approved payout with you and the Ark provider.</p>}
           </>
           :confirmation?.action==="refund"?<p>Return each trader’s locked funds without a fee or penalty. Agree only if no payment is owed.</p>:null}

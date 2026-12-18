@@ -1,3 +1,4 @@
+import {paymentMethodsForCurrency} from "./payment-order";
 import {useEffect,useId,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from "react";
 import {ArrowUpDown,ChevronDown,ChevronRight,Clock3,Handshake,Settings2,SlidersHorizontal,X} from "lucide-react";
 import {MarketArrow,marketArrowPress} from "../ui/MarketArrow";
@@ -8,7 +9,7 @@ import {activeSignerAfter} from "../deployment";
 import {Button,Dialog,Empty,HelpTip,Notice} from "../ui/controls";
 import {Persona} from "../ui/Persona";
 import {freshRate} from "./rates";
-import {fiat,quotedOfferRange,type ExchangeRate,currencies,paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
+import {fiat,quotedOfferRange,type ExchangeRate,currencies,paymentMethodLabel,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
 import type {TradeDetails} from "./model";
 import {listingDisplay} from "./listings";
 import {ListingClock} from "./TradeNavigation";
@@ -104,7 +105,7 @@ function offerStatus(trade:Trade,now:number){
   return tradeStatus(trade);
 }
 function OfferMethods({methods}:{methods:string[]}){
-  return <span className="market-method">{methods.map(id=><span key={id} className="payment-method-label"><MethodAsset id={id}/>{paymentMethod(id)?.name}</span>)}</span>;
+  return <span className="market-method">{methods.map(id=><span key={id} className="payment-method-label"><MethodAsset id={id}/>{paymentMethodLabel(id)}</span>)}</span>;
 }
 function OfferAmount({trade}:{trade:Trade}){
   const {premiumBps,methods}=offerDisplay(trade);
@@ -146,7 +147,7 @@ function MarketFilters({filter,onFilter,onOwnOffers,page,count}:{
   // criteria inside Filters, including an explicit 0% ceiling.
   const applied=[
     {key:"currency",label:currency},
-    {key:"method",label:paymentMethod(method)?.name??method},
+    {key:"method",label:paymentMethodLabel(method)},
     {key:"premium",label:premium!==""?`Max ${premium}%`:""},
   ].filter(item=>item.label);
   const filtered=direction!=="all"||applied.length>0;
@@ -221,7 +222,7 @@ function MarketFilters({filter,onFilter,onOwnOffers,page,count}:{
           <span className="market-select">
             <select aria-label="Filter payment method" value={method} onChange={e => onFilter({ ...filter, method:e.target.value })}>
               <option value="">All methods</option>
-              {paymentMethods.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+              {paymentMethodsForCurrency(currency).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
             <ChevronDown aria-hidden="true" />
           </span>

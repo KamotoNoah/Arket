@@ -20,7 +20,10 @@ test("Telegram pairing and independent offer filters survive closing the wallet"
     await button("Add offer filter").click();
     await button("Buy").click();
     await page.getByLabel("Currency",{exact:true}).selectOption("USD");
-    await page.getByLabel("Payment method",{exact:true}).selectOption("wise");
+    const methods=page.getByLabel("Payment method",{exact:true});
+    await expect(methods.locator("option").nth(1)).toHaveText("Zelle");
+    await expect(methods.locator('option[value="cash"]')).toHaveCount(0);
+    await methods.selectOption("wise");
     await page.getByLabel("Minimum amount").fill("50.25");
     await page.getByLabel("Maximum amount").fill("90");
     await page.getByLabel("Min premium (%)").fill("-1.5");

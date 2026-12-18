@@ -1,6 +1,7 @@
+import {paymentMethodsForCurrency} from "../trade/payment-order";
 import {useId, useState, type SubmitEvent} from "react";
 import {ChevronRight, Plus} from "lucide-react";
-import {currencies, currencyMinor, minorText, parsePremium, paymentMethod, paymentMethods} from "../trade/catalog";
+import {currencies, currencyMinor, minorText, parsePremium, paymentMethodLabel} from "../trade/catalog";
 import {Button, Dialog, Field, Notice} from "../ui/controls";
 import type {TelegramPreferences, TelegramRule} from "./telegram";
 import "./telegram-settings.css";
@@ -19,7 +20,7 @@ function describeRule(rule: TelegramRule) {
       : minBps !== undefined ? "Min premium " + formatPremium(minBps) : maxBps !== undefined ? "Max premium " + formatPremium(maxBps) : "",
   ].filter(Boolean);
   return {
-    title: [directions[rule.side], rule.currency || "Any currency", paymentMethod(rule.method)?.name ?? "Any method"].join(" · "),
+    title: [directions[rule.side], rule.currency || "Any currency", rule.method ? paymentMethodLabel(rule.method) : "Any method"].join(" · "),
     limits: limits.join(" · ") || (rule.side === "either" && !rule.currency && !rule.method ? "Every new offer" : "Any amount and premium"),
   };
 }
@@ -81,7 +82,7 @@ function OfferFilter({rule, onApply, onRemove, onClose}: {
         <Field label="Payment method">
           <select value={method} onChange={e => setMethod(e.target.value)}>
             <option value="">Any</option>
-            {paymentMethods.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+            {paymentMethodsForCurrency(currency).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
           </select>
         </Field>
       </div>

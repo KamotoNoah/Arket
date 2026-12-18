@@ -7,7 +7,7 @@ import {marketReads} from "./market-reads";
 import {DEFAULT_ECONOMICS} from "./terms";
 
 function offer(revision:string,id="offer"):Trade{
-  return {id,revision,state:"listed",policy_id:POLICY,listing_display:{methods:["cash"]}} as Trade;
+  return {id,revision,state:"listed",policy_id:POLICY,listing_display:{methods:["cash-deposit"]}} as Trade;
 }
 const changed=(revision:string,id="offer")=>({kind:"listing_changed" as const,trade_id:id,revision});
 const removed=(revision:string,id="offer")=>({kind:"listing_removed" as const,trade_id:id,revision});
@@ -158,7 +158,7 @@ test("only public summaries enter the bounded cache, even when private replies a
   const ineligible=[{...offer("5","full"),details:"private"},{...offer("5","taken"),taker:"taker"},
     {...offer("5","recipient"),recipient_recovery:{generation:"generation",recipients:{}}},
     {...offer("5","extra"),privateNote:"do not store"},
-    {...offer("5","nested"),listing_display:{methods:["cash"],privateNote:"do not store"}},
+    {...offer("5","nested"),listing_display:{methods:["cash-deposit"],privateNote:"do not store"}},
     {...offer("5","economics"),economics:{...DEFAULT_ECONOMICS,privateNote:"do not store"}},
     {...offer("5","other"),policy_id:"unknown"}];
   view.connect().snapshot([...ineligible,publication]);
@@ -313,7 +313,7 @@ test("a shared refresh keeps only display fields when the user switches away, th
   view.connect().snapshot([prior,other]);
   view.select(prior);
   const {listing_display,...row}=offer("4");
-  const terms={paymentOptions:[{method:"cash"}],maker:{appearance:"blue"},minimumFiat:"800",publicUntil:120,premiumBps:12};
+  const terms={paymentOptions:[{method:"cash-deposit"}],maker:{appearance:"blue"},minimumFiat:"800",publicUntil:120,premiumBps:12};
   const full={...row,details:JSON.stringify(terms)};
   let calls=0;
   const book=view.connect(async()=>++calls===1?held.promise:full);

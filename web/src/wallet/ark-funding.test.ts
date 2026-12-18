@@ -184,10 +184,10 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "renewal
     const swift=scenario==="SWIFT";
     if(scenario==="chat"){
       const original=walletNetwork.offerPolicy!.paymentWindows;
-      walletNetwork.offerPolicy!.paymentWindows=[{method:"cash",class:"slow",min:48*3600,default:72*3600,ceil:168*3600}];
+      walletNetwork.offerPolicy!.paymentWindows=[{method:"cash-deposit",class:"slow",min:48*3600,default:72*3600,ceil:168*3600}];
       t.after(()=>{walletNetwork.offerPolicy!.paymentWindows=original;});
     }
-    const method=swift?"swift":"cash";
+    const method=swift?"swift":"cash-deposit";
     const trade={...sample,trade_window:7*day,
       details:JSON.stringify({...details(sample),draftExpiresAt:Math.floor(now/1000)+1800,
         paymentMethod:method,paymentOptions:[{method,class:"slow",seconds:7*day}],swift:swift?{hours:168}:undefined,
@@ -218,7 +218,7 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "renewal
       assert.ok(error instanceof PublishRefusal);
       assert.deepEqual(error.issue,scenario==="balance"?{kind:"balance",shortfall:2000}:
         scenario==="wallet"||scenario==="renewal unavailable"?{kind:"wallet"}:scenario==="listing"?{kind:"timing",suggestion:{publicDuration:21*3600}}:
-        scenario==="chat"?{kind:"timing",suggestion:{publicDuration:day,paymentOptions:[{method:"cash",class:"slow",seconds:143*3600}]}}:{kind:"timing"});
+        scenario==="chat"?{kind:"timing",suggestion:{publicDuration:day,paymentOptions:[{method:"cash-deposit",class:"slow",seconds:143*3600}]}}:{kind:"timing"});
       return true;
     });
     assert.equal(renewals,scenario==="balance"||scenario==="wallet"?0:1);

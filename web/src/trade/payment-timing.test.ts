@@ -77,16 +77,16 @@ test("a mixed offer uses the coordinator's instant funding choices and default",
 test("slow-only offers use their own funding menu and mixed offers use the fastest category",()=>{
   const instant={choices:[9000],default:9000},regular={choices:[10800],default:10800},slow={choices:[12600,86400],default:12600};
   const paymentWindows=[
-    {method:"cash",class:"slow" as const,min:14400,default:86400,ceil:172800},
+    {method:"cash-deposit",class:"slow" as const,min:14400,default:86400,ceil:172800},
     {method:"ach",class:"regular" as const,min:14400,default:86400,ceil:172800},
     {method:"wise",class:"instant" as const,min:14400,default:14400,ceil:86400},
   ];
   const policy={fundingWindows:{instant,regular,slow},paymentWindows};
-  assert.equal(makerFundingPolicy(["cash"],policy),slow);
-  assert.equal(makerFundingPolicy(["cash","unknown"],policy),undefined);
-  assert.equal(makerFundingPolicy(["cash","ach"],policy),regular);
-  assert.equal(makerFundingPolicy(["ach","cash"],policy),regular);
-  assert.equal(makerFundingPolicy(["cash","wise","ach"],policy),instant);
+  assert.equal(makerFundingPolicy(["cash-deposit"],policy),slow);
+  assert.equal(makerFundingPolicy(["cash-deposit","unknown"],policy),undefined);
+  assert.equal(makerFundingPolicy(["cash-deposit","ach"],policy),regular);
+  assert.equal(makerFundingPolicy(["ach","cash-deposit"],policy),regular);
+  assert.equal(makerFundingPolicy(["cash-deposit","wise","ach"],policy),instant);
   for(const valid of [7200,9000,12600,86400])assert.equal(validFundingWindow(valid),true);
   for(const invalid of [3600,7201,21601,88200])assert.equal(validFundingWindow(invalid),false);
 });

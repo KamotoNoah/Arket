@@ -403,12 +403,6 @@
   ],
   "methods": [
     {
-      "id": "cash",
-      "name": "Cash in person",
-      "asset": "cash.png",
-      "class": "slow"
-    },
-    {
       "id": "wise",
       "name": "Wise",
       "asset": "wise.png",

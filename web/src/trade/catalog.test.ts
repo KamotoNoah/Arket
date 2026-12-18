@@ -132,8 +132,8 @@ test("acceptance refuses a repriced seller payout below dust before funding",asy
 
 test("every catalog payment method has a class and a real packaged asset",async()=>{
  const {fileURLToPath}=await import("node:url");
- assert.equal(paymentMethods.length,63);
- assert.equal(new Set(paymentMethods.map(method=>method.id)).size,63);
+ assert.equal(paymentMethods.length,62);
+ assert.equal(new Set(paymentMethods.map(method=>method.id)).size,62);
  for(const method of paymentMethods){
   assert.ok(method.class.trim(),"payment method class is required for stable styling");
   const file=fileURLToPath(new URL(`../../../web/public${paymentMethodAsset(method)}`,import.meta.url));
@@ -183,7 +183,9 @@ test("review accepts at most four distinct payment options",async()=>{
    paymentOptions:paymentMethods.map(method=>({method,class:"regular" as const,seconds:86400}))});
   const four=["ach","wise","revolut","paypal"];
   validateTradePolicy(f.trade,terms(four));
-  assert.throws(()=>validateTradePolicy(f.trade,terms([...four,"cash"])));
+  validateTradePolicy(f.trade,terms(["cash"]));
+  assert.throws(()=>validateTradePolicy(f.trade,terms(["unknown"])));
+  assert.throws(()=>validateTradePolicy(f.trade,terms([...four,"cash-deposit"])));
   assert.throws(()=>validateTradePolicy(f.trade,terms(["ach","ach"])));
  }finally{f.close();}
 });
@@ -208,7 +210,7 @@ test("multiple offered rails and public duration survive exact consent and check
   }
   const [ach,wise]=saved.paymentOptions;
   for(const changed of [{paymentOptions:[]},{paymentOptions:[null]},{paymentOptions:[wise]},{paymentOptions:[wise,ach]},
-    {paymentOptions:[ach,wise,{...ach,method:"cash"}]},{paymentMethod:"cash"},{publicDuration:43200}])
+    {paymentOptions:[ach,wise,{...ach,method:"cash-deposit"}]},{paymentMethod:"cash-deposit"},{publicDuration:43200}])
     assert.throws(()=>verifyTradeConsent({...restored,details:JSON.stringify({...saved,...changed})}));
  }finally{f.close();}
 });
@@ -218,7 +220,7 @@ test("draft expiration never hides reserved funding, locks or a non-draft trade"
  for(const d of [{locks:[{value:5000}]},{funding:{maker:{operation:"unresolved"}}}])assert.equal(inactiveDraft({...row,details:JSON.stringify({draftExpiresAt:1000,...d})},1000001),false);
  assert.equal(inactiveDraft({...row,state:"matched"},1000001),false);
  assert.equal(expiredOffer({state:"listed",details:JSON.stringify({publicUntil:1000})},1000000),true);
- for(const v of [[],["bank"],["ach","ach"],["ach","wise","revolut","paypal","cash"]])assert.equal(validPaymentMethods(v),false);
+ for(const v of [[],["bank"],["ach","ach"],["ach","wise","revolut","paypal","cash-deposit"]])assert.equal(validPaymentMethods(v),false);
  assert.equal(validPaymentMethods(["ach","wise","zengin"]),true);
 });
 

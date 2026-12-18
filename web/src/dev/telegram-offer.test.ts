@@ -24,7 +24,7 @@ test("lab filters match an inclusive intersection and preserve the full advertis
   assert.equal(telegramOffer(offer,[{...match,minMinor:"5000"}],LAB_TIME),expected);
   assert.equal(telegramOffer(offer,[{...any,side:"sell"},{...match,maxMinor:"1000"}],LAB_TIME),expected);
   const misses:Partial<TelegramRule>[]=[{minMinor:"5001"},{maxMinor:"999"},{maxBps:-126},{minBps:-124},
-    {currency:"USD"},{method:"cash"},{side:"sell"},{minMinor:"01"},{minMinor:"2000",maxMinor:"1500"}];
+    {currency:"USD"},{method:"cash-deposit"},{side:"sell"},{minMinor:"01"},{minMinor:"2000",maxMinor:"1500"}];
   for(const miss of misses)assert.equal(telegramOffer(offer,[{...match,...miss}],LAB_TIME),undefined);
 });
 

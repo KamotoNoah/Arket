@@ -1,3 +1,4 @@
+import {paymentMethodsForCurrency} from "./payment-order";
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId,type KeyboardEvent} from "react";
 import {makerFundingPolicy,offerPaymentSchedule,methodAvailable,type SWIFTProfile} from "./payment-timing";
 import {formatWindow,useProgressDelay} from "../ui/time";
@@ -11,7 +12,7 @@ import {sats} from "../protocol";
 import {depositSats,DEFAULT_ECONOMICS,percentText,tradeRange} from "./terms";
 import {allowed,type OfferTimingPolicy,listingPolicyIssue,premiumRange,type OfferLimits} from "./offer-limits";
 import {freshRate} from "./rates";
-import {fiat,currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,exchangeRateLabel,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,exchangeRateLabel,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
 
 import {MethodAsset,PaymentImage,premiumExplanation} from "./PaymentMethod";
 
@@ -76,7 +77,7 @@ function CurrencyPicker({value,onChange,limits}:{limits:OfferLimits;value:string
 function MethodPicker({value,onChange,currency,swiftProfiles,limits}:{limits:OfferLimits;value:string[];currency:string;swiftProfiles?:SWIFTProfile[];onChange:(next:string[])=>void}) {
  const [open,setOpen]=useState(false),[query,setQuery]=useState("");
  const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null),searchBox=useRef<HTMLInputElement>(null),listID=useId();
- const filtered=useMemo(()=>{const q=query.trim().toLowerCase();return paymentMethods.filter(item=>(!q||item.name.toLowerCase().includes(q)||item.id.includes(q))&&allowed(limits.methods,item.id)&&methodAvailable(item.id,currency,swiftProfiles));},[query,currency,swiftProfiles,limits]);
+ const filtered=useMemo(()=>{const q=query.trim().toLowerCase();return paymentMethodsForCurrency(currency).filter(item=>(!q||item.name.toLowerCase().includes(q)||item.id.includes(q))&&allowed(limits.methods,item.id)&&methodAvailable(item.id,currency,swiftProfiles));},[query,currency,swiftProfiles,limits]);
  useEffect(()=>{
    if(!open)return;
    // Close on the completed click. Closing while the pointer is still down

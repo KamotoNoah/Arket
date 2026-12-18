@@ -278,7 +278,8 @@ func TestOfferedMethodAndPublicDurationBounds(t *testing.T) {
 		{"reserve": nil}, {"reserve": 0}, {"reserve": market.EscrowReserve + 3600},
 		{"paymentOptions": []market.PaymentOption{}}, {"paymentOptions": fixturePaymentOptions("ach", "ach")},
 		{"paymentOptions": fixturePaymentOptions("bank")}, {"paymentOptions": fixturePaymentOptions("wise"), "paymentMethod": "ach"},
-		{"paymentOptions": fixturePaymentOptions("ach", "wise", "paypal", "cash", "revolut")},
+		{"paymentOptions": fixturePaymentOptions("ach", "wise", "paypal", "cashapp", "revolut")},
+		{"paymentOptions": []market.PaymentOption{{Method: "cash", Class: market.SpeedSlow, Seconds: 72 * 3600}}},
 		{"paymentOptions": []market.PaymentOption{
 			{Method: "ach", Class: market.SpeedStandard, Seconds: 86400},
 			{Method: "wise", Class: market.SpeedInstant, Seconds: 48 * 3600},

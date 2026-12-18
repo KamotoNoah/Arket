@@ -14,7 +14,7 @@ func TestMethodSpeedClasses(t *testing.T) {
 		"strike": SpeedInstant, "wise": SpeedInstant, "pix": SpeedInstant,
 		"faster": SpeedStandard, "interac": SpeedStandard,
 		"ach": SpeedStandard, "sepa": SpeedStandard,
-		"cash": SpeedSlow, "halcash": SpeedSlow,
+		"cash-deposit": SpeedSlow, "cash-mail": SpeedSlow, "halcash": SpeedSlow,
 	} {
 		if got := MethodSpeedClass(method); got != want {
 			t.Errorf("speed(%s) = %s, want %s", method, got, want)
@@ -23,6 +23,22 @@ func TestMethodSpeedClasses(t *testing.T) {
 	// Unknown methods default to standard: a safe, generous window.
 	if got := MethodSpeedClass("unknown-rail"); got != SpeedStandard {
 		t.Errorf("unknown method = %s, want standard", got)
+	}
+}
+
+func TestRetiredCashMethodKeepsSignedPaymentWindow(t *testing.T) {
+	if ValidPaymentMethod("cash") || !ValidPaymentMethods([]string{"cashapp", "cash-deposit", "cash-mail"}) {
+		t.Fatal("only in-person cash should be removed from new offers")
+	}
+	for _, policy := range WindowPolicies() {
+		if policy.Method == "cash" {
+			t.Fatal("retired payment method still advertised")
+		}
+	}
+	option := PaymentOption{Method: "cash", Class: SpeedSlow, Seconds: 72 * 3600}
+	stored := TradeDetails{PaymentOptions: []PaymentOption{option}, PaymentMethod: option.Method}
+	if stored.OfferWindow() != option.Seconds || stored.SelectedPayment() != option {
+		t.Fatal("removing a payment method changed previously accepted terms")
 	}
 }
 
@@ -55,7 +71,7 @@ func TestAdvertisedWindow(t *testing.T) {
 		t.Error("unset window must be rejected: current-format offers carry a concrete duration")
 	}
 	// Four hours is the product floor for every class: instant rails included.
-	for method, seconds := range map[string]int64{"strike": 3600, "wise": 3599, "ach": 300, "cash": MinWindow - 1} {
+	for method, seconds := range map[string]int64{"strike": 3600, "wise": 3599, "ach": 300, "cash-deposit": MinWindow - 1} {
 		if _, ok := AdvertisedWindow(method, seconds); ok {
 			t.Errorf("%s at %ds must be rejected below the four-hour floor", method, seconds)
 		}
@@ -317,7 +333,7 @@ func TestCategoryWindowsAppliedAtomically(t *testing.T) {
 		t.Fatal("accepted a draft missing the configured chat window")
 	}
 	if !slices.Equal(MakerFundingWindows().Slow.Choices, []int{12600, 86400}) ||
-		!draftFundingWindowAllowed(fundingOptions("wise", "cash"), 12600) || draftFundingWindowAllowed(fundingOptions("wise"), 10800) {
+		!draftFundingWindowAllowed(fundingOptions("wise", "cash-deposit"), 12600) || draftFundingWindowAllowed(fundingOptions("wise"), 10800) {
 		t.Fatalf("stale funding choices: %+v", MakerFundingWindows().Slow)
 	}
 	for _, methods := range [][]string{{"wise", "ach"}, {"ach", "wise"}} {

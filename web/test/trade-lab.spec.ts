@@ -875,7 +875,7 @@ for(const width of [1440,390,320])test(`market filters, sorting and compact fiat
   const rows=page.locator('[data-offer-id]');
   await expect(rows).toHaveCount(25);
   const first=rows.first();
-  await expect(first.getByRole('button')).toHaveAccessibleName(/USD Premium 0% Cash in person/);
+  await expect(first.getByRole('button')).toHaveAccessibleName(/USD Premium 0% Zelle/);
   await expect(first.getByText('Your offer',{exact:true})).toBeVisible();
   await expect(rows.nth(1).getByText('Your offer',{exact:true})).toHaveCount(0);
   await expect(rows.locator('[data-ending-soon]')).toHaveCount(0);
@@ -902,7 +902,7 @@ for(const width of [1440,390,320])test(`market filters, sorting and compact fiat
     const firstMethod=(await methods.locator('.payment-method-label').first().boundingBox())!;
     expect(Math.abs(clock.y+clock.height/2-firstMethod.y-firstMethod.height/2)).toBeLessThan(1);
   }
-  await expect(methods).toContainText('Cash in person');
+  await expect(methods).toContainText('Zelle');
   await expect(methods).toContainText('Wise');
   await expect(methods.locator('.payment-method-label')).toHaveCount(4);
   await expect(rows.first()).not.toContainText(/sats/i);
@@ -922,9 +922,12 @@ for(const width of [1440,390,320])test(`market filters, sorting and compact fiat
   await help.press('Escape');
   await expect(currency).toBeVisible();
   await currency.selectOption('EUR');
+  const methodOptions=page.getByLabel('Filter payment method',{exact:true}).locator('option');
+  await expect(methodOptions.nth(1)).toHaveText('SEPA Instant');
   await expect(page.getByRole('heading',{name:'No matching offers',exact:true})).toBeVisible();
   await expect(page.getByRole("heading",{name:"No open offers",exact:true})).toHaveCount(0);
   await currency.selectOption('USD');
+  await expect(methodOptions.nth(1)).toHaveText('Zelle');
   await page.getByRole('button',{name:'Buy BTC',exact:true}).click();
   await expect(rows.first().getByRole('button')).toHaveAccessibleName(/^Buy Bitcoin/);
   await expect(rows.locator('[data-side="sell"]')).toHaveCount(0);
@@ -934,7 +937,7 @@ for(const width of [1440,390,320])test(`market filters, sorting and compact fiat
   await expect(rows.first()).toContainText('-3%');
   await sort.selectOption('premiumHigh');
   await expect(rows.first()).toContainText('+2.5%');
-  await page.getByLabel('Filter payment method',{exact:true}).selectOption('cash');
+  await page.getByLabel('Filter payment method',{exact:true}).selectOption('zelle');
   const maximum=page.getByLabel('Maximum premium (%)',{exact:true});
   await maximum.fill('0');
   await expect(filters).toHaveAccessibleName('Filters (3)');
@@ -943,11 +946,11 @@ for(const width of [1440,390,320])test(`market filters, sorting and compact fiat
   await expect(filters).toHaveAttribute('aria-expanded','false');
   const applied=page.getByRole('group',{name:'Active filters'});
   await expect(applied.getByRole('button',{name:'Remove USD filter'})).toBeVisible();
-  await expect(applied.getByRole('button',{name:'Remove Cash in person filter'})).toBeVisible();
+  await expect(applied.getByRole('button',{name:'Remove Zelle filter'})).toBeVisible();
   await expect(applied.getByRole('button',{name:'Remove Max 0% filter'})).toBeVisible();
   await expect(rows).toHaveCount(2);
   await expect(rows.first()).toContainText('0%');
-  await expect(rows.first()).toContainText('Cash in person');
+  await expect(rows.first()).toContainText('Zelle');
   const offered=rows.first(),id=await offered.getAttribute('data-offer-id');
   const rowButton=offered.getByRole('button');
   await rowButton.focus();
@@ -960,14 +963,14 @@ for(const width of [1440,390,320])test(`market filters, sorting and compact fiat
   await filters.click();
   await expect(currency).toHaveValue('USD');
   await expect(sort).toHaveValue('premiumHigh');
-  await expect(page.getByLabel('Filter payment method',{exact:true})).toHaveValue('cash');
+  await expect(page.getByLabel('Filter payment method',{exact:true})).toHaveValue('zelle');
   await expect(page.getByLabel('Maximum premium (%)',{exact:true})).toHaveValue('0');
   await expect(page.locator(`[data-offer-id="${id}"]`)).toBeVisible();
   await uiCapture(page,`offer-controls/${width}`,'market-filtered',true);
   await filters.click();
-  await applied.getByRole('button',{name:'Remove Cash in person filter'}).click();
+  await applied.getByRole('button',{name:'Remove Zelle filter'}).click();
   await expect(filters).toHaveAccessibleName('Filters (2)');
-  await expect(applied).not.toContainText('Cash in person');
+  await expect(applied).not.toContainText('Zelle');
   await expect(rows.first()).toContainText('0%');
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
   await expect(applied).toBeHidden();

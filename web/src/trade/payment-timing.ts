@@ -43,6 +43,7 @@ export function validEscrowReserve(value:number) {
 }
 
 export function methodAvailable(method:string, currency:string, profiles:readonly SWIFTProfile[] = []) {
+  if(method==="cash")return false;
   if(method==="sepa" || method==="sepa-instant") return currency==="EUR";
   return method!=="swift" || profiles.some(profile=>profile.currency===currency);
 }

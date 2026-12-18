@@ -164,11 +164,11 @@ test("short funded listing stays private and returns its bond through lost publi
   f.quietHints(false);f.hint();
   await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
-  await prepareOfferReview(page,{role:"buyer",method:"Cash in person",contractDescription:"Bring the reference number."});
+  await prepareOfferReview(page,{role:"buyer",method:"Cash deposit at a bank",contractDescription:"Bring the reference number."});
   const wizard=page.getByRole("dialog");
   await wizard.getByRole("button",{name:"Back",exact:true}).click();
   await wizard.getByText("Change timing",{exact:true}).click();
-  await wizard.getByRole("slider",{name:"Cash in person"}).press("End");
+  await wizard.getByRole("slider",{name:"Cash deposit at a bank"}).press("End");
   await wizard.getByRole("button",{name:"Continue",exact:true}).click();
   await confirmOffer(page);
   const room=page.locator("[data-trade-state]"),original=(await room.getAttribute("data-trade-id"))!;
@@ -242,7 +242,7 @@ test("short funded listing stays private and returns its bond through lost publi
  }finally{await context.close();await f.close();}
 });
 
-for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day cash chat with a ${days}-day deposit and ${batchDays}-day renewal`,async({browser})=>{
+for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day cash deposit chat with a ${days}-day deposit and ${batchDays}-day renewal`,async({browser})=>{
  const f=await boardingFixture({fundingLifetime:batchDays*86400}),context=await browser.newContext(),page=await context.newPage();
  f.setNextBatchExpiry(batchDays*86400);
  try{
@@ -257,11 +257,11 @@ for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day c
   await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
   await navigate(page,"Market");
   await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
-  await prepareOfferReview(page,{role:"buyer",method:"Cash in person"});
+  await prepareOfferReview(page,{role:"buyer",method:"Cash deposit at a bank"});
   const dialog=page.getByRole("dialog");
   await dialog.getByRole("button",{name:"Back",exact:true}).click();
   await dialog.getByText("Change timing",{exact:true}).click();
-  await dialog.getByRole("slider",{name:"Cash in person"}).press("End");
+  await dialog.getByRole("slider",{name:"Cash deposit at a bank"}).press("End");
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   await expect(dialog).toContainText("168h");
   await expect(dialog).not.toContainText("requires a free renewal");

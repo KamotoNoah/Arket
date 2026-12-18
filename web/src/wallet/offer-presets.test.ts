@@ -3,7 +3,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {deriveKeys,newPhrase} from "./keys";
 import {automaticSaleFunding,offerPresets,getSecret,putSecret} from "./storage";
-import {validatePreset,type OfferPreset} from "../trade/presets";
+import {validatePreset,validatePresets,type OfferPreset} from "../trade/presets";
 
 const sample:OfferPreset={id:"sample",name:"Weekend EUR",role:"seller",currency:"EUR",paymentOptions:[{method:"wise",seconds:14400}],publicDuration:86400,range:true,minimum:"75.00",maximum:"80.00",premiumBps:-250,fundingWindow:9000};
 test("automatic sale funding is opt-in for each wallet and persists independently of templates",async()=>{
@@ -103,4 +103,11 @@ test("a session change while the template database opens admits no stale write",
   intercept.mock.restore();assert.deepEqual(await getSecret(keys.accountID,"settings:offer-presets"),before);
   assert.deepEqual(await offerPresets(keys),[sample]);
  }finally{release();intercept.mock.restore();}
+});
+
+test("an older template with a retired method stays removable but cannot start an offer",()=>{
+ const old={...sample,id:"retired",paymentOptions:[{method:"cash",seconds:86400}]};
+ assert.deepEqual(validatePresets([old,sample]),[old,sample]);
+ assert.throws(()=>validatePreset(old),/payment terms/);
+ assert.deepEqual(validatePreset(sample),sample);
 });

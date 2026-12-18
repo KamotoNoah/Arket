@@ -725,10 +725,20 @@ The wallet and coordinator use integer sats and fiat minor units with canonical 
 wire values. Both parties sign `arket-market-v5`, which binds the two-output escrow
 and its payment and renewal rules. Currency ranges are inclusive. Both the publication
 estimate and the accepted trade must fit the signed sat limits (default 22,000–5,000,000). The shared catalog
-(`server/internal/market/catalog.json`) contains RoboSats' 80 currency codes and 63 named
+(`server/internal/market/catalog.json`) contains RoboSats' 80 currency codes and 62 named
 payment methods with speed classes and local assets. The coordinator averages fresh
 [public BTC prices](docs/market-prices.md) in the background and signs each requested
 currency quote (`arket.rate.v1`, source `market`). A retained quote remains verifiable after the acceptance deadline.
+
+The offer form, market filter and Telegram alert filter share a
+[per-currency order](web/src/trade/payment-order.ts). It favors common local and instant
+methods using the [World Bank fast payment tracker](https://fastpayments.worldbank.org/global-tracker),
+[regional payment data](https://www.interac.ca/en/company/about/corporate-year-in-review/) and
+a December 2026 sample of public offers from [two RoboSats coordinators](https://github.com/RoboSats/robosats/blob/main/frontend/static/federation.json).
+These are static suggestions. No Arket trade history is collected to rank methods.
+Other methods retain catalog order. The picker still applies the coordinator's limits,
+the EUR restriction on SEPA and the configured SWIFT routes. A trader's selections
+keep their original order through signing, display and recovery.
 
 Currency amounts stay fixed while an offer is open. The maker chooses a signed
 `premiumBps` price adjustment, default zero, from `-9999` to `99900` basis points

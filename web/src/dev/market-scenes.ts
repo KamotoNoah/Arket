@@ -1,8 +1,9 @@
+import {paymentMethodsForCurrency} from "../trade/payment-order";
 import {sha256} from "@noble/hashes/sha2.js";
 import type {Trade} from "../protocol";
 import {hex,unhex} from "../protocol";
 import {details,lockValue,binding,payouts,type Participant} from "../trade/model";
-import {paymentMethods,fiatForSats,currencyMinor,type OfferTerms} from "../trade/catalog";
+import {fiatForSats,currencyMinor,type OfferTerms} from "../trade/catalog";
 import {closedTrade} from "../trade/view";
 import {labCommand,labFixture,labRate,LAB_TIME,type LabSelection,type SceneID} from "./trade-scenes";
 import type {WalletActivity} from "../wallet/activity";
@@ -34,6 +35,7 @@ const person=(seed:string,key:string):Participant=>({actor:hex(bytes(seed+":acto
 export function marketDataset(selection:LabSelection){
   const trades:Trade[]=[],actors:Record<string,string>={},payments:WalletActivity[]=[];
   const count=selection.scenario==="empty"?0:selection.count,rate=labRate("USD",LAB_TIME);
+  const paymentMethods=paymentMethodsForCurrency(rate.currency);
   for(let index=0;index<count;index++){
     // A preset is the size of each reviewable list, held in one dataset so
     // actions move the same record between Market, offers, progress and history.

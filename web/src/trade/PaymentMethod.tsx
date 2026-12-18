@@ -1,6 +1,6 @@
 import {HelpTip} from "../ui/controls";
 import {Banknote,Landmark} from "lucide-react";
-import {paymentMethod,paymentMethodAsset,premiumPercent} from "./catalog";
+import {paymentMethod,paymentMethodLabel,paymentMethodAsset,premiumPercent} from "./catalog";
 
 export const premiumExplanation = "A +2% premium puts the Bitcoin price 2% above the market rate. A −2% premium puts it 2% below.";
 
@@ -37,7 +37,7 @@ export function PaymentTerms({method,methods,premiumBps=0,explain=false,windowLa
  return <div className="trade-payment-terms">
   <span className="trade-payment-method">
    {methods||method ? (methods??[method]).map(id=>(
-    <span className="payment-method-label" key={id}><MethodAsset id={id}/><strong>{paymentMethod(id)?.name}</strong></span>
+    <span className="payment-method-label" key={id}><MethodAsset id={id}/><strong>{paymentMethodLabel(id)}</strong></span>
    )) : "Choose a payment method"}
    {windowLabel && <span className="method-window">{windowLabel} window</span>}
   </span>
@@ -48,5 +48,5 @@ export function PaymentTerms({method,methods,premiumBps=0,explain=false,windowLa
 }
 
 export function MethodChoices({methods,selected,onSelect,disabled,timing,receiving=false}:{receiving?:boolean;timing?:(id:string)=>string;methods:string[];selected:string;onSelect:(id:string)=>void;disabled?:boolean}){
- return <fieldset className="method-choices"><legend>{receiving ? "Receive payment via" : "Pay with"}</legend>{methods.map(id=><label key={id}><input type="radio" name="accepted-method" value={id} checked={id===selected} disabled={disabled} onChange={()=>onSelect(id)}/><MethodAsset id={id}/>{paymentMethod(id)?.name}{timing && <small>{timing(id)}</small>}</label>)}</fieldset>;
+ return <fieldset className="method-choices"><legend>{receiving ? "Receive payment via" : "Pay with"}</legend>{methods.map(id=><label key={id}><input type="radio" name="accepted-method" value={id} checked={id===selected} disabled={disabled} onChange={()=>onSelect(id)}/><MethodAsset id={id}/>{paymentMethodLabel(id)}{timing && <small>{timing(id)}</small>}</label>)}</fieldset>;
 }

@@ -32,7 +32,7 @@ import {validEscrowReserve,optionCoverage,selectedPayment,validPaymentDuration,t
 import {validListingDuration} from "./offer-limits";
 import {allocateContributions,contributionAmount,contributionOwner,lockRoles,type LockRole,type ContributionRole,depositSats,settlementOutputs,makerFeeSats,takerFeeSats,takeAmountIssue,DEFAULT_ECONOMICS,validEconomics,tradeRange,matchedPenalty,penaltySats,platformPenaltySats,type Allocation} from "./terms";
 
-import {currencyInfo,validPaymentMethods,validContractDescription,satsForFiat,type ExchangeRate} from "./catalog";
+import {currencyInfo,validStoredPaymentMethods,validContractDescription,satsForFiat,type ExchangeRate} from "./catalog";
 import {verifyRate} from "./rates";
 import {
   completeLock,escrowSigner,currentEscrowRenewal,earlyCancellationOpen,hasBothEscrowLocks,makerBondMaturity,makerFundingDeadline,
@@ -269,7 +269,7 @@ export function validateTradePolicy(value:TradeInput,parsed?:TradeDetails){
     minimum!==maximum||d.minimumFiat!==trade.maximum_fiat_minor||trade.fiat_minor!==d.minimumFiat))
     throw new Error("The automatic sale limit differs from the original fixed offer.");
   const methods=Array.isArray(d.paymentOptions)&&d.paymentOptions.map(o=>o?.method);
-  if(!validPaymentMethods(methods)||!methods.includes(d.paymentMethod))
+  if(!validStoredPaymentMethods(methods)||!methods.includes(d.paymentMethod))
     throw new Error("Invalid signed payment options.");
   if(sats<BigInt(economics.minSats)||sats>BigInt(economics.maxSats)||trade.policy_id!==POLICY||!currencyInfo(trade.fiat_currency)||!validListingDuration(d.publicDuration)||
     minimum<BigInt(economics.minSats)||maximum>BigInt(economics.maxSats)||minimum>maximum||

@@ -83,6 +83,7 @@ func TestTelegramPreferences(t *testing.T) {
 	tooLow, tooHigh := minimum-1, maximum+1
 	for _, invalid := range []TelegramRule{
 		{}, {Side: "buyer"}, {Side: "sell", Currency: "XYZ"}, {Side: "buy", Method: "unknown"},
+		{Side: "buy", Method: "cash"},
 		{Side: "buy", MinMinor: "1"}, {Side: "either", MaxMinor: "100"},
 		{Side: "buy", Currency: "USD", MinMinor: "200", MaxMinor: "199"},
 		{Side: "buy", Currency: "USD", MaxMinor: "1000000001"},
@@ -137,7 +138,7 @@ func TestTelegramOfferMatching(t *testing.T) {
 		{TelegramRule{Side: "buy", Currency: "EUR", MinMinor: "5001"}, false},
 		{TelegramRule{Side: "buy", Currency: "EUR", MaxMinor: "999"}, false},
 		{TelegramRule{Side: "buy", Currency: "USD"}, false},
-		{TelegramRule{Side: "buy", Method: "cash"}, false},
+		{TelegramRule{Side: "buy", Method: "cashapp"}, false},
 		{TelegramRule{Side: "sell"}, false},
 		{TelegramRule{Side: "either", MaxBps: &below}, false},
 		{TelegramRule{Side: "either", MinBps: &above}, false},

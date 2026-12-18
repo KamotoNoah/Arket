@@ -7,6 +7,8 @@ export const currencyInfo=(code:string)=>currenciesByCode.get(code);
 type PaymentMethodEntry=(typeof paymentMethods)[number];
 const methodsByID=new Map(paymentMethods.map(method=>[method.id,method]));
 export const paymentMethod=(id:string)=>methodsByID.get(id);
+// Retired IDs are read only when displaying or verifying previously saved terms.
+export const paymentMethodLabel=(id:string)=>id==="cash"?"In-person payment (retired)":paymentMethod(id)?.name??id;
 export const paymentMethodAsset=(method:PaymentMethodEntry)=>`/assets/payment-methods/${method.asset}`;
 const names=new Intl.DisplayNames(["en"],{type:"currency"});
 export const currencyName=(code:string)=>code==="BTC"?"Bitcoin":code==="XAU"?"Gold · troy ounce":code==="IRT"?"Iranian toman":names.of(code)??code;
@@ -106,9 +108,12 @@ export function quotedOfferRange(low:string,high:string,rate:ExchangeRate,premiu
  return first<=last?{minimum:String(first),maximum:String(last)}:undefined;
 }
 
-export function validPaymentMethods(values:unknown):values is string[]{
- return Array.isArray(values)&&values.length>0&&values.length<=4&&new Set(values).size===values.length&&values.every(id=>typeof id==="string"&&!!paymentMethod(id));
+function checkMethods(values:unknown,stored:boolean):values is string[]{
+ return Array.isArray(values)&&values.length>0&&values.length<=4&&new Set(values).size===values.length&&
+  values.every(id=>typeof id==="string"&&(methodsByID.has(id)||(stored&&id==="cash")));
 }
+export const validPaymentMethods=(values:unknown):values is string[]=>checkMethods(values,false);
+export const validStoredPaymentMethods=(values:unknown):values is string[]=>checkMethods(values,true);
 type DraftDisplay={discardedAt?:number;draftExpiresAt?:number;reserved:boolean};
 export function inactiveDraft(trade:{state:string;details?:string},now=Date.now(),parsed?:DraftDisplay):boolean {
  if(trade.state!=="draft"||!trade.details)return false;
