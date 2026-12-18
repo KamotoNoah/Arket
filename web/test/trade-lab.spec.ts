@@ -938,6 +938,7 @@ for(const width of [1440,390,320])test(`market filters, sorting and compact fiat
   await sort.selectOption('premiumHigh');
   await expect(rows.first()).toContainText('+2.5%');
   await page.getByLabel('Filter payment method',{exact:true}).selectOption('zelle');
+  await expect(page.locator('.method-filter-control img')).toHaveAttribute('src','/assets/payment-methods/zelle.png');
   const maximum=page.getByLabel('Maximum premium (%)',{exact:true});
   await maximum.fill('0');
   await expect(filters).toHaveAccessibleName('Filters (3)');

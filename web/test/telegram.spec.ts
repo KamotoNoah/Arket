@@ -24,6 +24,7 @@ test("Telegram pairing and independent offer filters survive closing the wallet"
     await expect(methods.locator("option").nth(1)).toHaveText("Zelle");
     await expect(methods.locator('option[value="cash"]')).toHaveCount(0);
     await methods.selectOption("wise");
+    await expect(page.locator(".method-filter-control img")).toHaveAttribute("src","/assets/payment-methods/wise.png");
     await page.getByLabel("Minimum amount").fill("50.25");
     await page.getByLabel("Maximum amount").fill("90");
     await page.getByLabel("Min premium (%)").fill("-1.5");

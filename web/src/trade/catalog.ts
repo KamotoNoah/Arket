@@ -9,7 +9,14 @@ const methodsByID=new Map(paymentMethods.map(method=>[method.id,method]));
 export const paymentMethod=(id:string)=>methodsByID.get(id);
 // Retired IDs are read only when displaying or verifying previously saved terms.
 export const paymentMethodLabel=(id:string)=>id==="cash"?"In-person payment (retired)":paymentMethod(id)?.name??id;
-export const paymentMethodAsset=(method:PaymentMethodEntry)=>`/assets/payment-methods/${method.asset}`;
+export function currencyFlagAsset(code:string){
+ const flag=currencyInfo(code)?.flag;
+ return flag?`/assets/currencies/${flag}.svg`:undefined;
+}
+export function paymentMethodAsset({asset}:PaymentMethodEntry){
+ if(typeof asset==="string")return `/assets/payment-methods/${asset}`;
+ return currencyFlagAsset(asset.currency);
+}
 const names=new Intl.DisplayNames(["en"],{type:"currency"});
 export const currencyName=(code:string)=>code==="BTC"?"Bitcoin":code==="XAU"?"Gold · troy ounce":code==="IRT"?"Iranian toman":names.of(code)??code;
 

@@ -1,3 +1,5 @@
+import type {CSSProperties,SelectHTMLAttributes} from "react";
+import {paymentMethodsForCurrency} from "./payment-order";
 import {HelpTip} from "../ui/controls";
 import {Banknote,Landmark} from "lucide-react";
 import {paymentMethod,paymentMethodLabel,paymentMethodAsset,premiumPercent} from "./catalog";
@@ -29,8 +31,26 @@ export function PaymentImage({className,src,option}:{className:string;src:string
 
 export function MethodAsset({id,option}:{id:string;option?:boolean}) {
  const method=paymentMethod(id);
- if(!method?.asset)return id==="cash"?<Banknote aria-hidden="true"/>:<Landmark aria-hidden="true"/>;
- return <PaymentImage className="method-asset" src={paymentMethodAsset(method)} option={option}/>;
+ const src=method&&paymentMethodAsset(method);
+ if(!src)return id==="cash"?<Banknote className="method-asset" aria-hidden="true"/>:<Landmark className="method-asset" aria-hidden="true"/>;
+ return <PaymentImage className="method-asset" src={src} option={option}/>;
+}
+
+// Keep a native single-select for filters. Browsers with a customizable
+// picker can draw each option's icon too.
+type FilterProps=SelectHTMLAttributes<HTMLSelectElement>&{currency:string;value:string;empty:string};
+export function PaymentMethodFilter({currency,value,empty,...props}:FilterProps){
+ return <span className="method-filter-control">
+  {paymentMethod(value)&&<MethodAsset id={value}/>}
+  <select {...props} value={value}>
+   <option value="">{empty}</option>
+   {paymentMethodsForCurrency(currency).map(method=>
+    <option key={method.id} value={method.id} style={{"--method-art":`url("${paymentMethodAsset(method)}")`} as CSSProperties}>
+     {method.name}
+    </option>
+   )}
+  </select>
+ </span>;
 }
 
 export function PaymentTerms({method,methods,premiumBps=0,explain=false,windowLabel}:{windowLabel?:string;explain?:boolean;method:string;methods?:string[];premiumBps?:number}) {

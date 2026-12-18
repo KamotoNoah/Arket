@@ -1,4 +1,3 @@
-import {paymentMethodsForCurrency} from "./payment-order";
 import {useEffect,useId,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from "react";
 import {ArrowUpDown,ChevronDown,ChevronRight,Clock3,Handshake,Settings2,SlidersHorizontal,X} from "lucide-react";
 import {MarketArrow,marketArrowPress} from "../ui/MarketArrow";
@@ -14,7 +13,7 @@ import type {TradeDetails} from "./model";
 import {listingDisplay} from "./listings";
 import {ListingClock} from "./TradeNavigation";
 import {participantRole} from "./lifecycle";
-import {MethodAsset,premiumExplanation} from "./PaymentMethod";
+import {MethodAsset,PaymentMethodFilter,premiumExplanation} from "./PaymentMethod";
 import {useNow} from "../ui/time";
 import {activityAction,closedTrade,estimatedTrade,historyOrder,statusTone,tradeEventTime,tradePeople,tradeStatus,tradeTitle} from "./view";
 import type {Attention} from "./attention";
@@ -220,10 +219,8 @@ function MarketFilters({filter,onFilter,onOwnOffers,page,count}:{
       <div className="market-method-filter">
         <label className="market-filter-field">Payment method
           <span className="market-select">
-            <select aria-label="Filter payment method" value={method} onChange={e => onFilter({ ...filter, method:e.target.value })}>
-              <option value="">All methods</option>
-              {paymentMethodsForCurrency(currency).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
-            </select>
+            <PaymentMethodFilter aria-label="Filter payment method" currency={currency} empty="All methods"
+              value={method} onChange={e => onFilter({ ...filter, method:e.target.value })}/>
             <ChevronDown aria-hidden="true" />
           </span>
         </label>

@@ -12,7 +12,7 @@ import {sats} from "../protocol";
 import {depositSats,DEFAULT_ECONOMICS,percentText,tradeRange} from "./terms";
 import {allowed,type OfferTimingPolicy,listingPolicyIssue,premiumRange,type OfferLimits} from "./offer-limits";
 import {freshRate} from "./rates";
-import {fiat,currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,exchangeRateLabel,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,currencies,currencyInfo,currencyFlagAsset,minorText,currencyName,currencyMinor,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,exchangeRateLabel,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
 
 import {MethodAsset,PaymentImage,premiumExplanation} from "./PaymentMethod";
 
@@ -20,8 +20,8 @@ import {OfferPresets} from "./OfferPresets";
 import type {OfferPreset} from "./presets";
 
 function CurrencyAsset({code,option}:{code:string;option?:boolean}) {
- const flag=currencyInfo(code)?.flag;
- return flag?<PaymentImage className="currency-asset" src={`/assets/currencies/${flag}.svg`} option={option}/>:<Coins className="currency-asset" aria-hidden="true"/>;
+ const flag=currencyFlagAsset(code);
+ return flag?<PaymentImage className="currency-asset" src={flag} option={option}/>:<Coins className="currency-asset" aria-hidden="true"/>;
 }
 const timerHelp="The clock starts when the Bitcoin and both deposits are secured. After the deadline, funds stay locked and you can still report or confirm payment.";
 function DurationPicker({label,hint,min,max,step,value,onChange,presets}:{label:string;hint?:string;min:number;max:number;step:number;value:number;presets:number[];onChange:(n:number)=>void}){

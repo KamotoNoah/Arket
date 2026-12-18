@@ -357,3 +357,35 @@ test("offer display clock does not reread SDK wallet activity",async({browser})=
   expect(f.calls.submitArk).toBe(0);
  }finally{await context.close();await f.close();}
 });
+
+test("the currency picker reorders available methods and every payment icon decodes",async({page})=>{
+ test.setTimeout(60000);
+ const fixture=await boardingFixture();
+ try{
+  await page.goto(fixture.url);await createWallet(page);await navigate(page,"Home");
+  await page.getByRole("button",{name:"Create offer",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
+  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+  const trigger=dialog.getByRole("button",{name:"Payment methods",exact:true});
+  const menu=dialog.getByRole("listbox",{name:"Payment methods",exact:true});
+  for(const [currency,first] of [["JPY","Zengin Furikomi"],["BRL","PIX"],["NZD","Wise"],["EUR","SEPA Instant"]]){
+   await chooseOfferCurrency(dialog,currency);
+   await trigger.click();
+   await expect(menu.getByRole("option").first()).toHaveAccessibleName(first);
+   if(currency==="EUR"){
+    const icons=menu.locator("img.method-asset");
+    await expect(icons).toHaveCount(62);
+    // The menu only requests images after the option enters the viewport.
+    for(const icon of await icons.all()){
+     await icon.scrollIntoViewIfNeeded();
+     await expect(icon).toHaveAttribute("src",/^\/assets\/(currencies|payment-methods)\//);
+    }
+    await icons.evaluateAll(images=>Promise.all(images.map(image=>(image as HTMLImageElement).decode())));
+    await dialog.getByLabel("Search payment methods").fill("cash");
+    await expect(menu.getByRole("option",{name:"Cash App",exact:true})).toBeVisible();
+    await expect(menu.getByRole("option",{name:"Cash in person",exact:true})).toHaveCount(0);
+   }
+   await page.keyboard.press("Escape");
+  }
+ }finally{await fixture.close();}
+});

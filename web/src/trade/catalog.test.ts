@@ -7,7 +7,7 @@ import {SingleKey} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
   fiat,expiredOffer,quotedOfferRange,currencies,currencyMinor,minorText,satsForFiat,fiatForSats,
-  parsePremium,premiumLabel,exchangeRateLabel,type ExchangeRate,paymentMethods,paymentMethodAsset,
+  parsePremium,premiumLabel,exchangeRateLabel,type ExchangeRate,paymentMethods,paymentMethodAsset,currencyFlagAsset,
   inactiveDraft,validPaymentMethods,
 } from "./catalog";
 import {freshRate,rateBytes,takeRateUsable,verifyRate} from "./rates";
@@ -136,42 +136,58 @@ test("every catalog payment method has a class and a real packaged asset",async(
  assert.equal(new Set(paymentMethods.map(method=>method.id)).size,62);
  for(const method of paymentMethods){
   assert.ok(method.class.trim(),"payment method class is required for stable styling");
-  const file=fileURLToPath(new URL(`../../../web/public${paymentMethodAsset(method)}`,import.meta.url));
+  const src=paymentMethodAsset(method);
+  assert.ok(src,method.id);
+  const file=fileURLToPath(new URL(`../../../web/public${src}`,import.meta.url));
   assert.ok(existsSync(file),`${method.id} asset ${paymentMethodAsset(method)} is missing`);
  }
 });
 
-test("every payment asset has exactly one source or snapshot record and matches its checksum",async()=>{
- const {readFile}=await import("node:fs/promises"),{createHash}=await import("node:crypto");
+test("domestic transfer artwork reuses the currency picker flags",()=>{
+ const flags=paymentMethods.filter(m=>typeof m.asset!=="string");
+ const matches=new Map([["ach","USD"],["zengin","JPY"],["neft","INR"],["imps","INR"]]);
+ assert.equal(flags.length,matches.size);
+ for(const method of flags)assert.equal(paymentMethodAsset(method),currencyFlagAsset(matches.get(method.id)!),method.id);
+ for(const currency of currencies){
+  const path=currencyFlagAsset(currency.code);
+  if(!path){assert.ok(["BTC","XAU"].includes(currency.code));continue;}
+  assert.ok(existsSync(new URL(`../../../web/public${path}`,import.meta.url)),currency.code);
+ }
+});
+
+test("every dedicated payment icon has a single source, a file and a matching checksum",async()=>{
+ const {readFile,readdir}=await import("node:fs/promises"),{createHash}=await import("node:crypto");
  const assets=new URL("../../../web/public/assets/payment-methods/",import.meta.url);
- type Image={asset:string;sha256:string;processedSha256?:string};
- type Source=Image&{id:string;source:string;recipe?:string};
- const {sources,repositoryAssets,reproduction}=JSON.parse(await readFile(new URL("sources.json",assets),"utf8")) as {
-  sources:Source[];
-  repositoryAssets:{files:Image[]};
-  reproduction:Record<string,string>;
+ type Source={asset:string;sha256:string;processedSha256?:string;id:string;source:string;recipe?:string;listing?:string};
+ const {sources,reproduction}=JSON.parse(await readFile(new URL("sources.json",assets),"utf8")) as {
+  sources:Source[]; reproduction:Record<string,string>;
  };
- // A single illustration can serve multiple methods, such as SEPA and SEPA Instant.
- const records=[...sources,...repositoryAssets.files];
- assert.deepEqual(records.map(row=>row.asset).sort(),[...new Set(paymentMethods.map(method=>method.asset))].sort());
- assert.deepEqual(repositoryAssets.files.map(row=>row.asset).sort(),["cash.svg","transfer.svg"]);
+ const files=sources.map(row=>row.asset).sort();
+ // SEPA and SEPA Instant share one logo. Flags live in the currency directory.
+ const dedicated=paymentMethods.flatMap(m=>typeof m.asset==="string"?[m.asset]:[]);
+ assert.deepEqual(files,[...new Set(dedicated)].sort());
+ assert.deepEqual(files,(await readdir(assets)).filter(name=>name!=="sources.json").sort());
  for(const original of sources){
   assert.equal(paymentMethods.find(method=>method.id===original.id)?.asset,original.asset);
   const url=new URL(original.source);
   assert.equal(url.protocol,"https:");
   if(url.hostname==="raw.githubusercontent.com"){
-   assert.match(url.pathname,/^\/RoboSats\/robosats\/[0-9a-f]{40}\/frontend\/src\/components\/PaymentMethods\/Icons\//);
+   assert.match(url.pathname,/^\/(?:RoboSats\/robosats\/[0-9a-f]{40}\/frontend\/src\/components\/PaymentMethods\/Icons|lucide-icons\/lucide\/1\.61\.0\/icons)\//);
    assert.equal(url.pathname.split("/").at(-1),original.asset);
   }
   assert.match(original.sha256,/^[0-9a-f]{64}$/);
-  if(!original.asset.endsWith(".svg")){
+  if(original.listing){
+   assert.equal(new URL(original.listing).hostname,"apps.apple.com");
+   assert.ok(url.hostname.endsWith(".mzstatic.com"));
+   assert.equal(original.processedSha256,undefined);
+  }else if(!original.asset.endsWith(".svg")){
    assert.match(original.processedSha256??"",/^[0-9a-f]{64}$/);
    assert.ok(original.recipe&&Object.hasOwn(reproduction,original.recipe),original.asset);
   }
  }
- for(const record of records){
+ for(const record of sources){
   const bytes=await readFile(new URL(record.asset,assets));
-  const digest=record.asset.endsWith(".svg")?record.sha256:record.processedSha256;
+  const digest=record.processedSha256??record.sha256;
   assert.equal(createHash("sha256").update(bytes).digest("hex"),digest,record.asset);
   if(record.asset.endsWith(".svg"))assert.doesNotMatch(bytes.toString(),/<script|<foreignObject|\bon\w+\s*=|(?:href|src)\s*=\s*["']https?:/i);
  }

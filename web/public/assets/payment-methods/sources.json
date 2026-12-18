@@ -1,6 +1,6 @@
 {
-  "purpose": "Original brand artwork identifies payment methods. All brand names and marks belong to their respective owners; their inclusion does not imply endorsement. Generic bank/cash icons do not represent a brand.",
-  "processing": "sha256 identifies the source bytes. For bitmaps, processedSha256 identifies the packaged file. The two bitmap groups use different sizes.",
+  "purpose": "Brand marks identify payment methods. Their inclusion does not imply endorsement. National transfer schemes can reuse the currency flag specified in the shared catalog.",
+  "processing": "sha256 identifies the original file. For resized images, processedSha256 identifies the packaged file. App Store artwork and Lucide SVGs are packaged unchanged.",
   "reproduction": {
     "96px": "The 96-pixel files reproduced byte for byte with ImageMagick 7.1.2-37 using magick INPUT -auto-orient -resize '96x96>' -strip -quality Q OUTPUT. Use Q=90 for PNG and Q=82 for JPEG.",
     "64px": "ImageMagick 7.1.2-18 reduced these bitmaps to fit 64 × 64 pixels with Lanczos filtering. PNGs retain transparency and JPEGs use quality 100 with 4:4:4 sampling."
@@ -47,6 +47,18 @@
       "recipe": "96px"
     },
     {
+      "id": "cash-deposit",
+      "asset": "banknote-arrow-down.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.61.0/icons/banknote-arrow-down.svg",
+      "sha256": "1f78b83dd9b1212fd461b866eba14371cedcaacce3c13c38e877853570a1562a"
+    },
+    {
+      "id": "cash-mail",
+      "asset": "mail.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.61.0/icons/mail.svg",
+      "sha256": "3236a51d5b8ce9b0528cf2e6ad07e527bd636dded6f5a9d656072052b99caea8"
+    },
+    {
       "id": "cashapp",
       "asset": "cashapp.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/cashapp.png",
@@ -61,6 +73,12 @@
       "sha256": "d744a23f40868a31c493ca65db850dd9011bc9141bd8af3b56605993a716ba8e",
       "processedSha256": "a8b30252e26afec0f17ed1b47c1688cf5361932f01b8275a54dbc46376a2a65e",
       "recipe": "64px"
+    },
+    {
+      "id": "domestic-wire",
+      "asset": "landmark.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.61.0/icons/landmark.svg",
+      "sha256": "28408ef995796bffc390e8f217cdaa61e383627789d66300d4ff839248a3f144"
     },
     {
       "id": "faster",
@@ -127,6 +145,13 @@
       "recipe": "64px"
     },
     {
+      "id": "monese",
+      "asset": "monese.jpg",
+      "source": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/2a/64/bd/2a64bded-57a1-3073-53f7-0e5b40b7274d/AppIcon-0-0-1x_U007ephone-0-1-85-220.png/100x100bb.jpg",
+      "listing": "https://apps.apple.com/us/app/monese-a-banking-alternative/id1102793407",
+      "sha256": "6d409385a5312753f4e33228c80528006b9c85d8f2f57058e0a8731898ee1b7f"
+    },
+    {
       "id": "moneygram",
       "asset": "moneygram.svg",
       "source": "https://images.ctfassets.net/toryt1tt0roy/4aB0enlewq5jCf8lvwg8Bi/84c92b9b8bbf2701a2d97265b934430b/logo_mobile.svg",
@@ -155,6 +180,13 @@
       "sha256": "09f128ce550773282cb9e4226549fecad555a23df73d2ad4cda323fa43686f28",
       "processedSha256": "7ab89175391f3358621bf52ef2e4ba943e6226d156bfe9b7bfa9d289ae889faf",
       "recipe": "96px"
+    },
+    {
+      "id": "paxum",
+      "asset": "paxum.jpg",
+      "source": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/1d/66/bd/1d66bd2c-2e79-817f-5837-e44b472731af/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/100x100bb.jpg",
+      "listing": "https://apps.apple.com/us/app/paxum/id1232579674",
+      "sha256": "fac3b7360aa2feb7f54f9753e3aa7e045945eeaba25caf8b80094f73b127ec0a"
     },
     {
       "id": "payid",
@@ -205,6 +237,12 @@
       "recipe": "96px"
     },
     {
+      "id": "postal-money-order",
+      "asset": "mailbox.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.61.0/icons/mailbox.svg",
+      "sha256": "326f8ffd697827fd6422e79e56b70a55209f4130d8d8f849ba40ee808c9c765a"
+    },
+    {
       "id": "pouch",
       "asset": "pouch.jpg",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/pouch.jpg",
@@ -227,6 +265,19 @@
       "sha256": "9f07f82a425d3e00187ffa1ff70682ca45523d493110a013ff399bd8a3f8b966",
       "processedSha256": "c7c2865005748639be455132668f55fd6e9ee1fe1ac88bf44e71d789f86168df",
       "recipe": "96px"
+    },
+    {
+      "id": "rtgs",
+      "asset": "zap.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.61.0/icons/zap.svg",
+      "sha256": "4c395891eab4d1e5627c5d414a16db037317cb2f12453de0f3a1130964c6d444"
+    },
+    {
+      "id": "satispay",
+      "asset": "satispay.jpg",
+      "source": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/fd/b2/0c/fdb20c2a-736c-b4ab-ddf9-78606a1f5e44/AppIcon-0-0-1x_U007epad-0-1-0-85-220.png/100x100bb.jpg",
+      "listing": "https://apps.apple.com/us/app/satispay-pay-and-invest/id790287076",
+      "sha256": "e91785e38e0bb6fcb52b07398f15e2f72552bee77469feb81a6edaa3b304cca4"
     },
     {
       "id": "sberbank",
@@ -285,6 +336,12 @@
       "recipe": "96px"
     },
     {
+      "id": "swift",
+      "asset": "globe.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.61.0/icons/globe.svg",
+      "sha256": "82c6b8fa0b8e8d775ec9becd86f74a4e50bff7bee4c81f7362de45348504f14d"
+    },
+    {
       "id": "swish",
       "asset": "swish.png",
       "source": "https://www.swish.nu/apple-touch-icon.png",
@@ -292,6 +349,13 @@
       "processedSha256": "71bf3506cefdb5150864f8bb3f2cd32a43862e45fc17a9da2ab18a101d499d70",
       "credit": "RFG",
       "recipe": "64px"
+    },
+    {
+      "id": "tikkie",
+      "asset": "tikkie.jpg",
+      "source": "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/01/5a/d3/015ad30c-5915-94d8-846d-a5f1b59a4d58/AppIcon_nl_AppStore-0-0-1x_U007ephone-0-1-0-85-220.png/100x100bb.jpg",
+      "listing": "https://apps.apple.com/us/app/tikkie/id1112935685",
+      "sha256": "7b460dde0e79304959a5ad78b6fb976878623c450558948abb7544fbd4366d4f"
     },
     {
       "id": "tinkoff",
@@ -308,6 +372,13 @@
       "sha256": "8b0b79cd9e585e6bfc84ba3fef39014f2420ac65c3ceaa88da156ec42e8e3b82",
       "processedSha256": "c42784f1ecd68bbdc6ebbf1ae3459b3ee47dc92c0fa54e8ebb45954f4aad7213",
       "recipe": "96px"
+    },
+    {
+      "id": "uphold",
+      "asset": "uphold.jpg",
+      "source": "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/1d/b7/08/1db70840-166d-d0eb-64f1-9a1915a4a1f9/AppIcon-0-0-1x_U007ephone-0-1-sRGB-85-220.png/100x100bb.jpg",
+      "listing": "https://apps.apple.com/us/app/uphold-trade-crypto-stocks/id1101145849",
+      "sha256": "057b8603a147cc400e56ef40bdcaf8cef84671e907b0cf747485e27050a4a6f9"
     },
     {
       "id": "upi",
@@ -371,18 +442,5 @@
       "processedSha256": "06faf5ee437a8adde3fa749687b3ded390cd49797a6c72fb4d0ead7a631be7de",
       "recipe": "96px"
     }
-  ],
-  "repositoryAssets": {
-    "note": "These generic icons match the files at the same paths in the initial Arket snapshot. Their upstream source and authorship are unverified.",
-    "files": [
-      {
-        "asset": "cash.svg",
-        "sha256": "1207ccf51209d4a0f092e1d04fe3270344d82387325bccd13c00273f4fb77c49"
-      },
-      {
-        "asset": "transfer.svg",
-        "sha256": "bb772077a3cfdd6680cedbcc4eaf9ce8e43e6f6e7d402b4a899036371dbd7c47"
-      }
-    ]
-  }
+  ]
 }

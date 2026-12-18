@@ -688,91 +688,99 @@
       "id": "ach",
       "name": "ACH transfer",
       "class": "standard",
-      "asset": "transfer.svg"
+      "asset": {
+        "currency": "USD"
+      }
     },
     {
       "id": "domestic-wire",
       "name": "Domestic wire transfer",
       "class": "standard",
-      "asset": "transfer.svg"
+      "asset": "landmark.svg"
     },
     {
       "id": "swift",
       "name": "SWIFT international transfer",
       "class": "standard",
-      "asset": "transfer.svg"
+      "asset": "globe.svg"
     },
     {
       "id": "zengin",
       "name": "Zengin Furikomi",
       "class": "standard",
-      "asset": "transfer.svg"
+      "asset": {
+        "currency": "JPY"
+      }
     },
     {
       "id": "neft",
       "name": "NEFT",
       "class": "standard",
-      "asset": "transfer.svg"
+      "asset": {
+        "currency": "INR"
+      }
     },
     {
       "id": "rtgs",
       "name": "RTGS",
       "class": "fast",
-      "asset": "transfer.svg"
+      "asset": "zap.svg"
     },
     {
       "id": "imps",
       "name": "IMPS",
       "class": "instant",
-      "asset": "transfer.svg"
+      "asset": {
+        "currency": "INR"
+      }
     },
     {
       "id": "cash-deposit",
       "name": "Cash deposit at a bank",
       "class": "slow",
-      "asset": "cash.svg"
+      "asset": "banknote-arrow-down.svg"
     },
     {
       "id": "cash-mail",
       "name": "Cash by mail",
       "class": "slow",
-      "asset": "cash.svg"
+      "asset": "mail.svg"
     },
     {
       "id": "postal-money-order",
       "name": "US postal money order",
       "class": "slow",
-      "asset": "cash.svg"
+      "asset": "mailbox.svg"
     },
     {
       "id": "satispay",
       "name": "Satispay",
       "class": "instant",
-      "asset": "transfer.svg"
+      "asset": "satispay.jpg"
     },
     {
       "id": "tikkie",
       "name": "Tikkie",
       "class": "instant",
-      "asset": "transfer.svg"
+      "asset": "tikkie.jpg"
     },
     {
       "id": "monese",
       "name": "Monese",
       "class": "fast",
-      "asset": "transfer.svg"
+      "asset": "monese.jpg"
     },
     {
       "id": "uphold",
       "name": "Uphold",
       "class": "fast",
-      "asset": "transfer.svg"
+      "asset": "uphold.jpg"
     },
     {
       "id": "paxum",
       "name": "Paxum",
       "class": "standard",
-      "asset": "transfer.svg"
+      "asset": "paxum.jpg"
     }
   ]
 }

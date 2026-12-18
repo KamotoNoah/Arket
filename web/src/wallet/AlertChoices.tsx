@@ -1,4 +1,4 @@
-import {paymentMethodsForCurrency} from "../trade/payment-order";
+import {PaymentMethodFilter} from "../trade/PaymentMethod";
 import {useId, useState, type SubmitEvent} from "react";
 import {ChevronRight, Plus} from "lucide-react";
 import {currencies, currencyMinor, minorText, parsePremium, paymentMethodLabel} from "../trade/catalog";
@@ -80,10 +80,7 @@ function OfferFilter({rule, onApply, onRemove, onClose}: {
           </select>
         </Field>
         <Field label="Payment method">
-          <select value={method} onChange={e => setMethod(e.target.value)}>
-            <option value="">Any</option>
-            {paymentMethodsForCurrency(currency).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
-          </select>
+          <PaymentMethodFilter currency={currency} empty="Any" value={method} onChange={e => setMethod(e.target.value)}/>
         </Field>
       </div>
       <div className="telegram-pair">

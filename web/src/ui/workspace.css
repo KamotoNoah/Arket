@@ -972,6 +972,28 @@
 .method-asset{width:24px;height:24px;object-fit:contain}
 /* Preserve each brand's original colors on a neutral background. */
 img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
+.method-filter-control { position: relative; display: block; min-width: 0; }
+.method-filter-control > img.method-asset {
+  position: absolute; left: var(--s2); top: 50%; transform: translateY(-50%);
+  width: 20px; height: 20px; pointer-events: none;
+}
+.method-filter-control > .method-asset + select { padding-inline-start: 36px; }
+@supports (appearance: base-select) {
+  .method-filter-control select, .method-filter-control select::picker(select) { appearance: base-select; }
+  .method-filter-control select { display: flex; align-items: center; min-width: 0; }
+  .market-select .method-filter-control select::picker-icon { display: none; }
+  .method-filter-control select::picker(select) {
+    color: var(--text); background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r1); max-height: min(24rem, 48dvh); padding: var(--s1);
+  }
+  .method-filter-control option { padding: var(--s2); gap: var(--s2); min-height: 36px; }
+  .method-filter-control option:is(:hover, :focus) { background: var(--hover); }
+  .method-filter-control option:checked { color: var(--accent); }
+  .method-filter-control option:not([value=""])::before {
+    content: ""; flex: 0 0 20px; height: 20px; border-radius: 4px;
+    background: #f5f5f4 var(--method-art) center / 17px 17px no-repeat;
+  }
+}
 .currency-asset{width:26px;height:20px;object-fit:cover;border-radius:3px;flex-shrink:0}
 .offer-step[aria-label="Offer payment"] { gap: var(--s3); }
 .offer-money-fields { display: grid; grid-template-columns: minmax(106px, .65fr) minmax(0, 1fr); gap: var(--s2) var(--s3); align-items: end; }

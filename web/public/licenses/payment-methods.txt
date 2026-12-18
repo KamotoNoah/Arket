@@ -38,9 +38,12 @@ The CC0 text above accompanies the Simple Icons reference. None of the
 packaged payment SVGs is a byte-for-byte match for a file in that revision.
 Do not assume that the CC0 notice covers every payment mark.
 
-See assets/payment-methods/sources.json in the web bundle for the source
-references and SHA-256 hashes. It records the RoboSats revision used for
-42 bitmap files, separate references for Swish, Perfect Money, MoneyGram
-and Western Union, and local snapshot hashes for cash.svg and transfer.svg.
-The upstream authorship of the two generic SVGs remains unverified.
-The file hashes identify the artwork and establish no licensing terms.
+See assets/payment-methods/sources.json for source URLs and SHA-256
+hashes. The catalog includes 42 RoboSats bitmaps, four individually
+sourced marks and the app icons published for Monese, Paxum, Satispay,
+Tikkie and Uphold. The listed publishers retain their marks.
+
+The six generic SVGs come from Lucide 1.61.0. See licenses/lucide.txt.
+The currency flags used for local transfers are covered by
+licenses/flags.txt. The file hashes identify the artwork and establish
+no licensing terms.
