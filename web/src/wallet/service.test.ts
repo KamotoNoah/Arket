@@ -646,13 +646,14 @@ test("only worthwhile financial inputs are compressed, independently of the seal
   const funding=inspect("command",command("funding"),true);
   f.channel.session=digest("second");
   assert.deepEqual(inspect("command",command("funding"),true),funding);
-  for(const action of ["publish","pair_bond","payout","prepared","release"])
+  for(const action of ["publish","pair_bond","payout","release"])
    inspect("command",command(action),true);
   for(const action of ["draft","chat","evidence","review","dispute","paid"])
    inspect("command",command(action),false);
   for(const phase of ["prepare","return","status"])
    inspect("take",{phase,signed:command("match")},phase!=="status");
-  inspect("execute",{authorization:command("dispatch")},true);
+  inspect("execute",{authorization:command("dispatch"),preparation:command("prepared"),completion:command("complete")},true);
+  inspect("command",command("prepared"),false);
   for(const op of ["authenticate","authorize","chat","case_chat","admin","arbiter","writer","receipt","telegram"] as const)
    inspect(op,command("funding"),false);
   inspect("command",command("funding","small"),false);

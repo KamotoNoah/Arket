@@ -389,6 +389,15 @@ type Failure struct {
 	Message string `json:"message"`
 }
 
+// FinalizationReceipts defines model for FinalizationReceipts.
+type FinalizationReceipts struct {
+	Completion  *Receipt `json:"completion,omitempty"`
+	Preparation *Receipt `json:"preparation,omitempty"`
+
+	// Recovery Recovery signature for the preparation command
+	Recovery *string `json:"recovery,omitempty"`
+}
+
 // FundingWindowPolicy defines model for FundingWindowPolicy.
 type FundingWindowPolicy struct {
 	Choices []int `json:"choices"`
@@ -590,11 +599,19 @@ type TakeObservation struct {
 	UsableUntil int64  `json:"usableUntil"`
 }
 
+// TakePreparation defines model for TakePreparation.
+type TakePreparation struct {
+	Signature   string       `json:"signature"`
+	Writer      *WriterState `json:"writer,omitempty"`
+	WriterError *Failure     `json:"writerError,omitempty"`
+}
+
 // TakeRequest defines model for TakeRequest.
 type TakeRequest struct {
-	Phase   TakeRequestPhase   `json:"phase"`
-	Refresh *TakeBatchApproval `json:"refresh,omitempty"`
-	Signed  SignedTradeCommand `json:"signed"`
+	Claim   *SignedWriterCommand `json:"claim,omitempty"`
+	Phase   TakeRequestPhase     `json:"phase"`
+	Refresh *TakeBatchApproval   `json:"refresh,omitempty"`
+	Signed  SignedTradeCommand   `json:"signed"`
 }
 
 // TakeRequestPhase defines model for TakeRequest.Phase.
@@ -795,10 +812,12 @@ type WriterCommandPhase string
 // WriterExecution defines model for WriterExecution.
 type WriterExecution struct {
 	Authorization SignedWriterCommand `json:"authorization"`
+	Completion    *SignedTradeCommand `json:"completion,omitempty"`
 
 	// Payload Exact saved JSON request bytes bound by the authorization digest
-	Payload  string              `json:"payload"`
-	Recovery CoordinatorRecovery `json:"recovery"`
+	Payload     string              `json:"payload"`
+	Preparation *SignedTradeCommand `json:"preparation,omitempty"`
+	Recovery    CoordinatorRecovery `json:"recovery"`
 }
 
 // WriterState defines model for WriterState.

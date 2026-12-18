@@ -187,7 +187,9 @@ effect twice. Reusing an identity with conflicting bytes is not an exact retry.
 If a saved financial phase must reach the Ark provider, scoped writer
 validation and the exact encrypted recovery receipt apply before dispatch.
 Take preparation returns the storage signature over the wallet's signed
-recovery binding. A status read carries the exact command, the digest and
+recovery binding. For a fresh take the wallet requests its first device
+lease in that same exchange. It verifies storage and ownership independently.
+A status read carries the exact command, the digest and
 both signatures with an empty recovery payload. Admission and returns still
 require the full encrypted record. Once the wallet observes its contribution
 it can check for a winning receipt while the writer reconciles. Any other
@@ -201,6 +203,12 @@ the trader's wallet seed.
 The service encrypts its reply to the caller's channel key and signs the seal
 with its service key. The browser validates the sender and full request
 binding, then applies the result through the existing operation owner.
+
+A finalization request can carry the separately signed preparation and
+completion commands. Each retains its own receipt. The coordinator can
+finish recording a payout while the wallet is offline, using only the
+specific generation, revision and operation the wallet authorized.
+[The signing rules](../api/signing.md) describe the retry limits.
 
 Provider submission, finalization and actual payout observation remain
 distinct steps. A relay's `OK`, a valid Nostr seal or an accepted `release`

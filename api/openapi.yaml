@@ -326,6 +326,15 @@ components:
         authorization: { $ref: "#/components/schemas/SignedWriterCommand" }
         payload: { type: string, description: Exact saved JSON request bytes bound by the authorization digest }
         recovery: { $ref: "#/components/schemas/CoordinatorRecovery" }
+        preparation: { $ref: "#/components/schemas/SignedTradeCommand" }
+        completion: { $ref: "#/components/schemas/SignedTradeCommand" }
+    FinalizationReceipts:
+      type: object
+      additionalProperties: false
+      properties:
+        preparation: { $ref: "#/components/schemas/Receipt" }
+        recovery: { type: string, description: Recovery signature for the preparation command }
+        completion: { $ref: "#/components/schemas/Receipt" }
     CoordinatorRecovery:
       type: object
       additionalProperties: false
@@ -569,6 +578,15 @@ components:
         phase: { type: string, enum: [prepare, return, status] }
         refresh: { $ref: "#/components/schemas/TakeBatchApproval" }
         signed: { $ref: "#/components/schemas/SignedTradeCommand" }
+        claim: { $ref: "#/components/schemas/SignedWriterCommand" }
+    TakePreparation:
+      type: object
+      additionalProperties: false
+      required: [signature]
+      properties:
+        signature: { type: string }
+        writer: { $ref: "#/components/schemas/WriterState" }
+        writerError: { $ref: "#/components/schemas/Failure" }
     TakeStatus:
       type: object
       required: [state, otherWinner]

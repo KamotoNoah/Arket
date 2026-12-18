@@ -76,7 +76,8 @@ func TestFundingObservationBoundsProviderWait(t *testing.T) {
 	}
 }
 
-func TestTakerRecordsPairingAfterOutputSweep(t *testing.T) {
+func pendingPairing(t *testing.T) (cancellationFixture, types.Vtxo) {
+	t.Helper()
 	f := fundedCancellationFixture(t, "buyer", "matched", "", false, false)
 	d, err := market.ReadDetails(f.trade)
 	if err != nil {
@@ -111,12 +112,18 @@ func TestTakerRecordsPairingAfterOutputSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	operation := tx.TxID()
-	command := tradeSigned(f.seller, f.trade, "complete", market.TradePayload{Operation: operation})
+	return f, types.Vtxo{Outpoint: types.Outpoint{Txid: operation}, Script: hex.EncodeToString(outputs[0].PkScript), Amount: uint64(outputs[0].Value)}
+}
+
+func TestTakerRecordsPairingAfterOutputSweep(t *testing.T) {
+	f, coin := pendingPairing(t)
+	operation := coin.Txid
+	command := completionSigned(t, f.seller, f.trade, operation)
 	f.reader.coins = nil
 	f.seller.call(t, "command", command, 409, nil)
 	// Ark confirms the exact output, but it is no longer spendable off-chain.
-	f.reader.coins = []types.Vtxo{{Outpoint: types.Outpoint{Txid: operation}, Script: hex.EncodeToString(outputs[0].PkScript),
-		Amount: uint64(outputs[0].Value), Swept: true, ExpiresAt: time.Now().Add(-time.Minute)}}
+	coin.Swept, coin.ExpiresAt = true, time.Now().Add(-time.Minute)
+	f.reader.coins = []types.Vtxo{coin}
 	var receipt wire.Receipt
 	f.seller.call(t, "command", command, 200, &receipt)
 	got, err := market.ReadDetails(receipt.Trade)
@@ -128,7 +135,7 @@ func TestTakerRecordsPairingAfterOutputSweep(t *testing.T) {
 	if f.reader.reads != reads {
 		t.Fatal("completion receipt replay read the provider again")
 	}
-	lateMaker := tradeSigned(f.buyer, f.trade, "complete", market.TradePayload{Operation: operation})
+	lateMaker := completionSigned(t, f.buyer, f.trade, operation)
 	var failure wire.Failure
 	f.buyer.call(t, "command", lateMaker, 409, &failure)
 	if failure.Code != "revision_changed" || f.reader.reads != reads {

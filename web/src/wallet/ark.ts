@@ -77,7 +77,7 @@ export type TradeExecution = {
   renewing?:()=>void;
   finalizingFunding?:()=>void;
   funding?: (id:string,submit:SubmitRecord)=>Promise<Trade|undefined|void>;
-  payout?: (id:string,trade:Trade)=>Promise<Trade|undefined|void>;
+  payout?: (id:string,trade:Trade)=>Promise<import("./writer").PayoutAuthorization>;
 };
 type ContributionExecution = TradeExecution & {
   authorize:()=>Promise<void>;
@@ -288,6 +288,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       if(submit.payment)checkPaymentFields(submit.payment);
       return submit;
     };
+    let payout:import("./writer").PayoutAuthorization|undefined;
     const transport:Pick<OperatorProvider,"submitTx"|"finalizeTx">={
         submitTx: async (signedArkTx, checkpointTxs) => {
           const parsed=parseSubmit({signedArkTx,checkpointTxs}),id=parsed.tx.id,saved=submission(id);
@@ -304,7 +305,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
           beforeSend();
           const recovery=await recoveryRecord(this.account,`financial:${arkTxid}:finalize`);
           execution?.finalizingFunding?.();
-          await writer.execute(fence(),arkTxid,"finalize",{arkTxid,finalCheckpointTxs},recovery,beforeSend);
+          await writer.execute(fence(),arkTxid,"finalize",{arkTxid,finalCheckpointTxs},recovery,beforeSend,payout);
         },
       };
     let funded = false;
@@ -333,7 +334,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
         if(phase==="finalize" && saved.payment&&!saved.payment.takeFunding){
           const prepare=execution?.payout;
           if(!prepare)throw new Error("Financial trade recovery acknowledgement is unavailable.");
-          await prepare(id,saved.payment.snapshot);
+          payout=await prepare(id,saved.payment.snapshot);
         }
         if(phase==="submit") {
           // A durable coordinator reply must remain readable after inputs are

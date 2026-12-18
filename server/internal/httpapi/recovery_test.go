@@ -167,9 +167,22 @@ func TestWriterDispatchWithOneConnection(t *testing.T) {
 				}
 			}
 			for _, request := range []wire.WriterExecution{submit, executionCommand(device, "1", id, "finalize", final)} {
+				blocked := request
+				if path != "trade" && request.Authorization.Command.Phase == "finalize" {
+					cmd := wire.TradeCommand{Network: market.Network, Coordinator: market.Coordinator, CommandId: device.scope.TradeId,
+						TradeId: device.scope.TradeId, Actor: device.key, Action: "complete", ExpectedRevision: "1", Payload: completionPayload(device.scope.Generation, id)}
+					blocked.Completion = &wire.SignedTradeCommand{Command: cmd, Signature: hex.EncodeToString(ed25519.Sign(device.root, market.TradeCommandBytes(cmd)))}
+					execute(blocked, 503)
+					if transport.finalizes != 0 {
+						t.Fatal("standalone take admitted a trade completion")
+					}
+				}
 				first := execute(request, 200)
 				transport.preflightFail = true
 				again := execute(request, 200)
+				if blocked.Completion != nil {
+					execute(blocked, 409)
+				}
 				transport.preflightFail = false
 				if first.Replayed || !again.Replayed || string(first.Body) != string(again.Body) || first.Recovery.Signature == "" || first.Recovery.Signature != again.Recovery.Signature {
 					t.Fatal("exact replay changed the saved result or recovery receipt")

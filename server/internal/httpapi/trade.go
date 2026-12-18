@@ -151,12 +151,22 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		failure = &applicationError{403, "trade_signature", "Financial trade command is invalid for this persona."}
 		return
 	}
-	return a.applyAuthenticatedTrade(ctx, signed, arbiter, nil)
+	return a.applyAuthenticatedTrade(ctx, signed, tradeAdmission{arbiter: arbiter})
 }
 
-func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTradeCommand, arbiter bool, reviewed map[string]string) (result applicationResult, failure *applicationError) {
+type tradeAdmission struct {
+	arbiter          bool
+	reviewed         map[string]string
+	writer           *wire.WriterCommand
+	observeOperation string
+}
+
+func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTradeCommand, admission tradeAdmission) (result applicationResult, failure *applicationError) {
 	start := time.Now()
 	c := signed.Command
+	if c.Action == "prepared" && admission.writer == nil {
+		return applicationResult{}, &applicationError{409, "trade_state", "Payout preparation requires its exact finalization."}
+	}
 	var recoveryAccount string
 	if signed.Recovery != nil {
 		recoveryAccount = signed.Recovery.Account
@@ -207,11 +217,11 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		// A stale signed ruling is definitively unaccepted; report revision
 		// conflict before comparing the now-changed evidence set.
-		if (arbiter || c.Action == "pause" || c.Action == "resume" || c.Action == "match" || c.Action == "cancel_early" || c.Action == "return_cancelled" || c.Action == "renew_escrow" && p.Refresh != nil && p.Refresh.FeeSats == 0) && c.ExpectedRevision != t.Revision {
+		if (admission.arbiter || c.Action == "pause" || c.Action == "resume" || c.Action == "match" || c.Action == "cancel_early" || c.Action == "return_cancelled" || c.Action == "renew_escrow" && p.Refresh != nil && p.Refresh.FeeSats == 0) && c.ExpectedRevision != t.Revision {
 			failure = &applicationError{409, "revision_changed", "Trade changed. Check the current state before approving another action."}
 			return
 		}
-		if c.Action != "match" && !arbiter && market.Role(t, c.Actor) == "" {
+		if c.Action != "match" && !admission.arbiter && market.Role(t, c.Actor) == "" {
 			failure = &applicationError{403, "trade_participant", "This persona is not a trade participant."}
 			return
 		}
@@ -633,7 +643,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			d.FollowUpAt = max(d.FollowUpAt, d.EscrowExpiresAt-int64(ark.DisputeRefreshWindow/(2*time.Second)))
 		}
 	case "ruling":
-		if !arbiter || t.State != "disputed" || d.Ruling != nil || d.Dispute == nil || len(d.Funding) > 0 || !market.RulingStatementsValid(d, p, time.Now().Unix()) {
+		if !admission.arbiter || t.State != "disputed" || d.Ruling != nil || d.Dispute == nil || len(d.Funding) > 0 || !market.RulingStatementsValid(d, p, time.Now().Unix()) {
 			reject("ruling must cover the current dispute statements and frozen transcript disclosures.")
 			return
 		}
@@ -956,9 +966,26 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		d.Bitcoin = &value
 		t.State = "adjudicating"
 	case "complete":
-		if d.MakerBondPaired && d.PairingConsent != nil && c.ExpectedRevision != t.Revision &&
-			slices.ContainsFunc(d.Locks, func(l market.Lock) bool { return l.Role == "maker_bond" && l.Txid == p.Operation && l.Vout == 0 }) {
-			failure = &applicationError{409, "revision_changed", "The offer deposit pairing has already been recorded. Check the current trade."}
+		if !market.ValidID(p.Generation) || !market.ValidKey(p.Operation) || c.Payload != completionPayload(p.Generation, p.Operation) {
+			failure = &applicationError{400, "invalid_completion", "Completion must identify the exact trade generation and operation."}
+			return
+		}
+		if c.ExpectedRevision != t.Revision || p.Generation != d.Generation {
+			// A concurrent completion may have committed after our receipt lookup.
+			if saved, err := a.Store.SavedTradeCommand(ctx, c); err != nil {
+				return applicationResult{}, internalError(err)
+			} else if saved != nil {
+				return a.savedTradeResult(ctx, signed, *saved)
+			}
+			failure = &applicationError{409, "revision_changed", "Trade changed. Check the current trade before completing the saved operation."}
+			return
+		}
+		if admission.observeOperation != "" && (admission.observeOperation != p.Operation || !canCompleteFinalization(t, d, c)) {
+			reject("this payout is not ready for completion.")
+			return
+		}
+		if a.Ark == nil && d.Outcome != "pairing" {
+			reject("payout is awaiting exact output observation.")
 			return
 		}
 		if d.Outcome == "early_refund" {
@@ -1006,7 +1033,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			outputs := []ark.FundingOutput{{Outpoint: point, Script: lock.Script, Amount: uint64(lock.Value)}}
 			snapshot, err := a.Ark.FundingSnapshot(ctx, outputs)
 			coin, found := snapshot[point]
-			if err == nil && !found && a.Offchain != nil && t.Taker != nil && c.Actor == *t.Taker && d.FundingDeadline > 0 && time.Now().Unix() >= d.FundingDeadline {
+			if admission.observeOperation == "" && err == nil && !found && a.Offchain != nil && t.Taker != nil && c.Actor == *t.Taker && d.FundingDeadline > 0 && time.Now().Unix() >= d.FundingDeadline {
 				recoveryErr := a.recoverPairing(ctx, p.Operation, *d.Released)
 				if recoveryErr != nil {
 					slog.Warn("recovering expired bond pairing", "error", recoveryErr)
@@ -1067,8 +1094,10 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	}
 	var out store.Result
 	switch c.Action {
+	case "prepared":
+		out, e = a.Store.ApplyPreparation(ctx, c, t, *admission.writer)
 	case "ruling":
-		out, e = a.Store.ApplyReviewedRuling(ctx, c, t, observedExpiry, reviewed)
+		out, e = a.Store.ApplyReviewedRuling(ctx, c, t, observedExpiry, admission.reviewed)
 	case "match":
 		out, e = a.Store.ApplyFundedTake(ctx, fundedTake, window)
 	default:

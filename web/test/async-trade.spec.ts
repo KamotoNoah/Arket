@@ -10,12 +10,31 @@ import {arkOnly} from "../src/wallet/ark";
 import {withdrawalScript} from "../src/wallet/destination";
 import {hex} from "../src/protocol";
 import {boardingFixture} from "./boarding-fixture";
-import {details} from "../src/trade/model";
+import {details,tradeCommandSlot,type TradeCommand} from "../src/trade/model";
+import {APP_STORAGE} from "../src/deployment";
+import type {components} from "../src/api.gen";
 import {financialPSBT} from "../src/wallet/psbt";
 import {deriveKeys} from "../src/wallet/keys";
 import {decodeRecovery} from "../src/wallet/recovery";
 import {sameRecoveryValue,type SavedRecord} from "../src/wallet/recovery-store";
 import {uiCapture} from "./ui-review";
+
+function payoutCommands(page:Page,commands:TradeCommand[]){
+ return page.evaluate(async({name,slots})=>{
+  const open=indexedDB.open(name),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+  try{
+   const store=db.transaction("commands").objectStore("commands");
+   return await Promise.all(slots.map(slot=>new Promise<{id:string;status:string;receipt?:string;revision?:string}>((resolve,reject)=>{
+    const read=store.get(slot);
+    read.onsuccess=()=>{
+     const row=read.result;
+     resolve({id:row?.signed.command.command_id,status:row?.status,receipt:row?.receipt?.command_id,revision:row?.receipt?.trade.revision});
+    };
+    read.onerror=()=>reject(read.error);
+   })));
+  }finally{db.close();}
+ },{name:APP_STORAGE+".market-operations",slots:commands.map(tradeCommandSlot)});
+}
 
 async function recipientRecovered(page:Page,phrase:string,operation:string){
  const keys=deriveKeys(phrase);
@@ -43,7 +62,8 @@ async function recipientRecovered(page:Page,phrase:string,operation:string){
 for(const makerRole of ["buyer","seller"] as const)for(const outcome of ["release","refund"] as const)
 test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient fresh restore`,async({browser})=>{
  test.setTimeout(180000);
- const f=await boardingFixture({extraServiceRelays:["ws://127.0.0.1:1"]});
+ let holdFinalize:(()=>Promise<void>)|undefined,resumeFinalize:(()=>void)|undefined;
+ const f=await boardingFixture({extraServiceRelays:["ws://127.0.0.1:1"],beforeArkFinalize:async()=>{await holdFinalize?.();}});
  const contexts=[await browser.newContext(),await browser.newContext()];
  const pages=new Map<BrowserContext,Page>(),phrases=new Map<BrowserContext,string>(),errors:string[]=[];
  let fresh:BrowserContext|undefined,stop=()=>{};
@@ -171,44 +191,65 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
     await close(buyerContext);seller=await unlock(sellerContext);
    }
   }else{
-   // Drop an accepted preparation receipt or finalized payout reply. Restart
-   // the coordinator and reopen the executor; retain the exact business IDs.
-   const interruption=makerRole==="buyer"?"prepared":"finalize";
-   let dropped=false,operation="";const attempts=new Set<string>();
+   // Interrupt the wallet after dispatch or drop the entire combined reply.
+   // The buyer is already offline in both runs.
+   const crash=makerRole==="buyer";
+   let dropped=false,started=false;
+   const attempts:components["schemas"]["WriterExecution"][]=[];
    stop=f.serviceHook(async(request,phase)=>{
     if(makerRole==="buyer"&&request.operation==="chat"&&phase==="request"){
      await f.fulfillService(request,503,{code:"unavailable",message:"Fixture conversation unavailable."});
      return false;
     }
-    if(request.operation==="command"||request.operation==="receipt"){
-     const signed=JSON.parse(request.payload);
-     if(signed.command.action==="prepared"){
-      attempts.add(signed.command.command_id);operation=JSON.parse(signed.command.payload).operation;
-      if(interruption==="prepared"&&phase==="reply"){dropped=true;return false;}
-     }
-    }
     if(request.operation==="execute"){
-     const c=JSON.parse(request.payload).authorization.command;
-     if(c.phase==="finalize"&&operation&&c.operation_id===operation&&phase==="reply"&&interruption==="finalize"){dropped=true;return false;}
+     const execution=JSON.parse(request.payload),c=execution.authorization.command;
+     if(c.phase!=="finalize"||c.scope?.trade_id!==id)return;
+     if(phase==="request")attempts.push(execution);
+     if(phase==="reply"){dropped=true;return false;}
     }
    });
    if(makerRole==="buyer"){
     await close(sellerContext);seller=await reopen(sellerContext,id);
     await expect(seller.getByText("Could not refresh the conversation. Retrying automatically.")).toBeVisible();
    }
-   const before=f.calls.finalizeArk,submitted=f.calls.submitArk;
+   const before=f.calls.finalizeArk,submitted=f.calls.submitArk,firstCall=f.serviceCalls.length;
+   const gate=new Promise<void>(resolve=>{resumeFinalize=resolve;});
+   holdFinalize=()=>{started=true;return gate;};
    await confirmTradeAction(seller,"Release Bitcoin");
-   await expect.poll(()=>dropped).toBe(true);
-   const pending=details(await f.trade(id));expect(pending.preparation).toBeTruthy();
+   await expect.poll(()=>started,{timeout:30000}).toBe(true);
+   const pending=await f.trade(id),terms=details(pending);
+   expect(pending.state).toBe("releasing");
+   const sent=attempts[0],writer=sent.authorization.command,operation=writer.operation_id;
+   const prep=sent.preparation!.command,complete=sent.completion!.command,commands=[prep,complete];
+   expect(prep).toMatchObject({trade_id:id,actor:writer.scope!.actor,action:"prepared"});
+   expect(complete).toMatchObject({trade_id:id,actor:prep.actor,action:"complete",expected_revision:pending.revision});
+   expect(BigInt(prep.expected_revision)+1n).toBe(BigInt(pending.revision));
+   expect(JSON.parse(complete.payload)).toEqual({generation:terms.generation,operation});
+   expect(JSON.parse(prep.payload)).toEqual({generation:terms.generation,operation,preparation:terms.preparation});
+   expect(terms.preparation!.checkpoints).toEqual(JSON.parse(sent.payload).finalCheckpointTxs);
+   const committed=await payoutCommands(seller,commands);
+   expect(committed.map(row=>row.id)).toEqual(commands.map(command=>command.command_id));
+   expect(committed[1].status).toBe("pending");
    await expect(seller.locator(".trade-status-milestone")).toHaveText("Release approved");
    await expect(seller.getByText("Bitcoin received.",{exact:true})).toHaveCount(0);
-   expect(f.calls.finalizeArk).toBe(before+(interruption==="finalize"?1:0));
-   await close(sellerContext);await f.pauseService();stop();await f.resumeService();
-   // Startup can finish the saved release before the active-trades view opens.
+   expect(f.calls.finalizeArk).toBe(before);
+   if(crash)await close(sellerContext);
+   resumeFinalize!();
+   await expect.poll(()=>dropped,{timeout:15000}).toBe(true);
+   if(!crash)await close(sellerContext);
+   expect(pages.size).toBe(0);
+   await expect.poll(async()=>(await f.trade(id)).state,{timeout:15000}).toBe("completed");
+   await f.pauseService();stop();await f.resumeService();
+   const receipts=await Promise.all(commands.map(c=>f.commandResult(c)));
+   expect(receipts.map(r=>r.command_id)).toEqual(commands.map(c=>c.command_id));
+   expect(receipts.map(r=>r.trade.state)).toEqual(["releasing","completed"]);
    seller=await unlock(sellerContext);
-   await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe("completed");
    await openSavedTrade(seller,id,true);
-   expect(attempts.size).toBe(1);expect(f.calls.finalizeArk).toBe(before+1);
+   await expect.poll(()=>payoutCommands(seller,commands),{timeout:30000}).toEqual(
+    receipts.map(r=>({id:r.command_id,status:"done",receipt:r.command_id,revision:r.trade.revision})));
+   expect(new Set(attempts.map(attempt=>JSON.stringify([attempt.preparation,attempt.completion]))).size).toBe(1);
+   expect(f.serviceCalls.slice(firstCall).filter(call=>call.operation==="command"&&["prepared","complete"].includes(call.action??""))).toEqual([]);
+   expect(f.calls.finalizeArk).toBe(before+1);
    expect(f.calls.submitArk).toBe(submitted+1);
   }
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe(outcome==="refund"?"refunded":"completed");
@@ -260,7 +301,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
    expect({register:f.calls.register,finalize:f.calls.finalize,abort:f.calls.abort}).toEqual({register:2,finalize:2,abort:0});
   }
   await uiCapture(recipient,`async-trades/${makerRole}-${outcome}`,"fresh-recipient",true);expect(errors).toEqual([]);
- }finally{stop();await fresh?.close();for(const context of contexts)await context.close();await f.close();}
+ }finally{resumeFinalize?.();stop();await fresh?.close();for(const context of contexts)await context.close();await f.close();}
 });
 
 for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses with its other recipient absent${executor==="buyer"?" outside recent history":""}`,async({browser})=>{
@@ -310,7 +351,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   f.serviceHook(async(request,phase)=>{
    if(phase!=="request")return;
    const input=JSON.parse(request.payload);
-   if(request.operation==="execute"||request.operation==="command"&&["payout","release","prepared","accept_ruling","cancel","refund","cancel_early","return_cancelled"].includes(input.command.action))effects++;
+   if(request.operation==="execute"||request.operation==="command"&&["payout","release","accept_ruling","cancel","refund","cancel_early","return_cancelled"].includes(input.command.action))effects++;
    if(request.operation==="trade"&&input.id===id){
     if(input.standing_actor)standingReads++;
     else if(input.summary)summaryReads++;

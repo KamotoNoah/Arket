@@ -288,6 +288,14 @@ export interface components {
             /** @description Exact saved JSON request bytes bound by the authorization digest */
             payload: string;
             recovery: components["schemas"]["CoordinatorRecovery"];
+            preparation?: components["schemas"]["SignedTradeCommand"];
+            completion?: components["schemas"]["SignedTradeCommand"];
+        };
+        FinalizationReceipts: {
+            preparation?: components["schemas"]["Receipt"];
+            /** @description Recovery signature for the preparation command */
+            recovery?: string;
+            completion?: components["schemas"]["Receipt"];
         };
         CoordinatorRecovery: {
             network: components["schemas"]["DeploymentNetwork"];
@@ -470,6 +478,12 @@ export interface components {
             phase: "prepare" | "return" | "status";
             refresh?: components["schemas"]["TakeBatchApproval"];
             signed: components["schemas"]["SignedTradeCommand"];
+            claim?: components["schemas"]["SignedWriterCommand"];
+        };
+        TakePreparation: {
+            signature: string;
+            writer?: components["schemas"]["WriterState"];
+            writerError?: components["schemas"]["Failure"];
         };
         TakeStatus: {
             /** @enum {string} */

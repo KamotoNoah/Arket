@@ -34,6 +34,9 @@ export function tradeFollowUp(options:{
   syncReady?:(id:string)=>void;
 }){
   const pending=new Map<string,{trade:Trade;failures:number;retryAt:number}>();
+  // An offline executor may first see the terminal revision on unlock.
+  // Only trades with local, unresolved commands need a receipt check then.
+  const receipts=new Set<string>();
   // Live events normally rearm each replacement immediately. Keep only a
   // deadline and identity for the case where a batch completes without a hint.
   // Authenticated active snapshots rebuild this list on unlock and reconnect.
@@ -162,6 +165,7 @@ export function tradeFollowUp(options:{
     const role=options.role(trade);
     if(!role)return;
     const follow=followUpFor(trade,role);
+    const checkReceipts=!existingOnly&&receipts.delete(trade.id);
     trackRenewal(trade,follow.watch);
     if(old){
       // Both sides still say "matched" when the paired output arrives.
@@ -174,7 +178,7 @@ export function tradeFollowUp(options:{
       }
       old.trade=trade;
     }else{
-      if(existingOnly||!follow.start){
+      if(existingOnly||!follow.start&&!checkReceipts){
         if(options.checkRenewal)wake();
         return;
       }
@@ -194,11 +198,12 @@ export function tradeFollowUp(options:{
     observe,
     pendingTrade:(id:string)=>pending.get(id)?.trade,
     acceptProgress,
+    expectReceipts:(id:string)=>{if(!closed)receipts.add(id);},
     // Act on an approval receipt without waiting for a projection round trip.
     update:(trade:Trade,action?:TradeActionRequest["action"])=>observe(trade,action!=="release"&&action!=="refund"),
     defer,
     wake,
-    close(){closed=true;active=undefined;deferred=undefined;clearTimeout(timer);pending.clear();watches.clear();},
+    close(){closed=true;active=undefined;deferred=undefined;clearTimeout(timer);pending.clear();watches.clear();receipts.clear();},
   };
 }
 

@@ -548,7 +548,10 @@ export class FinancialJournal {
   }
   invalidateFinalize(){this.finalizeEpoch++;}
   beginFinalize(){this.finalizeDispatch=undefined;}
-  checkFinalize(id:string){if(this.finalizeDispatch?.id===id)this.finalizeDispatch.check();}
+  checkFinalize(id:string){
+    if(this.finalizeDispatch?.id!==id)throw new Error("Financial finalization requires the current operation’s authorization.");
+    this.finalizeDispatch.check();
+  }
   async finalizeBarrier(record:Awaited<ReturnType<FinancialJournal["prepare"]>>,authorize:()=>Promise<void>,scope?:()=>string){
     const epoch=this.finalizeEpoch,current=scope?.();
     const unchanged=()=>{
@@ -819,8 +822,9 @@ export function journaledOffchainProvider(
         const finalValue = finalRecord(request,response);
         checkFinalization(parseSubmit(submit.request),finalValue);
         const record = await journal.prepare(arkTxid, finalValue,undefined,final);
+        const authorizeFinal=()=>journal.finalizeBarrier(record,()=>journal.measure(arkTxid,"finalize authorization",()=>authorize(arkTxid,"finalize",submit)),authorityScope);
         if (record.dispatch?.state === "prepared") {
-          await journal.finalizeBarrier(record,()=>journal.measure(arkTxid,"finalize authorization",()=>authorize(arkTxid,"finalize",submit)),authorityScope);
+          await authorizeFinal();
           await journal.attempt(record);
           await journal.measure(arkTxid,"finalize SDK/coordinator",()=>provider.finalizeTx(request.arkTxid, request.finalCheckpointTxs)).then(
             () => journal.acknowledge(record),
@@ -831,7 +835,7 @@ export function journaledOffchainProvider(
           );
         } else if (recoverEffect) {
           if(await journal.measure(arkTxid,"exact output recovery",()=>journal.observe(arkTxid,observe,undefined,{submit,final:finalValue}))) return;
-          await journal.measure(arkTxid,"finalize authorization",()=>authorize(arkTxid,"finalize",submit));
+          await authorizeFinal();
           await journal.measure(arkTxid,"finalize SDK/coordinator recovery",()=>recoverEffect.finalizeTx(request.arkTxid,request.finalCheckpointTxs));
           await journal.acknowledge(record);
         }

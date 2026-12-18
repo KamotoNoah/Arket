@@ -70,12 +70,19 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     });
     const writerActions:string[]=[];
     const unhook=timeout?undefined:f.serviceHook(async(request,phase)=>{
-      if(phase==="request"&&request.operation==="take"&&JSON.parse(request.payload).phase==="prepare")coin.isSpent=true;
+      if(phase==="request"&&request.operation==="take"){
+        const take=JSON.parse(request.payload);
+        if(take.phase==="prepare"){
+          coin.isSpent=true;
+          const command=take.claim?.command;
+          if(command?.scope?.trade_id===id)writerActions.push(`prepare:${command.action}:${command.expected_fence}`);
+        }
+        if(take.phase==="status")await Promise.race([held,new Promise<void>(resolve=>setTimeout(resolve,8000))]);
+      }
       if(phase==="request"&&request.operation==="writer"){
         const {command}=JSON.parse(request.payload);
         if(command.scope?.trade_id===id)writerActions.push(command.action);
       }
-      if(phase==="request"&&request.operation==="take"&&JSON.parse(request.payload).phase==="status")await Promise.race([held,new Promise<void>(resolve=>setTimeout(resolve,8000))]);
     });
     await confirmTradeAction(taker,`Lock ${amount} sats and accept offer`);
     if(!timeout){
@@ -85,7 +92,8 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       await expect(status).not.toContainText("Offer accepted");
       const animation=await status.locator(".trade-status-transition").evaluate(node=>getComputedStyle(node).animationName);
       expect(animation).toBe(makerRole==="buyer"?"none":"trade-status-arrive");
-      expect(writerActions[0]).toBe("claim");
+      expect(writerActions[0]).toBe("prepare:claim:0");
+      expect(writerActions).not.toContain("claim");
       resumeMatch();unhook?.();
     }
     await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("matched");

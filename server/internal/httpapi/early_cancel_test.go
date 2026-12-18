@@ -122,7 +122,7 @@ func TestEarlyCancellationExactPenaltyAndIndependentReturn(t *testing.T) {
 					t.Fatal("peer return lost funds or original locks")
 				}
 				// Completion is never inferred from an accepted cancellation command.
-				actor.call(t, "command", tradeSigned(actor, receipt.Trade, "complete", market.TradePayload{Operation: strings.Repeat("2", 64)}), 409, nil)
+				actor.call(t, "command", completionSigned(t, actor, receipt.Trade, strings.Repeat("2", 64)), 409, nil)
 			})
 		}
 	}
@@ -268,7 +268,7 @@ func TestIndependentReturnStandingDoesNotWaitForOfflinePeer(t *testing.T) {
 			leg.Observed = tx.UnsignedTx.TxHash().String()
 			d.EarlyCancellation.Returns[actor.actor] = leg
 			market.PutDetails(&current, d)
-			observed := tradeSigned(actor, current, "complete", market.TradePayload{Operation: leg.Observed})
+			observed := completionSigned(t, actor, current, leg.Observed)
 			applied, err := f.db.ApplyTrade(ctx, observed.Command, current, nil, time.Time{}, nil)
 			if err != nil || applied.Status != 200 || json.Unmarshal(applied.Body, &receipt) != nil {
 				t.Fatalf("commit independent return observation: %v, status %d", err, applied.Status)

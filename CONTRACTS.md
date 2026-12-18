@@ -346,10 +346,12 @@ and [wallet](web/src/trade/model.ts). The provider receives an ordinary
 two-input transaction. The Bitcoin script enforces the selected
 signers. It cannot check a payment report or a bank balance.
 
-The executing wallet saves the exact submission and final phase, then commits
-the verified provider response and final checkpoints through `prepared`.
-Its SQL receipt must match the saved finalize phase before dispatch; a lost
-reply is reconciled through the same command. The buyer can be offline.
+The executing wallet verifies the provider response and saves the exact
+submission and final checkpoints. It signs `prepared` and `complete` and
+sends them with finalization. The coordinator commits the exact preparation
+before calling Ark and checks the outputs before recording completion.
+The wallet independently verifies the receipts and outputs. Either party
+can recover after disconnecting. The buyer can be offline throughout.
 
 On reopening or phrase restore, the buyer recovers the saved preparation,
 including for completed trades. Ordinary release also requires the buyer's

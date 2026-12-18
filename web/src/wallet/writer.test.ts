@@ -116,15 +116,17 @@ test("submit and finalize dispatch preparation each need one coordinator wait", 
     actions.push(command.action);
     assert.equal(command.expected_fence,"7");
     assert.deepEqual(JSON.parse(payload),command.phase==="submit"?request:finalRequest);
-    return new Promise(resolve => { respond=() => resolve(Response.json({ arkTxid:command.operation_id })); });
+    return new Promise(resolve => { respond=() => resolve(Response.json(command.phase==="submit"?{arkTxid:command.operation_id}:{})); });
   };
   try {
     for (const phase of ["submit","finalize"] as const) {
-      const executing=client.execute("7","01".repeat(32),phase,phase==="submit"?request:finalRequest,await savedPhase(keys,"01".repeat(32),phase));
+      const id="01".repeat(32),bundle=await savedPhase(keys,id,phase);
+      const executing=phase==="submit"?client.execute("7",id,phase,request,bundle):client.execute("7",id,phase,finalRequest,bundle);
       await entered(()=>actions.length===(phase==="submit"?1:2));
       assert.equal(actions.length,phase==="submit"?1:2);
       respond();
-      assert.equal((await executing).arkTxid,"01".repeat(32));
+      const result=await executing;
+      if(phase==="submit")assert.equal(result?.arkTxid,id);
     }
     assert.deepEqual(actions,["dispatch","dispatch"]);
     console.info(JSON.stringify({ fixture:"writer dispatch preparation",phases:2,
@@ -500,6 +502,60 @@ test(`a short owned idle lease renews by exact fence and stops on conflict: ${ou
       if(outcome==="renewed")assert.equal(await writer.acquire("payment"),true);
     }
     assert.deepEqual(actions,["status","claim"]);
+  }finally{serviceReply=original;writer.close();}
+});
+}
+
+test("fresh Take claims its signed trade scope during admission without a separate writer request",async()=>{
+  const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),journal=savedTrade(scope);
+  const writer=new WriterSession(keys,{scope,journal:()=>journal,access:async()=>assert.fail("unexpected writer request")});
+  try{
+    const ready=await writer.prepareTake("take",true,async claim=>{
+      assert.ok(claim);
+      const {command}=claim,bytes=writerBytes(command);
+      assert.equal(command.action,"claim");
+      assert.equal(command.expected_fence,"0");
+      assert.equal(command.key,keys.coordinationPublicKey);
+      assert.deepEqual(command.scope,{trade_id:scope.trade_id,generation:scope.generation,actor:scope.actor});
+      assert.ok(ed25519.verify(unhex(claim.coordination_signature),bytes,unhex(command.key)));
+      assert.ok(ed25519.verify(unhex(claim.device_signature),bytes,unhex(command.device)));
+      assert.ok(ed25519.verify(unhex(claim.actor_signature!),bytes,unhex(scope.actor)));
+      assert.equal(writer.dispatchFence(),undefined);
+      return {signature:"verified",writer:{device:command.device,fence:"1",active_operation:"",expires_at:new Date(Date.now()+120_000).toISOString()}};
+    });
+    assert.equal(ready,true);
+    assert.equal(writer.dispatchFence("take"),"1");
+  }finally{writer.close();}
+});
+
+for(const outcome of ["restored","stale","newer fence","journal replaced","wrong device","no lease","busy","bad receipt"]){
+test(`Take admission preserves existing writer authority: ${outcome}`,async()=>{
+  const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply,calls:string[]=[];
+  let journal=savedTrade(scope);
+  const writer=session(keys,{scope,journal:()=>journal}),expires_at=new Date(Date.now()+120_000).toISOString();
+  serviceReply=async(_url,options)=>{
+    const {command}=JSON.parse(options!.body as string);
+    calls.push(command.action);
+    return Response.json({device:"other",fence:"2",active_operation:"",expires_at});
+  };
+  try{
+    const ready=writer.prepareTake("take",outcome!=="restored",async claim=>{
+      calls.push("prepare");
+      const signature="verified";
+      if(outcome==="restored"){assert.equal(claim,undefined);return {signature};}
+      assert.ok(claim);
+      if(outcome==="stale"||outcome==="busy")return {signature,writerError:{code:"writer_"+outcome,message:"Lease changed."}};
+      if(outcome==="no lease")return {signature};
+      if(outcome==="bad receipt")throw new Error("Invalid receipt");
+      if(outcome==="newer fence")await writer.status();
+      if(outcome==="journal replaced")journal=savedTrade(scope);
+      return {signature,writer:{device:outcome==="wrong device"?"other":claim.command.device,fence:"1",active_operation:"",expires_at}};
+    });
+    if(outcome==="busy")await assert.rejects(ready,{code:"writer_busy"});
+    else if(outcome==="bad receipt")await assert.rejects(ready,/Invalid receipt/);
+    else assert.equal(await ready,false);
+    assert.equal(writer.dispatchFence("take"),undefined);
+    assert.deepEqual(calls,["stale","restored","newer fence"].includes(outcome)?["prepare","status"]:["prepare"]);
   }finally{serviceReply=original;writer.close();}
 });
 }

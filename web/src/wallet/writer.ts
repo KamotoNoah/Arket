@@ -18,6 +18,10 @@ type WriterCommand = components["schemas"]["WriterCommand"];
 type WriterState = components["schemas"]["WriterState"];
 export type TradeWriterMode="fresh"|"take"|"paired";
 const leaseMarginMs=90_000;
+export type PayoutAuthorization={
+  commands:{preparation?:components["schemas"]["SignedTradeCommand"];completion:components["schemas"]["SignedTradeCommand"]};
+  receive:(receipts:components["schemas"]["FinalizationReceipts"])=>Promise<void>;
+};
 type WriterRequest =
   | {operation:"writer"; body:components["schemas"]["SignedWriterCommand"]}
   | {operation:"execute"; body:components["schemas"]["WriterExecution"]; event:string};
@@ -186,6 +190,32 @@ export class WriterSession {
       return this.status();
     }
   }
+  // The caller verifies the storage receipt before returning the claim reply.
+  // A retry with saved consent must recover the actual fence, never speculate.
+  async prepareTake(operation:string,fresh:boolean,prepare:(
+    claim?:components["schemas"]["SignedWriterCommand"]
+  )=>Promise<components["schemas"]["TakePreparation"]>){
+    const journal=this.options.journal?.();
+    if(!journal||!this.options.scope)return false;
+    await this.waitReconcile();
+    if(!this.current(journal))return false;
+    if(!fresh||this.view){
+      await prepare();
+      return this.current(journal)&&this.acquire(operation);
+    }
+    const order=++this.requestOrder;
+    const {writer,writerError}=await prepare(this.signed("claim","0"));
+    await this.waitReconcile();
+    if(!this.current(journal))return false;
+    if(writerError&&!writer){
+      if(writerError.code==="writer_stale")return this.acquire(operation);
+      throw Object.assign(new Error(`Writer coordination: ${writerError.message}`),{code:writerError.code});
+    }
+    if(!writer||writerError||writer.fence!=="1"||!this.owns(writer)||writer.active_operation!==""||
+      !(Date.parse(writer.expires_at)>Date.now()))return false;
+    this.accept(writer,order);
+    return this.matches(writer)&&!!this.dispatchFence(operation);
+  }
   // The margin applies when starting work. A pairing already in progress
   // and an active operation can continue under their exact dispatch fence.
   async acquire(operation?:string,mode?:TradeWriterMode){
@@ -247,16 +277,9 @@ export class WriterSession {
     if(!this.options.scope&&result.active_operation)
       throw Object.assign(new Error("Writer coordination: The device reported an unexpected active transaction. Check device status before continuing."),{code:"writer_uncertain"});
     if((action==="cancel"||action==="reconcile")&&operationID)this.cleared.add(operationID);
-    // A held idle status must not replace a newer active fence with the same
-    // fence number. Dispatch still rechecks authority under the database lock.
-    // A lookup started later can observe the old fence before claim commits.
-    // The committed higher fence wins; request order still protects same-fence
-    // active operations from delayed idle replies.
-    if(order>=this.acceptedOrder||this.view&&BigInt(result.fence)>BigInt(this.view.fence)){
-      this.acceptedOrder=Math.max(order,this.acceptedOrder);this.accept(result);
-      if(action==="reconcile"&&operationID&&order===this.requestOrder&&!result.active_operation)
-        this.reconciled={operation:operationID,order,state:result};
-    }
+    this.accept(result,order);
+    if(action==="reconcile"&&operationID&&order===this.requestOrder&&!result.active_operation)
+      this.reconciled={operation:operationID,order,state:result};
     return result;
   }
   status() {
@@ -270,7 +293,9 @@ export class WriterSession {
     const state = await this.status();
     return this.command("release", state.fence);
   }
-  execute(expectedFence:string,operationID:string,phase:"submit"|"finalize",request:Submit|{arkTxid:string;finalCheckpointTxs:string[]},bundle:RecoveryBundle|undefined,beforeSend?:()=>void) {
+  execute(expectedFence:string,operationID:string,phase:"submit",request:Submit,bundle:RecoveryBundle|undefined,beforeSend?:()=>void):Promise<PendingTx>;
+  execute(expectedFence:string,operationID:string,phase:"finalize",request:{arkTxid:string;finalCheckpointTxs:string[]},bundle:RecoveryBundle|undefined,beforeSend?:()=>void,payout?:PayoutAuthorization):Promise<void>;
+  execute(expectedFence:string,operationID:string,phase:"submit"|"finalize",request:Submit|{arkTxid:string;finalCheckpointTxs:string[]},bundle:RecoveryBundle|undefined,beforeSend?:()=>void,payout?:PayoutAuthorization) {
     // One request performs the current-fence check and SDK call under the same
     // coordinator lock. A delayed reply or metadata receipt grants no authority.
     const {scope}=this.options;
@@ -279,13 +304,18 @@ export class WriterSession {
     const recovery=coordinatorRecovery(this.keys,scope.authority,{trade_id:scope.trade_id,generation:scope.generation,
       operation_id:operationID,phase,request_digest:requestDigest},bundle);
     const authorization=this.signed("dispatch",expectedFence,operationID,phase,requestDigest);
-    return this.post({operation:"execute",body:{authorization,payload,recovery},event:bundle.event.id},beforeSend) as Promise<PendingTx>;
+    const response=this.post({operation:"execute",body:{authorization,payload,recovery,...payout?.commands},event:bundle.event.id},beforeSend);
+    return payout?response.then(payout.receive):response;
   }
   archiveAuthorization(){return this.signed("archive","0");}
   archive(after=""){
     return this.post({operation:"writer",body:this.signed("archive","0",after)}) as Promise<import("../api.gen").components["schemas"]["CoordinatorArchive"]>;
   }
-  private accept(result:WriterState){
+  private accept(result:WriterState,order:number){
+    // A later lookup may see the old fence before a claim commits. Higher
+    // fences win, but delayed idle replies cannot overwrite same-fence work.
+    if(order<this.acceptedOrder&&(!this.view||BigInt(result.fence)<=BigInt(this.view.fence)))return;
+    this.acceptedOrder=Math.max(order,this.acceptedOrder);
     if(this.view&&BigInt(result.fence)<BigInt(this.view.fence))return;
     if(result.active_operation&&this.cleared.has(result.active_operation))return;
     if(this.view&&(this.view.fence!==result.fence||this.view.owned!==this.owns(result)))this.options.journal?.()?.invalidateFinalize();

@@ -2,14 +2,15 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"slices"
 	"time"
 
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
+	"github.com/arkade-os/arkd/pkg/client-lib/types"
 )
 
 func (a *API) directTakeCall(ctx context.Context, session authSession, request wire.TakeRequest) (any, *applicationError) {
@@ -20,6 +21,16 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 	c := signed.Command
 	if _, ok := a.tradeAuthorization(session, signed); !ok {
 		return nil, &applicationError{403, "trade_signature", "Financial trade command is invalid for this persona."}
+	}
+	if claim := request.Claim; claim != nil {
+		w, r := claim.Command, signed.Recovery
+		if request.Phase != "prepare" || w.Action != "claim" || w.ExpectedFence != "0" || r == nil || w.Key != r.Account ||
+			w.Scope == nil || w.Scope.TradeId != c.TradeId || w.Scope.Generation != r.Generation || w.Scope.Actor != c.Actor {
+			return nil, &applicationError{400, "invalid_writer", "The initial writer claim must match this exact Take preparation."}
+		}
+		if failure := authenticateWriter(*claim); failure != nil {
+			return nil, failure
+		}
 	}
 	if request.Phase == "status" {
 		r := signed.Recovery
@@ -87,9 +98,15 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		if err != nil {
 			return nil, internalError(err)
 		}
-		// The wallet verifies this signature over its own exact recovery
-		// binding. Only the archive needs the encrypted payload.
-		return map[string]string{"signature": receipt.Signature}, nil
+		// Admission has committed the exact recovery and writer grant. Even
+		// if another device owns the lease the wallet still needs this receipt.
+		prepared := wire.TakePreparation{Signature: receipt.Signature}
+		if request.Claim != nil {
+			if failure := a.claimPreparedTake(ctx, request.Claim.Command, &prepared); failure != nil {
+				prepared.WriterError = &wire.Failure{Code: failure.Code, Message: failure.Message}
+			}
+		}
+		return prepared, nil
 	case "return":
 		retained, err := a.Store.HasCoordinatorRecovery(ctx, *recovery)
 		if err != nil {
@@ -153,4 +170,24 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 	default:
 		return nil, &applicationError{400, "take_phase", "Invalid direct take phase."}
 	}
+}
+
+func (a *API) claimPreparedTake(ctx context.Context, claim wire.WriterCommand, prepared *wire.TakePreparation) *applicationError {
+	if failure := a.writerScopeCall(ctx, claim, nil); failure != nil {
+		return failure
+	}
+	out, err := a.Store.Writer(ctx, claim)
+	if err != nil {
+		return internalError(err)
+	}
+	if out.Status == 200 {
+		err = json.Unmarshal(out.Body, &prepared.Writer)
+	} else {
+		err = json.Unmarshal(out.Body, &prepared.WriterError)
+	}
+	if err != nil {
+		prepared.Writer = nil
+		return internalError(err)
+	}
+	return nil
 }

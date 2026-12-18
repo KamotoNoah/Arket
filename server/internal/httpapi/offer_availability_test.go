@@ -60,7 +60,7 @@ func listedOffer(t *testing.T, role string, direct ...*wire.DirectFundingTerms) 
 }
 
 func TestDirectFundingStandingReservation(t *testing.T) {
-	api, maker, taker, listed, _, _ := listedOffer(t, "seller", &wire.DirectFundingTerms{FundingWindow: market.DefaultFundingWindow})
+	api, maker, taker, listed, _, reader := listedOffer(t, "seller", &wire.DirectFundingTerms{FundingWindow: market.DefaultFundingWindow})
 	ctx := context.Background()
 	d, err := market.ReadDetails(listed)
 	if err != nil {
@@ -128,7 +128,7 @@ func TestDirectFundingStandingReservation(t *testing.T) {
 				t.Fatal("exact admission retry changed:", err)
 			}
 			var pending wire.SignedTradeCommand
-			if err := api.Store.Pool.QueryRow(ctx, `SELECT signed FROM arket_v1.pending_takes WHERE actor=$1 AND operation=$2`, taker.actor, original.Funding).Scan(&pending); err != nil {
+			if err := api.Store.Pool.QueryRow(ctx, `SELECT signed FROM arket_v1.pending_observations WHERE actor=$1 AND operation=$2`, taker.actor, original.Funding).Scan(&pending); err != nil {
 				t.Fatal(err)
 			}
 			if pending.Command != a.signed.Command || pending.Signature != a.signed.Signature || pending.Recovery != nil || pending.TakeObservation != nil {
@@ -138,6 +138,13 @@ func TestDirectFundingStandingReservation(t *testing.T) {
 	}
 	var paused wire.Receipt
 	maker.call(t, "command", tradeSigned(maker, listed, "pause", offerGeneration(listed)), 200, &paused)
+	reads := reader.reads
+	if worked, err := api.checkPendingObservation(ctx); err != nil || !worked || reader.reads != reads {
+		t.Fatal("stale take should be retired without reading Ark", err)
+	}
+	if worked, err := api.checkPendingObservation(ctx); err != nil || worked {
+		t.Fatal("stale take remained in the observation queue", err)
+	}
 	if err = submit(prepare(paused.Trade, "4"), review); !errors.Is(err, store.ErrTakeAdmission) {
 		t.Fatal("paused listing admitted funding:", err)
 	}

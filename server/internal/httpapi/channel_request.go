@@ -82,7 +82,7 @@ func (input serviceInput) open(digest string) (string, bool) {
 
 func compressedTradeAction(action wire.TradeCommandAction) bool {
 	switch action {
-	case "funding", "publish", "pair_bond", "payout", "prepared", "release":
+	case "funding", "publish", "pair_bond", "payout", "release":
 		return true
 	}
 	return false

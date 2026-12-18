@@ -31,6 +31,26 @@ test("only authenticated details wake the buyer for an uncovered payout without 
   }
 });
 
+test("only unresolved finalizations need a receipt check on a cold terminal projection",async()=>{
+  const queue:(()=>Promise<void>)[]=[],calls:string[]=[];
+  const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>queue.push(work),
+    failed:(_,error)=>{throw error;},sync:async value=>{calls.push(value.id);return value;}});
+  const projection=ownedTrades({publish:()=>{},notifyWorker:async value=>worker.observe(value)});
+  try{
+    worker.expectReceipts("interrupted");
+    for(const id of ["other","interrupted"]){
+      const done={...trade(id,"8"),state:"completed" as const,details:"{}"};
+      projection.apply("cache",[done]);
+      assert.equal(queue.length,0);
+      projection.apply("detail",[done]);
+      while(queue.length)await queue.shift()!();
+      worker.observe(done);
+      assert.equal(queue.length,0);
+    }
+    assert.deepEqual(calls,["interrupted"]);
+  }finally{worker.close();}
+});
+
 test("a summary between details preserves the worker's last outstanding receipt check",async()=>{
   const queue:(()=>Promise<void>)[]=[],calls:string[]=[],notices:string[]=[];
   const worker=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),

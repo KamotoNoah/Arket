@@ -156,7 +156,7 @@ func testSellerPairing(t *testing.T, conflict bool) {
 	if err != nil || hidden.Released != nil || hidden.PairingConsent == nil || hidden.PairingConsent.Signature != receipt.Signature {
 		t.Fatal("peer received private wallet material or lost the receipt")
 	}
-	complete := tradeSigned(taker, peer, "complete", market.TradePayload{Operation: f.Operation})
+	complete := completionSigned(t, taker, peer, f.Operation)
 	taker.call(t, "command", complete, 409, nil)
 	if conflict {
 		// Move the fixture past the signed funding deadline without sleeping.

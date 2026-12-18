@@ -182,7 +182,7 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 			http.Error(w, "Invalid ruling signature.", 403)
 			return
 		}
-		res, failure := a.applyAuthenticatedTrade(ctx, signed, arbiter, heads)
+		res, failure := a.applyAuthenticatedTrade(ctx, signed, tradeAdmission{arbiter: arbiter, reviewed: heads})
 		if failure != nil {
 			fail(w, failure.Status, failure.Code, failure.Message)
 			return

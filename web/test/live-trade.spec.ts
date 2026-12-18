@@ -6,6 +6,7 @@ import {observeWallet,serviceRead,walletState} from "../../scripts/live-lightnin
 import {confirmTradeAction,openSavedTrade,navigate} from "../../scripts/live-browser";
 import {details} from "../src/trade/model";
 import type {Trade} from "../src/protocol";
+import type {components} from "../src/api.gen";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
 import {receiveArkAddress,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
@@ -55,7 +56,15 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
    await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");await navigate(page,"Market");
   });
-  f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="writer"&&!JSON.parse(request.payload).command?.scope?.trade_id)administrative.push("writer");});
+  const settlements:components["schemas"]["WriterExecution"][]=[];
+  f.serviceHook(async(request,phase)=>{
+   if(phase!=="request")return;
+   if(request.operation==="writer"&&!JSON.parse(request.payload).command?.scope?.trade_id)administrative.push("writer");
+   if(request.operation==="execute"){
+    const execution=JSON.parse(request.payload);
+    if(execution.preparation)settlements.push(execution);
+   }
+  });
   const config=await f.configuration();
   const options={url:f.url,arkURL:config.arkURL,makerRole,outcome,adminLogin:(page:typeof pages[number])=>loginFixtureAdmin(page,f.arbiterKey),stopAfterRuling};
   // Reopen an actually published offer: the runner must continue that trade,
@@ -66,13 +75,19 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    for(const page of pages){await page.reload();await unlockWallet(page);await navigate(page,"Market");}
    await runTradeJourney(pages[0],pages[1],{...options,resume:true},value=>results.push(value));
   }else if(interruption==="pairing"){
-   // Hold the exact pairing reply before interrupting completion.
-   const original=f.serviceRelay.beforeMessage!,service=(await(await fetch(f.url+"/service.json")).json()).service,held=new Map<string,import("nostr-tools/pure").Event>();let hold=false,pairing=false,holdCompletion=true;
+   // Interrupt the signed finalization after submission, before it reaches Ark.
+   const original=f.serviceRelay.beforeMessage!,service=(await(await fetch(f.url+"/service.json")).json()).service,held=new Map<string,import("nostr-tools/pure").Event>();let hold=false,pairing=false,blocked="";
    const stop=f.serviceHook(async(request,phase)=>{
+    if(phase==="request"&&pairing&&request.operation==="execute"){
+     const {authorization,completion}=JSON.parse(request.payload);
+     if(authorization.command.phase==="finalize"){
+      blocked=JSON.parse(completion.command.payload).operation;
+      return false;
+     }
+    }
     if(request.operation!=="command")return;
     const command=JSON.parse(request.payload).command;
     if(phase==="request"&&command.action==="pair_bond"){pairing=true;hold=true;}
-    if(phase==="request"&&command.action==="complete"&&holdCompletion)return false;
    });
    f.serviceRelay.beforeMessage=async message=>{
     const allowed=await original(message);
@@ -88,6 +103,8 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    await expect.poll(async()=>!!(await walletState(pages[1])).financialRecovery?.pending?.id).toBe(true);
    const pairingOperation=(await walletState(pages[1])).financialRecovery!.pending!.id;
    await expect.poll(()=>f.calls.submitArk,{timeout:30000}).toBe(3);
+   await expect.poll(()=>blocked,{timeout:15000}).toBe(pairingOperation);
+   expect(f.calls.finalizeArk).toBe(2);
    const before=await serviceRead<{trades:Trade[]}>(pages[1],"snapshot",{listed:false}),trade=before.trades.find(trade=>trade.state==="matched")!;
    expect(details(trade).outcome).toBe("pairing");expect(details(trade).locks).toHaveLength(2);
    await reopenWithoutDisplayHistory();
@@ -97,7 +114,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
     const {command}=JSON.parse(request.payload);
     if(command.trade_id===trade.id&&["funding","pair_bond"].includes(command.action))additionalAdmissions.push(command.action);
    });
-   holdCompletion=false;stop();
+   stop();
    await openSavedTrade(pages[1],trade.id);
    await expect.poll(async()=>details(await f.trade(trade.id)).makerBondPaired,{timeout:30000}).toBe(true);
    await expect.poll(async()=>(await walletState(pages[1])).availableSats,{timeout:30000}).toBe(String(250000-Number(trade.maker_bond_sats)-Number(trade.principal_sats)));
@@ -110,15 +127,26 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    expect(additionalAdmissions).toEqual([]);
   }else if(interruption==="observed"){
    await expect(runTradeJourney(pages[0],pages[1],options,value=>{if(value.phase==="sale principal"&&value.status==="starting")throw Error("fixture stop before principal");})).rejects.toThrow("fixture stop before principal");
+   // Ark indexes the payment but loses its acknowledgement. Only the wallet's
+   // exact output observation can now retry the signed completion.
+   f.loseArkFinalizeReply();
+   let conditional="",fallback="";
    const stop=f.serviceHook(async(request,phase)=>{
-    if(phase!=="request"||request.operation!=="command")return;
+    if(phase!=="request")return;
+    if(request.operation==="execute"){
+     const execution=JSON.parse(request.payload);
+     if(execution.authorization.command.phase==="finalize")conditional=JSON.stringify(execution.completion);
+    }
+    if(request.operation!=="command")return;
     const signed=JSON.parse(request.payload);
     if(signed.command.action==="complete"){
+     fallback=JSON.stringify(signed);
      await f.fulfillService(request,503,{code:"fixture_unavailable",message:"Fixture observed contribution notification unavailable."});return false;
     }
    });
    await confirmTradeAction(pages[1],/^Lock [0-9,]+ sats$/);
    await expect(pages[1].getByRole("alert")).toContainText("Fixture observed contribution notification unavailable");
+   expect(conditional).toBeTruthy();expect(fallback).toBe(conditional);
    const saved=await serviceRead<{trades:Trade[]}>(pages[1],"snapshot",{listed:false}),trade=saved.trades.find(trade=>trade.state==="matched")!;
    const operation=JSON.parse(details(trade).pairingConsent!.command.payload).operation;expect(operation).toBeTruthy();
    expect(details(trade).locks).toHaveLength(2);expect(f.calls.submitArk).toBe(3);expect(f.calls.finalizeArk).toBe(3);
@@ -185,6 +213,14 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    await runTradeJourney(pages[0],pages[1],{...options,resume:true,stopAfterRuling:false},value=>results.push(value));
   }
   expect(results.at(-1)).toMatchObject({status:"financial outcome observed",makerRole,outcome,tradeState:outcome==="release"?"completed":outcome==="cancel"?"refunded":"resolved"});
+  const settlement=settlements[0];
+  expect(settlement?.authorization.command.phase).toBe("finalize");
+  const prepare=settlement.preparation!.command,complete=settlement.completion!.command;
+  expect(prepare.action).toBe("prepared");expect(complete.action).toBe("complete");
+  expect(JSON.parse(complete.payload).operation).toBe(settlement.authorization.command.operation_id);
+  expect(new Set(settlements.map(execution=>execution.completion?.command.command_id)).size).toBe(1);
+  expect(f.serviceCalls.filter(call=>call.operation==="command"&&(call.action==="prepared"||call.command===complete.command_id))).toEqual([]);
+  expect((await f.commandResult(complete)).trade.state).toBe(results.at(-1)!.tradeState);
   await expect(runTradeJourney(pages[0],pages[1],{...options,resume:true},()=>{})).rejects.toThrow(/No unfinished trade/);
   // Publication, taker contribution, maker pairing and settlement.
    expect(f.calls.submitArk).toBe(4);expect(f.calls.finalizeArk).toBe(f.calls.submitArk);expect(administrative).toEqual([]);

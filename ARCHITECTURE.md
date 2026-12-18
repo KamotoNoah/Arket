@@ -504,7 +504,13 @@ remains usable when they leave:
 - Commit immutable verified preparation through the signed `prepared` command and SQL
   owner (one in trade details, or one per independent early-return leg), binding operation,
   trade/generation, network/service, authorized inputs, outputs, fees and recipient. The
-  executor verifies that receipt against its saved finalize phase before dispatch.
+  executor saves the exact authorization before transmission. The coordinator
+  commits it before provider dispatch. The wallet verifies the returned receipt.
+- The wallet can attach the signed completion for that precise revision and
+  operation. The coordinator records it only after independent Ark observation.
+  An interrupted observation uses the [same worker as a funded take](server/internal/httpapi/pending_observations.go).
+  The wallet retains each command separately and checks the outputs locally
+  before accepting the completion receipt.
 - On unlock, reconnect and fresh restore, recover membership, verify the approvals
   and `prepared` material, and save the recipient phase in the encrypted journal.
   This also applies to terminal trades and older memberships outside recent pages.

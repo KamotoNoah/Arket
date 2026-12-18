@@ -54,14 +54,14 @@ CREATE TABLE arket_v1.offer_cycles (
  PRIMARY KEY(trade_id,generation)
 );
 
-CREATE TABLE arket_v1.pending_takes (
+CREATE TABLE arket_v1.pending_observations (
  actor text NOT NULL, command_id text NOT NULL, trade_id text NOT NULL,
  revision bigint NOT NULL, operation text NOT NULL, signed jsonb NOT NULL,
  account text NOT NULL, recovery_id text NOT NULL, expires_at timestamptz NOT NULL,
  due timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(actor,command_id)
 );
-CREATE INDEX pending_takes_due ON arket_v1.pending_takes(due);
-CREATE INDEX pending_takes_operation ON arket_v1.pending_takes(operation);
+CREATE INDEX pending_observations_due ON arket_v1.pending_observations(due);
+CREATE INDEX pending_observations_operation ON arket_v1.pending_observations(operation);
 
 CREATE TABLE arket_v1.commands (
  actor text NOT NULL,

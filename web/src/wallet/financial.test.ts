@@ -138,12 +138,12 @@ for(const mode of ["ready","coalesced hints","relay unavailable","writer changed
 test(`finalize requires a fresh exact durable preparation and authority: ${mode}`,async()=>{
  const f=await fixture();let ready=false,scope="writer:1",lose=mode==="lost reply",invalidateTransport=mode==="reconnect at transport";
  const authorize=async(_id:string,phase:string)=>{if(phase==="finalize"&&!ready)throw new Error("Exact preparation has not committed.");};
- const transport={...f.sdk.transport,async finalizeTx(id:string,cps:string[]){
+ const transport=(journal:FinancialJournal)=>({...f.sdk.transport,async finalizeTx(id:string,cps:string[]){
   if(invalidateTransport){invalidateTransport=false;f.journal.invalidateFinalize();}
-  f.journal.checkFinalize(id);await f.sdk.transport.finalizeTx(id,cps);
+  journal.checkFinalize(id);await f.sdk.transport.finalizeTx(id,cps);
   if(lose){lose=false;throw new Error("fixture lost finalize reply");}
- }};
- const provider=(journal=f.journal,recover=false)=>journaledOffchainProvider(transport,journal,authorize,f.reconcile,f.observe,recover?transport:undefined,()=>scope);
+ }});
+ const provider=(journal=f.journal,recover=false)=>journaledOffchainProvider(transport(journal),journal,authorize,f.reconcile,f.observe,recover?transport(journal):undefined,()=>scope);
  try{
   const p=provider(),response=await f.submit(p),cps=await f.finalCheckpoints(response);
   if(mode==="relay unavailable")f.b.rejectWrites=true;
@@ -166,7 +166,7 @@ test(`finalize requires a fresh exact durable preparation and authority: ${mode}
   }
   ready=true;
   if(mode==="changed outcome"||mode==="writer changed during authorization"||mode==="reconnect during authorization"){
-   const changed=journaledOffchainProvider(transport,f.journal,async()=>{
+   const changed=journaledOffchainProvider(transport(f.journal),f.journal,async()=>{
     if(mode==="changed outcome")throw new Error("Financial payout authority changed");
     if(mode==="writer changed during authorization")scope="writer:2";else f.journal.invalidateFinalize();
    },f.reconcile,f.observe,undefined,()=>scope);
@@ -174,6 +174,11 @@ test(`finalize requires a fresh exact durable preparation and authority: ${mode}
   }
   if(mode==="reconnect at transport"){
    await assert.rejects(next.finalizeTx(f.id,cps),/authority changed/);assert.equal(f.sdk.calls.finalize.length,0);next=provider(f.journal,true);
+   f.journal.beginFinalize();
+   assert.throws(()=>f.journal.checkFinalize(f.id),/current operation/);
+   invalidateTransport=true;
+   await assert.rejects(next.finalizeTx(f.id,cps),/authority changed/);
+   assert.equal(f.sdk.calls.finalize.length,0,"a recovery transmission may be the first disclosure");
   }
   if(mode==="lost reply"){
    await assert.rejects(next.finalizeTx(f.id,cps),/lost finalize reply/);await f.journal.reconcile(f.observe);

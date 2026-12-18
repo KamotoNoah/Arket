@@ -106,7 +106,7 @@ func (s *Store) CheckSchema(ctx context.Context) error {
 SELECT descriptor,last_index FROM arket_v1.treasury LIMIT 0;
 SELECT listing FROM arket_v1.events LIMIT 0;
 SELECT trade_id,generation,maker,standing_window,snapshot FROM arket_v1.offer_cycles LIMIT 0;
-SELECT trade_id,revision,operation FROM arket_v1.pending_takes LIMIT 0;
+SELECT actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at,due FROM arket_v1.pending_observations LIMIT 0;
 SELECT trade_id,dispute_id,participant,ordinal,message_id,author,cipher,signature,created_at FROM arket_v1.case_chat LIMIT 0;
 SELECT arket_v1.escrow_follow_up_due(details) FROM arket_v1.trades LIMIT 0;
 SELECT point,trade_id,generation,operation_id FROM arket_v1.trade_bitcoin_inputs LIMIT 0;

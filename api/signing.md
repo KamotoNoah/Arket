@@ -137,6 +137,31 @@ after checking the current fence. A durable attempt without a result remains
 uncertain. Preflight failures stay never started. The separate `receipt` service
 operation reads saved marketplace commands.
 
+A payout `finalize` may also carry two separately signed trade commands.
+The wallet saves them before sending the request.
+
+- `preparation` is the `prepared` command with its encrypted recovery. Only
+  `execute` accepts it. The coordinator verifies the payout and commits the
+  exact final checkpoints under the current device fence before calling Ark.
+  Pairing, maker withdrawal and a payout with a committed preparation omit it.
+- `completion` is the `complete` command. Its exact payload is
+  `JSON.stringify({generation,operation})`. It names the current trade
+  revision, plus one when this request commits a new preparation. It can
+  record only the already approved execution for this actor and transaction.
+
+The coordinator saves the completion authorization in the same write that
+marks finalization started. It checks the exact outputs after the provider
+reply. If observation is delayed or the process restarts, the existing
+observation worker can retry the signed transition for up to ten minutes.
+It never resends a payment. A changed revision ends that authority.
+The wallet can still reconcile the operation and obtain its receipts later.
+
+The finalize payload returns `preparation` with its `recovery` signature
+when requested and `completion` when accepted. Each receipt is independently
+readable by signed command. The wallet verifies its preparation receipt and
+observes the expected outputs itself before accepting completion. A missing
+completion receipt leaves the exact signed command available for recovery.
+
 The recovery envelope binds network, coordinator authority, account, participant,
 trade/generation, operation/phase, exact request digest, authorized recipient and
 encrypted bundle digest. Account and participant Ed25519 signatures authenticate
@@ -310,7 +335,7 @@ and the original is at most 32 times the member size. Only these inputs qualify.
 
 - `execute` with a signed `dispatch`
 - `take` with a signed `match` in the `prepare` or `return` phase
-- `command` with action `funding`, `publish`, `pair_bond`, `payout`, `prepared` or `release`
+- `command` with action `funding`, `publish`, `pair_bond`, `payout` or `release`
 
 Pinned NIP-44/NIP-59 libraries transport custom kind 58724 rumors. Base64 encode
 the complete message once and split it into 16,000-character parts
@@ -349,6 +374,11 @@ are not a command prerequisite.
 
 For a new offer, the taker signs the exact contribution and its full return.
 The prepare phase retains the required admission and recovery before dispatch.
+A fresh taker can include a signed `claim` for fence zero in this request.
+The coordinator checks its account, actor, trade and generation, then grants
+the lease only after admission. The response carries the storage signature
+and either `writer` or `writerError`. A stale claim leaves admission intact.
+Recovery checks the active writer before submitting any funds.
 It refuses a new take if any normal settlement output would be below 330 sats.
 The independently observed contribution can match while the maker is offline.
 The match command freezes the amount and funding window under the offer lock.

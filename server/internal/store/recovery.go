@@ -166,7 +166,7 @@ ON CONFLICT(actor,command_id) DO UPDATE SET status=excluded.status WHERE arket_v
 	if err != nil {
 		return value, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.pending_takes(actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at)
+	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.pending_observations(actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, c.Actor, c.CommandId, c.TradeId, c.ExpectedRevision, funding, consent, r.Account, market.RecoveryID(r), asOf.Add(market.RateQuoteLifetime))
 	if err != nil {
 		return value, err
@@ -316,8 +316,8 @@ func (s *Store) ReadTakeStatus(ctx context.Context, c wire.TradeCommand, recover
  (EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$7 AND command_id=$8 AND digest=$9 AND status=202) AND
   EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$11 AND command_id=$12 AND digest=$3 AND status=202)),
  EXISTS(SELECT 1 FROM arket_v1.trades WHERE id=$10 AND taker<>$1),
- EXISTS(SELECT 1 FROM arket_v1.pending_takes p JOIN arket_v1.trades t ON t.id=p.trade_id
- WHERE p.actor=$1 AND p.command_id=$2 AND p.expires_at>now() AND t.state='listed' AND t.revision=p.revision)`,
+ EXISTS(SELECT 1 FROM arket_v1.pending_observations p JOIN arket_v1.trades t ON t.id=p.trade_id
+ WHERE p.actor=$1 AND p.command_id=$2 AND p.account=$7 AND p.recovery_id=$8 AND p.expires_at>now() AND t.state='listed' AND t.revision=p.revision)`,
 		c.Actor, c.CommandId, market.TradeDigest(c), authority, "take-return:"+operation, "take-refused:"+c.CommandId,
 		recovery.Account, market.RecoveryID(recovery), market.RecoveryDigest(recovery), c.TradeId, market.TradeWriterKey(recovery.Account, c.TradeId, recovery.Generation), "take-writer:"+operation).Scan(&receipt, &authorized, &refused, &prepared, &status.OtherWinner, &awaiting)
 	if err != nil {

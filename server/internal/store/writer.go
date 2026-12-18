@@ -249,31 +249,37 @@ func applyWriter(ctx context.Context, tx pgx.Tx, key string, c wire.WriterComman
 // CheckTrade only inspects the signed payload and the supplied participant view.
 type TradeDispatch struct {
 	wire.StoredCoordinatorRecovery
+	Completion *wire.SignedTradeCommand
 	CheckTrade func(trade wire.Trade, matchedTakeReturn bool) error
 }
 
 // All reads under the writer and input locks use the session that owns them.
 // Requesting a second connection here can exhaust even a multi-connection pool
 // when several independent writers dispatch at once.
-func (d *TradeDispatch) check(ctx context.Context, q rowQuerier, c wire.WriterCommand) error {
+func (d *TradeDispatch) check(ctx context.Context, q rowQuerier, c wire.WriterCommand, replay bool) error {
 	grant, err := takeWriterGrant(ctx, q, c)
 	if err != nil {
 		return err
 	}
 	if grant != nil {
-		if c.OperationId != grant.Return {
-			return nil
+		standalone := c.OperationId != grant.Return
+		if !standalone {
+			if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=200)`,
+				d.Recovery.Authority, "take-return:"+grant.Funding).Scan(&standalone); err != nil {
+				return err
+			}
 		}
-		var authorized bool
-		if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=200)`,
-			d.Recovery.Authority, "take-return:"+grant.Funding).Scan(&authorized); err != nil {
-			return err
-		}
-		if authorized {
+		if standalone {
+			if d.Completion != nil {
+				return errors.New("a take grant cannot authorize trade completion")
+			}
 			return nil
 		}
 		// A winner's cancellation can share the losing return's transaction ID.
 		// Without that return authorization, require the committed cancellation.
+	}
+	if replay {
+		return nil
 	}
 	trade, err := participantTrade(ctx, q, []string{c.Scope.Actor}, c.Scope.TradeId, false)
 	if err != nil {
@@ -287,7 +293,8 @@ func (d *TradeDispatch) check(ctx context.Context, q rowQuerier, c wire.WriterCo
 // preparation/status response cannot provide this exclusion. A crash or lost
 // acknowledgement leaves durable attempted evidence; it never permits resending.
 func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatch TradeDispatch, ready func(context.Context) error, effect func(context.Context) ([]byte, error), inputs ...string) (returned Result, returnedErr error) {
-	if c.Action != "dispatch" || c.Scope == nil || dispatch.CheckTrade == nil || dispatch.Signature == "" {
+	if c.Action != "dispatch" || c.Scope == nil || dispatch.CheckTrade == nil || dispatch.Signature == "" ||
+		dispatch.Completion != nil && (c.Phase != "finalize" || dispatch.Completion.Command.Action != "complete") {
 		return Result{}, errors.New("execution requires a trade dispatch, its recovery receipt and a payout check")
 	}
 	key := market.WriterKey(c)
@@ -347,6 +354,11 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatc
 		return Result{}, err
 	}
 	if saved != nil {
+		if dispatch.Completion != nil {
+			if err = dispatch.check(ctx, conn, c, true); err != nil {
+				return result(409, wire.Failure{Code: "invalid_completion", Message: "The saved operation does not authorize trade completion."}), nil
+			}
+		}
 		return Result{Status: 200, Body: saved, Timing: readEffectTiming(timing), Replayed: true}, nil
 	}
 	if started {
@@ -355,7 +367,7 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatc
 		out.Replayed = true
 		return out, nil
 	}
-	err = dispatch.check(ctx, conn, c)
+	err = dispatch.check(ctx, conn, c, false)
 	sdkStart := time.Now()
 	if err == nil {
 		err = ready(ctx)
@@ -366,8 +378,23 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatc
 	preflightTime := time.Since(sdkStart)
 	// Autocommit before transport. The operation remains fenced even if this
 	// process disappears immediately after the write or during the SDK call.
-	if _, err = conn.Exec(ctx, `UPDATE arket_v1.writer_operations SET effect_started=true WHERE key=$1 AND operation_id=$2 AND phase=$3`, key, c.OperationId, c.Phase); err != nil {
+	start := `UPDATE arket_v1.writer_operations SET effect_started=true WHERE key=$1 AND operation_id=$2 AND phase=$3 AND NOT effect_started`
+	args := []any{key, c.OperationId, c.Phase}
+	if signed := dispatch.Completion; signed != nil {
+		// Arm observation and finalization together. Never retry the financial
+		// effect, even when the provider reply or this process is lost.
+		start = `WITH armed AS (` + start + ` RETURNING operation_id)
+ INSERT INTO arket_v1.pending_observations(actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at,due)
+ SELECT $4,$5,$6,$7,operation_id,$8,$9,$10,now()+interval '10 minutes',now()+interval '8 seconds' FROM armed`
+		cmd := signed.Command
+		args = append(args, cmd.Actor, cmd.CommandId, cmd.TradeId, cmd.ExpectedRevision, signed, dispatch.Recovery.Account, market.RecoveryID(dispatch.Recovery))
+	}
+	tag, err := conn.Exec(ctx, start, args...)
+	if err != nil {
 		return Result{}, err
+	}
+	if tag.RowsAffected() != 1 {
+		return Result{}, errors.New("writer operation could not be armed")
 	}
 	sdkStart = time.Now()
 	body, effectErr := effect(ctx)

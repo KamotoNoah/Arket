@@ -6,6 +6,7 @@ import {
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {hex} from "../src/protocol";
+import type {components} from "../src/api.gen";
 import {boardingFixture} from "./boarding-fixture";
 import {details,checkpointTrade,verifyTradeConsent} from "../src/trade/model";
 import {deriveKeys} from "../src/wallet/keys";
@@ -66,7 +67,12 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   const adversity=makerRole==="seller"&&canceller==="taker";
   let drop=false,refuse=adversity;
   const commands:string[]=[];
+  const finalizations=new Map<string,components["schemas"]["WriterExecution"]>();
   const stop=f.serviceHook(async(request,phase)=>{
+   if(phase==="request"&&request.operation==="execute"){
+    const execution=JSON.parse(request.payload),writer=execution.authorization.command;
+    if(writer.scope?.trade_id===id&&writer.phase==="finalize")finalizations.set(writer.operation_id,execution);
+   }
    if(!["command","receipt"].includes(request.operation))return;const signed=JSON.parse(request.payload);
    if(signed.command?.action!=="cancel_early")return;
    if(phase==="request")commands.push(JSON.stringify(signed));
@@ -140,6 +146,15 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe("refunded");
   const final=await f.trade(id);verifyTradeConsent(checkpointTrade(final));expect(Object.values(details(final).earlyCancellation!.returns).every(leg=>!!leg.observed)).toBe(true);
   const finalTerms=details(final),peer=peerActor===final.maker?finalTerms.maker:finalTerms.taker!;
+  for(const [owner,leg]of Object.entries(finalTerms.earlyCancellation!.returns)){
+   const execution=finalizations.get(leg.observed!);
+   if(leg.batch){expect(execution).toBeUndefined();continue;}
+   expect(execution?.preparation?.command).toMatchObject({actor:owner,trade_id:id,action:"prepared"});
+   expect(execution?.completion?.command).toMatchObject({actor:owner,trade_id:id,action:"complete"});
+   expect(JSON.parse(execution!.completion!.command.payload)).toEqual({generation:finalTerms.generation,operation:leg.observed});
+   expect(JSON.parse(execution!.payload).finalCheckpointTxs).toEqual(leg.preparation!.checkpoints);
+  }
+  expect(finalizations.size).toBe(swept?1:2);
   const returns=new Set(Object.values(finalTerms.earlyCancellation!.returns).map(leg=>leg.observed));
   const received=f.coins.filter(coin=>returns.has(coin.outpoint.txid)&&coin.script===hex(ArkAddress.decode(peer.address).pkScript))
     .reduce((total,coin)=>total+BigInt(coin.amount),0n);
@@ -191,13 +206,24 @@ test("the buyer can observe a complete seller pairing with the seller offline",a
   await reviewFundedTake(buyer);
   await confirmFundedTake(buyer);
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("matched");
-  // Ark completes pairing while the maker's completion notice is interrupted.
+  // Ark accepts pairing while its index is unavailable to the coordinator.
+  // Interrupt the maker's fallback after the wallet observes the output.
   const beforePairing=f.calls.finalizeArk;
+  let conditional="",fallback="";
   const stop=f.serviceHook(async(request,phase)=>{
-    if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="complete")return false;
+   const input=JSON.parse(request.payload);
+   if(request.operation==="execute"&&input.authorization.command.phase==="finalize"){
+    if(phase==="request"){conditional=JSON.stringify(input.completion);f.vtxoOutage(true);}
+    if(phase==="reply")f.vtxoOutage(false);
+   }
+   if(phase==="request"&&request.operation==="command"&&input.command?.action==="complete"){
+    fallback=JSON.stringify(input);return false;
+   }
   });
   await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
   await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(beforePairing+1);
+  await expect.poll(()=>fallback,{timeout:15000}).toBeTruthy();
+  expect(fallback).toBe(conditional);
   const pairing=details(await f.trade(id));
   expect(pairing.outcome).toBe("pairing");
   const pairedOutput=JSON.parse(pairing.pairingConsent!.command.payload).operation;

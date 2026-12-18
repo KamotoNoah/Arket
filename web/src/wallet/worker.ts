@@ -1047,6 +1047,8 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       if(review||!needsPendingDetail(saved))continue;
       if(takeID)pendingTakes.push(takeID);
       pendingTradeIDs.push(id);
+      if(command.action==="prepared"||command.action==="complete")
+        tradeFollowUpFor(owner,session).expectReceipts(id);
       if(command.action==="chat"&&connection&&financialJournal&&recoveryReaders?.active&&outbox)
         trades().resumeChat(saved);
       if(offerAvailability(command.action))pendingAvailability.push({id,action:command.action,revision:command.expected_revision});
