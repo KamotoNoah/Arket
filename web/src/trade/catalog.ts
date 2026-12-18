@@ -27,7 +27,9 @@ export function currencyMinor(value:string,code:string):string {
  if(!new RegExp(`^(0|[1-9][0-9]{0,10})(?:\\.[0-9]{1,${Math.max(1,precision)}})?$`).test(value)||precision===0&&value.includes("."))
   throw new Error(`Enter ${code} with ${precision?`up to ${precision} decimal places`:"no decimal places"}.`);
  const [whole,fraction=""]=value.split("."),minor=BigInt(whole)*10n**BigInt(precision)+BigInt(fraction.padEnd(precision,"0")||"0");
- if(minor<1n||minor>1_000_000_000n)throw new Error("The payment amount is outside this beta’s supported range.");
+ const minimum=1n,maximum=1_000_000_000n;
+ if(minor<minimum||minor>maximum)
+  throw new Error(`Enter a payment amount between ${minorText(minimum.toString(),code)} and ${minorText(maximum.toString(),code)} ${code}.`);
  return minor.toString();
 }
 export function minorText(minor:string,code:string) {

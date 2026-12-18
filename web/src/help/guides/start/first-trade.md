@@ -1,16 +1,16 @@
 # Before your first trade
 
-Herb Rabbit buys 100,000 sats from Sofa Owl for $100 by bank transfer. Both traders need Bitcoin in Arket for a deposit.
+Both traders need Bitcoin in Arket for a deposit. In this example, Herb Rabbit buys 100,000 sats from Sofa Owl for $100 by bank transfer.
 
 ## Get your wallet ready
+
+> **Bitcoin mainnet** uses real money. If Arket shows **Mutinynet**, use only test sats and simulate the bank transfer. If you’re unsure which network you’re using, verify the app or site before funding your wallet.
 
 Each trader locks a [5% deposit](../market/deposits-fees.md) of 5,000 sats. Owl also needs the 100,000 sats for sale.
 
 1. Choose **Create wallet**, save your recovery phrase and set a password. If you’ve used Arket before, unlock your wallet or [restore it](../wallet/backups.md#move-to-a-new-device).
 2. Open **Receive** on Home. You can [fund your wallet](../wallet/receive.md) from another Ark wallet, over Lightning or with an on-chain deposit.
 3. Check your available balance. If you’re short, you can also [add the missing sats from the offer](../wallet/receive.md#fund-a-trade). Allow for any fees.
-
-> Trading on **Mutinynet**? Use test sats and simulate the bank transfer. Never send real money.
 
 ## Find or post an offer
 

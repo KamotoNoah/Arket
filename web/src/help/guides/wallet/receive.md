@@ -1,10 +1,12 @@
 # Send, receive or withdraw Bitcoin
 
-You trade with sats in your Ark wallet. Open Receive to see which methods your provider supports. Check the network before sending.
+You trade with sats in your Ark wallet. Open Receive to see which methods your provider supports.
+
+> Check that both wallets use the same network before sending. Use real bitcoin only on **Bitcoin mainnet**. If Arket shows **Mutinynet**, use test sats only.
 
 ## Fund a trade
 
-To buy 100,000 sats by taking a seller’s offer, you’ll need [5,000 sats for the deposit](../market/deposits-fees.md) in your available balance.
+For example, taking a seller’s offer for 100,000 sats with a [5% deposit](../market/deposits-fees.md) requires 5,000 available sats.
 
 If you have 2,500 sats available, tap **Receive 2,500 sats** in the offer. The QR code includes the shortfall. A partial deposit reduces the suggested amount. Check any earlier invoice or shared code before paying again.
 
@@ -25,8 +27,6 @@ For **Lightning**, Arkade Money issues an invoice and delivers the funds to your
 A receiving fee can leave you short of the deposit. Check **You receive in Ark** when a quote is available. Wait for the Ark funds to appear in your available balance before trading.
 
 For an **on-chain deposit**, choose **Bitcoin**. Keep Arket open after confirmation so it can convert the deposit to Ark. Only free conversions run automatically. Otherwise, **Review conversion** shows the fee and what you’ll receive.
-
-> If Arket shows **Mutinynet**, use test sats only.
 
 ## Open a request to pay someone
 

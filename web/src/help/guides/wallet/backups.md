@@ -18,6 +18,8 @@ Locking your phone or restarting the mobile app requires another unlock. Switchi
 
 ## Move to a new device
 
+Use the same network and market coordinator you used on the old device. Never enter a mainnet recovery phrase in a test build.
+
 Let pending copies finish on the old device if you can. Your new phone needs to know which sats you’ve already committed.
 
 1. On the new device, choose **Restore wallet → Restore an Arket account**.
