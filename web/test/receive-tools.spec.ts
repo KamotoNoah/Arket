@@ -1,11 +1,15 @@
 import {expect} from "@playwright/test";
 import {test} from "./module-test";
 
-test("receive shares its exact QR, records distinct payments, and scans with the fallback",async({page,moduleURL})=>{
+test("receive shares its exact QR, records distinct payments, and scans without a native detector",async({page,moduleURL})=>{
     await page.goto(moduleURL);
     await page.addStyleTag({url:"/src/ui/screens.css"});
     const mount=(canShare:boolean)=>page.evaluate(async supported=>{
-      Object.defineProperty(window,"BarcodeDetector",{value:undefined});
+      // Some Android WebViews advertise this API but abort the app on use.
+      Object.defineProperty(window,"BarcodeDetector",{get(){
+        document.body.dataset.nativeDetector="probed";
+        throw new Error("Unsafe barcode provider");
+      }});
       const shared:ShareData[]=[];
       Object.defineProperty(navigator,"share",{value:async(data:ShareData)=>{
         shared.push(data);
@@ -56,24 +60,37 @@ test("receive shares its exact QR, records distinct payments, and scans with the
     await receipt.getByRole("button",{name:"Done"}).click();
     await expect(view).toBeFocused();
     await expect(page.locator("[data-receive-code]")).toHaveText(request);
-    // Feed the actual rendered QR, including its center logo, to the fallback scanner.
-    const image=await qr.screenshot();
-    await page.evaluate(async png=>{
+    // Start with a blank preview, cancel, then scan the actual displayed QR
+    // (including its center logo). Both streams must stop on their own.
+    const camera=await page.evaluateHandle(async png=>{
       const img=new Image();
       img.src="data:image/png;base64,"+png;
       await img.decode();
       const canvas=document.createElement("canvas");
       canvas.width=canvas.height=320;
-      const draw=()=>canvas.getContext("2d")!.drawImage(img,0,0,320,320);
+      const tracks:MediaStreamTrack[]=[];
       Object.defineProperty(navigator.mediaDevices,"getUserMedia",{value:async()=>{
         const stream=canvas.captureStream(10);
-        const timer=setInterval(draw,100);
-        document.querySelector("video")?.addEventListener("emptied",()=>clearInterval(timer),{once:true});
+        tracks.push(...stream.getTracks());
         return stream;
       }});
-    },image.toString("base64"));
-    await page.getByRole("button",{name:"Scan",exact:true}).click();
-    await expect(page.getByLabel("Recipient",{exact:true})).toHaveValue(request);
+      return {tracks,scan:()=>canvas.getContext("2d")!.drawImage(img,0,0,320,320)};
+    },(await qr.screenshot()).toString("base64"));
+    const states=()=>camera.evaluate(({tracks})=>tracks.map(track=>track.readyState));
+    const scan=page.getByRole("button",{name:"Scan",exact:true});
+    const recipient=page.getByLabel("Recipient",{exact:true});
+    await scan.click();
+    await expect.poll(states).toEqual(["live"]);
+    await page.getByRole("button",{name:"Stop scanning"}).click();
+    await expect.poll(states).toEqual(["ended"]);
+    await expect(recipient).toHaveValue("");
+    await scan.click();
+    await expect.poll(states).toEqual(["ended","live"]);
+    await camera.evaluate(({scan})=>scan());
+    await expect(recipient).toHaveValue(request);
+    await expect.poll(states).toEqual(["ended","ended"]);
+    await expect(page.getByLabel("Camera preview")).toHaveCount(0);
+    await expect(body).not.toHaveAttribute("data-native-detector");
 
     await page.reload();
     await mount(false);

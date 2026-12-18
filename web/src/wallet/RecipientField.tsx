@@ -2,56 +2,52 @@ import {useEffect,useId,useRef,useState} from "react";
 import {ClipboardPaste,ScanLine} from "lucide-react";
 import {Button} from "../ui/controls";
 
-type Detector={detect:(source:HTMLVideoElement)=>Promise<{rawValue:string}[]>};
-type DetectorAPI={new(options:{formats:string[]}):Detector;getSupportedFormats:()=>Promise<string[]>};
-const barcode=()=>(globalThis as typeof globalThis&{BarcodeDetector?:DetectorAPI}).BarcodeDetector;
-
 // Camera ownership is confined to this explicit input tool. It cannot dispatch
 // a payment; a result goes through the same destination parser as typed text.
 function Camera({onRead,onError,onClose}:{onRead:(value:string)=>void;onError:()=>void;onClose:()=>void}){
   const video=useRef<HTMLVideoElement>(null);
   useEffect(()=>{
-    let closed=false,stream:MediaStream|undefined,frame=0;
-    const stop=()=>{cancelAnimationFrame(frame);stream?.getTracks().forEach(track=>track.stop());};
+    const source=video.current!;
+    let closed=false,stream:MediaStream|undefined,timer=0;
+    const stop=()=>{
+      closed=true;
+      clearTimeout(timer);
+      stream?.getTracks().forEach(track=>track.stop());
+      stream=undefined;
+    };
     void (async()=>{
       try{
-        const API=barcode();
-        const formats=await API?.getSupportedFormats().catch(():string[]=>[]);
-        const detector=API&&formats?.includes("qr_code")?new API({formats:["qr_code"]}):undefined;
-        const decode=detector?undefined:(await import("jsqr")).default;
-        const canvas=decode?document.createElement("canvas"):undefined;
-        const context=canvas?.getContext("2d",{willReadFrequently:true});
+        // Probing native barcode support can terminate Android WebView.
+        // Load the same local decoder used for shared payment images.
+        const {default:decode}=await import("jsqr");
         if(closed)return;
-        let lastRead=-Infinity;
+        const canvas=document.createElement("canvas");
+        const context=canvas.getContext("2d",{willReadFrequently:true});
+        if(!context)return onError();
         stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"},audio:false});
-        if(closed){stop();return;}
-        video.current!.srcObject=stream;
-        await video.current!.play();
-        const read=async()=>{
+        if(closed)return stop();
+        source.srcObject=stream;
+        await source.play();
+        const read=()=>{
           if(closed)return;
           try{
-            const source=video.current!;
-            let value:string|undefined;
-            if(source.readyState>=2&&performance.now()-lastRead>=120){
-              lastRead=performance.now();
-              if(detector)value=(await detector.detect(source))[0]?.rawValue;
-              else if(canvas&&context&&decode&&source.videoWidth&&source.videoHeight){
-                const scale=Math.min(1,800/Math.max(source.videoWidth,source.videoHeight));
-                canvas.width=Math.max(1,Math.round(source.videoWidth*scale));
-                canvas.height=Math.max(1,Math.round(source.videoHeight*scale));
-                context.drawImage(source,0,0,canvas.width,canvas.height);
-                value=decode(context.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height)?.data;
-              }
+            const {videoWidth,videoHeight}=source;
+            if(source.readyState>=2&&videoWidth&&videoHeight){
+              const scale=Math.min(1,800/Math.max(videoWidth,videoHeight));
+              const width=Math.max(1,Math.round(videoWidth*scale)),height=Math.max(1,Math.round(videoHeight*scale));
+              if(canvas.width!==width)canvas.width=width;
+              if(canvas.height!==height)canvas.height=height;
+              context.drawImage(source,0,0,width,height);
+              const value=decode(context.getImageData(0,0,width,height).data,width,height)?.data;
+              if(value){stop();onRead(value);return;}
             }
-            if(closed)return;
-            if(value){stop();onRead(value);return;}
-            frame=requestAnimationFrame(()=>void read());
-          }catch{if(!closed){stop();onError();}}
+            timer=window.setTimeout(read,120);
+          }catch{stop();onError();}
         };
-        await read();
+        read();
       }catch{if(!closed){stop();onError();}}
     })();
-    return ()=>{closed=true;stop();};
+    return stop;
   },[]);
   return <div className="recipient-camera" role="group" aria-label="Scan payment QR code">
     <video ref={video} muted playsInline aria-label="Camera preview"/>

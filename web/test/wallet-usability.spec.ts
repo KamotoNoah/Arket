@@ -25,10 +25,6 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     // updates. Only display replies are controlled; transport stays real.
     await context.addInitScript(()=>{
       Object.defineProperty(navigator,"clipboard",{configurable:true,value:{readText:async()=>{throw new DOMException("Denied","NotAllowedError");}}});
-      Object.defineProperty(window,"BarcodeDetector",{configurable:true,value:class {
-        static async getSupportedFormats(){return ["qr_code"];}
-        async detect(){return [];}
-      }});
       Object.defineProperty(navigator.mediaDevices,"getUserMedia",{configurable:true,value:async()=>{throw new DOMException("Denied","NotAllowedError");}});
       const app=window as unknown as ReviewWindow,Native=Worker;
       let worker:Worker,last:WalletState,patch:Partial<WalletState>={},hold=false;
