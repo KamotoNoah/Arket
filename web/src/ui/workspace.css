@@ -469,10 +469,10 @@
    Keep one line for a delayed hint so typing never moves the composer. */
 .trade-actions:has(> .buyer-wallet-wait) { border-bottom-color: transparent; }
 .buyer-wallet-wait { min-block-size: var(--chat-deadline-space); width: min(100%, 560px); text-align: start; }
-/* Keep the composer in place between loading, an empty log and new messages.
-   A seller can use the same space for reading until replies unlock. */
+/* Fit a short exchange without moving the composer as messages arrive.
+   Leave room for the keyboard on short screens. */
 .chat-history {
-  --compact-chat: clamp(84px, 10dvh, 112px);
+  --compact-chat: clamp(84px, 19dvh, 160px);
   display: flex;
   flex-direction: column;
   min-height: var(--compact-chat);
@@ -498,6 +498,7 @@
 }
 .chat-transcript[tabindex="0"] { overscroll-behavior: contain; }
 .chat-transcript.is-expanded { flex-basis: auto; max-height: min(55dvh, 560px); }
+.chat-transcript > .caption:only-child { margin-block: auto; text-align: center; }
 .chat-message {
   flex-shrink: 0;
   align-self: flex-start;

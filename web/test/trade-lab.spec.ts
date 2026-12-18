@@ -179,7 +179,7 @@ for(const width of [1440,390])test(`compact trade confirmation, empty chat and p
   await expect(messages).toHaveText("Agree with seller on where to send the payment");
   const composer=page.getByLabel("Message",{exact:true});
   const start=await composer.boundingBox();
-  expect((await messages.boundingBox())!.height).toBeLessThanOrEqual(90);
+  expect((await messages.boundingBox())!.height).toBeLessThanOrEqual(160);
   await uiCapture(page,`compact-trade/${width}`,"empty-chat",true);
   await composer.fill("Hello");
   await page.getByRole("button",{name:"Send",exact:true}).click();
@@ -718,6 +718,11 @@ for(const width of [320,390,768,1100])test(`trade conversation keeps payment abo
     await expect(page.locator(".trade-deadline")).not.toContainText("Asia/Tokyo");
     const chat=page.getByRole("region",{name:"Chat",exact:true}),log=page.getByRole("log",{name:"Trade messages",exact:true});
     await expect(page.getByLabel("Message",{exact:true})).toBeVisible();
+    // The sample payment instructions and reply fit together on a typical phone.
+    if(width>=390){
+      await expect(log.locator(".chat-message")).toHaveCount(2);
+      await expect.poll(()=>log.evaluate(node=>node.scrollHeight-node.clientHeight)).toBe(0);
+    }
     await expect(page.getByRole("list",{name:"Trade progress"})).toHaveCount(0);
     const actions=page.getByRole("region",{name:"Next trade action",exact:true});
     const positions=await Promise.all([actions,chat,terms].map(part=>part.boundingBox()));
@@ -736,7 +741,7 @@ for(const width of [320,390,768,1100])test(`trade conversation keeps payment abo
     await expect(page.getByLabel("Message",{exact:true})).toBeFocused();
     await expect(page.getByLabel("Message",{exact:true})).toHaveValue("");
     const box=await log.evaluate(node=>({client:node.clientHeight,scroll:node.scrollHeight}));
-    expect(box.client).toBeLessThanOrEqual(280);expect(box.scroll).toBeGreaterThan(box.client*2);
+    expect(box.client).toBeLessThanOrEqual(160);expect(box.scroll).toBeGreaterThan(box.client*2);
     expect(Math.abs((await chat.boundingBox())!.height-positions[1]!.height)).toBeLessThan(4);
     expect(await page.evaluate(()=>document.documentElement.scrollHeight)).toBeLessThanOrEqual(before+120);
     if(width===390){
@@ -1158,8 +1163,10 @@ test("seller-maker can read chat before funding and write while the buyer wallet
   await expect(room.getByRole("progressbar")).toHaveCount(0);
   expect(await composer.boundingBox()).toEqual(position);
   await expect(composer).toBeFocused();
-  await page.getByRole("button",{name:"Simulate buyer wallet returning"}).click();
+  // An incoming wallet update shouldn't scroll to the lab controls or steal focus.
+  await page.getByRole("button",{name:"Simulate buyer wallet returning"}).dispatchEvent("click");
   await expect(status).toHaveText(["Waiting for the buyer to report payment."]);
+  await expect(composer).toBeFocused();
   await expect(composer).toHaveValue("Here are my details");
   expect(Math.abs((await composer.boundingBox())!.y-position!.y)).toBeLessThan(4);
   expect(Math.abs(await chat.evaluate(el=>el.clientHeight)-reserved)).toBeLessThan(4);

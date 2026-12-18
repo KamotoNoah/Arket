@@ -149,10 +149,10 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     for (const page of [buyer, seller]) await expect(page.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
     await expect(buyer.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
     await expect(buyer.getByRole("log",{name:"Trade messages"})).toHaveText("Agree with seller on where to send the payment");
-    // The compact log reserves room for the first message, including its author.
+    // Reserve room for a short exchange while keeping the composer in view.
     const logHeight=(await buyer.getByRole("log",{name:"Trade messages"}).boundingBox())!.height;
-    expect(logHeight).toBeGreaterThanOrEqual(54);
-    expect(logHeight).toBeLessThanOrEqual(112);
+    expect(logHeight).toBeGreaterThanOrEqual(140);
+    expect(logHeight).toBeLessThanOrEqual(160);
     await expect(buyer.getByLabel("Message",{exact:true})).toBeInViewport({ratio:1});
     await expect(room).toHaveAttribute("data-trade-state","funded",{timeout:30000});
     const funded = await f.trade(id!);
