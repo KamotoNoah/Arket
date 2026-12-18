@@ -863,6 +863,35 @@ async function retainApproval(journal:FinancialJournal,f:ApprovalFixture,snapsho
   return financialPSBT(payout.signedArkTx).id;
 }
 
+for(const outcome of ["verified","ineligible","session changed"] as const)
+test(`buyer signing overlaps seller lock verification without committing early (${outcome})`,{timeout:15000},async t=>{
+  const f=await tradeCryptoFixture("seller"),account=crypto.randomUUID();
+  t.after(()=>f.close());
+  const journal=new FinancialJournal(account,f.buyer.recovery);
+  const trade={...f.trade,state:"matched" as const,details:JSON.stringify({...f.data,payout:undefined,releaseConsent:undefined})};
+  let ready!:()=>void,release!:()=>void,observing=false,closed=false;
+  const signed=new Promise<void>(resolve=>{ready=resolve;}),held=new Promise<void>(resolve=>{release=resolve;});
+  const approval=prepareBuyerApproval(f.wallet,f.buyer,f.buyerMember,trade,journal,{
+    observe:async()=>{observing=true;await held;if(outcome==="ineligible")throw new Error("ineligible");return 123;},
+    destination:async()=>{assert.ok(observing);ready();return "fixture";},
+    current:()=>{if(closed)throw new Error("session changed");},
+  });
+  await Promise.race([signed,approval]);
+  assert.equal(journal.operations.size,0);
+  assert.deepEqual(await localRecovery(account),[]);
+  closed=outcome==="session changed";
+  release();
+  if(outcome==="verified"){
+    const {payout,expiry}=await approval;
+    assert.equal(expiry,123);
+    assert.ok(await recoveryRecord(account,`financial:${financialPSBT(payout.signedArkTx).id}:submit`));
+  }else{
+    await assert.rejects(approval,{message:outcome});
+    assert.equal(journal.operations.size,0);
+    assert.deepEqual(await localRecovery(account),[]);
+  }
+});
+
 test("replacement approval retries reuse the signed payout for the exact renewed inputs",async()=>{
   const f=await tradeCryptoFixture(),account=crypto.randomUUID();
   try{
@@ -872,14 +901,16 @@ test("replacement approval retries reuse the signed payout for the exact renewed
     delete f.data.paymentReport;
     f.trade.state="funded";
     await renewEscrowFixture(f);
-    const first=await prepareBuyerApproval(f.wallet,f.buyer,f.buyerMember,f.trade,journal,async()=>"fixture",()=>{});
+    const checks={observe:async()=>undefined,current:()=>{}};
+    const {payout:first}=await prepareBuyerApproval(f.wallet,f.buyer,f.buyerMember,f.trade,journal,
+      {...checks,destination:async()=>"fixture"});
     const id=financialPSBT(first.signedArkTx).id;
     const record=await recoveryRecord(account,`financial:${id}:submit`);
     assert.ok(record);
     assert.notEqual(id,old);
     const restored=new FinancialJournal(account,f.buyer.recovery,await localFinancialReservations(account,f.buyer.recovery));
-    const retry=await prepareBuyerApproval(f.wallet,f.buyer,f.buyerMember,{...f.trade,revision:"99"},restored,
-      async()=>assert.fail("retry should reuse the saved destination"),()=>{});
+    const {payout:retry}=await prepareBuyerApproval(f.wallet,f.buyer,f.buyerMember,{...f.trade,revision:"99"},restored,
+      {...checks,preSigned:f.early,destination:async()=>assert.fail("retry should reuse the saved destination")});
     assert.deepEqual(retry,first);
     assert.equal((await recoveryRecord(account,`financial:${id}:submit`))?.event.id,record.event.id);
     assert.equal(restored.operations.size,2);

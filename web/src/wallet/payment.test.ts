@@ -27,17 +27,27 @@ test("saved input observation checks exact eligibility without selecting its own
       return {vtxos:coins,...(paginated?{page:{current:0,total:1}}:{})};
     }}} as unknown as Wallet;
   await assert.rejects(requireFreshInputs(wallet,sdk.request,{coins:[],until:Date.now()-1}),/expired/);
+  const pairing={operation:financialPSBT(sdk.request.signedArkTx).id,coins:original,started:Date.now(),tick:performance.now()};
+  await requireFreshInputs(wallet,sdk.request,pairing);
+  assert.equal(reads,0,"immediate co-signature reuses the observed exact inputs");
+  for(const invalid of [{operation:"ff".repeat(32)},{started:Date.now()-2000},{started:Date.now()+10000},{tick:performance.now()-2000}]){
+    await requireFreshInputs(wallet,sdk.request,{...pairing,...invalid,coins:[]});
+  }
+  assert.equal(reads,4,"different operation, delay or clock change requires fresh observation");
+  reads=0;
   await requireFreshInputs(wallet,sdk.request);
-  for(const patch of [{isSpent:true},{isSwept:true},{script:"5120"+"00".repeat(32)},{value:1}]){
+  for(const patch of [{isSpent:true},{isSwept:true},{script:"5120"+"00".repeat(32)},{value:1},{assets:[{assetId:"ab".repeat(32),amount:1n}]}]){
     coins=original.map(coin=>({...coin,...patch}));
+    await assert.rejects(requireFreshInputs(wallet,sdk.request,{...pairing,coins}),/not currently eligible/);
     await assert.rejects(requireFreshInputs(wallet,sdk.request),/not currently eligible/);
   }
   for(const invalid of [[],[...original,...original]]){
     coins=invalid;await assert.rejects(requireFreshInputs(wallet,sdk.request),/incomplete or duplicated/);
+    await assert.rejects(requireFreshInputs(wallet,sdk.request,{...pairing,coins}),/incomplete or duplicated/);
   }
   coins=original;paginated=true;
   await assert.rejects(requireFreshInputs(wallet,sdk.request),/incomplete or duplicated/);
-  assert.equal(reads,8);
+  assert.equal(reads,9);
 });
 async function fixture() {
   const operator=SingleKey.fromRandomBytes(),operatorKey=hex(await operator.xOnlyPublicKey());

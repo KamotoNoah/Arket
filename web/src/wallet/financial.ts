@@ -480,9 +480,24 @@ export class FinancialJournal {
     const {tx}=validateFunding(request,funding);
     return this.prepare(tx.id,{stage:"submit",protocol:"arket.market.v1",request,funding});
   }
+  // Submit and finalize reopen the same seller pairing. Only its immutable
+  // signatures and terms can be reused. A new journal starts without proof.
+  private verifiedPairing?:{digest:string;id:string};
+  verifyPayment(request:Submit,payment:TradePayment){
+    if(payment?.snapshot?.maker_role!=="seller"||payment.takeFunding||details(payment.snapshot).outcome!=="pairing")
+      return verifyTradePayment(request,payment).tx.id;
+    const digest=recoveryDigest({request,payment});
+    if(this.verifiedPairing?.digest===digest){
+      checkPaymentFields(payment);
+      return this.verifiedPairing.id;
+    }
+    const id=verifyTradePayment(request,payment).tx.id;
+    this.verifiedPairing={digest,id};
+    return id;
+  }
   async preparePayment(request:Submit,payment:TradePayment,current:()=>void=()=>{}) {
-    const {tx}=verifyTradePayment(request,payment);
-    return this.prepare(tx.id,{stage:"submit",protocol:"arket.market.v1",request,payment},current);
+    const id=this.verifyPayment(request,payment);
+    return this.prepare(id,{stage:"submit",protocol:"arket.market.v1",request,payment},current);
   }
   async prepare(id: string, value: FinancialRecord,current:()=>void=()=>{},retained?:LoadedPhase) {
     if(value.stage==="superseded"&&(!this.operations.get(id)||!supersedesApproval(this.operations.get(id)!,this.operations.get(value.replacement))))

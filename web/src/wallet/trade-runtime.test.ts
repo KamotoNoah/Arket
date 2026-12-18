@@ -1315,7 +1315,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
     preparations++;
     assert.equal(execution.automaticSale,mode==="seller authorized reserve");
     assert.ok(Date.parse(expiresAt)>Date.now()+60_000,"renew the near-expiry writer lease before preparing wallet inputs");
-    return mixed!.payout;
+    return {payout:mixed!.payout,pairing:{operation:pairOperationID,started:Date.now(),tick:performance.now(),coins:mixed!.coins}};
    },
    async fundTrade(){assert.fail("pairing and the sale must share one transaction");},
    async tradePayout(_m:unknown,snapshot:Trade,payout:import("../trade/model").Payout,_take:undefined,execution:import("./ark").TradeExecution){

@@ -10,6 +10,7 @@ import {offchainFixture,fixtureStanding} from "../../test/offchain-fixture";
 import {signDirectFixture,tradeCryptoFixture} from "../../test/trade-fixture";
 import {details,fundingTarget,selectTradeAmount,settlementPlan,tradeCommandSlot,verifyTradeConsent} from "../trade/model";
 import {hex} from "../protocol";
+import {requireFreshInputs} from "./payment";
 import {PinnedArkProvider,walletNetwork} from "./ark";
 import {escrowContract} from "./contracts";
 import {FinancialJournal,localFinancialReservations,validateFunding} from "./financial";
@@ -77,7 +78,10 @@ async function fixture(observed=true){
   } as unknown as Wallet;
   return {seller,trade,plan,journal,provider,txid,request,funding,coin,member,restored,repo,swaps,draft,selected:()=>selected,
     reload:()=>localFinancialReservations(seller.accountID,seller.recovery),
-    pair:(automaticSale=true,current=plan,authorize:()=>Promise<void>=async()=>{})=>provider.pairSale(member,current,actor.signer,{automaticSale,authorize}),
+    pair:(automaticSale=true,current=plan,authorize:()=>Promise<void>=async()=>{})=>provider.pairSale(member,current,actor.signer,{automaticSale,async authorize(){
+      await authorize();
+      return [{...current.locks[0],isSpent:false,isUnrolled:false,createdAt:new Date(),status:{confirmed:true}}];
+    }}),
     close(){actor.raw.fill(0);f.close();}};
 }
 
@@ -109,7 +113,9 @@ test("publication reserves the precise wallet output across reload and pairs onl
     const expected=[{txid:f.txid,vout:1}];
     assert.deepEqual(reservedInputs(f.journal.operations.values()),expected);
     assert.deepEqual(await f.repo.getLockedVtxoOutpoints(),expected);
-    const payout=await f.pair();
+    const {payout,pairing}=await f.pair();
+    assert.equal(pairing.operation,financialPSBT(payout.signedArkTx).id);
+    await requireFreshInputs(f.provider.wallet!,withholdCheckpoints(payout),pairing);
     assert.deepEqual(parseSubmit(payout).inputs.map(({txid,vout})=>({txid,vout})),[{txid:f.txid,vout:0},...expected]);
     assert.equal(financialPSBT(payout.signedArkTx).getOutput(0).amount,105000n);
     const spend={stage:"submit" as const,protocol:"arket.market.v1" as const,request:withholdCheckpoints(payout),payment:{destination:f.member.address,
@@ -240,7 +246,8 @@ test("automatic funding cannot use another publication, changed mandate, short-l
     const more=atRate("99000");
     await assert.rejects(f.pair(true,more),/reserve/);
     assert.equal(f.selected(),0);
-    const manual=await f.pair(false,more);
+    const {payout:manual,pairing}=await f.pair(false,more);
+    await requireFreshInputs(f.provider.wallet!,withholdCheckpoints(manual),pairing);
     assert.equal(financialPSBT(manual.signedArkTx).getOutput(0).amount,BigInt(more.trade.principal_sats)+5000n);
     assert.equal(f.selected(),1);
   }finally{f.close();}

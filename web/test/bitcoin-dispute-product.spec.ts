@@ -135,7 +135,7 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
    // shares. Preserve them during Bitcoin approval, execution and fresh restore.
    const snapshot={...f.trade,state:"funded" as const,details:JSON.stringify({...f.data,outcome:undefined,ruling:undefined,rulingConsents:undefined})};
    await prepareBuyerApproval(f.wallet,keys,member,snapshot,new FinancialJournal(keys.accountID,keys.recovery),
-     async()=>wallet.address,()=>{});
+     {observe:async()=>undefined,destination:async()=>wallet.address,current:()=>{}});
   }
   const replicas=new RecoveryReplicas(routes,keys.recovery);
   try{for(const saved of await localRecovery(keys.accountID))await replicas.checkpoint(saved.event,saved.parts);}

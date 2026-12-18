@@ -102,7 +102,20 @@ for(const [values,change] of [[[100000],0n],[[60000,50000],10000n]] as [number[]
       const snapshot=checkpointTrade(settlementPlan(trade,{outcome:"pairing",pairingConsent}));
       const request=withholdCheckpoints(released);
       const payment={destination:member.address,member,snapshot,pendingProof:released.pendingProof,checkpointTxs:released.checkpointTxs};
-      verifyTradePayment(request,payment);
+      const journal=new FinancialJournal(f.seller.accountID,f.seller.recovery);
+      await journal.preparePayment(request,payment);
+      const saved=await journal.saved(tx.id,"submit");
+      assert.ok(saved?.stage==="submit"&&saved.payment);
+      assert.equal(journal.verifyPayment(saved.request,saved.payment),tx.id);
+      // The same transaction ID does not authenticate signatures, checkpoint
+      // shares, the pending proof or the maker's consent.
+      assert.equal(financialPSBT(payout.signedArkTx).id,tx.id);
+      assert.throws(()=>journal.verifyPayment({...request,signedArkTx:payout.signedArkTx},payment));
+      assert.throws(()=>journal.verifyPayment(request,{...payment,checkpointTxs:payout.checkpointTxs}));
+      assert.throws(()=>journal.verifyPayment(request,{...payment,pendingProof:payout.pendingProof}));
+      assert.throws(()=>journal.verifyPayment(request,{...payment,snapshot:{...snapshot,principal_sats:"1"}}));
+      const extra={...payment,owned:undefined};
+      assert.throws(()=>journal.verifyPayment(request,extra),/unsupported instructions/);
       const forged={...payment,owned:[0]};
       assert.throws(()=>verifyTradePayment(request,forged),/unsupported instructions/);
       assert.throws(()=>verifyMixedPayment(plan,released,f.buyerMember));

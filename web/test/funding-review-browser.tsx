@@ -31,14 +31,14 @@ export async function fundingReviewProbe(scenario:Scenario){
  const ready=new Promise<void>(resolve=>{release=resolve;});
  const calls:string[]=[];
  const actions:TradeRoomActions={...wallet,prepareTrade:async()=>{},
-  prepareMarketplace:async()=>{preparations++;if(scenario!=="retry"&&scenario!=="pending-match")await ready;},
+  prepareMarketplace:async()=>{preparations++;if(scenario!=="retry"&&scenario!=="pending-match"&&scenario!=="late-pairing")await ready;},
   tradeAction:async({action,trade,fundingClosure})=>{
    if(action==="sync"){
     if(details(trade).funding){checks++;throw new FinancialPending("Checking saved deposit.");}
     return {};
    }
    calls.push(fundingClosure?"closure":action);
-   if(scenario==="pending-match")await ready;
+   if(scenario==="pending-match"||scenario==="late-pairing")await ready;
    if(scenario==="return-retry"&&calls.length===1)throw Error("Return unavailable.");
    if(scenario==="retry")throw new PublishRefusal({kind:"wallet"},"Could not publish.");
    return {};
@@ -76,11 +76,24 @@ export async function fundingReviewProbe(scenario:Scenario){
  try{
   if(scenario==="late-pairing"){
    now=LAB_TIME;
+   const before=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"});
+   const paired=labFixture({scene:"seller-funded",maker:"seller",viewer:"seller"});
    const reported=labFixture({scene:"payment_sent",maker:"seller",viewer:"seller"});
-   const id=reported.trade.id;
-   await show({value:reported.trade,owner:reported.actor,next:{...reported.state,
-    tradeFeedback:{[id]:{id,stage:"Securing your trade…",pending:true,intent:"secure",phase:"matched"}}}});
-   return {release:!!button("Release Bitcoin"),stale:host.textContent?.includes("Locking your Bitcoin")};
+   const status=()=>host.querySelector("#trade-next-action")?.textContent;
+   const pending=(value:typeof trade)=>show({value,owner:before.actor,next:{...before.state,
+    tradeFeedback:{[value.id]:{id:value.id,stage:"Securing your trade…",pending:true,intent:"secure",phase:"matched"}}}});
+   await show({value:before.trade,owner:before.actor,next:before.state});
+   await click("Lock 100,000 sats");await click("Confirm and secure trade");
+   const locking=status();
+   await pending(paired.trade);
+   const duringCommand=status();
+   await act(async()=>release());
+   const duringFeedback=status();
+   await act(async()=>root.render(null));
+   await show({value:paired.trade,owner:paired.actor,next:paired.state});
+   const reopened=status();
+   await pending(reported.trade);
+   return {calls,locking,duringCommand,duringFeedback,reopened,release:!!button("Release Bitcoin"),stale:host.textContent?.includes("Locking your Bitcoin")};
   }
   if(scenario==="pending-match"){
    const offer={...trade,minimum_sats:"80000",details:JSON.stringify({...terms,minimumFiat:"8000"})};

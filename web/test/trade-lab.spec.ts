@@ -628,9 +628,23 @@ test("seller can review a release while chat fails on a phone",async({page})=>{
   await expect(page.getByText("Trade complete.",{exact:true})).toBeVisible();
 });
 
+test("seller maker sees one status while the buyer’s wallet is away",async({page})=>{
+  await page.clock.install();
+  await page.goto("/__dev/trade-lab?frame=1&state=seller-funded&maker=seller&viewer=seller");
+  const status=page.locator(".trade-action-feedback").getByRole("status");
+  const waiting="Your Bitcoin is locked. Waiting for the buyer’s wallet.";
+  await expect(status).toHaveText([waiting]);
+  await page.clock.fastForward(9000);
+  await expect(page.getByRole("progressbar",{name:"Securing trade funds"})).toBeVisible();
+  await expect(status).toHaveText([waiting]);
+  await page.getByRole("button",{name:"Simulate buyer wallet returning"}).click();
+  await expect(status).toHaveText(["Waiting for the buyer to report payment."]);
+});
+
 test("seller can open a dispute before the buyer authorizes payout",async({page})=>{
   await page.setViewportSize({width:390,height:844});
   await page.goto("/__dev/trade-lab?frame=1&state=seller-funded&maker=buyer&viewer=seller");
+  await expect(page.locator("#trade-next-action")).toHaveText("Securing your trade…");
   await expect(page.getByRole("button",{name:/Dispute available at/})).toBeDisabled();
   await page.getByRole("button",{name:"Advance to funding deadline"}).click();
   await page.getByRole("button",{name:"Open dispute",exact:true}).click();

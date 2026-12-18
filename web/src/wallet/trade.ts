@@ -183,7 +183,12 @@ export async function buildSellerPairing(wallet:Pick<Wallet,"serverUnrollScript"
 }
 
 export async function signPayout(wallet:Wallet,keys:WalletKeys,member:TradeMember,value:TradeInput,previous?:Payout):Promise<Payout>{
-  const plan=settlementPlan(value),d=plan.details,withdrawal=d.outcome==="withdrawal",role=roleOf(plan,member.actor);
+  return signPlannedPayout(wallet,keys,member,settlementPlan(value),previous);
+}
+
+async function signPlannedPayout(wallet:Wallet,keys:WalletKeys,member:TradeMember,plan:SettlementPlan,
+  previous?:Payout,prepared?:ReturnType<typeof payoutTemplate>):Promise<Payout>{
+  const d=plan.details,withdrawal=d.outcome==="withdrawal",role=roleOf(plan,member.actor);
   if(d.renewedRelease&&(d.outcome||plan.state!=="releasing"||role!=="seller"||!previous))
     throw new Error("Renewed settlement requires the seller and the co-signed payout.");
   if(d.outcome==="early_refund"&&(role!==d.executor||!previous))throw new Error("Financial early return requires its owner and exact approval.");
@@ -196,7 +201,7 @@ export async function signPayout(wallet:Wallet,keys:WalletKeys,member:TradeMembe
     verifyReleaseConsent(plan,previous,d);
   }
   const started=performance.now();
-  const template=payoutTemplate(wallet,plan),identity=escrowSigner(keys,member);
+  const template=prepared??payoutTemplate(wallet,plan),identity=escrowSigner(keys,member);
   try{
     // The buyer can sign the exact return proposal with their cancellation
     // consent. Execution still requires both signed consents and the seller.
@@ -209,13 +214,31 @@ export async function signPayout(wallet:Wallet,keys:WalletKeys,member:TradeMembe
   }finally{identity.raw.fill(0);timings.sdkPreparationMs+=performance.now()-started;}
 }
 
-// A quiet renewal can leave earlier approvals in the journal at the same
-// generation. A retry must disclose the exact approval for the new inputs.
 export async function prepareBuyerApproval(wallet:Wallet,keys:WalletKeys,member:TradeMember,value:TradeInput,
-  journal:FinancialJournal,destination:()=>Promise<string>,current:()=>void,preSigned?:Payout){
+  journal:FinancialJournal,{observe,destination,current,preSigned}:{
+    observe:()=>Promise<number|undefined>;destination:()=>Promise<string>;current:()=>void;preSigned?:Payout;
+  }){
   const plan=settlementPlan(value),d=plan.details;
   if(d.outcome||roleOf(plan,member.actor)!=="buyer"||member.id!==plan.trade.id||member.generation!==d.generation)
     throw new Error("Financial payout needs the current buyer's approval.");
+  // Sign locally while checking both outputs. Only a current, verified
+  // observation may let the approval reach the journal or the coordinator.
+  const [locks,candidate]=await Promise.allSettled([
+    observe(),buyerApprovalCandidate(wallet,keys,member,plan,journal,destination,current,preSigned),
+  ]);
+  current();
+  if(locks.status==="rejected")throw locks.reason;
+  if(candidate.status==="rejected")throw candidate.reason;
+  const {payout,request,payment}=candidate.value;
+  await journal.preparePayment(request,payment,current);
+  return {payout,expiry:locks.value};
+}
+
+// A quiet renewal can leave earlier approvals in the journal at the same
+// generation. A retry must disclose the exact approval for the new inputs.
+async function buyerApprovalCandidate(wallet:Wallet,keys:WalletKeys,member:TradeMember,plan:SettlementPlan,
+  journal:FinancialJournal,destination:()=>Promise<string>,current:()=>void,preSigned?:Payout){
+  const d=plan.details;
   const template=d.readinessProof?payoutTemplate(wallet,plan):undefined;
   const id=template?.arkTx.id??[...journal.operations.values()].find(op=>{
     const saved=op.stages.get("submit"),payment=saved?.stage==="submit"?saved.payment:undefined;
@@ -232,14 +255,12 @@ export async function prepareBuyerApproval(wallet:Wallet,keys:WalletKeys,member:
       throw new Error("Financial saved buyer approval differs from the exact secured contributions.");
     const payout={...saved.request,checkpointTxs:retained.checkpointTxs,pendingProof:retained.pendingProof};
     validatePayoutBundle(plan,payout,template??payoutTemplate(wallet,plan),[participant(plan,"buyer",d).key]);
-    await journal.preparePayment(saved.request,saved.payment,current);
-    return payout;
+    return {payout,request:saved.request,payment:retained};
   }
   if(id&&journal.operations.has(id))throw new Error("Financial trade buyer authorization is missing.");
-  const payout=preSigned??await signPayout(wallet,keys,member,plan);
-  await journal.preparePayment(withholdCheckpoints(payout),
-    {destination:await destination(),member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval"},current);
-  return payout;
+  const payout=preSigned??await signPlannedPayout(wallet,keys,member,plan,undefined,template);
+  return {payout,request:withholdCheckpoints(payout),payment:{destination:await destination(),member,
+    snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval" as const}};
 }
 
 export async function signTakeReturn(wallet:Wallet,keys:WalletKeys,member:TradeMember,candidate:Trade,locks:LockedOutput[]):Promise<Payout>{

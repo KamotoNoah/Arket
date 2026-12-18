@@ -59,21 +59,17 @@ function offerDuration(seconds:number,adjective=false){
 const statusText=(message?:string)=>message&&<span key={message} className="trade-status-transition progress-status-text">{message}</span>;
 const verifiedMilestone=(label?:string)=>label&&<span key={label} className="trade-status-milestone progress-status-text"><Check size={15} aria-hidden="true"/>{label}</span>;
 
-function TradeProgress({message,working,label,waitingForBuyer}:{
-  message:string;working:boolean;label?:string;waitingForBuyer?:boolean;
+function TradeProgress({message,working,label,hint}:{
+  message:string;working:boolean;label?:string;hint?:string;
 }){
   const delay=useProgressDelay(working,"action");
-  const hint=delay>=8000
-    ? waitingForBuyer?"Waiting for the buyer’s wallet to respond."
-      :"Still working. Keep Arket open and unlocked."
-    : undefined;
   return (
     <div className="trade-action-feedback">
       <div className="trade-progress-copy">
         <p id="trade-next-action" className="trade-next-action" role="status">{message}</p>
         {delay>=250&&<TradeWorking label={label}/>}
       </div>
-      {hint&&<p className="caption" role="status">{hint}</p>}
+      {delay>=8000&&hint&&<p className="caption" role="status">{hint}</p>}
     </div>
   );
 }
@@ -190,10 +186,10 @@ function ReadyTradeRoom({
   const [renewalFeedback,setRenewalFeedback]=useState<{scope:string;message:string;requested:boolean;approval:boolean}>();
   // A verified transition can arrive before the previous command returns.
   // Show the new action immediately, even if the wallet is still catching up.
-  const [command,setCommand]=useState<{phase:Trade["state"];message:string}>();
+  const [command,setCommand]=useState<{phase:Trade["state"];message:string;locking:boolean}>();
   const working=command?.phase===trade.state?command.message:undefined;
-  function beginCommand(message:string){
-    const next={phase:trade.state,message};
+  function beginCommand(message:string,locking=false){
+    const next={phase:trade.state,message,locking};
     setCommand(next);
     return ()=>setCommand(active=>active===next?undefined:active);
   }
@@ -415,7 +411,7 @@ function ReadyTradeRoom({
       cancel_early:review?.earlyReturn?.kind==="closure"?tradeProgressText.return:"Cancelling the trade…",return_cancelled:tradeProgressText.return,
       cancel:"Sending your cancellation request…",decline:"Declining cancellation…",retract:"Withdrawing your request…",
       refund:tradeProgressText.refund,dispute:"Opening the dispute…",accept_ruling:"Approving the dispute payment…",sync:"Checking this trade…",
-    }[action]);
+    }[action],action==="lock");
     setCheckError(undefined);
     setActionError(undefined);
     let before = review?.trade??current.current;
@@ -724,6 +720,9 @@ function ReadyTradeRoom({
     !d.makerBondPaired && !pendingFunding && d.locks.some(lock=>lock.role==="taker_bond"));
   const reconcilePairing=trade.state==="matched"&&actor===trade.taker&&d.outcome==="pairing"&&!!d.pairingConsent;
   const buyerApproval=approvingPayment&&role==="buyer";
+  // Pairing can be confirmed while the original lock command still owns the room.
+  const waitingForBuyerWallet=sellerSecured&&actor===trade.maker&&(!working||command?.locking)&&
+    (!progress?.pending||progress.intent==="secure");
   const openingWallet=!state.connected&&state.preparation?.phase==="connecting";
   const checkingFunds=!!fundingAction&&!fundingReady&&!connectionProblem&&!busy&&!failure&&!verifyingSecurity;
   const paused=checkingFunds&&state.preparation?.phase==="paused";
@@ -736,6 +735,7 @@ function ReadyTradeRoom({
     if(verifyingSecurity){
       if(failure)return "Securing this trade is paused.";
       if(!state.connected&&!openingWallet)return "Reconnect your wallet to continue securing this trade.";
+      if(waitingForBuyerWallet)return "Your Bitcoin is locked. Waiting for the buyer’s wallet.";
     }
     if(checkingFunds){
       if(paused)return;
@@ -1204,8 +1204,9 @@ function ReadyTradeRoom({
         data-locked-outputs={d.locks.length}
         aria-label="Next trade action"
       >
-        {actionStatus && <TradeProgress message={actionStatus}
-          working={running} waitingForBuyer={waitingOnMaker&&buyerAutoPair}
+        {actionStatus && <TradeProgress message={actionStatus} working={running}
+          hint={waitingForBuyerWallet?undefined:waitingOnMaker&&buyerAutoPair
+            ?"Waiting for the buyer’s wallet to respond.":"Still working. Keep Arket open and unlocked."}
           label={verifyingSecurity?"Securing trade funds":checkingFunds?"Checking available funds":undefined}/>}
         {paused&&<Notice tone="caution" role="status">Wallet checks are paused. <Button onClick={onWallet}>Open wallet</Button></Notice>}
         {draftInactive?<p role="status">This draft has expired. Create a new offer.</p>

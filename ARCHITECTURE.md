@@ -1027,9 +1027,18 @@ funding terms cannot accept a match.
 
 A buyer-maker's signed `autoPairBuyer` lets their unlocked wallet pair the
 deposit at its original value after verifying the winning take. A seller-maker
-pairs the deposit and funds the principal in one transaction. The buyer checks
-the maker's signed receipt and observes the output. Fiat instructions require
-verified pairing, all three contributions and the buyer's payout authorization.
+pairs the deposit and funds the principal in one transaction. The coordinator
+checks the deposit and selected wallet inputs before co-signing. During that
+same approval the seller can reuse the exact input observations for less than
+two seconds from the start of admission. Slow replies and retries require a
+fresh read. Dispatch still checks SDK eligibility, exclusions and writer authority.
+The wallet journal remembers the last verified seller pairing by a digest of
+the full request and payment, including signatures and consent.
+
+The buyer checks the maker's signed receipt and can sign locally while observing
+the outputs. Saving or sending approval requires verified locks and a current
+wallet session. Fiat instructions require verified pairing, all three
+contributions and the buyer's payout authorization.
 
 **Fund sales automatically** defaults to off. Each wallet stores its
 [preference](web/src/wallet/storage.ts) encrypted on that device. It applies
