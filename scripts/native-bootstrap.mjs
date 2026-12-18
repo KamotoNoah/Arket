@@ -1,3 +1,4 @@
+import { validateTreasuryPin } from "../web/src/treasury-pin.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const onion = host => /^[a-z2-7]{56}\.onion$/.test(host);
@@ -22,9 +23,7 @@ function nativeDescriptor(descriptor, torOverride) {
     throw new Error("Expected a public Mainnet or Mutinynet service key, coordinator ID and at most three Direct relay URLs.");
   }
   const { treasuryDescriptor } = descriptor;
-  if (treasuryDescriptor !== undefined && (typeof treasuryDescriptor !== "string" ||
-      !/^tr\(\[[0-9a-f]{8}\/86'\/[01]'\/0'\](?:xpub|tpub)[1-9A-HJ-NP-Za-km-z]+\/0\/\*\)$/.test(treasuryDescriptor)))
-    throw new Error("Invalid public treasury descriptor.");
+  validateTreasuryPin(network, treasuryDescriptor);
   const routes = relays.map(value => nativeRoute(value).href);
   if (new Set(routes).size !== routes.length) throw new Error("Duplicate native relay URL.");
   const torRoutes = torOverride ?? configuredTor;
@@ -56,9 +55,11 @@ function checkAlignment(web, platforms) {
   if (!supported(web) || !Array.isArray(web.relays) || !web.relays.length)
     throw new Error("Web service.json must advertise a Mainnet or Mutinynet coordinator and relay routes.");
   for (const [platform, descriptor] of platforms) {
-    const { network, coordinator, service, relays, torRelays } = nativeDescriptor(descriptor);
+    const { network, coordinator, service, treasuryDescriptor, relays, torRelays } = nativeDescriptor(descriptor);
     if (network !== web.network || service !== web.service || coordinator !== web.coordinator)
       throw new Error(`${platform} must use the same network and coordinator as the web deployment.`);
+    if (treasuryDescriptor !== web.treasuryDescriptor)
+      throw new Error(`${platform} must use the same treasury descriptor as the web deployment.`);
     const direct = relays.map(value => new URL(value));
     if (!direct.length || direct.some(route => onion(route.hostname.replace(/\.$/, ""))))
       throw new Error(`${platform} requires Direct relay routes for a coordinated build.`);
@@ -73,7 +74,11 @@ function checkAlignment(web, platforms) {
 
 const args = process.argv.slice(2);
 if (args[0] === "--check-alignment" && args.length === 4) {
-  checkAlignment(readDescriptor(args[1]), [["Linux", readDescriptor(args[2])], ["Android", readDescriptor(args[3])]]);
+  // build-coordinated.sh includes the unpinned local development archive.
+  const web = readDescriptor(args[1]);
+  if (web.network !== "mutinynet" || web.coordinator !== "arket-local-v1")
+    throw new Error("Coordinated local builds require Mutinynet and coordinator arket-local-v1.");
+  checkAlignment(web, [["Linux", readDescriptor(args[2])], ["Android", readDescriptor(args[3])]]);
 } else if (args[0] === "--check-installed" && args.length === 3) {
   checkAlignment(readDescriptor(args[1]), [["Installed app", readDescriptor(args[2])]]);
 } else if (args.length === 2 && args[0] !== "--check-alignment") {
@@ -83,5 +88,5 @@ if (args[0] === "--check-alignment" && args.length === 4) {
   const descriptor = nativeDescriptor(readDescriptor(source), override);
   writeFileSync(destination, JSON.stringify(descriptor) + "\n");
 } else {
-  throw new Error("Usage: native-bootstrap.mjs SOURCE DESTINATION | --check-alignment WEB LINUX ANDROID");
+  throw new Error("Usage: native-bootstrap.mjs SOURCE DESTINATION | --check-alignment WEB LINUX ANDROID | --check-installed WEB NATIVE");
 }

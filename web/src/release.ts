@@ -1,3 +1,4 @@
+import { validateTreasuryPin } from "./treasury-pin";
 import type {components} from "./api.gen.ts";
 type Network=components["schemas"]["DeploymentNetwork"];
 type ReleaseIdentity={network:Network;coordinator:string;service:string;treasuryDescriptor?:string};
@@ -31,7 +32,7 @@ export function parseWebRelease(raw:string):WebRelease{
   const url=new URL(value.origin);
   if(url.protocol!=="https:"||url.origin!==value.origin||!validReleaseIdentity(value))
     throw new Error("Invalid ARKET_WEB_RELEASE origin, network, coordinator or service key.");
-  if(value.treasuryDescriptor!==undefined && !/^tr\(\[[0-9a-f]{8}\/86'\/[01]'\/0'\](?:xpub|tpub)[1-9A-HJ-NP-Za-km-z]+\/0\/\*\)$/.test(value.treasuryDescriptor))throw new Error("Invalid public treasury descriptor");
+  validateTreasuryPin(value.network, value.treasuryDescriptor);
   return {origin:value.origin,treasuryDescriptor:value.treasuryDescriptor,network:value.network,coordinator:value.coordinator,service:value.service};
 }
 

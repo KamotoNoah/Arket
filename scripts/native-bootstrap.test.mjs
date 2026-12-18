@@ -76,6 +76,7 @@ test("coordinated builds require aligned Mutinynet identity and usable route opt
   for (const [descriptor, expectedError] of [
     [{ ...android, service: "c".repeat(64) }, /same network and coordinator/],
     [{ ...android, coordinator: "wrong" }, /same network and coordinator/],
+    [{ ...android, network: "mainnet" }, /same network and coordinator/],
     [{ ...android, coordinator: undefined }, /Expected a public/],
     [{ ...android, network: "bitcoin" }, /Mutinynet/],
     [{ ...android, relays: [] }, /requires Direct/],
@@ -93,6 +94,50 @@ test("coordinated builds require aligned Mutinynet identity and usable route opt
   const result = run("--check-alignment", webPath, write(linuxPath, { ...linux, torRelays: [] }), write(androidPath, android));
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Linux requires Tor/);
+});
+
+test("the local coordinated archive rejects three matching descriptors for a different deployment", t => {
+  const directory = mkdtempSync(join(tmpdir(), "arket-local-profile-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const profile of [
+    { network: "mainnet", coordinator: "arket-mainnet-v1" },
+    { network: "mainnet", coordinator: "arket-local-v1" },
+    { network: "mutinynet", coordinator: "other-coordinator" },
+  ]) {
+    const files = [web, linux, android].map((descriptor, index) =>
+      write(join(directory, index + ".json"), { ...descriptor, ...profile }));
+    const result = run("--check-alignment", ...files);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Mutinynet and coordinator arket-local-v1/);
+  }
+});
+
+test("web and installed treasury pins must match, including the BIP86 network", t => {
+  const directory = mkdtempSync(join(tmpdir(), "arket-native-treasury-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const webPath = join(directory, "web.json");
+  const nativePath = join(directory, "native.json");
+  const branch = (coin, prefix) => `tr([01234567/86'/${coin}'/0']${prefix}ABC/0/*)`;
+  for (const [network, coin, prefix, otherPrefix] of [
+    ["mutinynet", 1, "tpub", "xpub"],
+    ["mainnet", 0, "xpub", "tpub"],
+  ]) {
+    const pin = branch(coin, prefix);
+    const check = (webPin, nativePin) => run("--check-installed",
+      write(webPath, { ...web, network, treasuryDescriptor: webPin }),
+      write(nativePath, { ...android, network, treasuryDescriptor: nativePin }));
+    assert.equal(check(pin, pin).status, 0);
+    for (const mismatch of [[pin, undefined], [undefined, pin], [pin, pin.replace("ABC", "DEF")]]) {
+      const result = check(...mismatch);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /same treasury descriptor/);
+    }
+    for (const invalid of [branch(1 - coin, prefix), branch(coin, otherPrefix)]) {
+      const result = check(invalid, invalid);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /treasury descriptor for the selected network/);
+    }
+  }
 });
 
 test("standalone native builds can still use a single route", t => {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build one private Mutinynet set from an acceptance-tested commit.
+# Pair the local Mutinynet coordinator with Linux and Android test apps.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 [[ $# == 4 ]] || {
@@ -25,25 +25,36 @@ trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/source" "$stage/output"
 git -C "$repo" archive "$commit" | tar xf - -C "$stage/source"
 snapshot="$stage/source"
-(cd "$snapshot" && npm ci)
-export ARKET_NATIVE_NODE_MODULES="$snapshot/node_modules"
 
-# Freeze the effective routes before builds can run. The web deployment serves
-# its descriptor at runtime, so only the installed apps embed a descriptor.
+# Freeze and validate all three descriptors before building or signing apps.
 cp -- "$web" "$stage/web.json"
 node "$snapshot/scripts/native-bootstrap.mjs" "$linux" "$stage/linux.json"
 node "$snapshot/scripts/native-bootstrap.mjs" "$android" "$stage/android.json"
 node "$snapshot/scripts/native-bootstrap.mjs" --check-alignment "$stage/web.json" "$stage/linux.json" "$stage/android.json"
 unset ARKET_NATIVE_TOR_RELAY
+
+# The untagged archive is the local development build. Verify the binary too.
+version=$(node -p 'require(process.argv[1]).version' "$snapshot/package.json")
+bundle="arket-$version-linux-amd64"
+cp -- "$qualified/$bundle.tar.gz"{,.sha256} "$qualified/COMMIT" "$stage/output/"
+(cd "$stage/output" && sha256sum --check "$bundle.tar.gz.sha256")
+tar -xzf "$stage/output/$bundle.tar.gz" -C "$stage" "$bundle/bin/arket"
+expected=$(node -p 'const {network, coordinator} = require(process.argv[1]); network+" "+coordinator' "$stage/web.json")
+[[ $("$stage/$bundle/bin/arket" -release-profile) == "$expected" ]] || {
+  echo 'Compiled development coordinator differs from the Mutinynet descriptors.' >&2
+  exit 1
+}
+
 test -x /usr/bin/arti || { echo 'Linux Tor requires /usr/bin/arti.' >&2; exit 1; }
 [[ -x "${ARKET_ANDROID_ARTI:-}" ]] || { echo 'Set ARKET_ANDROID_ARTI to the bundled Android Arti executable.' >&2; exit 1; }
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}" "${NDK_HOME:?Set NDK_HOME to the installed Android NDK}"
 
-cp -- "$qualified"/arket-*-linux-amd64.tar.gz{,.sha256} "$qualified/COMMIT" "$stage/output/"
+(cd "$snapshot" && npm ci)
+export ARKET_NATIVE_NODE_MODULES="$snapshot/node_modules"
 export ARKET_NATIVE_OUTPUT_DIR="$stage/output"
 bash "$snapshot/scripts/native-linux.sh" "$stage/linux.json"
 bash "$snapshot/scripts/native-android.sh" "$stage/android.json" "$signing"
-(cd "$stage/output" && sha256sum --check ./*.tar.gz.sha256)
+(cd "$stage/output" && sha256sum --check "$bundle.tar.gz.sha256")
 (cd "$stage/output" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$stage/sums"
 mv "$stage/sums" "$stage/output/SHA256SUMS"
 result="$ARKET_ARTIFACTS/coordinated-${stage##*.}"
