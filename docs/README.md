@@ -143,17 +143,21 @@ must be mounted. Native scripts can take a descriptor path explicitly or read
 `ARKET_DEPLOYMENT_DESCRIPTOR` from the environment or `.env`. See [the template](../.env.example).
 The descriptor remains the single source of build-time coordinator identity and routes.
 
-To build the web package and both installed apps together, pass the target web
-deployment's public `/service.json`, both native descriptors, and the existing
-private Android signing file to the coordinated build:
+For [mainnet and pinned test packages](setup.md#installed-app-packages), use the installed
+apps workflow and the corresponding [web release](setup.md#build-a-pinned-browser-release).
+
+**Local Mutinynet only.** To combine a qualified development archive with Linux and
+Android test apps, pass the local coordinator’s public service descriptor, both native
+descriptors and the private Android signing file to the coordinated build.
 
 ```sh
 npm run qualify
 bash scripts/build-coordinated.sh web-service.json linux-service.json android-service.json /path/to/private-signing.p12
 ```
 
-The build verifies the tested web package for the current commit, takes the native
-sources from that commit, and checks that its three descriptors name the same Mutinynet coordinator. Both native
+The helper checks the archive checksum and compiled identity, builds the apps from
+the same commit and requires all descriptors to name `mutinynet arket-local-v1`.
+Include the same public treasury descriptor in all inputs if configured. Both native
 descriptors need Direct and Tor routes. Android Direct needs non-loopback WSS.
 The build uses the existing Linux and Android tools and prompts for the Android
 signing password on stdin. It writes the completed set under `ARKET_ARTIFACTS`.

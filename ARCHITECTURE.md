@@ -1,8 +1,8 @@
 # Architecture
 
-Package manifests, source and tests are the implementation reference. The current
-deployment uses Mutinynet. Mainnet has a separate build and still requires
-[funded settlement and exit qualification](docs/setup.md#release-status). App and
+The [deployment profile](docs/mainnet-readiness.md#two-deployments) determines the Bitcoin
+network, coordinator identity and provider policy. Mainnet is for real trades. The default
+development build targets Mutinynet. App and
 relay-proxy requests must match the accessed host (or explicit `-origin` override); no
 wildcard CORS. TLS proxies preserve `Host`. Marketplace calls use authenticated Nostr
 envelopes, not cookies. Loopback HTTP serves local assets and bootstrap. Changing origin
@@ -23,7 +23,9 @@ backup and device transfer. Use authenticated restore to move between profiles.
 
 Build the web app, Linux and Android from the same source snapshot for each
 coordinated release. Keep wallet and marketplace behavior aligned and point all
-three at the same Mutinynet coordinator. Relay URLs can differ by platform.
+three at the same network and coordinator, with the same public service key and
+fee descriptor. Relay URLs can differ by platform. The private local bundle helper
+pairs installed apps with the unpinned Mutinynet development server only.
 The coordinated build requires both installed route options and a non-loopback
 WSS address for Android Direct. Standalone qualification builds may use a single route.
 Check Android Direct reachability from the device before distributing the APK.

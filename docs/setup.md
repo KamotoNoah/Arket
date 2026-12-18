@@ -3,11 +3,17 @@
 Run these commands from the repository root unless a step specifies another directory.
 For a walkthrough of the app, see [Your first trade](../web/src/help/guides/start/first-trade.md).
 
+| Goal | What to use |
+| --- | --- |
+| Develop locally | Default build, local Compose database and simulated trades on Mutinynet |
+| Run isolated escrow tests | [Bitcoin Core regtest](#local-escrow-regtest) with synthetic funds |
+| Deploy a market | [Pinned package](#build-and-run-the-app-bundle) and a separate database for the selected network |
+
 - [Local development and tests](#local-development)
 - [Telegram alerts](#telegram-alerts)
 - [Pinned browser releases](#build-a-pinned-browser-release)
 - [Coordinator and web bundle](#build-and-run-the-app-bundle)
-- [Release status](#release-status)
+- [Verify a release](#release-status)
 - [Desktop and mobile packages](#installed-app-packages)
 - [Market settings](#coordinator-market-settings) and [payment windows](#payment-windows-and-maker-deposits)
 - [Local escrow regtest](#local-escrow-regtest)
@@ -42,22 +48,17 @@ In another terminal, run the coordinator from the checkout root.
 This fixture seeds simulated listings and disables coordinator settlement. Use the [local escrow regtest](#local-escrow-regtest) for funded scenarios.
 
 Start with a fresh database, browser or app profile and test phrase for `arket-market-v5`.
-The coordinator installs the schema in one transaction. Both startup and
-`-check-schema` verify an existing database without changing saved records.
+The coordinator installs the schema in one transaction. Use `-check-schema` for a read-only check of the core trading schema.
+Check optional services such as Telegram separately at startup.
 Required structures include private case chat and the unique index that limits
 each writer to one pending submission. Wallet keys and SDK reservations stay
 tied to the account.
 
 Use a new profile for the current IndexedDB schemas (wallet 8, batch registrations 2 and swaps 7). The app leaves earlier databases untouched and does not upgrade older profiles or backups.
 
-Fresh Compose databases receive the local Mutinynet identity during initialization. The coordinator checks the identity before starting. For separate deployments, run the following from the repository root as a PostgreSQL administrator, once per fresh database. This example provisions Mutinynet.
-
-```sh
-psql -X -d postgres -v database=arket_mutinynet -v app_role=arket_mutinynet_app \
-  -v network=mutinynet -v coordinator=arket-local-v1 -f server/db/provision.sql
-```
-
-Configure authentication for the new login through your database credential manager. Use its connection string for the coordinator. The same script accepts a distinct mainnet database, role and coordinator ID. Each coordinator binary accepts only its compiled network identity.
+Compose initializes a local Mutinynet database with trust authentication. Keep it on
+loopback for development. Use a [separate database](#provision-a-deployment-database)
+for each deployed coordinator.
 
 Open <http://127.0.0.1:8195> for the app and Help Center. For a frontend development session, start the coordinator with `-addr 127.0.0.1:8086` and run `npm run dev`. Vite serves the app on 8195 and proxies service configuration to the coordinator. Use `npm run preview` in place of the development server to inspect a build. Both frontend commands require port 8195. Stop the two foreground services with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
 
@@ -113,15 +114,30 @@ delivered to Telegram remain in the chat.
 
 ## Build a pinned browser release
 
-Pass `ARKET_WEB_RELEASE` to the build command or export it in the invoking shell. The browser build reads release and proxy-preview pins from the process environment. Set `ARKET_WEB_RELEASE` to a JSON object containing the exact HTTPS origin, the wire network, the stable coordinator ID and the coordinator’s 64-character lowercase hex Nostr public key. Obtain the key from the deployment operator. With the public key in `SERVICE_PUBKEY`, run the following command.
+Choose the [network and coordinator ID](mainnet-readiness.md#two-deployments) together.
+For mainnet, export `MARKET_ORIGIN` to the exact HTTPS origin without a trailing slash
+and `SERVICE_PUBKEY` to the coordinator’s 64-character lowercase hex public key.
+From the repository root, build the web app with the following environment.
 
 ```sh
-ARKET_WEB_RELEASE="{\"origin\":\"https://mutinynet.market.example\",\"network\":\"mutinynet\",\"coordinator\":\"arket-local-v1\",\"service\":\"$SERVICE_PUBKEY\"}" npm run build
+: "${MARKET_ORIGIN:?Export the mainnet HTTPS origin}"
+: "${SERVICE_PUBKEY:?Export the public service key}"
+export ARKET_WEB_RELEASE=$(node -e '
+  const {MARKET_ORIGIN: origin, SERVICE_PUBKEY: service} = process.env;
+  console.log(JSON.stringify({origin, network:"mainnet", coordinator:"arket-mainnet-v1", service}));
+')
+npm run build
 ```
 
-Every web and installed service descriptor includes `network`, `coordinator`, `service` and `relays`.
-Use the same coordinator identity in the descriptor and wallet configuration for each network.
-On each public browser startup the release checks the origin and fetches a fresh same-origin `/service.json` before loading the wallet. An unavailable or mismatched descriptor blocks startup, including offline unlock, until verification succeeds. Local development builds open on loopback. The native shell uses its installed configuration. Both release profiles open the wallet after verifying the coordinator identity. Run `node scripts/test-web-release.mjs` to exercise both profiles with reserved example domains in Chromium.
+If using indexed fees, include
+the public `treasuryDescriptor` in the pinned JSON. For a test release use
+`network: "mutinynet"`, `coordinator: "arket-local-v1"` and separate test keys and origin.
+Run `unset ARKET_WEB_RELEASE` before returning to local development.
+
+**At startup**, the pinned browser checks its origin and requests a fresh same-origin
+`/service.json`. The [runtime response](../api/openapi.yaml) supplies `network`,
+`coordinator`, `service` and `relays`. A missing response or identity mismatch blocks
+startup, including offline unlock. Installed apps carry their own descriptors.
 
 For a Mutinynet preview behind an HTTPS reverse proxy, set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and `service` and run `npm run build`. The build pins the service identity and uses the browser's HTTPS origin to fetch `/service.json` and connect to `/relay`. If the backup relay uses a separate canonical address for owner authentication, set `backupAuthRelay` in the same JSON to its configured NIP-42 service URL. The proxy should preserve the browser-facing Host and forward WebSocket upgrades. This build also supports local loopback over HTTP.
 
@@ -129,31 +145,59 @@ For a Mutinynet preview behind an HTTPS reverse proxy, set `ARKET_WEB_PROXY_PREV
 
 For the administration dashboard, set an HTTPS `-origin`, configure `-admin-pubkey` with the operator’s Amber public key and keep Node.js 22 or newer on the coordinator’s `PATH`. The package includes the private case helper beside the web directory. Amber authenticates the session. The coordinator verifies the selected case and signs confirmed rulings with its arbiter key.
 
-Run `npm run package` to create a checksummed Linux archive under `.local/`.
-The archive includes the coordinator, web app, verifier, and notices.
-Provision PostgreSQL and the relay separately using the commands above, or set
-`ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` for your own services. The coordinator
-launcher reads the bundle’s `.env`. Exported environment values take precedence. The relay
-URLs must be reachable from the coordinator and browser.
-To smoke-test an **unpinned local archive** with a disposable database, run
-`./arket -fixture` from the extracted directory and open <http://127.0.0.1:8195>. Public packages reject fixture mode.
+### Local development archive
 
-For a public package, pass `ARKET_WEB_RELEASE` to `npm run package`. Include `treasuryDescriptor` when using indexed fee addresses. The packager builds both halves for the selected network. Verify the extracted coordinator with `./arket -release-profile`. Configure persistent service and arbiter keys and two or three reachable relay routes for recovery. Mainnet also requires TLS, distinct public key pins and pre-existing standing issuers. See [deployment isolation and pilot gates](mainnet-readiness.md).
+With `ARKET_WEB_RELEASE` and `ARKET_WEB_PROXY_PREVIEW` unset, `npm run package`
+creates an unpinned archive under `.local/`. With the local database and relay
+running, configure the extracted bundle’s `.env`, run `./arket -fixture` and open
+<http://127.0.0.1:8195>. Fixture trades are simulated. Pinned packages reject fixture mode.
+
+### Provision a deployment database
+
+Use a fresh database and login for each coordinator. This example is for **mainnet**.
+Run once from the source root as a PostgreSQL administrator.
+
+```sh
+psql -X -d postgres -v database=arket_mainnet -v app_role=arket_mainnet_app \
+  -v network=mainnet -v coordinator=arket-mainnet-v1 -f server/db/provision.sql
+```
+
+Configure authentication for the new login through your database credential manager.
+For Mutinynet use separate names, `network=mutinynet` and `coordinator=arket-local-v1`.
+The coordinator checks both values on startup.
+
+### Pinned release archive
+
+1. With [the release JSON](#build-a-pinned-browser-release) exported, run `npm run package`.
+   The packager builds the web app and coordinator for the same network and writes the
+   archive and checksum under `.local/`. Use the file ending in `-mainnet.tar.gz` for
+   real trades. The test archive ends in `-mutinynet.tar.gz`.
+2. Verify the matching checksum with `sha256sum --check "$archive.sha256"` in the
+   archive directory, with `archive` set to the downloaded filename. Extract it and run `./arket -release-profile` inside the bundle.
+   Expect `mainnet arket-mainnet-v1` or `mutinynet arket-local-v1`.
+3. Set `ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` for that deployment.
+   Configure two or three reachable relay routes for recovery. The launcher reads
+   the bundle’s `.env`. Exported environment values take precedence.
+4. For mainnet, supply `-tls-cert`, `-tls-key`, `-service-key`, `-arbiter-key` and
+   `-arbiter-pubkey`. The private signing files must already exist and match distinct
+   public keys. The package pins the service public key. Provision the standing issuer
+   keys at the arbiter key path with `.standing` appended. Keep these files outside
+   the source tree. Review [network isolation](mainnet-readiness.md) before startup.
 
 ## Release status
 
-This is a local release candidate. Run `npm run qualify -- <commit>` to check a clean worktree for a specific commit. The script runs the [full checks](../scripts/check.sh), verifies generated files and writes the log, checksums and packages under the artifact root’s `qualification/` directory. Local uncommitted changes stay outside that run.
+Run `npm run qualify -- <commit>` to check a clean worktree for a specific commit. The script runs the [full checks](../scripts/check.sh), verifies generated files and writes the log, checksums and packages under the artifact root’s `qualification/` directory. Local uncommitted changes stay outside that run.
 
-Qualification extracts the public mainnet and Mutinynet packages, checks their compiled coordinator identities and exercises pinned browser startup in Chromium. Set `ARKET_RELEASE_PROFILES` to a JSON object keyed by `mainnet` and `mutinynet` containing the two public release descriptors when qualifying deployment artifacts. Without descriptors the checks use reserved example origins and test keys. Only promote artifacts built for your own origins and keys.
+Qualification extracts the public mainnet and Mutinynet packages, checks their compiled coordinator identities and exercises pinned browser startup in Chromium. Set `ARKET_RELEASE_PROFILES` to a JSON object keyed by `mainnet` and `mutinynet` containing the two public release descriptors when qualifying deployment artifacts. Without descriptors the checks use reserved example origins and test keys. The GitHub `ci-fixtures-*` download uses these test settings even for its mainnet build. Only distribute packages built for your own verified origins and keys.
 
-Monitor `/healthz` for process liveness and `/readyz` for a recent signed relay round trip and database availability. On mainnet and Mutinynet, the Amber-authenticated operator can open Bitcoin recovery for a specific unsettled ruling. The eligible trader must select it and provide the authorized payout before the coordinator can settle it. Funded mainnet settlement and exit recovery still require separate pilot qualification. The coordinator archive includes Go and JavaScript dependency notices.
+Monitor `/healthz` for process liveness and `/readyz` for a recent signed relay round trip and database availability. On mainnet and Mutinynet, the Amber-authenticated operator can open Bitcoin recovery for a specific unsettled ruling. The eligible trader must select it and provide the authorized payout before the coordinator can settle it. Record [funded settlement and exit recovery](mainnet-readiness.md#release-checks) separately for the specific release.
 
 
 ## Installed app packages
 
 Open the [Installed apps workflow](../.github/workflows/native.yml) in GitHub Actions, select **Run workflow** and choose one platform or `all`. Each selected platform produces separate Mainnet and Mutinynet downloads. The outputs are an arm64 Android APK, Linux x86-64 executable tarball, Windows installer, macOS disk image, and unsigned iPhone IPA (iOS 17+, requires signing). Each download includes the source commit and SHA-256 checksum.
 
-Supply both workflow inputs as JSON objects keyed by `mainnet` and `mutinynet`. In `web_descriptor`, each value is that network’s public web service descriptor. In `descriptor`, each value is its native descriptor with the matching network, coordinator ID and service public key, externally reachable WSS Direct relays, and WSS Tor routes. Include the public `treasuryDescriptor` in the native descriptor when the coordinator uses indexed fee addresses. For Android, configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Pull requests use disposable fixture keys and endpoints.
+Supply both workflow inputs as JSON objects keyed by `mainnet` and `mutinynet`. In `web_descriptor`, each value is that network’s public web service descriptor. In `descriptor`, each value is its native descriptor with the matching network, coordinator ID and service public key, externally reachable WSS Direct relays, and WSS Tor routes. For indexed fees, add the same public `treasuryDescriptor` from the release pin to both inputs. The runtime `/service.json` alone omits this field. For Android, configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Pull requests use disposable fixture keys and endpoints.
 
 For local Android builds, install both SDK platforms used by the pinned Tauri toolchain. The library uses API 36 and the generated app uses API 37.
 
