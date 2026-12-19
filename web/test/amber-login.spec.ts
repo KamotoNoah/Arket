@@ -54,3 +54,39 @@ for(const method of ["QR","bunker"])test(`Amber dashboard login via ${method}`,a
   }
   await expect(page.getByRole("button",{name:"Sign out of dashboard"})).toBeVisible({timeout:15000});
 });
+
+test("restored Amber access keeps its first deadline without a second session request",async({page})=>{
+  let reads=0;
+  const now=Date.now();
+  await page.clock.install({time:new Date(now)});
+  await page.route("**/api/admin/session",route=>++reads===1?route.fulfill({json:{expiresAt:now+60_000}}):route.abort());
+  await page.route("**/api/admin/query",route=>route.fulfill({status:503,body:"Unavailable"}));
+  await page.goto(process.env.ARKET_TEST_ADMIN_URL!);
+  await expect(page.getByRole("button",{name:"Sign out of dashboard"})).toBeVisible();
+  await page.clock.fastForward(61_000);
+  await expect(page.getByRole("heading",{name:"Sign in with Amber"})).toBeVisible({timeout:3000});
+  expect(reads).toBe(1);
+});
+
+test("sign-in leaves case review and settlement scripts unloaded",async({page})=>{
+  await page.goto(process.env.ARKET_TEST_ADMIN_URL!);
+  await expect(page.getByRole("heading",{name:"Sign in with Amber"})).toBeVisible();
+  const files=await page.evaluate(()=>performance.getEntriesByType("resource")
+    .filter(row=>row.name.endsWith(".js")).map(row=>({name:new URL(row.name).pathname,size:(row as PerformanceResourceTiming).decodedBodySize})));
+  expect(files.some(file=>/\/(Arbiter|settlement|actions)-/.test(file.name))).toBe(false);
+  const bytes=files.reduce((sum,file)=>sum+file.size,0);
+  expect(bytes).toBeGreaterThan(0);
+  expect(bytes).toBeLessThan(400*1024);
+});
+
+test("a missing case workspace leaves operator sign-out available",async({page})=>{
+  let logouts=0;
+  await page.route("**/api/admin/session",route=>route.fulfill({json:{expiresAt:Date.now()+60_000}}));
+  await page.route("**/api/admin/logout",route=>{logouts++;return route.fulfill({status:204});});
+  await page.route("**/assets/Arbiter-*.js",route=>route.abort());
+  await page.goto(process.env.ARKET_TEST_ADMIN_URL!);
+  await expect(page.getByRole("alert")).toContainText("Could not load the dashboard");
+  await page.getByRole("button",{name:"Sign out of dashboard"}).click();
+  await expect(page.getByRole("heading",{name:"Sign in with Amber"})).toBeVisible();
+  expect(logouts).toBe(1);
+});

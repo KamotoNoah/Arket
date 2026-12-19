@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState,type ReactNode} from "react";
-import {generateSecretKey,getPublicKey, type EventTemplate} from "nostr-tools/pure";
+import type {EventTemplate} from "nostr-tools/pure";
 import {QRCodeSVG} from "qrcode.react";
 import {QrCode} from "lucide-react";
 import {post} from "./admin-api";
@@ -10,30 +10,50 @@ async function challenge(){
   const event:EventTemplate={kind:27235,created_at:Math.floor(Date.now()/1000),content:"",tags:[["u",origin+"/api/admin/login"],["method","POST"],["challenge",challenge]]};
   return {event,pubkey};
 }
+async function sessionExpiry(signal?:AbortSignal){
+  const timeout=AbortSignal.timeout(10_000);
+  const response=await fetch("/api/admin/session",{cache:"no-store",signal:signal?AbortSignal.any([signal,timeout]):timeout});
+  if(!response.ok)throw new Error("Could not verify the dashboard session. Sign in again.");
+  const {expiresAt}=await response.json();
+  if(!Number.isFinite(expiresAt)||expiresAt<=Date.now())throw new Error("Dashboard session expired. Sign in again.");
+  return expiresAt as number;
+}
+
 export function AmberDashboard({children}:{children:ReactNode}){
-  const [active,setActive]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const [expiresAt,setExpiresAt]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const [bunker,setBunker]=useState(""),[waiting,setWaiting]=useState(false),[signed,setSigned]=useState("");
+  const restoring=useRef<AbortController|null>(null);
   useEffect(()=>{
     const controller=new AbortController();
-    let timer:number|undefined;
-    const lock=()=>{setActive(false);setError("")};
-    async function restore(){
-      try{
-        const response=await fetch("/api/admin/session",{cache:"no-store",signal:controller.signal});
-        if(controller.signal.aborted)return;
-        if(!response.ok){if(active&&response.status===403)lock();return}
-        const {expiresAt}=await response.json();
-        if(controller.signal.aborted||!Number.isFinite(expiresAt))return;
-        const remaining=expiresAt-Date.now();
-        if(remaining<=0){lock();return}
-        setActive(true);timer=window.setTimeout(lock,remaining);
-      }catch{/* The next protected request also checks the session. */}
-    }
-    void restore();
+    restoring.current=controller;
+    void sessionExpiry(controller.signal).then(until=>{
+      if(!controller.signal.aborted)setExpiresAt(until);
+    },()=>{/* No verified session. Keep the sign-in screen. */});
+    return ()=>controller.abort();
+  },[]);
+  useEffect(()=>{
+    if(!expiresAt)return;
+    const lock=()=>{setExpiresAt(0);setError("");};
+    const check=()=>{if(Date.now()>=expiresAt)lock();};
+    const timer=window.setTimeout(lock,Math.max(0,expiresAt-Date.now()));
+    document.addEventListener("visibilitychange",check);
+    window.addEventListener("pageshow",check);
     window.addEventListener("arket-admin-expired",lock);
-    return ()=>{controller.abort();clearTimeout(timer);window.removeEventListener("arket-admin-expired",lock)};
-  },[active]);
+    return ()=>{
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange",check);
+      window.removeEventListener("pageshow",check);
+      window.removeEventListener("arket-admin-expired",lock);
+    };
+  },[expiresAt]);
+  async function completeLogin(event:unknown,signal?:AbortSignal){
+    await post("login",event);
+    if(signal?.aborted)return;
+    const until=await sessionExpiry(signal);
+    if(!signal?.aborted)setExpiresAt(until);
+  }
   async function run(action:()=>Promise<void>){
+    restoring.current?.abort();
     setBusy(true);setError("");
     try{await action()}catch(e){setError(e instanceof Error?e.message:"Sign-in failed.")}finally{setBusy(false)}
   }
@@ -44,13 +64,13 @@ export function AmberDashboard({children}:{children:ReactNode}){
       location.href="nostrsigner:"+encodeURIComponent(JSON.stringify({...event,pubkey}))+ "?"+new URLSearchParams({type:"sign_event",current_user:pubkey,returnType:"event",compressionType:"none"});
       return;
     }
-    const {BunkerSigner,parseBunkerInput}=await import("nostr-tools/nip46");
+    const [{BunkerSigner,parseBunkerInput},{generateSecretKey}]=await Promise.all([import("nostr-tools/nip46"),import("nostr-tools/pure")]);
     if(!bunker.startsWith("bunker://"))throw new Error("Enter the bunker connection URI from Amber.");
     const pointer=await parseBunkerInput(bunker);
     if(!pointer)throw new Error("Invalid Amber connection.");
     const signer=BunkerSigner.fromBunker(generateSecretKey(),pointer,{skipSwitchRelays:true});
     setBunker("");
-    try{await signer.connect();await post("login",await signer.signEvent((await challenge()).event));setActive(true)}finally{await signer.close()}
+    try{await signer.connect();await completeLogin(await signer.signEvent((await challenge()).event))}finally{await signer.close()}
   }
   const [uri,setURI]=useState("");
   const pendingQR=useRef<AbortController|null>(null);
@@ -60,7 +80,9 @@ export function AmberDashboard({children}:{children:ReactNode}){
     pendingQR.current=controller;
     const timeout=window.setTimeout(()=>controller.abort("expired"),120000);
     try{
-      const [{BunkerSigner,createNostrConnectURI},{SimplePool}]=await Promise.all([import("nostr-tools/nip46"),import("nostr-tools/pool")]);
+      const [{BunkerSigner,createNostrConnectURI},{SimplePool},{generateSecretKey,getPublicKey}]=await Promise.all([
+        import("nostr-tools/nip46"),import("nostr-tools/pool"),import("nostr-tools/pure"),
+      ]);
       if(controller.signal.aborted)return;
       const key=generateSecretKey();
       const pool=new SimplePool();
@@ -82,8 +104,7 @@ export function AmberDashboard({children}:{children:ReactNode}){
           controller.signal.throwIfAborted();
           const signedEvent=await Promise.race([signer.signEvent(event),new Promise<never>((_,reject)=>controller.signal.addEventListener("abort",()=>reject(controller.signal.reason),{once:true}))]);
           controller.signal.throwIfAborted();
-          await post("login",signedEvent);
-          if(!controller.signal.aborted)setActive(true);
+          await completeLogin(signedEvent,controller.signal);
         }finally{await signer.close()}
       }finally{controller.signal.removeEventListener("abort",close);close();key.fill(0)}
     }catch(e){if(!controller.signal.aborted)throw e}
@@ -92,9 +113,9 @@ export function AmberDashboard({children}:{children:ReactNode}){
       if(pendingQR.current===controller){pendingQR.current=null;setURI("");if(controller.signal.reason==="expired")setError("This code expired. Generate a new code to try again.")}
     }
   }
-  if(active)return <section>
+  if(expiresAt)return <section>
     <div className="admin-session">
-      <Button onClick={()=>void run(async()=>{await post("logout");setActive(false)})}>Sign out of dashboard</Button>
+      <Button disabled={busy} onClick={()=>void run(async()=>{await post("logout");setExpiresAt(0)})}>Sign out of dashboard</Button>
       <a href="/api/admin/treasury-backup" download>Export treasury recovery record</a>
     </div>
     {children}{error&&<Notice tone="danger">{error}</Notice>}</section>;
@@ -103,6 +124,6 @@ export function AmberDashboard({children}:{children:ReactNode}){
     {uri&&<div className="admin-pair"><a href={uri} aria-label="Open Nostr Connect in Amber"><QRCodeSVG value={uri} size={224} marginSize={4} title="Nostr Connect sign-in code"/></a><p>Scan with Amber and approve the sign-in request.</p><Button onClick={()=>pendingQR.current?.abort()}>Cancel pairing</Button></div>}
     <Field label="Desktop bunker URI (leave empty on Android)"><input type="password" value={bunker} onChange={e=>setBunker(e.target.value)}/></Field>
     <Button variant={waiting?"secondary":"primary"} disabled={busy} onClick={()=>void run(login)}>Sign in with Amber</Button>
-    {waiting&&<><Field label="Signed event copied by Amber"><textarea value={signed} onChange={e=>setSigned(e.target.value)}/></Field><Button variant="primary" disabled={busy} onClick={()=>void run(async()=>{await post("login",JSON.parse(signed));setSigned("");setWaiting(false);setActive(true)})}>Complete sign-in</Button></>}
+    {waiting&&<><Field label="Signed event copied by Amber"><textarea value={signed} onChange={e=>setSigned(e.target.value)}/></Field><Button variant="primary" disabled={busy} onClick={()=>void run(async()=>{await completeLogin(JSON.parse(signed));setSigned("");setWaiting(false)})}>Complete sign-in</Button></>}
     {error&&<Notice tone="danger">{error}</Notice>}</section>
 }

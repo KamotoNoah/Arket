@@ -1,6 +1,3 @@
-import "../ui/session.css";
-import {AmberDashboard} from "./AmberDashboard";
-import { NetworkLabel } from "../ui/NetworkLabel";
 import {lazy,Suspense,useEffect,useLayoutEffect,useRef,useState} from "react";
 import {POLICY,type Trade,type Receipt} from "../protocol";
 import {allocateContributions,returnContributions,type Allocation} from "./terms";
@@ -8,9 +5,7 @@ import {details,roleOf,rulingConsent,requiredRulingExecutor,verifyCase,verifyRul
 import type {SelectedEvidence} from "../wallet/dispute";
 import {AdminRequestError,post,query} from "./admin-api";
 import { Button, Disclosure, Field, Notice } from "../ui/controls";
-import { Scale } from "lucide-react";
 import { Persona } from "../ui/Persona";
-import {Brand} from "../ui/Brand";
 import { AdminBoard } from "./AdminBoard";
 import {DisputeAllocation,allocationDraft,allocationFromDraft,type AllocationDraft} from "./DisputeAllocation";
 import {RulingReview} from "./RulingReview";
@@ -20,29 +15,6 @@ import {StatementDeadline} from "./StatementDeadline";
 
 
 const ExitStatus = lazy(() => import("../wallet/BitcoinDispute").then(module => ({default: module.ExitStatus})));
-
-export function Arbiter() {
-  return (
-    <div className="arbiter-page admin-page" data-application>
-      <header className="shell-topbar">
-        <a className="brand" href="/">
-          <Brand/>
-        </a>
-        <NetworkLabel administration />
-      </header>
-      <main>
-        <header className="page-title">
-          <div>
-            <h1>Administration</h1>
-            <p>Platform activity and dispute resolution.</p>
-          </div>
-          <Scale aria-hidden="true" />
-        </header>
-        <AmberDashboard><OperatorWorkspace/></AmberDashboard>
-      </main>
-    </div>
-  );
-}
 
 type Heads=Record<string,string>;
 const roles=["buyer","seller"] as const;
@@ -74,7 +46,7 @@ function CaseInbox({trade,dispute,closed,heads,seen,onHead,onRead,onSending,send
   </section>;
 }
 
-function OperatorWorkspace() {
+export default function OperatorWorkspace() {
   const live=useRef(true);
   const [id,setID]=useState(""),[trade,setTrade]=useState<Trade>();
   const [evidence, setEvidence] = useState<
