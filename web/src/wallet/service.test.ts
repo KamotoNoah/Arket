@@ -11,13 +11,58 @@ import {relayFixture} from "../../test/relay-fixture";
 import {RecoveryReplicas,recoveryBundle} from "./recovery";
 import {WalletRelayPool} from "../relay-route";
 import {
-  serviceRequestDigest,CoordinatorChannel,coordinatorPool,closeCoordinator,fetchServiceConnection,
+  serviceRequestDigest,CoordinatorChannel,coordinator,closeCoordinator,defaultCoordinatorRelay,fetchServiceConnection,
   ServiceAssembly,ServiceBackpressure,openService,wrapServiceReply,replyToken,digest,
   savedServiceAttempt,restoreServiceAttempt,sealServiceRequest,serviceAttemptEvents,
   type ServiceRequest,type ServiceResponse,channelSessionBytes,
 } from "../service";
 const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const until=async(check:()=>boolean,ms=1000)=>{for(let i=0;i<ms/10&&!check();i++)await wait(10);assert.ok(check());};
+
+test("locking during coordinator startup cancels metadata and ignores a late description",async t=>{
+ Object.defineProperty(globalThis,"location",{value:new URL("http://127.0.0.1/"),configurable:true});
+ t.after(()=>{closeCoordinator();Reflect.deleteProperty(globalThis,"location");});
+ let respond!:(value:Response)=>void;
+ const pending=new Promise<Response>(resolve=>{respond=resolve;});
+ let signal:AbortSignal|undefined;
+ t.mock.method(globalThis,"fetch",(_url:URL,init:RequestInit)=>{signal=init.signal!;return pending;});
+ const opening=coordinator();
+ assert.equal(coordinator(),opening);
+ closeCoordinator();
+ respond(Response.json({network:NETWORK,coordinator:COORDINATOR,service:"0".repeat(64),relays:["ws://127.0.0.1:1"]}));
+ await assert.rejects(opening,/session closed/i);
+ assert.equal(signal?.aborted,true);
+ assert.equal(defaultCoordinatorRelay(),undefined);
+});
+
+test("retry refreshes rejected service metadata and the next unlock drops rotated relay sockets",async t=>{
+ const first=await relayFixture(),second=await relayFixture();
+ Object.defineProperty(globalThis,"location",{value:new URL("http://127.0.0.1/"),configurable:true});
+ t.after(async()=>{closeCoordinator();Reflect.deleteProperty(globalThis,"location");await first.close();await second.close();});
+ let reads=0;
+ t.mock.method(globalThis,"fetch",async()=>{
+   reads++;
+   return Response.json({network:NETWORK,coordinator:reads===1?"other":COORDINATOR,service:"0".repeat(64),
+     relays:[reads<=3?first.url:second.url]});
+ });
+ await assert.rejects(coordinator(),/Invalid service connection/);
+ assert.equal(defaultCoordinatorRelay(),undefined);
+ const live=await coordinator();
+ assert.ok(live.pool instanceof WalletRelayPool);
+ assert.equal(live,await coordinator());
+ assert.equal(reads,2);
+ assert.equal(defaultCoordinatorRelay(),first.url);
+ await until(()=>first.activeSockets===1);
+ closeCoordinator();
+ assert.equal(defaultCoordinatorRelay(),undefined);
+ assert.notEqual(await coordinator(),live);
+ assert.equal(first.connections,1);
+ closeCoordinator();
+ await coordinator();
+ assert.equal(defaultCoordinatorRelay(),second.url);
+ await until(()=>first.activeSockets===0&&second.activeSockets===1);
+ assert.equal(reads,4);
+});
 
 test("service connections require the selected coordinator even on Mutinynet",()=>{
  const descriptor={network:NETWORK,service:"0".repeat(64),relays:["ws://127.0.0.1:1"]};
@@ -104,7 +149,7 @@ test("a proxied client without an onion route keeps the advertised WSS relay",as
  assert.deepEqual((await fetchServiceConnection("https://tauri.localhost/",true)).relays,relays);
 });
 
-test("coordinator and recovery pools retire timed-out sockets before retry",async()=>{
+test("the wallet pool retires a shared timed-out socket once before retry",async()=>{
  const sockets:{closed:number}[]=[];
  class HeldSocket {
   static CLOSING=2;static CLOSED=3;
@@ -114,17 +159,15 @@ test("coordinator and recovery pools retire timed-out sockets before retry",asyn
  }
  useWebSocketImplementation(HeldSocket);
  try {
-  for(const pool of [coordinatorPool(), new WalletRelayPool({enableReconnect:false})]){
-   const url="wss://fixture.invalid";
-   sockets.length=0;
-   await Promise.all([10,10].map(async connectionTimeout=>{
-    await assert.rejects(pool.ensureRelay(url,{connectionTimeout}));
-   }));
-   assert.deepEqual(sockets.map(s=>s.closed),[1]);
-   await assert.rejects(pool.ensureRelay(url,{connectionTimeout:10}));
-   assert.deepEqual(sockets.map(s=>s.closed),[1,1]);
-  }
- } finally {closeCoordinator();useWebSocketImplementation(WebSocket);}
+  const pool=new WalletRelayPool({enablePing:false,enableReconnect:false});
+  const url="wss://fixture.invalid";
+  await Promise.all([10,10].map(async connectionTimeout=>{
+   await assert.rejects(pool.ensureRelay(url,{connectionTimeout}));
+  }));
+  assert.deepEqual(sockets.map(s=>s.closed),[1]);
+  await assert.rejects(pool.ensureRelay(url,{connectionTimeout:10}));
+  assert.deepEqual(sockets.map(s=>s.closed),[1,1]);
+ } finally {useWebSocketImplementation(WebSocket);}
 });
 
 test("Tor preconnection is read-only and reports readiness only after live EOSE",async()=>{

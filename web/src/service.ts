@@ -6,7 +6,7 @@ import {finalizeEvent,generateSecretKey,getPublicKey,verifyEvent,type Event} fro
 import {createRumor,createSeal} from "nostr-tools/nip59";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
 import type {SimplePool} from "nostr-tools/pool";
-import {nativeOnionWebSocket} from "./tor-capability";
+import {nativeOnionWebSocket,nativeTor} from "./tor-capability";
 import {onionHost} from "./relay-url";
 import {onionWebSocket,WalletRelayPool} from "./relay-route";
 import {normalizeURL} from "nostr-tools/utils";
@@ -666,12 +666,9 @@ export class CoordinatorChannel{
 
  close(){this.closed=true;noteServiceRelayActivity(this.connection.relays,0);for(const stop of this.hints.values())stop();this.hints.clear();this.stop?.();this.secret.fill(0);for(const p of this.pending.values()){this.finish(p.probe,"closed");p.abort.abort();p.reject(new Error("Service session closed."));}this.pending.clear();this.assembly.clear();if(this.ownsPool)this.pool.destroy();}
 }
-let connection:Promise<ServiceConnection>|undefined;
-let defaultServiceRelay:string|undefined;
-export const defaultCoordinatorRelay=()=>defaultServiceRelay;
-export async function fetchServiceConnection(base:string,proxiedTor=false,allowOnion=nativeOnionWebSocket):Promise<ServiceConnection>{
+export async function fetchServiceConnection(base:string,proxiedTor=false,allowOnion=nativeOnionWebSocket,signal?:AbortSignal):Promise<ServiceConnection>{
  const descriptor=new URL("/service.json",base);
- const data=await (webRelease?releaseDescriptor(base,webRelease):readServiceMetadata(descriptor));
+ const data=await (webRelease?releaseDescriptor(base,webRelease,signal):readServiceMetadata(descriptor,signal));
  if(!data||!Array.isArray(data.relays)||data.relays.length>3||data.relays.some((url:unknown)=>typeof url!=="string"))
    throw new Error("The coordinator has invalid relay routes.");
  const {torRelays,...config}=data as ServiceConnection&{torRelays?:string[]};
@@ -706,26 +703,42 @@ export async function fetchServiceConnection(base:string,proxiedTor=false,allowO
  if(!config.relays.length)throw new Error("No coordinator relay is configured for this connection.");
  return config;
 }
-// Use the document/worker URL as the base. A bundled WebView may report a
-// serialized "null" origin for its custom protocol even though assets have URLs.
-function serviceConnection(tor:boolean){
- return connection??=fetchServiceConnection(globalThis.location.href,tor).then(config=>{
-   defaultServiceRelay=config.relays[0];
-   return config;
- }).catch(e=>{connection=undefined;throw e;});
-}
-
-let currentChannel:Promise<CoordinatorChannel>|undefined;
+// Cache one opening attempt per session. A rejected description must not
+// supply recovery routes or prevent a retry from reading corrected metadata.
+let active: {abort:AbortController; ready:Promise<CoordinatorChannel>; channel?:CoordinatorChannel} | undefined;
 let currentPool:SimplePool|undefined;
-// Locking ends the authenticated channel and its subscriptions; the relay
-// sockets stay open for the next unlock and close with the worker.
 export function coordinatorPool(){return currentPool??=new WalletRelayPool({enablePing:false,enableReconnect:false});}
+export const defaultCoordinatorRelay=()=>active?.channel?.connection.relays[0];
 export function coordinator(torRoute?:(ready:boolean)=>void):Promise<CoordinatorChannel>{
- if(!currentChannel){const pool=coordinatorPool();const pending=serviceConnection(!!torRoute).then(c=>{if(currentPool!==pool)throw new Error("Service session closed.");return new CoordinatorChannel(c,pool,false,torRoute&&((ready)=>{if(currentChannel===pending)torRoute(ready);}));}).catch(e=>{if(currentChannel===pending)currentChannel=undefined;throw e;});currentChannel=pending;}
- return currentChannel;
+ if(active)return active.ready;
+ const abort=new AbortController();
+ // WebViews with custom protocols can serialize their origin as "null".
+ const ready=fetchServiceConnection(globalThis.location.href,nativeTor,nativeOnionWebSocket,abort.signal).then(config=>{
+   if(active?.abort!==abort)throw new Error("Service session closed.");
+   const pool=coordinatorPool();
+   const channel=new CoordinatorChannel(config,pool,false,torRoute&&(up=>{if(active?.abort===abort)torRoute(up);}));
+   active.channel=channel;
+   // Reuse matching warm sockets across locks. Close routes that rotated.
+   const routes=new Set(config.relays.map(url=>normalizeURL(url)));
+   pool.close([...pool.listConnectionStatus().keys()].filter(url=>!routes.has(url)));
+   return channel;
+ }).catch(error=>{
+   if(active?.abort===abort)closeCoordinator();
+   throw error;
+ });
+ active={abort,ready};
+ return ready;
 }
-export function wakeCoordinator(){const previous=currentChannel;void previous?.then(c=>{if(currentChannel===previous)c.wake();},()=>{});}
-export function closeCoordinator(){const previous=currentChannel;currentChannel=undefined;void previous?.then(c=>c.close(),()=>{});}
+export function wakeCoordinator(){
+ const session=active;
+ void session?.ready.then(channel=>{if(active===session)channel.wake();},()=>{});
+}
+export function closeCoordinator(){
+ const session=active;
+ active=undefined;
+ if(session?.channel)session.channel.close();
+ else session?.abort.abort(new Error("Service session closed."));
+}
 
 export type ServiceAccess=Pick<CoordinatorChannel,"prepare"|"send"|"publicKey"|"grant"|"read"|"sendSaved">;
 

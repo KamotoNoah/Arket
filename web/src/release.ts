@@ -105,12 +105,13 @@ export async function readServiceMetadata(url: URL, signal?: AbortSignal) {
   throw new Error("The app's service connection is unavailable. Try again in a moment.");
 }
 
-export async function releaseDescriptor(base: string, release: WebRelease) {
-  if (new URL(base).origin !== release.origin) throw new Error("This Arket release belongs to a different site.");
-  const descriptor = await readServiceMetadata(new URL("/service.json", release.origin)) as components["schemas"]["ServiceConnection"];
+export async function releaseDescriptor(base: string, release: WebRelease, signal?: AbortSignal) {
+  const site = new URL(base);
+  if (site.origin !== release.origin) throw new Error("This Arket release belongs to a different site.");
+  const descriptor = await readServiceMetadata(new URL("/service.json", release.origin), signal) as components["schemas"]["ServiceConnection"];
   if (!descriptor) throw new Error("The coordinator returned invalid configuration data.");
   requireReleaseIdentity(descriptor, release);
-  for (const url of webRelayURLs(descriptor, {origin: release.origin, local: localHTTP(new URL(release.origin))}))
+  for (const url of webRelayURLs(descriptor, {origin: release.origin, local: localHTTP(site)}))
     verifyRelayDeployment(url, release);
   return descriptor;
 }
