@@ -65,19 +65,6 @@ type BitcoinConfirmation struct {
 	Height    uint32 `json:"height"`
 }
 
-func BitcoinTransaction(encoded string) (*btcwire.MsgTx, error) {
-	data, err := hex.DecodeString(encoded)
-	if err != nil || len(data) > 100000 {
-		return nil, errors.New("invalid Bitcoin transaction")
-	}
-	reader := bytes.NewReader(data)
-	tx := btcwire.NewMsgTx(3)
-	if tx.Deserialize(reader) != nil || reader.Len() != 0 {
-		return nil, errors.New("invalid Bitcoin transaction")
-	}
-	return tx, nil
-}
-
 func bitcoinAwardScript(address string) ([]byte, error) {
 	params, _ := deployment.BitcoinNetwork(Network)
 	decoded, err := btcutil.DecodeAddress(address, params)
@@ -204,7 +191,7 @@ func (p *BitcoinSettlement) prepare(t wire.Trade, d TradeDetails) error {
 	if VerifySignatures(packet, d.Arbiter) != nil {
 		return invalid
 	}
-	child, err := BitcoinTransaction(p.Child)
+	child, err := bitcoin.DecodeTransaction(p.Child)
 	if err != nil || child.Version != 3 || len(child.TxIn) < 2 || len(child.TxIn) > 100 || len(child.TxOut) != 1 || child.TxIn[0].PreviousOutPoint.Hash != tx.TxHash() || child.TxIn[0].PreviousOutPoint.Index != uint32(len(expected)) {
 		return invalid
 	}
@@ -238,7 +225,7 @@ func (p *BitcoinSettlement) prepare(t wire.Trade, d TradeDetails) error {
 	used := make(map[string]bool)
 	for _, input := range child.TxIn[1:] {
 		id := input.PreviousOutPoint.Hash.String()
-		source, e := BitcoinTransaction(p.FeeRoots[id])
+		source, e := bitcoin.DecodeTransaction(p.FeeRoots[id])
 		point := input.PreviousOutPoint.String()
 		if e != nil || source.TxHash() != input.PreviousOutPoint.Hash || uint64(input.PreviousOutPoint.Index) >= uint64(len(source.TxOut)) || used[point] {
 			return invalid

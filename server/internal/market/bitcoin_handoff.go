@@ -42,7 +42,7 @@ func (h BitcoinHandoff) Validate(ctx context.Context, settlement *BitcoinSettlem
 	parents := make(map[string]bool)
 	var ancestorFee int64
 	for i, g := range h.Groups {
-		parent, err := BitcoinTransaction(g.Parent)
+		parent, err := bitcoin.DecodeTransaction(g.Parent)
 		if err != nil {
 			return invalid
 		}
@@ -64,7 +64,7 @@ func (h BitcoinHandoff) Validate(ctx context.Context, settlement *BitcoinSettlem
 			if encoded == "" && j == 1 {
 				continue
 			}
-			tx, err := BitcoinTransaction(encoded)
+			tx, err := bitcoin.DecodeTransaction(encoded)
 			if err != nil || len(tx.TxIn) == 0 {
 				return invalid
 			}
@@ -101,7 +101,7 @@ func (h BitcoinHandoff) Validate(ctx context.Context, settlement *BitcoinSettlem
 					if err != nil {
 						return fmt.Errorf("Bitcoin handoff prevout unavailable: %w", err)
 					}
-					src, err = BitcoinTransaction(observed.Raw)
+					src, err = bitcoin.DecodeTransaction(observed.Raw)
 					if err != nil || !observed.Confirmed || observed.Height == 0 || !ValidKey(observed.BlockHash) || src.TxHash() != point.Hash {
 						return invalid
 					}

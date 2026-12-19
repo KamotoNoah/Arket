@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"arket/server/internal/bitcoin"
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
 	"github.com/jackc/pgx/v5"
@@ -112,7 +113,7 @@ func reserveBitcoin(ctx context.Context, tx pgx.Tx, trade string, next wire.Trad
 	if err != nil {
 		return false, err
 	}
-	child, err := market.BitcoinTransaction(d.Bitcoin.Child)
+	child, err := bitcoin.DecodeTransaction(d.Bitcoin.Child)
 	if err != nil {
 		return false, err
 	}

@@ -11,18 +11,59 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
+type delayedChainReader struct{}
+
+func (delayedChainReader) Transaction(ctx context.Context, id string) (bitcoin.TransactionObservation, error) {
+	if id == "absent" {
+		return bitcoin.TransactionObservation{}, bitcoin.ErrAbsent
+	}
+	select {
+	case <-ctx.Done():
+		return bitcoin.TransactionObservation{}, ctx.Err()
+	case <-time.After(time.Second):
+		return bitcoin.TransactionObservation{Raw: id, Confirmed: true, Height: 1, BlockHash: strings.Repeat("a", 64)}, nil
+	}
+}
+
+func TestConfirmedTransactionsBoundConcurrencyAndCancelSiblings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := API{Bitcoin: delayedChainReader{}}
+		ids := []string{"00", "01", "02", "03", "04", "05", "06", "07", "08"}
+		begin := time.Now()
+		result, err := api.confirmedTransactions(t.Context(), ids)
+		if err != nil || len(result) != len(ids) || time.Since(begin) != 3*time.Second {
+			t.Fatalf("expected three batches, got %v, %v", time.Since(begin), err)
+		}
+		for i, value := range result {
+			if value.Raw != ids[i] {
+				t.Fatal("changed observation order")
+			}
+		}
+		ids[1] = "absent"
+		begin = time.Now()
+		result, err = api.confirmedTransactions(t.Context(), ids)
+		if err == nil || result != nil || time.Since(begin) != 0 {
+			t.Fatal("retained partial confirmations or waited for unrelated reads")
+		}
+	})
+}
+
 type disputeBitcoinReader struct {
-	values      map[string]bitcoin.TransactionObservation
-	reads       int
-	offline     bool
-	submissions int
+	values         map[string]bitcoin.TransactionObservation
+	reads          atomic.Int32
+	offline        bool
+	submissions    int
+	maturityChecks int
 }
 
 func (r *disputeBitcoinReader) Transaction(_ context.Context, id string) (bitcoin.TransactionObservation, error) {
-	r.reads++
+	r.reads.Add(1)
 	if r.offline {
 		return bitcoin.TransactionObservation{}, errors.New("fixture outage")
 	}
@@ -150,7 +191,7 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 	for id, raw := range f.Roots {
 		roots[id] = raw
 	}
-	parent, _ := market.BitcoinTransaction(f.Parent)
+	parent, _ := bitcoin.DecodeTransaction(f.Parent)
 	roots[parent.TxHash().String()] = f.Parent
 	if bitcoin.VerifyTransaction(f.Weak, roots) != nil {
 		t.Fatal("weakened SDK fee fixture must remain VM-valid")
@@ -207,12 +248,12 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 	if market.VerifySignatures(packet) != nil {
 		t.Fatal("native SDK arbiter share does not verify")
 	}
-	tx, err := market.BitcoinTransaction(f.Parent)
+	tx, err := bitcoin.DecodeTransaction(f.Parent)
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoded := f.Parent
-	child, _ := market.BitcoinTransaction(signed.Bitcoin.Child)
+	child, _ := bitcoin.DecodeTransaction(signed.Bitcoin.Child)
 	for id, raw := range f.Roots {
 		reader.values[id] = bitcoin.TransactionObservation{Raw: raw, Confirmed: true, Height: 100, BlockHash: strings.Repeat("01", 32)}
 	}
@@ -231,11 +272,21 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 		t.Fatal("provider outage established completion")
 	}
 	reader.offline = false
+	broken := signed
+	broken.Locks = nil
+	if _, err := api.observeBitcoinSettlement(t.Context(), receipt.Trade, broken, encoded); err == nil {
+		t.Fatal("accepted a settlement with missing locks")
+	}
+	broken.Locks = append([]market.Lock(nil), signed.Locks...)
+	broken.Locks[0].Vout++
+	if _, err := api.observeBitcoinSettlement(t.Context(), receipt.Trade, broken, encoded); err == nil {
+		t.Fatal("accepted a settlement for a different outpoint")
+	}
 	observations, err := api.observeBitcoinSettlement(context.Background(), receipt.Trade, signed, encoded)
 	if err != nil || len(observations) != 2 {
 		t.Fatalf("independent Bitcoin completion failed: %v", err)
 	}
-	if reader.reads < 4 {
+	if reader.reads.Load() < 4 {
 		t.Fatal("completion did not use the independent Bitcoin reader")
 	}
 	ctx := context.Background()
@@ -272,6 +323,9 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 	if err := api.advanceHandoff(ctx, f.Trade.Id, plan, reader); err == nil || reader.submissions != 1 {
 		t.Fatal("expected a lost acknowledgement after one accepted package", err)
 	}
+	if reader.maturityChecks != 1 {
+		t.Errorf("locks in the same block required %d maturity checks", reader.maturityChecks)
+	}
 	restarted := &API{Store: db, Bitcoin: reader}
 	if err := restarted.advanceHandoff(ctx, f.Trade.Id, plan, reader); err != nil || reader.submissions != 1 {
 		t.Fatal("restart did not recognize the submitted package", err)
@@ -298,11 +352,14 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 func (r *disputeBitcoinReader) Status(ctx context.Context, id string) (bitcoin.TransactionObservation, error) {
 	return r.Transaction(ctx, id)
 }
-func (r *disputeBitcoinReader) Mature(context.Context, uint32, int64) (bool, error) { return true, nil }
+func (r *disputeBitcoinReader) Mature(context.Context, uint32, int64) (bool, error) {
+	r.maturityChecks++
+	return true, nil
+}
 func (r *disputeBitcoinReader) Submit(_ context.Context, group []string) error {
 	r.submissions++
 	for _, raw := range group {
-		tx, err := market.BitcoinTransaction(raw)
+		tx, err := bitcoin.DecodeTransaction(raw)
 		if err != nil {
 			return err
 		}
@@ -313,7 +370,7 @@ func (r *disputeBitcoinReader) Submit(_ context.Context, group []string) error {
 
 func (r *disputeBitcoinReader) FeeRate(context.Context) (float64, error) { return 1, nil }
 func (r *disputeBitcoinReader) Outspends(_ context.Context, id string) ([]bitcoin.Outspend, error) {
-	tx, err := market.BitcoinTransaction(r.values[id].Raw)
+	tx, err := bitcoin.DecodeTransaction(r.values[id].Raw)
 	if err != nil {
 		return nil, err
 	}

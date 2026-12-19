@@ -11,22 +11,29 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 )
 
+// MaxTransactionHex bounds the encoded transaction accepted for settlement.
+const MaxTransactionHex = 2 * 100000
+
+func DecodeTransaction(raw string) (*oldwire.MsgTx, error) {
+	if len(raw) > MaxTransactionHex {
+		return nil, errors.New("invalid Bitcoin transaction")
+	}
+	data, err := hex.DecodeString(raw)
+	if err != nil {
+		return nil, errors.New("invalid Bitcoin transaction")
+	}
+	reader := bytes.NewReader(data)
+	var tx oldwire.MsgTx
+	if tx.Deserialize(reader) != nil || reader.Len() != 0 {
+		return nil, errors.New("invalid Bitcoin transaction")
+	}
+	return &tx, nil
+}
+
 // Exact transaction verification shares the same VM as saved graph admission.
 // Prevouts are authenticated separately by the caller's graph or chain reader.
 func VerifyTransaction(encoded string, roots map[string]string) error {
-	decode := func(raw string) (*oldwire.MsgTx, error) {
-		data, err := hex.DecodeString(raw)
-		if err != nil || len(data) > 100000 {
-			return nil, errors.New("invalid Bitcoin transaction")
-		}
-		reader := bytes.NewReader(data)
-		tx := oldwire.NewMsgTx(2)
-		if tx.Deserialize(reader) != nil || reader.Len() != 0 {
-			return nil, errors.New("invalid Bitcoin transaction")
-		}
-		return tx, nil
-	}
-	tx, err := decode(encoded)
+	tx, err := DecodeTransaction(encoded)
 	if err != nil {
 		return err
 	}
@@ -34,7 +41,7 @@ func VerifyTransaction(encoded string, roots map[string]string) error {
 	seen := make(map[oldwire.OutPoint]bool)
 	var inputs, outputs int64
 	for _, input := range tx.TxIn {
-		parent, err := decode(roots[input.PreviousOutPoint.Hash.String()])
+		parent, err := DecodeTransaction(roots[input.PreviousOutPoint.Hash.String()])
 		if err != nil || parent.TxHash() != input.PreviousOutPoint.Hash || uint64(input.PreviousOutPoint.Index) >= uint64(len(parent.TxOut)) || seen[input.PreviousOutPoint] {
 			return errors.New("Bitcoin prevout differs")
 		}

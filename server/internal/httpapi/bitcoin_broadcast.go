@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	btcwire "github.com/btcsuite/btcd/wire"
 	"github.com/jackc/pgx/v5"
 	"log/slog"
 	"time"
@@ -38,10 +39,11 @@ func (a *API) MonitorBitcoinHandoffs(ctx context.Context, pollInterval, recheckI
 				err = a.advanceHandoff(attempt, id, h, b)
 				cancel()
 			}
-			if err != nil {
-				slog.Warn("Bitcoin handoff waiting", "trade", id, "error", err)
-			} else {
+			if err == nil {
 				_, err = a.Store.Pool.Exec(ctx, "UPDATE arket_v1.bitcoin_handoffs SET due_at=now()+$2::bigint*interval '1 millisecond' WHERE trade_id=$1", id, recheckInterval.Milliseconds())
+			}
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("Bitcoin handoff waiting", "trade", id, "error", err)
 			}
 			continue
 		}
@@ -112,11 +114,13 @@ func (a *API) advanceHandoff(ctx context.Context, id string, h market.BitcoinHan
 		}
 		var missing []string
 		var waiting string
+		parsed := make(map[string]*btcwire.MsgTx, len(group))
 		for _, encoded := range group {
-			tx, e := market.BitcoinTransaction(encoded)
+			tx, e := bitcoin.DecodeTransaction(encoded)
 			if e != nil {
 				return e
 			}
+			parsed[encoded] = tx
 			txid := tx.TxHash().String()
 			s, e := b.Status(ctx, txid)
 			if errors.Is(e, bitcoin.ErrAbsent) {
@@ -137,13 +141,23 @@ func (a *API) advanceHandoff(ctx context.Context, id string, h market.BitcoinHan
 			continue
 		}
 		if i == len(h.Groups)-1 {
+			// These paired outputs often share a transaction or confirmation
+			// block. Recheck from scratch on the next handoff attempt.
+			var checked bitcoin.TransactionObservation
+			var checkedID string
 			for _, l := range d.Locks {
+				if checkedID != "" && l.Txid == checkedID {
+					continue
+				}
 				s, e := b.Status(ctx, l.Txid)
 				if e != nil {
 					return rewind(e)
 				}
 				if !s.Confirmed {
 					return progress("confirming", l.Txid, i)
+				}
+				if checked.Height != 0 && checked.Height == s.Height && checked.BlockHash == s.BlockHash {
+					continue
 				}
 				ready, e := b.Mature(ctx, s.Height, d.Delay)
 				if e != nil {
@@ -152,6 +166,7 @@ func (a *API) advanceHandoff(ctx context.Context, id string, h market.BitcoinHan
 				if !ready {
 					return progress("delay", l.Txid, i)
 				}
+				checked, checkedID = s, l.Txid
 			}
 		}
 		// If the parent is in the mempool, submit the exact package again so
@@ -167,13 +182,14 @@ func (a *API) advanceHandoff(ctx context.Context, id string, h market.BitcoinHan
 			return progress("fee", "", i)
 		}
 		spends := make(map[string][]bitcoin.Outspend)
+		parentHash := parsed[g.Parent].TxHash()
 		for _, encoded := range missing {
-			tx, _ := market.BitcoinTransaction(encoded)
-			parent, _ := market.BitcoinTransaction(g.Parent)
+			tx := parsed[encoded]
+			txid := tx.TxHash().String()
 			for _, input := range tx.TxIn {
 				point := input.PreviousOutPoint
 				id := point.Hash.String()
-				if point.Hash == parent.TxHash() && len(missing) == 2 {
+				if point.Hash == parentHash && len(missing) == 2 {
 					continue
 				}
 				list, ok := spends[id]
@@ -188,7 +204,7 @@ func (a *API) advanceHandoff(ctx context.Context, id string, h market.BitcoinHan
 					return errors.New("Bitcoin spend status is unavailable")
 				}
 				spend := list[point.Index]
-				if *spend.Spent && spend.Txid != tx.TxHash().String() {
+				if *spend.Spent && spend.Txid != txid {
 					if !market.ValidKey(spend.Txid) {
 						return progress("unknown_spender", id, i)
 					}
@@ -199,8 +215,7 @@ func (a *API) advanceHandoff(ctx context.Context, id string, h market.BitcoinHan
 		if e := b.Submit(ctx, missing); e != nil {
 			return e
 		}
-		tx, _ := market.BitcoinTransaction(missing[0])
-		return progress("confirming", tx.TxHash().String(), i)
+		return progress("confirming", parsed[missing[0]].TxHash().String(), i)
 	}
 	obs, e := a.observeBitcoinSettlement(ctx, t, d, h.Groups[len(h.Groups)-1].Parent)
 	if e != nil {
