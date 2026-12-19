@@ -1,3 +1,4 @@
+import { parseRelayURL, relayKey } from "./relay-url.ts";
 import { validateTreasuryPin } from "./treasury-pin";
 import type {components} from "./api.gen.ts";
 type Network=components["schemas"]["DeploymentNetwork"];
@@ -54,9 +55,8 @@ export function parseWebProxyPreview(raw:string):WebProxyPreview{
     throw new Error("ARKET_WEB_PROXY_PREVIEW requires a Mutinynet coordinator and service key.");
   const {backupAuthRelay}=value;
   if(backupAuthRelay!==undefined){
-    const relay=new URL(backupAuthRelay);
-    if(relay.username||relay.password||relay.search||relay.hash||
-       !(relay.protocol==="wss:"||relay.protocol==="ws:"&&["127.0.0.1","localhost","[::1]"].includes(relay.hostname)))
+    const relay=parseRelayURL(backupAuthRelay);
+    if(!(relay.protocol==="wss:"||relay.protocol==="ws:"&&["127.0.0.1","localhost","[::1]"].includes(relay.hostname)))
       throw new Error("Invalid proxy preview backup relay identity.");
   }
   return {network:value.network,coordinator:value.coordinator,service:value.service,backupAuthRelay};
@@ -79,15 +79,43 @@ export function requireReleaseIdentity(descriptor:components["schemas"]["Service
     throw new Error("The coordinator identity differs from this Arket release.");
 }
 
-export async function releaseDescriptor(base:string,release:WebRelease){
-  if(new URL(base).origin!==release.origin)throw new Error("This Arket release belongs to a different site.");
-  const response=await fetch(new URL("/service.json",release.origin),{cache:"no-store",redirect:"error",credentials:"omit",signal:AbortSignal.timeout(10000)});
-  if(!response.ok)throw new Error("Could not load the coordinator identity.");
-  const descriptor=await response.json() as components["schemas"]["ServiceConnection"];
-  requireReleaseIdentity(descriptor,release);
-  if(!Array.isArray(descriptor.relays)||!descriptor.relays.length||descriptor.relays.length>3||
-    descriptor.relays.some(route=>typeof route!=="string" || (route!=="/relay" && !/^wss:\/\//.test(route))))
-    throw new Error("The coordinator has invalid relay routes.");
+export async function readServiceMetadata(url: URL, signal?: AbortSignal) {
+  const deadline = AbortSignal.timeout(10000);
+  try {
+    const response = await fetch(url, {
+      cache: "no-store", redirect: "error", credentials: "omit",
+      signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
+    });
+    if (response.ok) return await response.json();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (deadline.aborted || error instanceof DOMException && error.name === "TimeoutError")
+      throw new Error("The coordinator check timed out. Check your connection and retry.");
+    if (error instanceof SyntaxError) throw new Error("The coordinator returned invalid configuration data.");
+    throw new Error("Could not load the coordinator configuration. Check your connection and retry.");
+  }
+  throw new Error("The app's service connection is unavailable. Try again in a moment.");
+}
+
+export async function releaseDescriptor(base: string, release: WebRelease) {
+  if (new URL(base).origin !== release.origin) throw new Error("This Arket release belongs to a different site.");
+  const descriptor = await readServiceMetadata(new URL("/service.json", release.origin)) as components["schemas"]["ServiceConnection"];
+  if (!descriptor) throw new Error("The coordinator returned invalid configuration data.");
+  requireReleaseIdentity(descriptor, release);
+  const {relays, expirationRelays} = descriptor;
+  const invalid = "The coordinator has invalid relay routes.";
+  if (!Array.isArray(relays) || !relays.length || relays.length > 3) throw new Error(invalid);
+  const routes = new Set<string>();
+  for (const raw of relays) {
+    const url = raw === "/relay" ? new URL(raw, release.origin.replace(/^https:/, "wss:")) : parseRelayURL(raw);
+    const key = relayKey(url);
+    if (url.protocol !== "wss:" || routes.has(key)) throw new Error(invalid);
+    verifyRelayDeployment(url, release);
+    routes.add(key);
+  }
+  if (expirationRelays !== undefined && (!Array.isArray(expirationRelays) ||
+      expirationRelays.length > relays.length || new Set(expirationRelays).size !== expirationRelays.length ||
+      expirationRelays.some(url => !relays.includes(url)))) throw new Error(invalid);
   return descriptor;
 }
 

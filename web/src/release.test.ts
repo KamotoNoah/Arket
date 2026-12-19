@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseWebRelease, verifyRelayDeployment } from "./release.ts";
+import { parseWebRelease, releaseDescriptor, verifyRelayDeployment } from "./release.ts";
 
 for (const [network, coin, prefix, other] of [
   ["mainnet", 0, "xpub", "tpub"],
@@ -35,3 +35,39 @@ for (const [network, coin, prefix, other] of [
       assert.throws(() => parse(bad), /Invalid public treasury descriptor/);
   });
 }
+
+test("pinned startup checks usable, distinct relay routes before opening a wallet", async t => {
+  const pin = {origin: "https://wallet.example", network: "mutinynet" as const, coordinator: "test", service: "ab".repeat(32)};
+  const relay = "wss://relay.example";
+  let data: unknown;
+  t.mock.method(globalThis, "fetch", async () => Response.json(data));
+  for (const relays of [
+    [], ["/relay", "wss://wallet.example/relay"], [relay, relay + ":443/"],
+    [relay + "/pub/", relay + "/pub"], ["ws://localhost:8196"], ["wss://"],
+    ["wss://127.0.0.1:8196"], ["wss://reader@relay.example"], ["wss://relay.example:0"],
+    [relay + "/#"], [relay + "/?auth"], [relay + "/#route"], [relay + "/ "],
+  ]) {
+    data = {...pin, relays};
+    await assert.rejects(releaseDescriptor(pin.origin, pin), /relay/i, JSON.stringify(relays));
+  }
+  for (const expirationRelays of ["bad", [relay, relay], ["wss://other.example"]]) {
+    data = {...pin, relays: [relay], expirationRelays};
+    await assert.rejects(releaseDescriptor(pin.origin, pin), /relay/i);
+  }
+  data = {...pin, relays: ["/relay", "wss://wallet.example/recovery-relay", relay], expirationRelays: ["/relay", relay]};
+  assert.deepEqual(await releaseDescriptor(pin.origin, pin), data);
+});
+
+test("coordinator reads distinguish timeout, offline and unreadable data", async t => {
+  const pin = {origin: "https://wallet.example", network: "mutinynet" as const, coordinator: "test", service: "ab".repeat(32)};
+  let failure: Error | undefined = new DOMException("aborted", "TimeoutError");
+  t.mock.method(globalThis, "fetch", async () => {
+    if (failure) throw failure;
+    return new Response("<html>offline</html>");
+  });
+  await assert.rejects(releaseDescriptor(pin.origin, pin), /timed out/);
+  failure = new TypeError("fetch failed");
+  await assert.rejects(releaseDescriptor(pin.origin, pin), /connection/i);
+  failure = undefined;
+  await assert.rejects(releaseDescriptor(pin.origin, pin), /invalid|unreadable/i);
+});

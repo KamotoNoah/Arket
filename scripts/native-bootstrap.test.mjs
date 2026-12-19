@@ -277,3 +277,15 @@ test("every scheduled alert uses a packaged title and body", () => {
   }
   assert.doesNotMatch(catalog.private.join(" "), /payment|trade|escrow|message|funds|deposit|offer/i);
 });
+
+test("installed routes must use different, usable WebSocket addresses", t => {
+  const dir = mkdtempSync(join(tmpdir(), "arket-routes-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const route = "wss://relay.example/path";
+  for (const relays of [[route, route + "/"], [route + "?"], [route + "#"], ["wss://relay.example:0"]]) {
+    for (const field of ["relays", "torRelays"]) {
+      const input = write(join(dir, "input"), {...android, [field]: relays});
+      assert.notEqual(run(input, join(dir, "output")).status, 0, JSON.stringify({field, relays}));
+    }
+  }
+});

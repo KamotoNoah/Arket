@@ -340,6 +340,12 @@ label.form-field {
   background: var(--negative-bg);
   border-color: transparent;
 }
+.startup {
+  max-width: 30rem;
+  margin: 16vh auto 0;
+  padding: var(--s6);
+}
+.startup .button { margin-top: var(--s4); }
 .loading-status {
   display: flex;
   align-items: center;

@@ -18,7 +18,7 @@ function fixture(t:TestContext){
   }
   write("package.json",'{"type":"module"}');
   for(const file of ["cli/tsconfig.json","web/tsconfig.json","package-lock.json"])write(file,"{}");
-  for(const file of ["web/src/release.ts","web/src/treasury-pin.ts","cli/browser-assets.ts"])
+  for(const file of ["web/src/release.ts","web/src/relay-url.ts","web/src/treasury-pin.ts","cli/browser-assets.ts"])
     write(file,readFileSync(new URL("../"+file,import.meta.url),"utf8"));
   write("cli/bridge.ts",'export {webRelease} from "../web/src/release";');
   write("web/src/wallet/worker.ts",'export {webRelease} from "../release";');

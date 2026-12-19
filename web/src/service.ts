@@ -1,4 +1,4 @@
-import {releaseIdentity,webRelease,releaseDescriptor,requireReleaseIdentity,verifyRelayDeployment} from "./release";
+import {releaseIdentity,webRelease,releaseDescriptor,readServiceMetadata,requireReleaseIdentity,verifyRelayDeployment} from "./release";
 import {ARKET_RUMOR_KIND, matchesRumor, rumorTags, type MessageType} from "./arket-rumor";
 import {timings} from "./wallet/timings";
 import {relayHints,retryDelay,noteServiceRelayActivity} from "./wallet/recovery";
@@ -629,12 +629,10 @@ let defaultServiceRelay:string|undefined;
 export const defaultCoordinatorRelay=()=>defaultServiceRelay;
 export async function fetchServiceConnection(base:string,proxiedTor=false,allowOnion=nativeOnionWebSocket):Promise<ServiceConnection>{
  const descriptor=new URL("/service.json",base);
- const read=async()=>{
-   const response=await fetch(descriptor,{cache:"no-store"});
-   if(!response.ok)throw new Error("The app's service connection is unavailable.");
-   return response.json();
- };
- const {torRelays,...config}=await (webRelease?releaseDescriptor(base,webRelease):read()) as ServiceConnection&{torRelays?:string[]};
+ const data=await (webRelease?releaseDescriptor(base,webRelease):readServiceMetadata(descriptor));
+ if(!data||!Array.isArray(data.relays)||data.relays.length>3||data.relays.some((url:unknown)=>typeof url!=="string"))
+   throw new Error("The coordinator has invalid relay routes.");
+ const {torRelays,...config}=data as ServiceConnection&{torRelays?:string[]};
  const onionOrigin=onionHost(descriptor.hostname);
  const tor=proxiedTor||onionOrigin;
  const localRelay=descriptor.protocol==="https:"||descriptor.protocol==="http:"?new URL("/relay",descriptor.origin.replace(/^http/,"ws")).href:undefined;

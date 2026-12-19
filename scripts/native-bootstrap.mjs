@@ -1,3 +1,4 @@
+import { parseRelayURL, relayKey } from "../web/src/relay-url.ts";
 import { validateTreasuryPin } from "../web/src/treasury-pin.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -8,11 +9,11 @@ const supported = ({ network, service, coordinator }) => ["mutinynet","mainnet"]
 
 function nativeRoute(value, allowOnion = false) {
   if (typeof value !== "string" || value.length > 512) throw new Error("Invalid native relay URL.");
-  const route = new URL(value);
+  const route = parseRelayURL(value);
   // A loopback relay is the coordinator's own machine: no TLS is needed there.
   const localWS = route.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(route.hostname);
   const onionWS = allowOnion && route.protocol === "ws:" && onion(route.hostname);
-  if (!(localWS || onionWS || route.protocol === "wss:") || !route.hostname || route.username || route.password || route.search || route.hash)
+  if (!(localWS || onionWS || route.protocol === "wss:"))
     throw new Error("Invalid native relay. Use WSS, loopback WS for Direct, or a v3 onion WebSocket for Tor.");
   return route;
 }
@@ -30,7 +31,7 @@ function nativeDescriptor(descriptor, torOverride) {
       throw new Error("The installed app requires Direct relay routes outside Tor. Put onion addresses in torRelays.");
     return route.href;
   });
-  if (new Set(routes).size !== routes.length) throw new Error("Duplicate native relay URL.");
+  if (new Set(routes.map(route => relayKey(new URL(route)))).size !== routes.length) throw new Error("Duplicate native relay URL.");
   const torRoutes = torOverride ?? configuredTor;
   if (!Array.isArray(torRoutes)) throw new Error("Expected an array of Tor relays.");
   const torRelays = torRoutes.map(value => {
@@ -40,7 +41,7 @@ function nativeDescriptor(descriptor, torOverride) {
     }
     return route.href;
   });
-  if (torRelays.length > 3 || new Set(torRelays).size !== torRelays.length) throw new Error("Expected up to three distinct Tor relays.");
+  if (torRelays.length > 3 || new Set(torRelays.map(route => relayKey(new URL(route)))).size !== torRelays.length) throw new Error("Expected up to three distinct Tor relays.");
   if (!routes.length && !torRelays.length) throw new Error("At least one coordinator route is required.");
   const known = new Set([...routes,...torRelays]);
   const expirationRelays = (descriptor.expirationRelays ?? []).filter(url=>url!=="/relay").map(url => nativeRoute(url, true).href).filter(url=>known.has(url));

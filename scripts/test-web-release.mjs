@@ -42,7 +42,7 @@ try{
   browser=await chromium.launch({executablePath:process.env.ARKET_CHROMIUM});
   for(const [name,release] of Object.entries(profiles)){
     const other=name==="mainnet"?profiles.mutinynet:profiles.mainnet;
-    for(const scenario of ["wrong origin","foreign descriptor","wrong network","offline","wrong key","wrong coordinator","missing coordinator","redirect","valid"]){
+    for(const scenario of ["wrong origin","foreign descriptor","wrong network","offline","wrong key","wrong coordinator","missing coordinator","redirect","invalid relay","duplicate route","invalid JSON","missing wallet script","valid"]){
       const page=await browser.newPage();
       let descriptors=0,workers=0;
       page.on("worker",()=>workers++);
@@ -58,14 +58,23 @@ try{
         if(url.pathname==="/service.json"){
           descriptors++;
           if(scenario==="offline")return route.abort();
+          if(scenario==="invalid JSON")return route.fulfill({body:"<p>Offline</p>"});
+          if(scenario==="valid"&&descriptors===1){
+            await page.getByRole("status").filter({hasText:"Checking the coordinator"}).waitFor({timeout:3000});
+            assert.equal(workers,0);
+            assert.equal(await page.evaluate(()=>window.vaultReads),0);
+          }
           if(scenario==="redirect")return route.fulfill({status:302,headers:{location:"/other.json"}});
           const descriptor={...(scenario==="foreign descriptor"?other:release),relays:["/relay"]};
+          if(scenario==="invalid relay")descriptor.relays=["wss://"];
+          if(scenario==="duplicate route")descriptor.relays.push(origin.replace(/^https:/,"wss:")+"/relay");
           if(scenario==="wrong network")descriptor.network=other.network;
           if(scenario==="wrong key")descriptor.service=other.service;
           if(scenario==="wrong coordinator")descriptor.coordinator=other.coordinator;
           if(scenario==="missing coordinator")delete descriptor.coordinator;
           return route.fulfill({json:descriptor});
         }
+        if(scenario==="missing wallet script"&&url.pathname.startsWith("/assets/start-"))return route.abort();
         try{
           await route.fulfill({path:join(webDirs[name],url.pathname==="/"? "index.html":url.pathname)});
         }catch{await route.abort();}
@@ -76,6 +85,7 @@ try{
           await page.getByRole("button",{name:"Restore wallet",exact:true}).waitFor();
         }else{
           await page.getByRole("heading",{name:"Wallet unavailable"}).waitFor();
+          await page.getByRole("button",{name:"Retry",exact:true}).waitFor();
           assert.equal(workers,0);
           assert.equal(await page.evaluate(()=>window.vaultReads),0);
           assert.equal(descriptors,scenario==="wrong origin"?0:1);

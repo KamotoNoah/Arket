@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { verifiedStartupNetwork } from "../release";
+import { readServiceMetadata, verifiedStartupNetwork } from "../release";
 import { NETWORK } from "../deployment";
 import { Button } from "./controls";
 
@@ -15,10 +15,8 @@ function VerifiedNetworkLabel({ administration }: { administration: boolean }) {
   useEffect(() => {
     const abort = new AbortController();
     async function readNetwork() {
-      const response = await fetch("/service.json", { cache: "no-store", signal: abort.signal });
-      if (!response.ok) throw new Error("Configuration unavailable.");
       // Display only. The wallet worker verifies its own pinned configuration.
-      const { network } = await response.json();
+      const { network } = await readServiceMetadata(new URL("/service.json", location.href), abort.signal);
       if (!abort.signal.aborted)
         setLabel(network === "mutinynet" ? "Mutinynet" : network === "mainnet" ? "Mainnet" : null);
     }
