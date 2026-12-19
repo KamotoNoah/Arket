@@ -127,6 +127,8 @@ try{
     ["https://first.proxy.example",profiles.mainnet.service,false,1],
     ["http://first.proxy.example",proxyPreview.service,false,0],
     ["http://127.0.0.1:8195",proxyPreview.service,true],
+    ["http://localhost:8195",profiles.mainnet.service,false,1],
+    ["http://[::1]:8195",proxyPreview.service,true],
   ]){
     const page=await browser.newPage();
     let descriptors=0;
@@ -144,7 +146,7 @@ try{
       if(opens)await page.getByRole("button",{name:"Restore wallet",exact:true}).waitFor();
       else await page.getByRole("heading",{name:"Wallet unavailable"}).waitFor();
       if(!opens)assert.equal(descriptors,reads);
-      else if(origin.startsWith("https:"))assert.ok(descriptors>0);
+      else assert.ok(descriptors>0);
       console.log("proxy preview",origin,opens?"opened":"blocked","as expected");
     }finally{await page.close();}
   }

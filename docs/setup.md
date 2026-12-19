@@ -172,7 +172,16 @@ Run `unset ARKET_WEB_RELEASE` before returning to local development.
 `coordinator`, `service` and `relays`. A missing response or identity mismatch blocks
 startup, including offline unlock. Installed apps carry their own descriptors.
 
-For a Mutinynet preview behind an [HTTPS reverse proxy](#dashboard-and-https), set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and `service` and run `npm run build`. The build pins the service identity and uses the browser's HTTPS origin to fetch `/service.json` and connect to `/relay`. If the backup relay uses a separate canonical address for owner authentication, set `backupAuthRelay` in the same JSON to its configured NIP-42 service URL. This build also supports local loopback over HTTP. With that setting, `npm run package` produces a separate archive ending in `-mutinynet-preview.tar.gz`.
+For a Mutinynet preview behind an [HTTPS reverse proxy](#dashboard-and-https),
+set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and
+`service`. Include the public `treasuryDescriptor` if using indexed fees.
+Set `backupAuthRelay` if backups use a separate canonical NIP-42 service URL.
+Run `npm run build` for the browser or `npm run package` for an archive ending
+in `-mutinynet-preview.tar.gz`.
+
+The preview checks the pinned service at `/service.json` on each HTTPS host
+and on loopback HTTP. Configure the local relay proxy to serve `/relay` on
+that same origin. For an unpinned fixture, use the development archive below.
 
 ## Build and run the app bundle
 

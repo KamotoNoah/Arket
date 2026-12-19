@@ -99,3 +99,22 @@ test("packaged identity retains only the validated public fields", () => {
       error instanceof Error && error.message.includes("ARKET_") && !error.message.includes("invalid configuration"));
   }
 });
+
+test("Mutinynet proxy previews retain the public treasury account and reject foreign ones", () => {
+  const identity = {network: "mutinynet", coordinator: "test", service: "34".repeat(32)};
+  const treasuryDescriptor = "tr([01234567/86'/1'/0']tpubABC/0/*)";
+  const parse = (value: string) => parseWebProxyPreview(JSON.stringify({...identity, treasuryDescriptor: value}));
+  assert.equal(parse(treasuryDescriptor).treasuryDescriptor, treasuryDescriptor);
+  assert.throws(() => parse(treasuryDescriptor.replace("tpub","xpub")), /Invalid public treasury descriptor/);
+});
+
+test("a loopback proxy preview checks the service and its same-origin WebSocket", async t => {
+  const pin = {origin: "http://127.0.0.1:8195", network: "mutinynet" as const, coordinator: "test", service: "34".repeat(32)};
+  let descriptor = {...pin, relays: ["/relay"]};
+  t.mock.method(globalThis, "fetch", async () => Response.json(descriptor));
+  assert.deepEqual(await releaseDescriptor(pin.origin, pin), descriptor);
+  descriptor = {...pin, relays: ["ws://127.0.0.1:8196/relay"]};
+  await assert.rejects(releaseDescriptor(pin.origin, pin), /deployment/);
+  descriptor = {...pin, relays: ["/relay"], service: "12".repeat(32)};
+  await assert.rejects(releaseDescriptor(pin.origin, pin), /identity/);
+});

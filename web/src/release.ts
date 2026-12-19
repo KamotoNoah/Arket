@@ -14,9 +14,12 @@ const fixedRelease=typeof __ARKET_WEB_RELEASE__==="undefined"?null:__ARKET_WEB_R
 const proxyPreview=typeof __ARKET_WEB_PROXY_PREVIEW__==="undefined"?null:__ARKET_WEB_PROXY_PREVIEW__;
 const nativeBackupAuthRelays=typeof __ARKET_NATIVE_BACKUP_AUTH_RELAYS__==="undefined"?{}:__ARKET_NATIVE_BACKUP_AUTH_RELAYS__;
 const browserLocation=globalThis.location;
-// A preview behind a TLS terminator uses the browser's HTTPS origin while
-// retaining the build-time coordinator pin in both the page and its worker.
-export const webRelease:WebRelease|null=fixedRelease??(proxyPreview&&browserLocation?.protocol==="https:"
+const localHTTP = (url: Pick<URL, "protocol" | "hostname">) =>
+  url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+// A proxy preview can move between HTTPS hosts or be checked on loopback.
+// Both the page and its worker must retain the same service pin.
+export const webRelease:WebRelease|null=fixedRelease??(proxyPreview&&browserLocation&&
+  (browserLocation.protocol==="https:"||localHTTP(browserLocation))
   ?{...proxyPreview,origin:browserLocation.origin}:null);
 
 declare const __ARKET_NATIVE_IDENTITY__:(ReleaseIdentity & {relays:string[]})|null;
@@ -27,8 +30,8 @@ export const releaseIdentity=webRelease ?? (typeof __ARKET_NATIVE_IDENTITY__==="
 export function verifyRelayDeployment(url:URL, release:typeof releaseIdentity=releaseIdentity){
   if(!release||!loopbackHost(url.hostname))return;
   if("origin" in release){
-    const secure=release.origin.replace(/^https:/,"wss:");
-    if(url.href===secure+"/relay"||url.href===secure+"/recovery-relay")return;
+    const socket=release.origin.replace(/^http/,"ws");
+    if(url.href===socket+"/relay"||url.href===socket+"/recovery-relay")return;
   }
   if("relays" in release && release.relays.some(route=>new URL(route).href===url.href))return;
   throw new Error("Use a relay for this Arket deployment.");
@@ -57,13 +60,14 @@ export function parseWebProxyPreview(raw:string):WebProxyPreview{
   let value:WebProxyPreview;
   try{value=JSON.parse(raw);}catch{throw new Error(invalid);}
   if(!value||value.network!=="mutinynet"||!validReleaseIdentity(value))throw new Error(invalid);
-  const {backupAuthRelay}=value;
+  const {backupAuthRelay,treasuryDescriptor}=value;
+  validateTreasuryPin(value.network,treasuryDescriptor);
   if(backupAuthRelay!==undefined){
     const relay=parseRelayURL(backupAuthRelay);
     if(!(relay.protocol==="wss:"||relay.protocol==="ws:"&&["127.0.0.1","localhost","[::1]"].includes(relay.hostname)))
       throw new Error("Invalid proxy preview backup relay identity.");
   }
-  return {network:value.network,coordinator:value.coordinator,service:value.service,backupAuthRelay};
+  return {network:value.network,coordinator:value.coordinator,service:value.service,treasuryDescriptor,backupAuthRelay};
 }
 
 export function backupAuthTags(tags:string[][],origin=browserLocation?.origin,canonical=proxyPreview?.backupAuthRelay,installed=nativeBackupAuthRelays){
@@ -106,7 +110,8 @@ export async function releaseDescriptor(base: string, release: WebRelease) {
   const descriptor = await readServiceMetadata(new URL("/service.json", release.origin)) as components["schemas"]["ServiceConnection"];
   if (!descriptor) throw new Error("The coordinator returned invalid configuration data.");
   requireReleaseIdentity(descriptor, release);
-  for (const url of webRelayURLs(descriptor, {origin: release.origin})) verifyRelayDeployment(url, release);
+  for (const url of webRelayURLs(descriptor, {origin: release.origin, local: localHTTP(new URL(release.origin))}))
+    verifyRelayDeployment(url, release);
   return descriptor;
 }
 
