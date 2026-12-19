@@ -177,7 +177,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await expect(maker.getByLabel("Wallet password",{exact:true})).toBeVisible();
       const admin = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } });
       try {
-        const review = await admin.newPage(); await review.goto(f.url + "/#admin");
+        const review = await admin.newPage(); await review.goto(f.adminURL);
         await loginFixtureAdmin(review,f.arbiterKey);
         await review.locator(".admin-trade-row").filter({ hasText: id }).getByRole("button", { name: "Review case", exact: true }).click();
         await reviewRuling(review,{buyer:makerRole==="buyer"?0:90,seller:makerRole==="seller"?0:90,arbiter:10},makerRole==="buyer"?"seller":"buyer");

@@ -38,18 +38,17 @@ import (
 
 // Reject invalid configuration and missing assets before opening the database.
 func validateLocal(addr, origin, web string) error {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || net.ParseIP(host) == nil || !(net.ParseIP(host).IsLoopback() || host == "0.0.0.0") {
-		return errors.New("use a loopback or 0.0.0.0 listen address")
-	}
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		return errors.New("use a valid local listen port")
+	if err := validateListener(addr); err != nil {
+		return err
 	}
 	if origin != "" && !httpapi.ValidBrowserOrigin(origin) {
 		return errors.New("use an exact http/https browser origin, without a path or credentials")
 	}
-	for _, name := range []string{"index.html", "exit-verify.wasm", "wasm_exec.js"} {
+	return checkAssets(web, "index.html", "exit-verify.wasm", "wasm_exec.js")
+}
+
+func checkAssets(web string, names ...string) error {
+	for _, name := range names {
 		info, err := os.Stat(filepath.Join(web, name))
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return errors.New("frontend build is incomplete; run npm run build or use the packaged launcher")
@@ -101,7 +100,11 @@ func main() {
 			os.Exit(2)
 		}
 	}
-	addr := flag.String("addr", "127.0.0.1:8195", "coordinator listen address")
+	walletDefault, adminDefault := defaultAddresses()
+	addr := flag.String("addr", "", "loopback HTTP address (default "+walletDefault+", Trade Lab "+labAddress+")")
+	lab := flag.Bool("trade-lab", false, "serve only the static Trade Lab from a development build")
+	adminAddr := flag.String("admin-addr", adminDefault, "dashboard HTTP address when -admin-pubkey is set")
+	adminOrigin := flag.String("admin-origin", "", "public HTTPS dashboard origin (defaults to local HTTP)")
 	origin := flag.String("origin", pin.Origin, "fixed browser origin (HTTPS required on mainnet, defaults to request host for local development)")
 	web := flag.String("web", "../web/dist", "built frontend directory")
 	fixture := flag.Bool("fixture", false, "seed two simulated listings in an isolated database (unpinned Mutinynet builds only)")
@@ -117,8 +120,6 @@ func main() {
 	serviceKey := flag.String("service-key", "", "persistent private service envelope key file")
 	relayProxy := flag.String("relay-proxy", "", "optional HTTP proxy target for the first loopback relay")
 	backupRelayProxy := flag.String("backup-relay-proxy", "", "optional HTTP proxy target for the second local relay")
-	tlsCert := flag.String("tls-cert", "", "HTTPS certificate")
-	tlsKey := flag.String("tls-key", "", "HTTPS private key")
 	servicePin := flag.String("service-pubkey", pin.Service, "expected public key of the service signing file")
 	arbiterPin := flag.String("arbiter-pubkey", "", "expected public key of the arbiter signing file")
 	checkMarket := flag.Bool("check-market-config", false, "validate market settings without starting the coordinator or connecting to services")
@@ -127,9 +128,37 @@ func main() {
 	adminKey := flag.String("admin-pubkey", "", "Amber dashboard public key (hex or npub)")
 	showProfile := flag.Bool("release-profile", false, "print the compiled network and coordinator identity and exit")
 	flag.Parse()
+	if *addr == "" {
+		*addr = walletDefault
+		if *lab {
+			*addr = labAddress
+		}
+	}
 	if packagedDescriptor != "" && (*origin != pin.Origin || *servicePin != pin.Service || *descriptor != pin.TreasuryDescriptor || *fixture || *disputeAcceptance) {
 		slog.Error("configuration differs from the packaged deployment")
 		os.Exit(2)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	assets := compressedAssets(*web, http.FileServer(http.Dir(*web)))
+	if *lab {
+		if deployment.Mainnet || packagedDescriptor != "" || *adminKey != "" || *adminOrigin != "" {
+			slog.Error("Trade Lab runs separately with an unpinned development build")
+			os.Exit(2)
+		}
+		if err := validateListener(*addr); err != nil {
+			slog.Error("invalid Trade Lab address", "error", err)
+			os.Exit(2)
+		}
+		if err := checkAssets(*web, "trade-lab.html"); err != nil {
+			slog.Error("Trade Lab is missing", "error", err)
+			os.Exit(1)
+		}
+		if err := serveHTTP(ctx, endpoint{"Trade Lab", *addr, httpapi.TradeLabHandler(assets)}); err != nil {
+			slog.Error("Trade Lab failed", "error", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if *showProfile {
 		fmt.Println(deployment.Network, deployment.Coordinator)
@@ -143,8 +172,19 @@ func main() {
 		}
 		*adminKey = value.(nostr.PubKey).Hex()
 	}
-	if *adminKey != "" && (!market.ValidKey(*adminKey) || !strings.HasPrefix(*origin, "https://")) {
-		slog.Error("Amber requires a valid public key and HTTPS origin")
+	if *adminKey != "" {
+		if !market.ValidKey(*adminKey) {
+			slog.Error("Amber requires a valid public key")
+			os.Exit(2)
+		}
+		public, err := dashboardOrigin(*adminAddr, *adminOrigin, *addr, *origin)
+		if err != nil {
+			slog.Error("invalid dashboard configuration", "error", err)
+			os.Exit(2)
+		}
+		*adminOrigin = public
+	} else if *adminOrigin != "" {
+		slog.Error("-admin-origin requires -admin-pubkey")
 		os.Exit(2)
 	}
 	if err := godotenv.Load(*envFile); err != nil && (!errors.Is(err, os.ErrNotExist) || *envFile != ".env") {
@@ -167,13 +207,15 @@ func main() {
 		slog.Error("local configuration is invalid", "error", err)
 		os.Exit(1)
 	}
-	if (*tlsCert == "") != (*tlsKey == "") {
-		slog.Error("HTTPS requires both the certificate and key")
-		os.Exit(2)
+	if *adminKey != "" {
+		if err := checkAssets(*web, "admin.html"); err != nil {
+			slog.Error("dashboard is missing", "error", err)
+			os.Exit(1)
+		}
 	}
 	if deployment.Mainnet {
 		u, _ := neturl.Parse(*origin)
-		if u.Scheme != "https" || *tlsCert == "" || *serviceKey == "" || *arbiterKey == "" ||
+		if u.Scheme != "https" || *serviceKey == "" || *arbiterKey == "" ||
 			!market.ValidKey(*servicePin) || !market.ValidKey(*arbiterPin) || *servicePin == *arbiterPin ||
 			*fixture || *fixtureClockOffset != 0 || *disputeAcceptance || *serviceRelays == "" {
 			slog.Error("mainnet requires a fixed HTTPS origin, its own pinned keys and relay, and a production wallet configuration")
@@ -205,8 +247,6 @@ func main() {
 		slog.Error("set ARKET_DATABASE_URL to a fresh PostgreSQL database")
 		os.Exit(1)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	db, err := store.Open(ctx, url)
 	if err != nil {
 		slog.Error("database connection failed")
@@ -313,7 +353,7 @@ func main() {
 	if *fixture {
 		api.Offchain = nil
 	} // Browser fixtures cannot escape to live financial transport.
-	frontend := compressedAssets(*web, http.FileServer(http.Dir(*web)))
+	frontend := assets
 	relays := strings.Split(*serviceRelays, ",")
 	if *relayProxy != "" {
 		target, e := localRelayProxy(*relayProxy, relays[0])
@@ -366,36 +406,17 @@ func main() {
 		}
 		go channel.MonitorReadiness(ctx)
 	}
-	srv := &http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
-	listener, err := net.Listen("tcp", srv.Addr)
-	if err != nil {
-		slog.Error("http listener failed", "error", err)
-		os.Exit(1)
+	endpoints := []endpoint{{"coordinator", *addr, handler}}
+	if *adminKey != "" {
+		endpoints = append(endpoints, endpoint{"administration", *adminAddr, api.AdminHandler(*adminOrigin, assets)})
 	}
-	defer listener.Close()
-	slog.Info("Arket coordinator listening", "network", deployment.Network, "coordinator", deployment.Coordinator, "address", listener.Addr().String(), "fixture", *fixture)
 	waitTelegram := runTelegram(ctx, db, bot)
 	go db.CleanExpiredSessions(ctx)
 	go api.MonitorEscrow(ctx)
 	go api.MonitorBitcoinHandoffs(ctx, 5*time.Second, 15*time.Second)
-	served := make(chan error, 1)
-	go func() {
-		if *tlsCert != "" {
-			served <- srv.ServeTLS(listener, *tlsCert, *tlsKey)
-			return
-		}
-		served <- srv.Serve(listener)
-	}()
-	var serveErr error
-	select {
-	case <-ctx.Done():
-	case serveErr = <-served:
-	}
+	serveErr := serveHTTP(ctx, endpoints...)
 	api.StopDisputeRenewals()
 	cancel()
-	shutdown, done := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = srv.Shutdown(shutdown)
-	done()
 	api.WaitDisputeRenewals()
 	waitTelegram()
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {

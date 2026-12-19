@@ -4,6 +4,8 @@ import {v2} from "nostr-tools/nip44";
 
 for(const method of ["QR","bunker"])test(`Amber dashboard login via ${method}`,async({page})=>{
   const key=generateSecretKey(), pubkey=getPublicKey(key);
+  const adminURL=process.env.ARKET_TEST_ADMIN_URL!;
+  let loggedIn=false;
   let uri:URL|undefined, subscription="", client="", initiated=false;
   if(method==="QR")await page.routeWebSocket("wss://relay.primal.net/**",socket=>socket.close());
   await page.routeWebSocket(method==="QR"?"wss://relay.ditto.pub/**":"wss://relay.nsec.app/**",socket=>{
@@ -33,14 +35,17 @@ for(const method of ["QR","bunker"])test(`Amber dashboard login via ${method}`,a
       }
     });
   });
-  await page.route("**/api/admin/challenge",route=>route.fulfill({json:{challenge:"local-challenge",pubkey,origin:new URL(route.request().url()).origin}}));
+  await page.route("**/api/admin/session",route=>route.fulfill(loggedIn?{json:{expiresAt:Date.now()+900000}}:{status:403}));
+  await page.route("**/api/admin/challenge",route=>route.fulfill({json:{challenge:"local-challenge",pubkey,origin:adminURL}}));
   await page.route("**/api/admin/login",route=>{
     const signed=route.request().postDataJSON();
     expect(verifyEvent(signed)).toBeTruthy();expect(signed.pubkey).toBe(pubkey);expect(signed.kind).toBe(27235);
-    expect(signed.tags[2]).toEqual(["challenge","local-challenge"]);return route.fulfill({status:204});
+    expect(signed.tags).toEqual([["u",adminURL+"/api/admin/login"],["method","POST"],["challenge","local-challenge"]]);
+    loggedIn=true;
+    return route.fulfill({status:204});
   });
   await page.route("**/api/admin/query",route=>route.fulfill({status:503,body:"Fixture dashboard unavailable"}));
-  await page.goto("/#admin");
+  await page.goto(adminURL);
   await expect(page.locator("input[type=file]")).toHaveCount(0);
   if(method==="QR")await page.getByRole("button",{name:"Show Nostr Connect QR code"}).click();
   else{

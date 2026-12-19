@@ -150,11 +150,12 @@ test('publish and accept traced through existing owners with one optional backup
 });
 
 test('quiet indicator keeps focus and details across completion, supports keyboard and reduced motion',async({page})=>{
+ const lab=new URL(process.env.ARKET_TEST_LAB_URL!).origin;
  await page.addInitScript(()=>{
   const io={workers:0,opens:0};Object.assign(window,{labIO:io});const Native=Worker;window.Worker=class extends Native{constructor(...args:ConstructorParameters<typeof Worker>){io.workers++;super(...args);}};
   const open=indexedDB.open.bind(indexedDB);indexedDB.open=(...args:Parameters<typeof open>)=>{io.opens++;return open(...args);};
  });
- await page.emulateMedia({reducedMotion:'reduce'});await page.goto('/__dev/trade-lab?frame=1&surface=backups&scenario=loading');
+ await page.emulateMedia({reducedMotion:'reduce'});await page.goto(`${lab}/?frame=1&surface=backups&scenario=loading`);
  const icon=page.getByRole('button',{name:'Syncing backups',exact:true});await expect(icon).toBeVisible();
  await icon.focus();await page.keyboard.press('Enter');const panel=page.getByRole('dialog',{name:'Backup sync details'});await expect(panel).toBeVisible();
  expect(await icon.locator('svg').evaluate(el=>getComputedStyle(el).animationName)).toBe('none');
@@ -163,7 +164,7 @@ test('quiet indicator keeps focus and details across completion, supports keyboa
  await page.waitForTimeout(1900);await expect(page.getByRole('button',{name:'Backups up to date',exact:true})).toBeVisible();
  await page.keyboard.press('Escape');await expect(panel).not.toBeVisible();
  await page.getByRole('button',{name:'Sample lock control'}).focus();await expect(page.locator('.backup-indicator')).toHaveAttribute('data-visible','false');
- await page.setViewportSize({width:390,height:844});await page.goto('/__dev/trade-lab?frame=1&surface=backups&scenario=failed');
+ await page.setViewportSize({width:390,height:844});await page.goto(`${lab}/?frame=1&surface=backups&scenario=failed`);
  await page.getByRole('button',{name:'Backup sync pending',exact:true}).click();await expect(page.getByRole('dialog',{name:'Backup sync details'})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await uiCapture(page,'backup-status','pending-phone',true);
@@ -174,7 +175,7 @@ test('quiet indicator keeps focus and details across completion, supports keyboa
  await expect(panel.getByText(/\.onion\/relay/)).toBeVisible();
  expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
  expect(await page.evaluate(()=>(window as any).labIO)).toEqual({workers:0,opens:0});
- for(const scenario of ['empty','unknown','stale']){await page.goto(`/__dev/trade-lab?frame=1&surface=backups&scenario=${scenario}`);await expect(page.locator('.backup-indicator')).toHaveAttribute('data-visible','false');}
+ for(const scenario of ['empty','unknown','stale']){await page.goto(`${lab}/?frame=1&surface=backups&scenario=${scenario}`);await expect(page.locator('.backup-indicator')).toHaveAttribute('data-visible','false');}
 });
 
 test("ordinary payments and trades work when every backup relay refuses writes", async ({ browser }) => {

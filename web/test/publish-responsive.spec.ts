@@ -346,12 +346,13 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
 });
 
 test('shared progress scenes retain keyboard navigation, reduced motion and local continuation',async({page})=>{
+ const lab=new URL(process.env.ARKET_TEST_LAB_URL!).origin;
  await page.emulateMedia({reducedMotion:'reduce'});await page.setViewportSize({width:390,height:844});
- await page.goto('/__dev/trade-lab?frame=1&surface=room&state=funding-pending&viewer=seller&maker=buyer');
+ await page.goto(`${lab}/?frame=1&surface=room&state=funding-pending&viewer=seller&maker=buyer`);
  await expect(page.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','matched');await expect(page.getByRole('region',{name:'Chat',exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Cancel trade',exact:true})).toBeDisabled();
  await page.getByRole('button',{name:'Back to your trades',exact:true}).focus();await expect(page.getByRole('button',{name:'Back to your trades',exact:true})).toBeFocused();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await uiCapture(page,'publish-responsive','held-phone',true);
- await page.goto('/__dev/trade-lab?frame=1&surface=room&state=matched&scenario=failed&viewer=buyer&maker=seller');
+ await page.goto(`${lab}/?frame=1&surface=room&state=matched&scenario=failed&viewer=buyer&maker=seller`);
  await expect(page.getByText('Your offer was accepted. Continue the saved contribution when the wallet reconnects.')).toBeVisible();
  await expect(page.getByRole('button',{name:/accept offer$/})).toHaveCount(0);await expect(page.getByRole('progressbar',{name:'Trade action in progress'})).toHaveCount(0);
 });

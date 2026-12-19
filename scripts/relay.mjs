@@ -18,11 +18,12 @@ function probeRelay(url){
 }
 
 const repo=resolve(import.meta.dirname,'..');
-const {values:v}=parseArgs({options:{db:{type:'string'},port:{type:'string',default:'0'},bind:{type:'string',default:'127.0.0.1'},policy:{type:'string',default:resolve(repo,'.local/relay-policy')},binary:{type:'string',default:resolve(repo,'.local/strfry')},config:{type:'string'},'service-url':{type:'string'},'ready-file':{type:'string'},'config-only':{type:'boolean'}}});
+const {values:v}=parseArgs({options:{db:{type:'string'},port:{type:'string'},bind:{type:'string',default:'127.0.0.1'},policy:{type:'string',default:resolve(repo,'.local/relay-policy')},binary:{type:'string',default:resolve(repo,'.local/strfry')},config:{type:'string'},'service-url':{type:'string'},'ready-file':{type:'string'},'config-only':{type:'boolean'}}});
 if(!v.db)throw Error('Set --db to an external LMDB directory.');
 const db=resolve(v.db),config=v.config===undefined?resolve(db,'strfry.conf'):resolve(v.config);
 const {bind}=v;
-let port=Number(v.port);
+// Parallel fixtures request a ready file and discover an ephemeral port.
+let port=Number(v.port ?? (v['ready-file'] ? 0 : 8196));
 if(!Number.isInteger(port)||port<0||port>65535||!['127.0.0.1','0.0.0.0','::1'].includes(bind))throw Error('Invalid relay listen address.');
 if(port===0){
  const listener=createServer();

@@ -20,7 +20,7 @@ for (const width of [1440, 768, 390]) test(`admin dashboard: private access, dis
   page.on("pageerror", error => errors.push(error.name));
   try {
     await installSubmittedCase(network,f);
-    await page.goto(network.url + "/#admin");
+    await page.goto(network.adminURL);
     await expect(page.getByRole("heading", { name: "Administration", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Sign in with Amber" })).toBeVisible();
     await uiCapture(page, `admin/${width}`, "locked", true);
@@ -118,7 +118,7 @@ for(const makerRole of ["buyer","seller"] as const)for(const width of [1440,390]
   const auth=await channel.call<{token:string}>("authenticate",{nonce:challenge.nonce,public_key:buyerActor,signature:signTrade(channelSessionBytes(challenge.nonce,buyerActor,channel.publicKey),f.buyer,f.trade.id)});channel.session=auth.token;
   await channel.call("command",signed);channel.close();
   network.serviceHook(async(request,phase)=>{if(phase==="request"&&["command","execute","arbiter"].includes(request.operation))financialCalls++;});
-  await page.goto(network.url+"/#admin");await loginFixtureAdmin(page,network.arbiterKey);
+  await page.goto(network.adminURL);await loginFixtureAdmin(page,network.arbiterKey);
   await page.getByRole("tab",{name:"All trades",exact:true}).click();const search=page.getByRole("searchbox",{name:"Search",exact:true});await search.fill(f.trade.id);await search.press("Enter");
   const opener=page.getByRole("button",{name:`Trade ${f.trade.id.slice(-6)}`,exact:false});await opener.click();
   const inspector=page.getByRole("region",{name:"Trade inspector",exact:true});await expect(inspector.getByRole("heading",{name:`Trade ${f.trade.id.slice(-6)}`,exact:true})).toBeFocused();
@@ -167,7 +167,7 @@ test("admin search keeps the latest selection, drafts and authenticated retry",a
  const network=await boardingFixture(),f=await tradeCryptoFixture("buyer",undefined,undefined,SingleKey.fromPrivateKey(network.arbiterKey.slice()));
  const context=await browser.newContext();let release:()=>void=()=>{};
  try{
-  await network.installTrade(f.trade);const page=await context.newPage();await page.goto(network.url+"/#admin");
+  await network.installTrade(f.trade);const page=await context.newPage();await page.goto(network.adminURL);
   await loginFixtureAdmin(page,network.arbiterKey);
   await page.getByRole("tab",{name:"All trades",exact:true}).click();
   const search=page.getByRole("searchbox",{name:"Search",exact:true});

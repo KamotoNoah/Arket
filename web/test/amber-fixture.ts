@@ -23,6 +23,7 @@ export async function loginFixtureAdmin(page:Page,key:Uint8Array){
   ]);
   expect(reply.ok()).toBe(true);
   const {pubkey,origin,challenge}=await reply.json();
+  expect(origin).toBe(new URL(page.url()).origin);
   const event=finalizeEvent({kind:27235,created_at:Math.floor(Date.now()/1000),content:"",
     tags:[["u",origin+"/api/admin/login"],["method","POST"],["challenge",challenge]]},key);
   expect(event.pubkey).toBe(pubkey);

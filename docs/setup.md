@@ -10,9 +10,11 @@ For a walkthrough of the app, see [Your first trade](../web/src/help/guides/star
 | Deploy a market | [Pinned package](#build-and-run-the-app-bundle) and a separate database for the selected network |
 
 - [Local development and tests](#local-development)
+- [Ports and frontend tools](#ports-and-frontend-tools)
 - [Telegram alerts](#telegram-alerts)
 - [Pinned browser releases](#build-a-pinned-browser-release)
 - [Coordinator and web bundle](#build-and-run-the-app-bundle)
+- [Dashboard and HTTPS](#dashboard-and-https)
 - [Verify a release](#release-status)
 - [Desktop and mobile packages](#installed-app-packages)
 - [Market settings](#coordinator-market-settings) and [payment windows](#payment-windows-and-maker-deposits)
@@ -60,7 +62,30 @@ Compose initializes a local Mutinynet database with trust authentication. Keep i
 loopback for development. Use a [separate database](#provision-a-deployment-database)
 for each deployed coordinator.
 
-Open <http://127.0.0.1:8195> for the app and Help Center. For a frontend development session, start the coordinator with `-addr 127.0.0.1:8086` and run `npm run dev`. Vite serves the app on 8195 and proxies service configuration to the coordinator. Use `npm run preview` in place of the development server to inspect a build. Both frontend commands require port 8195. Stop the two foreground services with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
+Open <http://127.0.0.1:8195> for the app and Help Center. Stop each foreground service with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
+
+### Ports and frontend tools
+
+Each service listens on loopback. The relay launcher defaults to 8196. Use a separate relay process and an explicit port for mainnet.
+
+| Service | Mutinynet development | Mainnet |
+| --- | --- | --- |
+| Wallet and coordinator (`-addr`) | `127.0.0.1:8195` | `127.0.0.1:8194` |
+| Optional [Amber dashboard](#dashboard-and-https) (`-admin-addr`) | `127.0.0.1:8193` | `127.0.0.1:8192` |
+| [Nostr relay](README.md#run-arkets-relay) (`--port`) | `127.0.0.1:8196` | `127.0.0.1:8190` |
+| Trade Lab (`npm run lab`) | <http://127.0.0.1:8197> | — |
+| Vite development (`npm run dev`) | <http://127.0.0.1:8198> | — |
+| Vite build preview (`npm run preview`) | <http://127.0.0.1:8199> | — |
+
+Leave the coordinator running on 8195 and start either Vite command in another terminal.
+Both proxy `/service.json` to 8195. Each browser origin has its own wallet storage.
+
+**Trade Lab** runs independently with simulated trades. From the checkout, run
+`npm run lab` after an unpinned `npm run build`. From an extracted
+[development archive](#local-development-archive), run `./arket -trade-lab`.
+Open the lab at the root of its own HTTP listener. Use `-addr` to choose another loopback address.
+
+### Tests
 
 Run `npm run typecheck`, `npm test`, or `./scripts/check.sh` from the checkout. For a standalone browser run on Linux, prepare the archive and the Bitcoin Core regtest fixture. Without `ARKET_BITCOIND`, tests that need Bitcoin Core can be skipped.
 
@@ -147,11 +172,9 @@ Run `unset ARKET_WEB_RELEASE` before returning to local development.
 `coordinator`, `service` and `relays`. A missing response or identity mismatch blocks
 startup, including offline unlock. Installed apps carry their own descriptors.
 
-For a Mutinynet preview behind an HTTPS reverse proxy, set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and `service` and run `npm run build`. The build pins the service identity and uses the browser's HTTPS origin to fetch `/service.json` and connect to `/relay`. If the backup relay uses a separate canonical address for owner authentication, set `backupAuthRelay` in the same JSON to its configured NIP-42 service URL. The proxy should preserve the browser-facing Host and forward WebSocket upgrades. This build also supports local loopback over HTTP.
+For a Mutinynet preview behind an [HTTPS reverse proxy](#dashboard-and-https), set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and `service` and run `npm run build`. The build pins the service identity and uses the browser's HTTPS origin to fetch `/service.json` and connect to `/relay`. If the backup relay uses a separate canonical address for owner authentication, set `backupAuthRelay` in the same JSON to its configured NIP-42 service URL. This build also supports local loopback over HTTP.
 
 ## Build and run the app bundle
-
-For the administration dashboard, set an HTTPS `-origin`, configure `-admin-pubkey` with the operator’s Amber public key and keep Node.js 22 or newer on the coordinator’s `PATH`. The package includes the private case helper beside the web directory. Amber authenticates the session. The coordinator verifies the selected case and signs confirmed rulings with its arbiter key.
 
 ### Local development archive
 
@@ -190,10 +213,33 @@ The coordinator checks both values on startup.
    matches the service public key in the release JSON. Use a separate key for each
    network. For funded trades, set `-arbiter-key` and `-arbiter-pubkey` to a distinct
    signing key file and its public key. Keep private files outside the source tree.
-5. Mainnet also requires `-tls-cert` and `-tls-key`. Provision the signing files and
-   the standing issuer keys in advance. The standing issuer path is the arbiter key
-   path with `.standing` appended. Review [network isolation](mainnet-readiness.md)
-   before startup.
+5. Mainnet requires the signing files and standing issuer keys in advance. The
+   standing issuer path is the arbiter key path with `.standing` appended.
+   Check [network isolation](mainnet-readiness.md) and configure HTTPS as described below.
+
+### Dashboard and HTTPS
+
+Arket serves HTTP on [loopback only](#ports-and-frontend-tools). Mainnet requires a
+fixed public HTTPS wallet origin (`-origin`), such as `https://market.example`.
+The pinned package sets this from the release descriptor and rejects overrides.
+
+Set `-admin-pubkey` to the operator’s Amber public key to start a separate dashboard
+at the root of `-admin-addr`. Its independent `-admin-origin` defaults to that local
+HTTP address. Amber authenticates the operator. Dashboard cookies always carry
+`Secure` and `HttpOnly`. The coordinator verifies the case and signs confirmed
+rulings with its arbiter key. Keep Node.js 22 or newer on its `PATH` for the
+bundled case helper.
+
+For external access, configure nginx on the same host as Arket.
+
+- Terminate TLS and redirect HTTP to HTTPS in nginx. Preserve the original
+  `Host` header with `proxy_set_header Host $http_host;`.
+- Route the wallet hostname to `-addr`. For a remote dashboard, set
+  `-admin-origin` to a distinct HTTPS origin such as `https://admin.market.example`
+  and route that hostname to `-admin-addr`.
+- Forward WebSocket `Upgrade` and `Connection` headers over HTTP/1.1 on
+  [relay routes](README.md#run-arkets-relay), including `/relay` and
+  `/recovery-relay` when enabled.
 
 ## Release status
 

@@ -60,28 +60,27 @@ diagnostics do not load the recorder.
 
 ## Run Arket's relay
 
-Run the relay separately from the Arket app bundle. From the source checkout,
-`node scripts/prepare-strfry.mjs` builds or verifies the pinned stock executable
-and the Arket write-policy plugin and exposes both under `.local/`.
-Launch them together with `node scripts/relay.mjs --db "$(node scripts/artifact-root.mjs)/relay-dev" --port 8196`.
-Keep the LMDB directory across restarts. [The relay manifest](../relay/strfry.json)
+Run the relay separately from the Arket app bundle. Follow the [development
+setup](setup.md#local-development) for the local Mutinynet relay. The preparation
+script builds or verifies the pinned stock executable and the Arket write-policy
+plugin under `.local/`. Keep the LMDB directory across restarts.
+[The relay manifest](../relay/strfry.json)
 pins the source, dependencies, alternate download URLs and checksums. Pass
 `--rebuild` to the preparation script to rebuild the executable from those
 inputs.
 
-For a dedicated host, generate a configuration from the repository's template.
-Use a persistent LMDB directory, the installed policy plugin's absolute path, and
-your externally reachable WSS URL:
+For a separate mainnet relay, use its own persistent LMDB directory, the installed
+policy plugin's absolute path and your externally reachable WSS URL.
 
 ```sh
 node scripts/relay.mjs --config-only --config /etc/arket/strfry.conf \
-  --db /var/lib/arket-relay --port 8196 --policy /opt/arket-relay/relay-policy \
+  --db /var/lib/arket-relay --port 8190 --policy /opt/arket-relay/relay-policy \
   --service-url wss://relay.example.org
 /opt/arket-relay/strfry --config /etc/arket/strfry.conf relay
 ```
 
-Use the operator's real hostname. A TLS reverse proxy
-should forward that hostname directly to port 8196, including WebSocket upgrades.
+Use the operator's real hostname and [proxy WebSocket upgrades](setup.md#dashboard-and-https)
+to the relay on `127.0.0.1:8190`.
 Use the coordinator’s `-service-relays` flag or `ARKET_SERVICE_RELAYS` environment
 variable in the deployment .env to configure its relay endpoints. Select two or three routes that store signed kind 78 recovery records. One route suffices for coordinator traffic. `-relay-proxy` serves the first loopback
 route at the app's `/relay`. When the browser uses that proxy, set strfry's
@@ -100,11 +99,11 @@ proxy. Keep the onion service keys outside the package and reuse the same
 hidden service directory when adding the port. Tor authenticates the onion
 address and encrypts traffic to the onion service. A `ws://…onion` address
 requires no certificate install. Regular `wss://` addresses use the WebView's
-TLS validation. Keep the existing TLS listener on onion port 443 for clients
-that use it. Go can keep its existing route to the same relay.
+TLS validation. For onion clients that require WSS, route onion port 443
+to the operator’s TLS proxy.
 
 ```text
-HiddenServicePort 80 127.0.0.1:8196
+HiddenServicePort 80 127.0.0.1:8190
 ```
 
 Build the Linux app with its default Tor route:

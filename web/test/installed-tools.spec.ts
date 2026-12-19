@@ -433,7 +433,7 @@ test("switching to a bank app copies only the agreed values and never marks a pa
       copies,
     });
   });
-  const room="/__dev/trade-lab?frame=1&state=funded&maker=seller&viewer=";
+  const room="/trade-lab.html?frame=1&state=funded&maker=seller&viewer=";
   const amount=page.getByRole("button",{name:"Copy payment amount"});
   const message=page.getByRole("button",{name:"Copy payment details from message"});
   const copies=()=>page.evaluate(()=>(window as unknown as {copies:string[]}).copies);
@@ -513,7 +513,7 @@ for(const shell of ["arketAndroidShell","arketMobileShell","browser"]){
       Object.defineProperty(navigator,"vibrate",{value:(pattern:unknown)=>pulses.push(pattern)});
     },shell);
     const pulses=()=>page.evaluate(()=>(window as typeof window & {pulses:unknown[]}).pulses);
-    await page.goto("/__dev/trade-lab?frame=1&state=payment_sent&maker=buyer&viewer=seller");
+    await page.goto("/trade-lab.html?frame=1&state=payment_sent&maker=buyer&viewer=seller");
     await page.getByRole("button",{name:"Release Bitcoin",exact:true}).click();
     const native=shell!=="browser";
     expect(await pulses()).toEqual(native?[["trade_haptic","tick"]]:[6]);

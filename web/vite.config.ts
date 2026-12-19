@@ -1,5 +1,5 @@
 import {parseWebProxyPreview,parseWebRelease} from "./src/release.ts";
-import { defineConfig } from "vite";
+import { defineConfig, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,18 @@ import { compressWeb } from "./compress.ts";
 import { helpMarkdown } from "./help-markdown.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
+// Vite otherwise serves every HTML entry from the wallet origin.
+function walletPages({middlewares}:Pick<ViteDevServer,"middlewares">){
+  middlewares.use((req,res,next)=>{
+    const path=req.url?.split("?")[0];
+    if(path && /^\/(admin|trade-lab)(?:\.html)?\/?$/.test(path)){
+      res.writeHead(404).end();
+      return;
+    }
+    next();
+  });
+}
+
 export default defineConfig(({mode}) => {
   // Vite copies public assets regardless of Git ignore rules.
   const recording=readdirSync(new URL("./public/", import.meta.url), {recursive:true,encoding:"utf8"})
@@ -18,28 +30,24 @@ export default defineConfig(({mode}) => {
   const nativeBackupAuthRelays=mode==="native"?JSON.parse(process.env.ARKET_NATIVE_BACKUP_AUTH_RELAYS??"{}"):{};
   if(release&&proxyPreview)throw new Error("Choose either a fixed browser release or a proxied preview.");
   if(mode==="native"&&(release||proxyPreview))throw new Error("Web release pins apply to browser builds only.");
+  const proxy = { "/service.json": "http://127.0.0.1:8195" };
   return {
     define:{__ARKET_NATIVE_IDENTITY__:mode==="native"?process.env.ARKET_NATIVE_IDENTITY??"null":"null",__ARKET_WEB_RELEASE__:JSON.stringify(release),__ARKET_WEB_PROXY_PREVIEW__:JSON.stringify(proxyPreview),
       __ARKET_NATIVE_BACKUP_AUTH_RELAYS__:JSON.stringify(nativeBackupAuthRelays)},
     root,
-    plugins: [react(), helpMarkdown(), moduleWorkers(), {
+    plugins: [react(), helpMarkdown(), moduleWorkers(), mode!=="native" && {
+      name: "wallet-pages",
+      configureServer: walletPages,
+      configurePreviewServer: walletPages,
+    }, {
       name: "compressed-assets",
       apply: "build",
       async writeBundle({dir}) {
         if (dir && mode !== "native") await compressWeb(dir);
       },
-    }, {
-      name: "trade-lab-entry",
-      configureServer(server) {
-        server.middlewares.use((request, _response, next) => {
-          if (request.url?.split("?")[0] === "/__dev/trade-lab")
-            request.url = request.url.replace("/__dev/trade-lab", "/trade-lab.html");
-          next();
-        });
-      },
     }],
-    preview: { host: "127.0.0.1", port: 8195, strictPort: true },
-    server: { host: "127.0.0.1", port: 8195, strictPort: true, proxy: { "/service.json": "http://127.0.0.1:8086" } },
+    preview: { host: "127.0.0.1", port: 8199, strictPort: true, proxy },
+    server: { host: "127.0.0.1", port: 8198, strictPort: true, proxy },
     build: {
       // Preload page transitions in parallel. Worker imports must never try
       // to insert preload links into a document.
@@ -68,7 +76,9 @@ export default defineConfig(({mode}) => {
           app: fileURLToPath(new URL("./index.html", import.meta.url)),
           ...(mode === "native"
             ? { connection: fileURLToPath(new URL("./connection.html", import.meta.url)) }
-            : release || proxyPreview ? {} : { lab: fileURLToPath(new URL("./trade-lab.html", import.meta.url)) }),
+            : { admin: fileURLToPath(new URL("./admin.html", import.meta.url)) }),
+          ...(mode !== "native" && !release && !proxyPreview
+            ? { lab: fileURLToPath(new URL("./trade-lab.html", import.meta.url)) } : {}),
         },
       },
     },

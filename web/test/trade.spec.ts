@@ -470,7 +470,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       }
       const context=await browser.newContext();
       try{
-        const arbiter=await context.newPage();await arbiter.goto(f.url+"/#arbiter");
+        const arbiter=await context.newPage();await arbiter.goto(f.adminURL);
         await loginFixtureAdmin(arbiter,f.arbiterKey);
         await arbiter.getByLabel("Trade ID",{exact:true}).fill(id);
         await arbiter.getByRole("button",{name:"Review submissions",exact:true}).click();

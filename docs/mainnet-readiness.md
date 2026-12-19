@@ -1,13 +1,13 @@
 # Network profiles and release verification
 
-Use **Bitcoin mainnet** for real trades and **Mutinynet** for test funds.
+**Bitcoin mainnet** uses real funds. Use **Mutinynet** for development and testing.
 A release binds the web app, installed apps and coordinator to one deployment.
 To check a coordinator without starting it, run `./arket -release-profile` in the
 extracted package and compare both values with the table below.
 
-Both builds default to `127.0.0.1:8195`. When running them together, assign distinct
-addresses and origins. Changing a port or relay cannot change the compiled network.
-Local development can use arbitrary loopback ports. For loopback relays, a pinned
+The two builds use [separate loopback ports](setup.md#ports-and-frontend-tools) for
+the wallet and optional dashboard. Keep their public origins separate too.
+Changing a port or relay cannot change the compiled network. For loopback relays, a pinned
 browser build accepts only its own secure `/relay` route. An installed app accepts
 only loopback routes explicitly included in its Direct connection descriptor.
 
@@ -30,7 +30,7 @@ Use separate service and arbiter keys, standing issuers, PostgreSQL databases an
 
 **1. Database isolation.** Each coordinator reads the same [schema names](../server/internal/store/schema.sql) within its own database. Two users sharing a database would also share the order book, receipts, chat, reservations and standing state. [Provision](../server/db/provision.sql) a fresh database and role per deployment. [Startup](../server/cmd/arket/main.go) checks the network and coordinator marker before initializing the schema or seeding fixtures. [Development Compose](../compose.yaml) uses trust authentication and a fixed host directory. Changing its project name alone reuses that directory.
 
-**2. Signing and startup.** Mainnet requires HTTPS, TLS certificate and key, service relay configuration, existing private service and arbiter keys matching distinct public pins and existing standing keys at the arbiter key path plus `.standing`. It rejects fixtures, fixture clock offsets and isolated dispute mode. Use a separate Amber dashboard key. Amber authenticates the operator and the coordinator retains the signing key. Inspect [startup](../server/cmd/arket/main.go), [standing issuers](../server/internal/market/reputation.go), [channel authentication](../server/internal/httpapi/channel.go) and [trade signing](../api/signing.md).
+**2. Signing and startup.** Mainnet requires a fixed public HTTPS origin, configured service relays, existing private service and arbiter keys matching distinct public pins and existing standing keys at the arbiter key path plus `.standing`. It rejects fixtures, fixture clock offsets and isolated dispute mode. The [reverse proxy](setup.md#dashboard-and-https) terminates TLS and preserves the public hostname. If enabled, the Amber dashboard has its own listener, origin and authentication key. Inspect [startup](../server/cmd/arket/main.go), [standing issuers](../server/internal/market/reputation.go), [channel authentication](../server/internal/httpapi/channel.go) and [trade signing](../api/signing.md).
 
 **3. Chain and browser identity.** A [pinned browser](../web/src/release.ts) checks its origin and a fresh same-origin `/service.json` before loading the wallet. A missing or mismatched descriptor blocks that startup, including offline unlock. The [wallet configuration](../server/internal/httpapi/wallet_network.go) includes the chain and market identity. [Wallet keys](../web/src/wallet/keys.ts) use network-specific Bitcoin derivation and deployment-specific account, recovery and trade keys. A host move requires a verified restore with the [phrase and recovery locations](../web/src/help/guides/wallet/backups.md). A redirect cannot move browser storage.
 

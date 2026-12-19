@@ -367,7 +367,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   await expect(taker.getByRole("heading",{name:"Statement received",exact:true})).toBeVisible();
   await submitStatementWithoutChat(maker,"Please review the agreed payment before allocating the deposits.");
   await (executor==="seller"?taker:maker).close();
-  await arbiter.goto(f.url+"/#arbiter");await loginFixtureAdmin(arbiter,f.arbiterKey);
+  await arbiter.goto(f.adminURL);await loginFixtureAdmin(arbiter,f.arbiterKey);
   await arbiter.getByLabel("Trade ID",{exact:true}).fill(id);await arbiter.getByRole("button",{name:"Review submissions",exact:true}).click();
   await reviewRuling(arbiter,{buyer:45,seller:50,arbiter:5},"either");await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
   const executing=executor==="seller"?maker:taker;

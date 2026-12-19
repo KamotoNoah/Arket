@@ -93,7 +93,7 @@ test("security guidance describes its focused field without becoming its name",a
     await page.getByRole("button",{name:"Restore wallet",exact:true}).click();
     await enterRestorePhrase(page, draft);
     await expect(passwordField).toHaveAccessibleDescription(passwordHint);
-    await page.goto(f.url+"/#arbiter");await page.reload();
+    await page.goto(f.adminURL);
     await expect(page.getByRole("button",{name:"Show Nostr Connect QR code"})).toBeVisible();
     await expect(page.locator('input[type="file"]')).toHaveCount(0);
   }finally{await context.close();await f.close();}
@@ -382,7 +382,7 @@ test("network badge follows the descriptor and retries an unknown network", asyn
   network = "mainnet";
   await page.reload();
   await expect(page.locator(".environment-label")).toHaveCount(0);
-  await page.goto("/#admin");
-  await page.reload();
+  await page.goto(process.env.ARKET_TEST_ADMIN_URL!);
+  await expect(page.getByRole("heading",{name:"Administration",exact:true})).toBeVisible();
   await expect(page.locator(".environment-label")).toHaveCount(0);
 });

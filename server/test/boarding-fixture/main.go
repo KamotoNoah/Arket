@@ -84,6 +84,7 @@ type response struct {
 	Trade      *apiwire.Trade    `json:"trade,omitempty"`
 	Result     json.RawMessage   `json:"result,omitempty"`
 	URL        string            `json:"url,omitempty"`
+	AdminURL   string            `json:"adminURL,omitempty"`
 	Error      string            `json:"error,omitempty"`
 	Commitment string            `json:"commitment,omitempty"`
 	Tree       tree.FlatTxTree   `json:"tree,omitempty"`
@@ -274,7 +275,7 @@ func main() {
 				}
 			}
 		case "serve":
-			out.URL, out.Error = serve(req.Endpoint, req.Signer, req.Script, req.Key, req.WebRoot, req.RecoveryRelays, req.ServiceRelays, req.Executor, req.BitcoinDisputes, req.Telegram)
+			out = serve(req.Endpoint, req.Signer, req.Script, req.Key, req.WebRoot, req.RecoveryRelays, req.ServiceRelays, req.Executor, req.BitcoinDisputes, req.Telegram)
 		case "build":
 			proof, err := psbt.NewFromRawBytes(strings.NewReader(req.Proof), true)
 			if err != nil {
@@ -748,29 +749,29 @@ func (f fixtureTransport) RefreshDispute(ctx context.Context, cosigner *btcec.Pr
 func (f fixtureTransport) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, fee int64, rotation *ark.SignerRotation) error {
 	return ark.CheckSponsoredRenewalFee(ctx, f, proof, coins, fee, rotation)
 }
-func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRelays, serviceRelays []string, executor, bitcoinDisputes, telegramEnabled bool) (string, string) {
+func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRelays, serviceRelays []string, executor, bitcoinDisputes, telegramEnabled bool) response {
 	target, err := url.Parse(endpoint)
 	if err != nil || target.Scheme != "http" || target.Hostname() != "127.0.0.1" {
-		return "", "fixture requires a loopback operator"
+		return response{Error: "fixture requires a loopback operator"}
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	base := os.Getenv("ARKET_TEST_DATABASE_URL")
 	admin, err := store.Open(ctx, base)
 	if err != nil {
 		stop()
-		return "", "fixture database unavailable"
+		return response{Error: "fixture database unavailable"}
 	}
 	suffix := make([]byte, 8)
 	if _, err = rand.Read(suffix); err != nil {
 		admin.Pool.Close()
 		stop()
-		return "", "fixture database unavailable"
+		return response{Error: "fixture database unavailable"}
 	}
 	name := "arket_fixture_" + hex.EncodeToString(suffix)
 	if _, err = admin.Pool.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		admin.Pool.Close()
 		stop()
-		return "", "fixture database unavailable"
+		return response{Error: "fixture database unavailable"}
 	}
 	parsed, _ := url.Parse(base)
 	parsed.Path = "/" + name
@@ -789,17 +790,24 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 	}
 
 	if err != nil {
-		return "", "fixture database unavailable"
+		return response{Error: "fixture database unavailable"}
 	}
 	fixtureStore = db
 	if db.InitializeSchema(ctx) != nil {
-		return "", "fixture schema unavailable"
+		return response{Error: "fixture schema unavailable"}
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", "fixture port unavailable"
+		return response{Error: "fixture port unavailable"}
 	}
+	context.AfterFunc(ctx, func() { _ = listener.Close() })
+	adminListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return response{Error: "fixture admin port unavailable"}
+	}
+	context.AfterFunc(ctx, func() { _ = adminListener.Close() })
 	origin := "http://" + listener.Addr().String()
+	adminOrigin := "http://" + adminListener.Addr().String()
 	transport := fixtureTransport{endpoint}
 	// The isolated fixture may shift its business clock so a test can obtain a
 	// genuinely signed, already-elapsed payment window.
@@ -821,19 +829,19 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 	}
 	keyBytes, err := hex.DecodeString(key)
 	if err != nil {
-		return "", "fixture arbiter unavailable"
+		return response{Error: "fixture arbiter unavailable"}
 	}
 	authority, err := market.AuthorityFromKey(keyBytes)
 	clear(keyBytes)
 	if err != nil {
-		return "", "fixture arbiter unavailable"
+		return response{Error: "fixture arbiter unavailable"}
 	}
 	api.TradeAuthority = authority
 	// One issuer key stands in for every count: ephemeral test servers pay one
 	// keygen instead of ten, and count binding is not under hostile test there.
 	api.Standing, err = market.SingleStandingAuthority()
 	if err != nil {
-		return "", "fixture standing issuer unavailable"
+		return response{Error: "fixture standing issuer unavailable"}
 	}
 	if len(serviceRelays) > 0 {
 		serviceRestart = func() error {
@@ -861,7 +869,7 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 			return err
 		}
 		if serviceRestart() != nil {
-			return "", "fixture service unavailable"
+			return response{Error: "fixture service unavailable"}
 		}
 	}
 
@@ -882,7 +890,9 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 	api.Origin = origin
 	api.AdminKey = authority.PublicKey
 	api.AdminWebDir = webRoot
-	mux.Handle("/", api.Handler(http.FileServer(http.Dir(webRoot))))
+	frontend := http.FileServer(http.Dir(webRoot))
+	mux.Handle("/", api.Handler(frontend))
 	go http.Serve(listener, mux)
-	return origin, ""
+	go http.Serve(adminListener, api.AdminHandler(adminOrigin, frontend))
+	return response{URL: origin, AdminURL: adminOrigin}
 }

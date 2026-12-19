@@ -1,13 +1,14 @@
 # Architecture
 
 The [deployment profile](docs/mainnet-readiness.md#two-deployments) determines the Bitcoin
-network, coordinator identity and provider policy. Mainnet is for real trades. The default
-development build targets Mutinynet. App and
-relay-proxy requests must match the accessed host (or explicit `-origin` override); no
-wildcard CORS. TLS proxies preserve `Host`. Marketplace calls use authenticated Nostr
-envelopes, not cookies. Loopback HTTP serves local assets and bootstrap. Changing origin
-does not move a browser vault. The same signing, fee consent and recovery rules
-apply during development and testing.
+network, coordinator identity and provider policy. The default build targets Mutinynet.
+The wallet and optional Amber dashboard have [separate loopback HTTP listeners](docs/setup.md#ports-and-frontend-tools)
+and independent origins. A [reverse proxy](docs/setup.md#dashboard-and-https) handles
+public HTTPS and preserves `Host`. Bootstrap and relay proxy requests must match the
+configured origin or request host. Mainnet pins the public wallet origin. The dashboard
+uses secure session cookies. Marketplace calls use authenticated Nostr envelopes.
+Changing origin does not move a browser vault. The same signing, fee consent and
+recovery rules apply during development and testing.
 
 For a guided explanation of component responsibilities, escrow signatures and Nostr
 authority, start with [How Arket works](docs/README.md). This file remains the policy reference.
@@ -15,7 +16,7 @@ authority, start with [How Arket works](docs/README.md). This file remains the p
 ### Installed client
 
 The Tauri shells for desktop and Android and the SwiftUI iPhone shell bundle the
-same worker and wallet UI. The trade lab is excluded. A build-trusted descriptor
+same worker and wallet UI. Trade Lab is excluded. A build-trusted descriptor
 pins the network, coordinator identity and relay routes. Mainnet and Mutinynet
 have separate application IDs and data. Each installed WebView has its own
 profile. Android uses `https://tauri.localhost` and excludes app data from OS
@@ -290,11 +291,11 @@ consent. The wallet verifies the trade before merging the receipt into its comma
 slot. A competing reply preserves the first verified receipt and the saved transport
 attempt. Archive import verifies the page's Match receipts before merging the batch.
 
-`/__dev/trade-lab` (`web/src/dev/trade-lab.tsx`) renders the shared trade, list, review,
-preset, backup and activity components with non-payable fixtures and injected in-memory
-actions. It never imports the wallet client at runtime or opens storage; its CSP blocks
-workers and API/provider/relay connections while allowing local artwork, and only the lab
-entry can be framed by its own origin.
+[Trade Lab](web/src/dev/trade-lab.tsx) runs at the root of a dedicated loopback
+listener in unpinned development builds. It renders the shared trade, list, review,
+preset, backup and activity components with simulated trades and in-memory actions.
+It opens no wallet storage. Its content security policy allows local artwork and
+same-origin frames while blocking workers and network connections to services.
 
 [Offer drafting](web/src/trade/offer-draft.ts) applies the current market policy to
 the maker's selections and prices both ends of the range at the same rate. The
@@ -572,9 +573,9 @@ One configured service and PostgreSQL authority serve all market roles (`web/src
 `server/internal/httpapi/channel.go`, `server/internal/httpapi/channel_transport.go`).
 `/service.json` pins network, service public key and one to three relays. Go uses pinned
 `fiatjaf.com/nostr` and TypeScript uses pinned `nostr-tools` (NIP-44/NIP-59). Generated
-schemas and `api/signing.md` own exact wire and signing shapes. Static assets, bootstrap,
-`/__dev/trade-lab` and operational health remain HTTP; application `/api/*` routes and
-market SSE are absent.
+schemas and `api/signing.md` own exact wire and signing shapes. The wallet HTTP
+listener serves static assets, bootstrap, operational health and optional relay
+proxies. The dashboard serves its own assets and operator requests separately.
 
 Requests bind protocol, network, service, UUID, operation, exact payload digest, reply key
 and two-minute expiry; replies bind the canonical request digest (including payload digest,

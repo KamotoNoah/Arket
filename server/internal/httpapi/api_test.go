@@ -33,28 +33,81 @@ func TestLiveWalletFeatures(t *testing.T) {
 	}
 }
 
-func TestTradeLabIsIsolatedAndOnlyItsOwnEntryCanBeFramed(t *testing.T) {
-	const origin = "https://127.0.0.1:8195"
-	for _, path := range []string{"/__dev/trade-lab", "/trade-lab.html", "/", "/index.html", "/assets/app.js"} {
-		t.Run(path, func(t *testing.T) {
-			servedPath := ""
-			handler := (&API{Origin: origin}).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { servedPath = r.URL.Path }))
-			reply := httptest.NewRecorder()
-			handler.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, origin+path, nil))
-			policy := reply.Header().Get("Content-Security-Policy")
-			if path == "/__dev/trade-lab" || path == "/trade-lab.html" {
-				if servedPath != "/trade-lab.html" || reply.Header().Get("Cache-Control") != "no-cache" {
-					t.Fatal("lab did not use its separate, revalidated entry")
-				}
-				for _, directive := range []string{"worker-src 'none'", "frame-ancestors 'self'", "connect-src http://127.0.0.1:8195/assets/ https://127.0.0.1:8195/assets/;"} {
-					if !strings.Contains(policy, directive) {
-						t.Fatal("lab isolation directive missing", directive)
-					}
-				}
-			} else if servedPath != path || !strings.Contains(policy, "frame-ancestors 'none'") {
-				t.Fatal("lab changed product routing or framing policy")
+func TestSeparateHTTPListeners(t *testing.T) {
+	const wallet = "https://wallet.example"
+	const admin = "https://admin.example"
+	const lab = "http://127.0.0.1:8197"
+	api := &API{Origin: wallet, AdminKey: nostr.Generate().Public().Hex()}
+	frontend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(r.URL.Path)) })
+	app := api.Handler(frontend)
+	dashboard := api.AdminHandler(admin, frontend)
+	tradeLab := TradeLabHandler(frontend)
+	for _, c := range []struct {
+		handler   http.Handler
+		url, want string
+	}{
+		{app, wallet + "/", "/"},
+		{app, wallet + "/trade-lab.html", ""},
+		{app, wallet + "/admin.html", ""},
+		{app, wallet + "/api/admin/session", ""},
+		{dashboard, admin + "/", "/admin.html"},
+		{dashboard, admin + "/assets/main.js", "/assets/main.js"},
+		{dashboard, admin + "/index.html", ""},
+		{dashboard, admin + "/relay", ""},
+		{dashboard, admin + "/trade-lab.html", ""},
+		{tradeLab, lab + "/", "/trade-lab.html"},
+		{tradeLab, lab + "/index.html", ""},
+		{tradeLab, lab + "/admin.html", ""},
+		{tradeLab, lab + "/service.json", ""},
+		{tradeLab, lab + "/api/admin/session", ""},
+		{tradeLab, lab + "/assets/foo%2F..%2F..%2Fadmin.html", ""},
+	} {
+		reply := httptest.NewRecorder()
+		c.handler.ServeHTTP(reply, httptest.NewRequest("GET", c.url, nil))
+		if c.want == "" {
+			if reply.Code != 404 {
+				t.Errorf("%s status %d", c.url, reply.Code)
 			}
-		})
+			continue
+		}
+		if reply.Code != 200 || reply.Body.String() != c.want {
+			t.Errorf("%s served %q", c.url, reply.Body)
+		}
+		policy := reply.Header().Get("Content-Security-Policy")
+		if c.url == lab+"/" {
+			for _, directive := range []string{"worker-src 'none'", "frame-ancestors 'self'", "connect-src http://127.0.0.1:8197/assets/ https://127.0.0.1:8197/assets/;"} {
+				if !strings.Contains(policy, directive) {
+					t.Errorf("lab isolation directive missing %q", directive)
+				}
+			}
+		} else if !strings.Contains(policy, "frame-ancestors 'none'") {
+			t.Errorf("framing allowed on %s", c.url)
+		}
+	}
+	for _, c := range []struct {
+		host, origin string
+		want         int
+	}{
+		{"admin.example", admin, 200},
+		{"admin.example", wallet, 403},
+		{"admin.example", "", 403},
+		{"wallet.example", admin, 403},
+	} {
+		r := httptest.NewRequest("POST", "http://127.0.0.1:8192/api/admin/challenge", nil)
+		r.Host = c.host
+		r.Header.Set("Origin", c.origin)
+		r.Header.Set("X-Forwarded-Host", "admin.example")
+		reply := httptest.NewRecorder()
+		dashboard.ServeHTTP(reply, r)
+		if reply.Code != c.want {
+			t.Errorf("%s %s: %d", c.host, c.origin, reply.Code)
+		}
+		if reply.Code == 200 {
+			cookies := reply.Result().Cookies()
+			if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || !strings.Contains(reply.Body.String(), admin) {
+				t.Fatal("challenge did not bind the secure session to its dashboard")
+			}
+		}
 	}
 }
 

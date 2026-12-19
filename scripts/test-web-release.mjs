@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdtemp,readFile,rm} from "node:fs/promises";
+import {mkdtemp,readFile,rm,readdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
@@ -30,6 +30,10 @@ try{
       assert.throws(()=>execFileSync(join(dir,archive,"arket"),["-release-profile",...mismatch],{stdio:"pipe"}));
     }
     webDirs[name]=join(dir,archive,"web");
+    const files=await readdir(webDirs[name]);
+    assert.ok(files.includes("admin.html"));
+    assert.ok(!files.includes("trade-lab.html"));
+    assert.throws(()=>execFileSync(join(dir,archive,"arket"),["-trade-lab"],{stdio:"pipe",timeout:3000}),/Trade Lab runs separately/);
   }
   const previewDir=join(dir,"proxy-preview");
   execFileSync("node_modules/.bin/vite",["build","--config","web/vite.config.ts","--outDir",previewDir],{

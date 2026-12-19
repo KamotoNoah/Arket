@@ -1,8 +1,6 @@
 import {lazy,Suspense,useState,useLayoutEffect,useEffect} from "react";
 import {AppHeader} from "./ui/AppHeader";
 import {DesktopActions} from "./ui/DesktopActions";
-import {Brand} from "./ui/Brand";
-import {NetworkLabel} from "./ui/NetworkLabel";
 import {TorSplash,useTorBootstrap} from "./ui/TorSplash";
 import {useWallet,useOnline,wallet} from "./wallet/client";
 import {useWalletAccess} from "./wallet/WalletAccess";
@@ -12,10 +10,7 @@ import "./connection.css";
 import "./ui/onboarding.css";
 
 const Session = lazy(()=>import("./main"));
-const Arbiter = lazy(() =>
-  import("./trade/Arbiter").then((module) => ({ default: module.Arbiter })),
-);
-function Wallet(){
+export default function Wallet(){
   const online=useOnline();
   const identity=useWallet();
   // Start opening alongside the lazy session bundle, even on a cold launch.
@@ -51,30 +46,3 @@ function Wallet(){
 
 if(new URLSearchParams(location.search).get('diagnostics')==='1')
   await import('./diagnostics/client').then(module=>module.installDiagnostics());
-const administration = ["#admin", "#arbiter"].includes(location.hash);
-export default function Arket() {
-  return administration ? (
-        <Suspense
-          fallback={
-            <div className="arbiter-page">
-              <header className="shell-topbar">
-                <a className="brand" href="/">
-                  <Brand/>
-                </a>
-                <NetworkLabel administration/>
-              </header>
-              <main>
-                <header className="page-title">
-                  <h1>Administration</h1>
-                </header>
-                <p className="loading-status" role="status">
-                  Opening administration…
-                </p>
-              </main>
-            </div>
-          }
-        >
-          <Arbiter />
-        </Suspense>
-      ) : <Wallet />;
-}

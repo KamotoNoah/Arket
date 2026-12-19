@@ -148,7 +148,7 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
   await expect(page.getByRole("button",{name:"Review unilateral exit",exact:true})).toHaveCount(0);
   const admin=await browser.newPage();
   try{
-   await admin.goto(network.url+"/#admin");
+   await admin.goto(network.adminURL);
    // The administration bundle loads separately from the trader's wallet.
    await expect(admin.getByRole("button",{name:"Sign in with Amber",exact:true})).toBeVisible({timeout:30000});
    await loginFixtureAdmin(admin,network.arbiterKey);

@@ -15,12 +15,16 @@ test("Amber case endpoints bind a ruling retry to the original decision", async 
   page.on("pageerror", error => errors.push(error.name));
   try {
     const evidenceIDs=await installSubmittedCase(network,f);
-    await page.goto(network.url + "/#admin");
+    await page.goto(network.adminURL);
     await expect(page.getByRole("heading", { name: "Administration", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Sign in with Amber" })).toBeVisible();
 
     await loginFixtureAdmin(page,network.arbiterKey);
-    const call=async(path:string,body:unknown)=>context.request.post(network.url+"/api/admin/"+path,{headers:{Origin:network.url},data:body});
+    // Cookies on a loopback host can reach both ports. Only the admin origin
+    // may use the session or sign it out.
+    expect((await context.request.get(network.url+"/api/admin/session")).status()).toBe(404);
+    expect((await context.request.post(network.adminURL+"/api/admin/logout",{headers:{Origin:network.url}})).status()).toBe(403);
+    const call=async(path:string,body:unknown)=>context.request.post(network.adminURL+"/api/admin/"+path,{headers:{Origin:network.adminURL},data:body});
     const review=await call("review",{trade:f.trade.id});
     expect(review.status(),await review.text()).toBe(200);
     const result=await review.json();
@@ -45,7 +49,7 @@ test("Amber can confirm an empty review only after the statement deadline, signi
   const f = await tradeCryptoFixture("buyer", undefined, undefined, SingleKey.fromPrivateKey(network.arbiterKey.slice()));
   try {
     await installSubmittedCase(network, f, "expired-empty");
-    await page.goto(network.url + "/#admin");
+    await page.goto(network.adminURL);
     await loginFixtureAdmin(page, network.arbiterKey);
     await page.getByLabel("Trade ID", {exact: true}).fill(f.trade.id);
     await page.getByRole("button", {name: "Review submissions", exact: true}).click();

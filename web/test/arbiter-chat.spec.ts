@@ -69,7 +69,7 @@ test("each trader has a separate arbiter conversation, independent of the frozen
       await expect(notice).not.toContainText(/24h [1-9]/);
       await expect(notice.locator("time")).toHaveAttribute("datetime", new Date(deadline * 1000).toISOString());
     }
-    await admin.goto(f.url + "/#admin");
+    await admin.goto(f.adminURL);
     await loginFixtureAdmin(admin, f.arbiterKey);
     await admin.getByLabel("Trade ID", {exact: true}).fill(id);
     await admin.getByRole("button", {name: "Review submissions", exact: true}).click();
@@ -77,8 +77,8 @@ test("each trader has a separate arbiter conversation, independent of the frozen
     await expect(admin.getByText(original)).toHaveCount(0);
     const attemptRuling = (trade: Trade) => {
       const terms = details(trade);
-      return admin.request.post(f.url + "/api/admin/ruling", {
-        headers: {Origin: f.url},
+      return admin.request.post(f.adminURL + "/api/admin/ruling", {
+        headers: {Origin: f.adminURL},
         data: {
           trade: id, revision: trade.revision, generation: terms.generation, chatHeads: {},
           evidenceIDs: Object.values(terms.evidence ?? {}).map(entry => entry.command.command_id).sort(),
@@ -142,8 +142,8 @@ test("each trader has a separate arbiter conversation, independent of the frozen
     const buyerReply = "I’ll check the reference you sent.";
     const sellerReply = "When did you last check for the credit?";
     const awaitingReplies = async () => {
-      const response = await admin.request.post(f.url + "/api/admin/query", {
-        headers: {Origin: f.url},
+      const response = await admin.request.post(f.adminURL + "/api/admin/query", {
+        headers: {Origin: f.adminURL},
         data: {view: "disputes", filter: "open", at: Math.floor(Date.now() / 1000)},
       });
       expect(response.status()).toBe(200);

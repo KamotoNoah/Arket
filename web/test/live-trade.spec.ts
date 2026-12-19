@@ -66,7 +66,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    }
   });
   const config=await f.configuration();
-  const options={url:f.url,arkURL:config.arkURL,makerRole,outcome,adminLogin:(page:typeof pages[number])=>loginFixtureAdmin(page,f.arbiterKey),stopAfterRuling};
+  const options={adminURL:f.adminURL,arkURL:config.arkURL,makerRole,outcome,adminLogin:(page:typeof pages[number])=>loginFixtureAdmin(page,f.arbiterKey),stopAfterRuling};
   // Reopen an actually published offer: the runner must continue that trade,
   // rather than replaying its deposit or requiring the retired account lease.
   if(makerRole==="buyer"&&outcome==="release"){

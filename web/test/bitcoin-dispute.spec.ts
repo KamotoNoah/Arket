@@ -31,7 +31,7 @@ for(const width of [1440,390])test(`unilateral exit status for the coordinator a
   f.data.bitcoinRecoveryRuling=f.data.ruling!.command.command_id;
   f.trade.details=JSON.stringify(f.data);
   f.trade.state="adjudicating";await network.installTrade(f.trade);
-  await page.goto(network.url+"/#admin");
+  await page.goto(network.adminURL);
   await expect(page.getByRole("button",{name:"Sign in with Amber",exact:true})).toBeVisible({timeout:30000});
   await loginFixtureAdmin(page,network.arbiterKey);
   await page.getByLabel("Trade ID",{exact:true}).fill(f.trade.id);await page.getByRole("button",{name:"Review submissions",exact:true}).click();

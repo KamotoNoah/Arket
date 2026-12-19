@@ -12,8 +12,11 @@ import (
 )
 
 // The admin session admits scoped case operations. Arbiter commands retain their own signatures.
-func (a *API) mountAmber(mux *http.ServeMux) {
+func (a *API) mountAmber(mux *http.ServeMux, origin string) {
 	const base = "/api/admin/"
+	// Cookies are scoped to a host, not a port. Local dashboards share a host.
+	const challengeCookie = "amber_challenge_" + deployment.Network
+	const sessionCookie = "amber_session_" + deployment.Network
 	var mu sync.Mutex
 	pending := map[string]time.Time{}
 	sessions := map[string]time.Time{}
@@ -49,7 +52,7 @@ func (a *API) mountAmber(mux *http.ServeMux) {
 		return token
 	}
 	mux.HandleFunc("POST "+base+"challenge", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != a.Origin {
+		if r.Header.Get("Origin") != origin {
 			http.Error(w, "origin", 403)
 			return
 		}
@@ -58,14 +61,14 @@ func (a *API) mountAmber(mux *http.ServeMux) {
 			http.Error(w, "busy", 429)
 			return
 		}
-		cookie(w, "amber_challenge", nonce, 120)
-		writeJSON(w, 200, map[string]string{"challenge": nonce, "pubkey": a.AdminKey, "origin": a.Origin})
+		cookie(w, challengeCookie, nonce, 120)
+		writeJSON(w, 200, map[string]string{"challenge": nonce, "pubkey": a.AdminKey, "origin": origin})
 	})
 	mux.HandleFunc("POST "+base+"login", func(w http.ResponseWriter, r *http.Request) {
 		var ev nostr.Event
-		c, err := r.Cookie("amber_challenge")
-		if err != nil || r.Header.Get("Origin") != a.Origin || json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&ev) != nil || ev.Kind != 27235 || ev.PubKey.Hex() != a.AdminKey || ev.Content != "" || int64(ev.CreatedAt) < time.Now().Unix()-120 || int64(ev.CreatedAt) > time.Now().Unix()+15 || !ev.CheckID() || !ev.VerifySignature() ||
-			len(ev.Tags) != 3 || !exactTag(ev.Tags[0], "u", a.Origin+base+"login") || !exactTag(ev.Tags[1], "method", "POST") || !exactTag(ev.Tags[2], "challenge", c.Value) || !valid(r, "amber_challenge", pending, true) {
+		c, err := r.Cookie(challengeCookie)
+		if err != nil || r.Header.Get("Origin") != origin || json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&ev) != nil || ev.Kind != 27235 || ev.PubKey.Hex() != a.AdminKey || ev.Content != "" || int64(ev.CreatedAt) < time.Now().Unix()-120 || int64(ev.CreatedAt) > time.Now().Unix()+15 || !ev.CheckID() || !ev.VerifySignature() ||
+			len(ev.Tags) != 3 || !exactTag(ev.Tags[0], "u", origin+base+"login") || !exactTag(ev.Tags[1], "method", "POST") || !exactTag(ev.Tags[2], "challenge", c.Value) || !valid(r, challengeCookie, pending, true) {
 			http.Error(w, "invalid login", 403)
 			return
 		}
@@ -74,11 +77,11 @@ func (a *API) mountAmber(mux *http.ServeMux) {
 			http.Error(w, "busy", 429)
 			return
 		}
-		cookie(w, "amber_session", token, 900)
+		cookie(w, sessionCookie, token, 900)
 		w.WriteHeader(204)
 	})
 	mux.HandleFunc("GET "+base+"treasury-backup", func(w http.ResponseWriter, r *http.Request) {
-		if !valid(r, "amber_session", sessions, false) {
+		if !valid(r, sessionCookie, sessions, false) {
 			http.Error(w, "Sign in with Amber.", 403)
 			return
 		}
@@ -97,8 +100,8 @@ func (a *API) mountAmber(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET "+base+"session", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		c, e := r.Cookie("amber_session")
-		if e != nil || !valid(r, "amber_session", sessions, false) {
+		c, e := r.Cookie(sessionCookie)
+		if e != nil || !valid(r, sessionCookie, sessions, false) {
 			w.WriteHeader(403)
 			return
 		}
@@ -108,15 +111,19 @@ func (a *API) mountAmber(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]int64{"expiresAt": until.UnixMilli()})
 	})
 	mux.HandleFunc("POST "+base+"logout", func(w http.ResponseWriter, r *http.Request) {
-		valid(r, "amber_session", sessions, true)
-		cookie(w, "amber_session", "", -1)
+		if r.Header.Get("Origin") != origin {
+			http.Error(w, "origin", 403)
+			return
+		}
+		valid(r, sessionCookie, sessions, true)
+		cookie(w, sessionCookie, "", -1)
 		w.WriteHeader(204)
 	})
 	slots := make(chan struct{}, 2)
 	for _, operation := range []string{"review", "case-status", "case-chat", "ruling", "open-bitcoin"} {
 		mux.HandleFunc("POST "+base+operation, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
-			if r.Header.Get("Origin") != a.Origin || !valid(r, "amber_session", sessions, false) {
+			if r.Header.Get("Origin") != origin || !valid(r, sessionCookie, sessions, false) {
 				http.Error(w, "Sign in with Amber.", 403)
 				return
 			}
@@ -135,7 +142,7 @@ func (a *API) mountAmber(mux *http.ServeMux) {
 		})
 	}
 	mux.HandleFunc("POST "+base+"query", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != a.Origin || !valid(r, "amber_session", sessions, false) {
+		if r.Header.Get("Origin") != origin || !valid(r, sessionCookie, sessions, false) {
 			http.Error(w, "Sign in with Amber.", 403)
 			return
 		}

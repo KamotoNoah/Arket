@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -133,9 +134,9 @@ func originHost(host, scheme string) string {
 	}
 	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
-func (a *API) allowsOrigin(origin, host string) bool {
-	if a.Origin != "" {
-		return origin == a.Origin
+func allowsOrigin(fixed, origin, host string) bool {
+	if fixed != "" {
+		return origin == fixed
 	}
 	if !ValidBrowserOrigin(origin) {
 		return false
@@ -158,9 +159,6 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 	}
 	a.requestLogs.started = time.Now()
 	mux := http.NewServeMux()
-	if a.AdminKey != "" {
-		a.mountAmber(mux)
-	}
 	mux.HandleFunc("GET /readyz", a.ready)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
@@ -190,13 +188,50 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 	})
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "not_found", "Endpoint not found.") })
 	if frontend != nil {
-		mux.HandleFunc("GET /__dev/trade-lab", func(w http.ResponseWriter, r *http.Request) {
-			entry := r.Clone(r.Context())
-			entry.URL.Path = "/trade-lab.html"
-			frontend.ServeHTTP(w, entry)
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			// FileServer also normalizes escaped slashes and dot segments.
+			switch path.Clean(r.URL.Path) {
+			case "/admin.html", "/trade-lab.html":
+				http.NotFound(w, r)
+			default:
+				frontend.ServeHTTP(w, r)
+			}
 		})
-		mux.Handle("/", frontend)
 	}
+	return browserHandler(mux, a.Origin, false)
+}
+
+// The dashboard has its own origin and no wallet or relay routes.
+func (a *API) AdminHandler(origin string, frontend http.Handler) http.Handler {
+	if a.AdminKey == "" || !ValidBrowserOrigin(origin) {
+		return http.NotFoundHandler()
+	}
+	mux := http.NewServeMux()
+	a.mountAmber(mux, origin)
+	mux.HandleFunc("GET /service.json", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]string{"network": deployment.Network})
+	})
+	mountPage(mux, frontend, "/admin.html")
+	return browserHandler(mux, origin, true)
+}
+
+// Only the selected entry and its static assets are served on this listener.
+func mountPage(mux *http.ServeMux, frontend http.Handler, entry string) {
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		page := r.Clone(r.Context())
+		page.URL.Path = entry
+		frontend.ServeHTTP(w, page)
+	})
+	mux.HandleFunc("GET /assets/", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(path.Clean(r.URL.Path), "/assets/") || strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		frontend.ServeHTTP(w, r)
+	})
+}
+
+func browserHandler(mux *http.ServeMux, fixed string, admin bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -205,9 +240,9 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 			fail(w, http.StatusForbidden, "host", "Use a valid application address.")
 			return
 		}
-		if deployment.Mainnet {
-			origin, err := url.Parse(a.Origin)
-			if err != nil || origin.Scheme != "https" || !strings.EqualFold(r.Host, origin.Host) {
+		if admin || deployment.Mainnet {
+			origin, err := url.Parse(fixed)
+			if err != nil || (!admin && origin.Scheme != "https") || !strings.EqualFold(r.Host, origin.Host) {
 				fail(w, http.StatusForbidden, "host", "Use this release’s configured address.")
 				return
 			}
@@ -219,21 +254,15 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/assets/lnurl-payer.worker-") && strings.HasSuffix(r.URL.Path, ".js") {
 			policy = "default-src 'none'; script-src 'self'; connect-src https:"
 		}
-		lab := r.URL.Path == "/__dev/trade-lab" || r.URL.Path == "/trade-lab.html"
-		if lab {
-			// Only local artwork may be fetched. The isolated presentation entry
-			// cannot open a wallet worker, contact an API/provider or publish chat.
-			policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src http://" + r.Host + "/assets/ https://" + r.Host + "/assets/; worker-src 'none'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"
-		}
 		w.Header().Set("Content-Security-Policy", policy)
 		// The entry page selects content-hashed scripts/workers. Revalidate it
 		// instead of letting a retained wallet heuristically cache an old build.
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" || lab {
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/relay" || r.URL.Path == "/recovery-relay" || r.URL.Path == "/service.json" {
 			w.Header().Set("Cache-Control", "no-store")
-			if origin := r.Header.Get("Origin"); origin != "" && !a.allowsOrigin(origin, r.Host) {
+			if origin := r.Header.Get("Origin"); origin != "" && !allowsOrigin(fixed, origin, r.Host) {
 				fail(w, 403, "origin", "Unrecognized origin.")
 				return
 			}

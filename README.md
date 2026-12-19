@@ -9,11 +9,12 @@ Do not deploy them or send real funds.
 
 ## Try Arket locally
 
-Follow the [setup guide](docs/setup.md#local-development) to install the prerequisites,
-build the web app and start PostgreSQL, the relay and the coordinator. The default
-build uses Mutinynet. The coordinator’s `-fixture` mode simulates offers and disables settlement.
+Follow the [setup guide](docs/setup.md#local-development) to install the prerequisites
+and build the app. The default build uses Mutinynet.
 
-- **Browser** — Open <http://127.0.0.1:8195> after starting the services.
+- **Trade Lab** — Run `npm run lab` to [explore sample trades](docs/setup.md#ports-and-frontend-tools) without a wallet or coordinator.
+- **Browser** — Start PostgreSQL, the relay and the coordinator, then open <http://127.0.0.1:8195>.
+  The coordinator’s `-fixture` mode simulates offers and disables settlement.
 - **Terminal** — Run `./arket-cli help` for commands or `./arket-cli tui` for an interactive session.
   The [terminal guide](docs/cli.md) also covers MCP access and approvals.
 - **Desktop and mobile** — See [build instructions](docs/setup.md#installed-app-packages)

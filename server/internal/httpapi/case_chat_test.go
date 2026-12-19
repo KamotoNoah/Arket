@@ -24,7 +24,7 @@ func caseOperator(t *testing.T, api *API) func(any, int) []byte {
 	admin := nostr.Generate()
 	api.AdminKey = admin.Public().Hex()
 	mux := http.NewServeMux()
-	api.mountAmber(mux)
+	api.mountAmber(mux, api.Origin)
 	request := func(path string, body any, cookie *http.Cookie, origin string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		data, err := json.Marshal(body)

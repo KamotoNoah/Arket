@@ -259,7 +259,7 @@ function TradeLab() {
   function link(next:LabSelection,show:boolean){
     const query=selectionQuery(next);
     if(show)query.set("telegram","1");
-    return `${location.pathname}?${query}`;
+    return `?${query}`;
   }
   const [selection,setSelection]=useState(initial),[revision,setRevision]=useState(0),[query,setQuery]=useState(""),[share,setShare]=useState<""|"copied"|"manual">("");
   const selected=sceneInfo(selection.scene),dimensions=VIEWPORTS[selection.viewport];
@@ -282,16 +282,15 @@ function TradeLab() {
     catch{setShare("manual");}
   }
   const frameQuery=selectionQuery(selection);frameQuery.set("frame","1");frameQuery.set("replay",String(revision));
-  const frameURL=`${location.pathname}?${frameQuery}`;
+  const frameURL=`?${frameQuery}`;
   const scenes=LAB_SCENES.filter(scene=>`${scene.group} ${scene.label} ${scene.description}`.toLowerCase().includes(query.toLowerCase()));
   return <main className="lab-workspace" data-trade-lab>
     <header className="lab-header">
-      <div><a className="brand" href="/"><Brand/></a><h1>Trade lab</h1><p>Sample trades only. No wallet access or payments.</p></div>
+      <div><span className="brand"><Brand/></span><h1>Trade lab</h1><p>Sample trades only. No wallet access or payments.</p></div>
       <div className="lab-header-actions">
         <Button aria-expanded={telegram} aria-controls="lab-inbox" onClick={()=>{
           history.replaceState(null,"",link(selection,!telegram));setTelegram(!telegram);setShare("");
         }}>{telegram?"Hide inbox":"Telegram inbox"}</Button>
-        <a className="button" href="/">Open Arket <ExternalLink size={16} aria-hidden="true"/></a>
       </div>
     </header>
     <div className="lab-controls" aria-label="Preview controls">

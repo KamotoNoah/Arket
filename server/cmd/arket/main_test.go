@@ -1,6 +1,7 @@
 package main
 
 import (
+	"arket/server/internal/deployment"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,12 +44,12 @@ func TestListenerAndBrowserOriginRemainSeparate(t *testing.T) {
 		{"127.0.0.1:8086", "http://127.0.0.1:8086", true},
 		{"[::1]:8086", "http://[::1]:8086", true},
 		{"127.0.0.1:8086", "http://localhost:5186", true},
-		{"0.0.0.0:8195", "http://127.0.0.1:8195", true},
-		{"0.0.0.0:8195", "http://0.0.0.0:8195", true},
+		{"0.0.0.0:8195", "http://127.0.0.1:8195", false},
+		{"0.0.0.0:8195", "http://0.0.0.0:8195", false},
 		{"127.0.0.1:0", "http://127.0.0.1:8086", false},
 		{"127.0.0.1:8086", "https://example.com", true},
-		{"0.0.0.0:8195", "", true},
-		{"0.0.0.0:8195", "https://wallet.example.com:8443", true},
+		{"0.0.0.0:8195", "", false},
+		{"0.0.0.0:8195", "https://wallet.example.com:8443", false},
 		{"127.0.0.1:8086", "file:///wallet", false},
 		{"127.0.0.1:8086", "http://user@localhost", false},
 		{"127.0.0.1:8086", "http://localhost/path", false},
@@ -67,5 +68,31 @@ func TestListenerAndBrowserOriginRemainSeparate(t *testing.T) {
 	}
 	if err := validateLocal("127.0.0.1:8086", "http://localhost:5186", web); err == nil {
 		t.Fatal("missing recovery verifier was accepted")
+	}
+}
+
+func TestHTTPDefaults(t *testing.T) {
+	wallet, admin := defaultAddresses()
+	wantWallet, wantAdmin := "127.0.0.1:8195", "127.0.0.1:8193"
+	if deployment.Mainnet {
+		wantWallet, wantAdmin = "127.0.0.1:8194", "127.0.0.1:8192"
+	}
+	if wallet != wantWallet || admin != wantAdmin || labAddress != "127.0.0.1:8197" {
+		t.Fatal("wrong listener defaults", wallet, admin, labAddress)
+	}
+	for _, c := range []struct{ addr, origin, want string }{
+		{admin, "", "http://" + admin},
+		{admin, "https://dashboard.example", "https://dashboard.example"},
+		{admin, "http://dashboard.example", ""},
+		{admin, "https://dashboard.example/path", ""},
+		{admin, "https://wallet.example", ""},
+		{"0.0.0.0:8192", "", ""},
+		{"192.168.0.1:8192", "", ""},
+		{wallet, "https://dashboard.example", ""},
+	} {
+		got, err := dashboardOrigin(c.addr, c.origin, wallet, "https://wallet.example")
+		if (err == nil) != (c.want != "") || got != c.want {
+			t.Fatalf("dashboard %q %q got %q %v", c.addr, c.origin, got, err)
+		}
 	}
 }

@@ -33,6 +33,11 @@ const isolatedSpecs = ["async-trade", "bitcoin-dispute-product", "bitcoin-recove
   "post-match-pairing", "premium", "publish-responsive", "range-market", "telegram", "trade",
   "sdk-maintenance", "sdk-withdrawal", "standing", "standing-adversity", "standing-window"].map(name => `**/${name}.spec.ts`);
 
+const labAddress = "127.0.0.1:28197";
+const adminAddress = "127.0.0.1:28193";
+process.env.ARKET_TEST_LAB_URL = "http://" + labAddress;
+process.env.ARKET_TEST_ADMIN_URL = "http://" + adminAddress;
+
 export default defineConfig({
   testDir: "./test",
   outputDir: fileURLToPath(new URL("./test-results", import.meta.url)),
@@ -52,12 +57,12 @@ export default defineConfig({
     headless: true,
     launchOptions: chromiumExecutable ? { executablePath: chromiumExecutable } : {},
   },
-  webServer: {
+  webServer: [{
     command:
       // The isolated fixture coordinator shifts its business clock so the
       // elapsed-window journey receives a genuinely signed past deadline.
       // Match the normal package build so clean worktrees can reuse its Go cache.
-      `go run -trimpath -ldflags=-w ./cmd/arket -addr 127.0.0.1:28195 -origin http://127.0.0.1:28195 -web ../web/dist -fixture -fixture-clock-offset ${process.env.ARKET_TEST_CLOCK_OFFSET ?? "-18000"}`,
+      `go run -trimpath -ldflags=-w ./cmd/arket -addr 127.0.0.1:28195 -origin http://127.0.0.1:28195 -web ../web/dist -admin-addr ${adminAddress} -admin-pubkey ${"ab".repeat(32)} -fixture -fixture-clock-offset ${process.env.ARKET_TEST_CLOCK_OFFSET ?? "-18000"}`,
     cwd: fileURLToPath(new URL("../server", import.meta.url)),
     env: {
       ...artifactEnv,
@@ -66,5 +71,12 @@ export default defineConfig({
     timeout: 120_000,
     url: "http://127.0.0.1:28195",
     reuseExistingServer: false,
-  },
+  }, {
+    command: `go run -trimpath -ldflags=-w ./cmd/arket -trade-lab -addr ${labAddress}`,
+    cwd: fileURLToPath(new URL("../server", import.meta.url)),
+    env: artifactEnv,
+    timeout: 120_000,
+    url: process.env.ARKET_TEST_LAB_URL,
+    reuseExistingServer: false,
+  }],
 });

@@ -7,6 +7,7 @@
   "scripts": {
     "cli": "node ./arket-cli",
     "test:cli": "tsc -p cli/tsconfig.json && node --import tsx --test --test-concurrency=2 'cli/*.test.ts'",
+    "lab": "cd server && go run ./cmd/arket -trade-lab",
     "dev": "vite --config web/vite.config.ts",
     "preview": "vite preview --config web/vite.config.ts",
     "prebuild": "npm run check:trade-consent",
