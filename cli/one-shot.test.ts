@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import {spawnSync} from "node:child_process";
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {test} from "node:test";
+import {fileURLToPath} from "node:url";
+import {commands,parse,searchCommands} from "./commands.ts";
+import {help} from "./help.ts";
+import {fields,humanOutput} from "./human.ts";
+import {format} from "./prompt.ts";
+
+const executable=fileURLToPath(new URL("../arket-cli",import.meta.url));
+test("shell help, piped results and errors keep human text separate from the JSON protocol",t=>{
+  const home=mkdtempSync(join(tmpdir(),"arket-one-shot-"));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const env:NodeJS.ProcessEnv={...process.env,ARKET_CLI_HOME:home,ARKET_CLI_ORIGIN:"invalid"};
+  delete env.ARKET_WEB_RELEASE;
+  const cli=(...args:string[])=>spawnSync(executable,args,{encoding:"utf8",env,input:"",timeout:15_000});
+  const homePage=cli();
+  assert.equal(homePage.status,0,homePage.stderr);
+  assert.match(homePage.stdout,/help --search/);
+  const lines=homePage.stdout.trimEnd().split("\n");
+  assert.ok(lines.length<=22&&lines.every(line=>line.length<80));
+  assert.equal(cli("trade").stdout,help(["trade"],false)+"\n");
+  assert.equal(cli("send","ADDRESS","15000","--help").stdout,help(["send"],false)+"\n");
+  assert.equal(cli("help","--json").stdout,format({commands},true)+"\n");
+  const bad=cli("wallet","import","daily","--phrase","never-echo-me","--json");
+  assert.equal(bad.status,1);
+  assert.equal(bad.stdout,"");
+  assert.doesNotMatch(bad.stderr,/never-echo-me/);
+  assert.match(JSON.parse(bad.stderr).error,/help wallet import/);
+  const missing=cli("trade","show");
+  assert.equal(missing.status,1);
+  assert.equal(missing.stdout,"");
+  assert.match(missing.stderr,/--id.*help trade show/);
+  env.ARKET_CLI_ORIGIN="http://127.0.0.1:8195";
+  const list=cli("wallet","list");
+  assert.equal(list.status,0,list.stderr);
+  assert.match(list.stdout,/No saved wallets[\s\S]*wallet create NAME/);
+  assert.equal(list.stderr,"");
+  const json=cli("wallet","list","--json");
+  assert.equal(json.status,0,json.stderr);
+  assert.equal(json.stdout,format({network:"mutinynet",coordinator:"arket-local-v1",wallets:[],unlocked:false},true)+"\n");
+});
+
+test("discovery searches across flags and descriptions and all examples parse",()=>{
+  assert.deepEqual(searchCommands("  "),commands);
+  assert.deepEqual(searchCommands("OFFER --premium").map(c=>c.name),["offer.create"]);
+  assert.match(help(["--search","ARBITRATOR","private"],false),/trade reply/);
+  assert.match(help(["mcp"],false),/permission to approve actions and spend funds/);
+  assert.match(help(["tui"],false),/1 Wallets.*5 Trades/);
+  for(const c of commands){
+    const page=help(c.argv,false);
+    for(const key of Object.keys(c.params))assert.ok(page.includes("--"+key));
+    const example=page.match(/Example\n  arket-cli (.+)/)?.[1];
+    if(!example){assert.equal(c.required.length,0);continue;}
+    if(c.effect)assert.ok(example.endsWith(" --preview"));
+    const args=example.replace(/ --preview$/,"").replace(/ --wallet daily$/,"").split(" ");
+    assert.equal(parse(args).op,c.name);
+  }
+});
+
+test("human balances, receipts and history show units, warnings and page boundaries",()=>{
+  const balance=humanOutput("balance",{availableSats:"10000001",reservedSats:"0",partial:true,notice:"Refresh failed.",
+    bitcoin:{pendingSats:"57",conversionEnabled:false}});
+  assert.match(balance,/Partial result[\s\S]*Refresh failed[\s\S]*Available +10,000,001 sats/);
+  assert.match(balance,/Pending +57 sats/);
+  const unknown=humanOutput("payment",{unknown:true,check:"Check history first."});
+  assert.match(unknown,/Outcome unknown[\s\S]*Check history first/);
+  const invoice="lnbc"+"a".repeat(210);
+  assert.ok(humanOutput("lightning.receive",{invoice}).includes(invoice));
+  const txid="b".repeat(64);
+  const history=humanOutput("history",{items:[{kind:"Ark transfer",direction:"out",amount:500,status:"submitted",id:"1",txid}],
+    next:"page-2"},{before:"page-1"},"daily");
+  assert.ok(history.includes(txid));
+  assert.match(history,/out 500 sats/);
+  assert.match(history,/history --before page-2 --wallet daily/);
+  assert.doesNotMatch(history,/page-1/);
+});
+
+test("list and trade navigation use current IDs, filters and permitted actions",()=>{
+  const row={amount:"45.50",currency:"EUR",minimum:"15.00",sats:"62000",state:"listed",id:"trade-1",makerRole:"seller",estimated:true};
+  const details=fields(row).join("\n");
+  assert.match(details,/Amount +45.50 EUR/);
+  assert.match(details,/Minimum +15.00 EUR/);
+  assert.match(details,/62,000 sats/);
+  const book=humanOutput("book",{items:[row],next:"p2"},{currency:"EUR",after:"p1"});
+  assert.match(book,/15.00–45.50 EUR .*≈ 62,000 sats/);
+  assert.match(book,/book --currency EUR --after p2/);
+  const trade=humanOutput("trade.show",{...row,actions:["trade.chat","offer.withdraw","bad"],next:"Check details."},{},"daily");
+  assert.match(trade,/Check details\.[\s\S]*trade chat trade-1 --wallet daily/);
+  assert.match(trade,/offer withdraw trade-1 --wallet daily --preview/);
+  assert.doesNotMatch(trade,/bad|offer take/);
+});
+
+test("peer content cannot write terminal controls or shell commands and reviews round-trip",()=>{
+  const attack="\x1b[31m\n\r\u202e\u009b\u2028$(touch BAD)";
+  const value={id:attack,messages:[{text:attack,author:"peer",pending:true}],actions:["trade.message",attack],cursor:attack};
+  const chat=humanOutput("trade.chat",value,{id:attack});
+  assert.doesNotMatch(chat,/[\x1b\r\u202e\u009b\u2028]/u);
+  assert.ok(chat.includes(format(attack,true)));
+  for(const line of chat.split("\n").filter(line=>line.includes("arket-cli")))assert.doesNotMatch(line,/touch BAD/);
+  const review={review:{wallet:"alice",action:"trade.message",details:value},execution:"disabled"};
+  assert.equal(humanOutput("trade.message",review),format(review));
+  assert.deepEqual(JSON.parse(humanOutput("trade.message",review)),review);
+});

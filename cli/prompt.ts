@@ -56,9 +56,7 @@ export function prompts(opts:{passwordFd?:number;phraseFd?:number;mcp?:boolean;t
         return readCredential(fd);
       }
       if(opts.mcp)throw Error("Wallet is locked. Restart MCP with --wallet NAME --password-fd 3 and a private credential pipe.");
-      const value=await ask((fresh?"New password (12+ characters)":"Password")+" for "+name+" (hidden)  ",true);
-      if(fresh&&value!==await ask("Repeat password (hidden)  ",true))throw Error("Passwords differ.");
-      return value;
+      return ask((fresh?"New password (12+ characters)":"Password")+" for "+name+" (hidden)  ",true);
     },
     async phrase(){
       if(phraseFd!==undefined){const fd=phraseFd;phraseFd=undefined;return readCredential(fd);}
@@ -66,10 +64,8 @@ export function prompts(opts:{passwordFd?:number;phraseFd?:number;mcp?:boolean;t
     },
     async backup(words:string){
       terminal();
-      const phrase=words.split(" ");
-      stderr.write("Back up these words offline in order. Anyone with them can spend your funds.\n\n"+words+"\n\n");
-      if((await ask("Enter the last two words to confirm your backup (hidden)  ",true)).trim()!==phrase.slice(-2).join(" "))
-        throw Error("Backup was not confirmed.");
+      stderr.write("Write down your recovery words in order. Anyone with them can spend your funds.\n\n"+words+"\n\n");
+      await ask("Press Enter when saved, or Ctrl+C to cancel.  ");
     },
     async approve(review:unknown){
       terminal();

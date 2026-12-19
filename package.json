@@ -11,6 +11,7 @@
     "preview": "vite preview --config web/vite.config.ts",
     "prebuild": "npm run check:trade-consent",
     "build": "node scripts/build-admin-case.mjs && npm run check:boundaries && bash scripts/build-exit.sh && tsc --noEmit -p web/tsconfig.json && vite build --config web/vite.config.ts",
+    "build:cli": "node --import tsx cli/browser-assets.ts",
     "package": "bash scripts/package.sh",
     "qualify": "bash scripts/qualify.sh",
     "generate": "npm run generate:contracts && openapi-typescript api/openapi.yaml -o web/src/api.gen.ts && cd server && go generate ./internal/httpapi",

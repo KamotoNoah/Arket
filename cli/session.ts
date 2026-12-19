@@ -4,7 +4,7 @@ import {homedir} from "node:os";
 import {join,resolve} from "node:path";
 import {isDeepStrictEqual} from "node:util";
 import {browserFactory,type BrowserWallet,type Deployment} from "./browser.ts";
-import {validate} from "./commands.ts";
+import {validate,walletTabs} from "./commands.ts";
 import {prompts} from "./prompt.ts";
 
 type Args=Record<string,string>;
@@ -44,6 +44,14 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
     network+"-"+digest(JSON.stringify({release,origin,network,coordinator})).slice(0,20));
   const profiles=join(root,"wallets"),selection=join(root,"active");
   const open=browserFactory(config);
+  let market:ReturnType<typeof openMarket>|undefined;
+  function openMarket(){
+    // Only failed startup or worker shutdown invalidates the shared reader.
+    const opening=import("./public-reader.ts").then(({publicReader})=>publicReader(config,reset));
+    function reset(){if(market===opening)market=undefined;}
+    opening.catch(reset);
+    return opening;
+  }
   const approvals=new Approval();
   const path=(name:string)=>join(profiles,valid(name));
   function list(){
@@ -75,13 +83,13 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
   async function close(){
     approvals.clear();
     const current=browser;browser=undefined;profile=undefined;
-    await current?.close();
+    const observer=market;market=undefined;
+    await Promise.all([current?.close(),observer?.then(reader=>reader.close(),()=>{})]);
   }
-  async function use(name?:string){
+  async function use(name:string){
     if(!browser||profile!==name){
-      await close();
-      const directory=name?path(known(name)):"";
-      browser=await open(directory);
+      if(browser)await close();
+      browser=await open(path(known(name)));
       profile=name;
     }
     return browser;
@@ -118,9 +126,17 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
       }
     }
   }
-  async function run(op:string,input:Args){
+  async function run(op:string,input:Args,background=false){
     const {approval,...args}=input;
     const cmd=validate(op,args);
+    // Navigation must never open a profile, prompt or approve anything.
+    // These three views also check the live wallet state in the browser.
+    if(background){
+      if(!mode.tui||!walletTabs.has(op)||cmd.effect||approval!==undefined)
+        throw Error("This command requires the foreground.");
+      if(!active||!browser||profile!==active)throw Error("Unlock the selected wallet first.");
+      return browser.call(op,args);
+    }
     if(mode.mcp&&cmd.local)throw Error("Use the local terminal for this command.");
     if(approval!==undefined&&(!cmd.effect||!mode.mcp||!mode.allowActions))throw Error("Action approvals are disabled.");
     if(op==="wallet.list"){
@@ -134,7 +150,8 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
       return {...info,active,unlocked:false};
     }
     if(op==="wallet.lock"){await close();return {...info,active,unlocked:false};}
-    if(op==="book"||op==="offer.show"||op==="market.policy")return (browser??await use()).call(op,args);
+    if(op==="book"||op==="offer.show"||op==="market.policy")
+      return (await (market??=openMarket())).read(op,args);
     if(!active)throw Error("Select a wallet first. Use wallet create, wallet import or --wallet NAME.");
     const current=await use(active);
     const inspectLocked=op==="wallet.status"&&mode.passwordFd===undefined;

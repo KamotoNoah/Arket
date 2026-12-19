@@ -1,10 +1,11 @@
 // One vocabulary for the shell, interactive menus and MCP. No secret or
 // internal confirmation fields are accepted through this schema.
-type Command = {
+export type Command = {
   name:string; argv:string[]; description:string; params:Record<string,string>; required:string[];
   effect:boolean; local:boolean;
 };
 export const commands:Command[]=[];
+export const walletTabs=new Set(["balance","history","trades"]);
 type Fields=Record<string,string>;
 function add(name:string,description:string,required:Fields={},optional:Fields={},effect=false,local=false){
   commands.push({name,argv:name.split("."),description,params:{...required,...optional},required:Object.keys(required),effect,local});
@@ -66,27 +67,44 @@ for(const [op,description] of Object.entries({
   "close-funding":"Recover taker funds after a maker timeout","renew-escrow":"Renew expiring trade escrow",
 }))add("trade."+op,description,id,{},true);
 
+export function searchCommands(query:string):Command[]{
+  const terms=query.toLowerCase().split(/[\s.-]+/).filter(Boolean);
+  if(!terms.length)return commands;
+  // Prefer the actual command before incidental matches in a description.
+  const rank=(c:Command)=>c.argv.join(" ").startsWith(terms.join(" "))?0:
+    terms.every(term=>c.name.includes(term))?1:2;
+  return commands.filter(c=>{
+    const text=[c.name,c.description,...Object.keys(c.params),...Object.values(c.params)].join(" ").toLowerCase();
+    return terms.every(term=>text.includes(term));
+  }).sort((a,b)=>rank(a)-rank(b));
+}
+
 export function validate(op:string,args:Fields){
   const cmd=commands.find(c=>c.name===op);
   if(!cmd)throw Error("Unknown command. Run arket-cli help.");
   for(const key of Object.keys(args)){
-    if(!Object.hasOwn(cmd.params,key)||typeof args[key]!=="string"||!args[key].trim())throw Error("Invalid or empty argument. See arket-cli help "+op.replace("."," "));
+    if(!Object.hasOwn(cmd.params,key)||typeof args[key]!=="string"||!args[key].trim())throw Error("Invalid or empty argument. Run arket-cli help "+cmd.argv.join(" ")+".");
   }
-  for(const key of cmd.required)if(!Object.hasOwn(args,key))throw Error("Missing --"+key+" for "+op);
+  for(const key of cmd.required)if(!Object.hasOwn(args,key))throw Error("Missing --"+key+". Run arket-cli help "+cmd.argv.join(" ")+".");
   return cmd;
 }
 export function parse(argv:string[]){
   const cmd=commands.find(c=>c.argv.every((word,i)=>word===argv[i]));
-  if(!cmd)throw Error("Unknown command. Run arket-cli help.");
+  if(!cmd){
+    const group=commands.find(c=>c.argv[0]===argv[0]);
+    throw Error("Unknown command. Run arket-cli help"+(group?" "+group.argv[0]:"")+".");
+  }
+  const hint=" Run arket-cli help "+cmd.argv.join(" ")+".";
   const words=argv.slice(cmd.argv.length);
   const args:Fields=Object.create(null);
   while(words.length){
     const token=words.shift()!;
     const option=token.startsWith("--");
     const key=option?token.slice(2):cmd.required.find(key=>!Object.hasOwn(args,key));
-    if(!key||Object.hasOwn(args,key)||key.startsWith("-"))throw Error("Unexpected or repeated argument. See arket-cli help.");
+    if(!key||!Object.hasOwn(cmd.params,key))throw Error("Unexpected argument."+hint);
+    if(Object.hasOwn(args,key))throw Error("Repeated --"+key+"."+hint);
     const value=option?words.shift():token;
-    if(!value||value.startsWith("--"))throw Error("Missing argument value.");
+    if(!value||value.startsWith("--"))throw Error("Missing value for --"+key+"."+hint);
     args[key]=value;
   }
   validate(cmd.name,args);

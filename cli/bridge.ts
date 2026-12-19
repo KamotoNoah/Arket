@@ -56,7 +56,7 @@ async function operation(op:string,a:Args):Promise<unknown>{
     case "unlock":await wallet.unlock(a.password);return status();
     case "lock":wallet.lock();return status();
   }
-  if(op==="book"||op==="trades"||/^(trade|offer|market)\./.test(op))return market(op,a,state);
+  if(op==="trades"||/^(trade|offer)\./.test(op))return market(op,a,state);
   if(state().status!=="unlocked")throw Error("Unlock the selected wallet first.");
   if(a.amount&&(!/^[1-9][0-9]*$/.test(a.amount)||!Number.isSafeInteger(Number(a.amount))))throw Error("Use a positive whole number of sats.");
   if(op==="wallet.recover"){

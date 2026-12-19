@@ -1,9 +1,6 @@
 import {commands,parse} from "./commands.ts";
-import {deployment} from "./browser.ts";
-import {session} from "./session.ts";
 import {format} from "./prompt.ts";
-import {mcp} from "./mcp.ts";
-import {terminalText,tui} from "./tui.ts";
+import {terminalText} from "./terminal.ts";
 
 function options(argv:string[]){
   const words:string[]=[],flags=new Map<string,string>();
@@ -15,7 +12,11 @@ function options(argv:string[]){
     if(value&&(!argv[i+1]||argv[i+1].startsWith("--")))throw Error("Missing value for "+k);
     flags.set(k,value?argv[++i]:"true");
   }
-  if(words[0]!=="help"&&(flags.has("--help")||flags.has("-h")||!words.length))words.unshift("help");
+  if(words[0]!=="help"&&(flags.has("--help")||flags.has("-h")||!words.length)){
+    const cmd=commands.find(c=>c.argv.every((word,i)=>word===words[i]));
+    if(cmd)words.splice(cmd.argv.length);
+    words.unshift("help");
+  }
   const descriptor=(key:string)=>{
     const n=flags.get(key);
     if(n===undefined)return;
@@ -33,55 +34,43 @@ function options(argv:string[]){
     throw Error("Use tui interactively. Pass --json, --preview or --password-fd to a single command.");
   return {mode,words};
 }
-function help(topic:string[],json:boolean){
-  const name=topic.join(".");
-  if(name==="mcp"||name==="tui"){
-    const usage=name==="mcp"?{
-      command:"arket-cli mcp [--wallet NAME --password-fd N [--allow-actions]]",
-      description:"Serve MCP over stdio. --allow-actions gives the client permission to approve actions and spend funds.",
-    }:{
-      command:"arket-cli tui [--wallet NAME]",
-      description:"Use 1–5 for tabs, ? for commands, Enter to open, Esc to go back and q to quit.",
-    };
-    return json?format(usage,true):usage.command+"\n"+usage.description;
-  }
-  const matches=commands.filter(c=>topic.every((word,i)=>word===c.argv[i]));
-  if(!matches.length)throw Error("Unknown command. Run arket-cli help.");
-  if(json)return format({commands:matches},true);
-  const lines=["arket-cli COMMAND [--wallet NAME] [--json] [--preview]",
-    "arket-cli tui     Interactive terminal     arket-cli mcp     MCP over stdio",
-    "arket-cli help COMMAND     Parameters      --password-fd N   Private input",
-    "MCP execution requires --wallet NAME --password-fd N --allow-actions.",
-    "Read docs/cli.md for setup and controls.",""];
-  for(const c of matches){
-    lines.push(c.argv.join(" ").padEnd(26)+c.description);
-    if(name)for(const [key,v] of Object.entries(c.params))
-      lines.push("  "+("--"+key).padEnd(18)+(c.required.includes(key)?"required  ":"optional  ")+v);
-  }
-  return lines.join("\n");
-}
 async function main(){
   const json=process.argv.includes("--json");
   const {mode,words}=options(process.argv.slice(2));
-  if(words[0]==="help"){console.log(help(words.slice(1),json));return;}
+  const group=words.length===1&&commands.some(c=>c.argv.length>1&&c.argv[0]===words[0]);
+  if(words[0]==="help"||group&&!json){
+    const {help}=await import("./help.ts");
+    console.log(help(group?words:words.slice(1),json));
+    return;
+  }
   const command=mode.mcp||mode.tui?undefined:parse(words);
   if(mode.phraseFd!==undefined&&(command?.op!=="wallet.import"||mode.phraseFd===mode.passwordFd))
     throw Error("Use a separate --phrase-fd only with wallet import.");
   if(mode.preview&&command?.local)throw Error("Local wallet management has no preview.");
   if(mode.wallet&&command?.local&&command.args.name)
     throw Error("Choose the profile by name without --wallet for this command.");
+  const {deployment}=await import("./browser.ts");
+  const {session}=await import("./session.ts");
   const app=session(deployment(),mode);
   try{
-    if(mode.mcp)return await mcp(app.run);
-    if(mode.tui)return await tui(app.run);
+    if(mode.mcp)return await (await import("./mcp.ts")).mcp(app.run);
+    if(mode.tui)return await (await import("./tui.ts")).tui(app.run);
     const value=await app.run(command!.op,command!.args);
-    console.log(format(value,json));
+    if(json)console.log(format(value,true));
+    else console.log((await import("./human.ts")).humanOutput(command!.op,value,command!.args,mode.wallet));
   }finally{await app.close();}
 }
 try{await main();}
 catch(error){
   const message=terminalText(error instanceof Error?error.message:"Command failed.");
   const json=process.argv.includes("--json");
-  console.error(json?format({error:message},true):"arket-cli  "+message);
+  if(json)console.error(format({error:message},true));
+  else{
+    console.error("arket-cli  "+message);
+    if(message.includes("private interactive terminal"))
+      console.error("Run in a private terminal for approval or backup. Use --password-fd N for a password.");
+    if(message.startsWith("Select a wallet")||message.startsWith("Wallet not found"))
+      console.error("Run arket-cli wallet list or arket-cli help wallet.");
+  }
   process.exitCode=1;
 }

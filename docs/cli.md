@@ -1,22 +1,32 @@
 # Arket terminal
 
-Use `./arket-cli` for one command, `./arket-cli tui` for a keyboard session or `./arket-cli mcp` for an agent. All three run the same wallet worker, trade checks and signing code as the web app. A local build runs in sandboxed headless Chromium. Connections are direct. The terminal has no built-in Tor or unilateral exit commands.
+Use `./arket-cli` for one command, `./arket-cli tui` for a keyboard session or `./arket-cli mcp` for an agent. Public market reads run anonymously without Chromium. Private wallet operations use the web app's wallet worker, trade checks and signing code in sandboxed headless Chromium. Connections are direct. The terminal has no built-in Tor or unilateral exit commands.
 
 ## Start
 
-Follow the [build prerequisites](setup.md#local-development) and run these commands in the checkout. The build supplies the wallet's local verifier.
+From the checkout, install dependencies and explore the commands.
 
 ```sh
 npm ci
-npm run build
-npx playwright install chromium
 ./arket-cli help
+./arket-cli help --search deposit
+./arket-cli offer create --help
 ./arket-cli tui
 ```
 
-Use `ARKET_CHROMIUM` to select an installed Chromium executable. The default deployment is a local Mutinynet coordinator at `http://127.0.0.1:8195`. [Start the local services](setup.md#local-development) for browsing. The coordinator's `-fixture` mode simulates listings and disables settlement. Set `ARKET_CLI_ORIGIN` to change the loopback HTTP port. For an HTTPS deployment, set the same [pinned ARKET_WEB_RELEASE](setup.md#build-a-pinned-browser-release) as the web app. Check the network and coordinator before funding.
+Run a group such as `./arket-cli offer` to list its commands. Single commands print readable text by default, even through a pipe. Use `--json` in scripts.
 
-In the TUI, press **1** for wallets, **2** for balances and transfers, **3** for history, **4** for the order book, **5** for trades or **?** for all commands. Use arrows and Enter to open an item, Esc to go back and **q** to quit. Press **f** to filter listings or trades, **n** to create an offer and **r** to refresh a view.
+The CLI builds and caches its own bundles on demand. Optionally run `npm run build:cli` to prepare them ahead of time. For wallet use, follow the [build prerequisites](setup.md#local-development) and run `npm run build` for the web app's local verifier. Install Chromium with `npx playwright install chromium` or set `ARKET_CHROMIUM` to an installed executable.
+
+The default deployment is a local Mutinynet coordinator at `http://127.0.0.1:8195`. [Start the local services](setup.md#local-development) for browsing. The coordinator's `-fixture` mode simulates listings and disables settlement. Set `ARKET_CLI_ORIGIN` to change the loopback HTTP port. For an HTTPS deployment, set the same [pinned ARKET_WEB_RELEASE](setup.md#build-a-pinned-browser-release) as the web app. Check the network and coordinator before funding.
+
+## Keyboard session
+
+Press **1** for Wallets, **2** for Balance, **3** for Activity, **4** for Market or **5** for Trades. **Tab** cycles through them. Use **↑↓** to move, **Enter** to open, **Esc** to go back and **q** to quit.
+
+- Press **?** or **Ctrl+P** and type to find a command. Use **/** to search the current list and **Ctrl+U** to clear the search.
+- Press **f** to filter Market or Trades, **n** to create an offer, **r** to refresh or **Ctrl+L** to lock the wallet.
+- In forms, **Enter** jumps to the next required field or continues with the defaults. Use **Tab** or **↑↓** to edit optional fields, **← →** to change choices, **Ctrl+U** to clear a field and **Ctrl+R** to reset filters.
 
 ## Wallets
 
@@ -29,7 +39,7 @@ In the TUI, press **1** for wallets, **2** for balances and transfers, **3** for
 ./arket-cli history
 ```
 
-Create and import select the new profile. Use a private terminal and a password of at least 12 characters. Creation displays the recovery words once and asks for the last two. Back them up offline. Import reads the words with echo disabled. Never put words or passwords in arguments, chat or MCP configuration.
+Create and import select the new profile. Use a private terminal. The CLI asks once for a password of at least 12 characters. When creating a wallet, write down the recovery words offline in order and press Enter when saved. Import reads the words with echo disabled. Never put words or passwords in arguments, chat or MCP configuration.
 
 Profiles are separate from the browser and installed apps. Each deployment has its own directory under `$XDG_DATA_HOME/arket-cli` (default `~/.local/share/arket-cli`). Override the base directory with `ARKET_CLI_HOME`. Keep the whole directory private. Open a profile in one process at a time.
 
@@ -51,7 +61,7 @@ Run each command below after `./arket-cli`. Use positive whole sats. Replace upp
 
 Check the destination, amount, fees and network in each review. Type `yes` to approve. Use `--preview` to stop at the review. If a result is pending or the process stops, check status and history before repeating an action. Use `wallet check-payments` to check and finalize saved Ark payments.
 
-When `history` returns a `next` cursor, pass it to `history --before CURSOR` for the next page. A full page without a cursor is the last page. Older trade transfers may appear individually.
+Follow the next page command in `history`. With `--json`, pass the `next` cursor to `history --before CURSOR` until no cursor remains. Older trade transfers may appear individually.
 
 ## Market and trades
 
@@ -75,7 +85,7 @@ Omit `--premium` to use the permitted percentage closest to zero. If the market 
 
 As a taker, use `offer take ID` with `--amount` for a range and `--method` to choose among methods. Review the terms and funding before accepting. Use `trades` for your active offers and trades, `trades --history true` for older ones and `--after CURSOR` to follow a returned `next` cursor.
 
-1. Open `trade show ID` after each step. Its `next` and `actions` depend on your role and the current state. Use `trade lock ID` when the seller must fund and `trade sync ID` to continue saved funding, authorization or settlement. Both participants may need to sync.
+1. Open `trade show ID` after each step. It suggests commands for your role and the current state. Use `trade lock ID` when the seller must fund and `trade sync ID` to continue saved funding, authorization or settlement. Both participants may need to sync.
 2. Read `trade chat ID`. Use `trade message ID "text"` or the TUI to exchange payment details. Shell arguments can remain in shell history.
 3. Wait for payment readiness. The buyer transfers fiat outside Arket and only then uses `trade paid ID`. The seller checks their own account for the full payment before `trade release ID`.
 4. Check settlement with `trade show ID` and `history`.

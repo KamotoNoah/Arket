@@ -1,334 +1,230 @@
-import {emitKeypressEvents, type Key} from "node:readline";
-import {createInterface} from "node:readline/promises";
-import {stdin, stdout} from "node:process";
-import {commands} from "./commands.ts";
+import process from "node:process";
+import {parameters} from "./forms.ts";
+import {navigationInput} from "./input.ts";
+import {walletTabs} from "./commands.ts";
+import {layout} from "./screen.ts";
+import {bold,clear,clip,cursor,normal,paint,terminalText,wrap} from "./terminal.ts";
+import {data,readable,refreshedPosition,screenRows,tabs,task,view,walletScreen,walletSelection,
+  type Args,type Data,type Link,type View} from "./views.ts";
 
-type Args = Record<string,string>;
-type Run = (op:string,args:Args)=>Promise<unknown>;
-type Data = Record<string,unknown>;
-type Link = {op:string;args?:Args;form?:boolean};
-type Row = {label:string;link?:Link;detail?:Data};
-type View = {op:string;args:Args;value:unknown;pos:number};
-const tabs = ["wallet.list","balance","history","book","trades","commands"];
-const names = ["Wallets","Balance","History","Orderbook","Trades","Commands"];
-const idleMs=30*60_000;
-const readable = new Set([...tabs.slice(0,5),"wallet.status","payment","bitcoin.status","lightning.status","offer.show","trade.show","trade.chat","trade.case","market.policy"]);
-const rails=commands.map(c=>c.name).filter(name=>["receive","send","payment"].includes(name)||/^(lightning|bitcoin)\./.test(name));
-const walletSelection = new Set(["wallet.list","wallet.create","wallet.import","wallet.switch","wallet.unlock","wallet.lock"]);
-const data = (v:unknown):Data => typeof v==="object" && v!==null ? v as Data : {};
-const strings = (v:unknown):string[] => Array.isArray(v)?v.filter(s=>typeof s==="string"):[];
-const view = (op:string,value:unknown,args:Args={}):View=>({op,args,value,pos:0});
-function walletScreen(profile:Data){
-  const screen=view("wallet.list",profile);
-  screen.pos=Math.max(0,strings(profile.wallets).findIndex(name=>name===profile.active));
-  return screen;
-}
+type Run=(op:string,args:Args,background?:boolean)=>Promise<unknown>;
+const idleMs=30*60_000,refreshMs=15_000;
+const anonymous=new Set(["book","market.policy","offer.show"]);
+const lists=new Set(["history","trades","book","wallet.list","commands"]);
+const size=()=>({columns:process.stdout.columns||80,lines:process.stdout.rows||24});
+const message=(error:unknown)=>terminalText(error instanceof Error?error.message:"The command could not be completed.");
 
-// Coordinator and peer text must not be able to clear the screen, move the
-// cursor, set a clipboard, or reorder a displayed amount with bidi controls.
-export const terminalText = (v:unknown) => String(v??"").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu," ");
-function wrap(value:unknown,width:number){
-  const lines:string[]=[];
-  let line="",cells=0;
-  for(const char of terminalText(value)){
-    // Conservatively allow two terminal cells for non-Latin text.
-    const size=char.codePointAt(0)!>255?2:1;
-    if(cells+size>width){lines.push(line);line="";cells=0;}
-    line+=char;cells+=size;
-  }
-  lines.push(line);
-  return lines;
-}
-
-function detailRows(value:unknown,width:number):Row[]{
-  if(!value||typeof value!=="object")return wrap(value??"Done",width).map(label=>({label}));
-  return Object.entries(value).flatMap(([name,v])=>{
-    if(v===undefined)return [];
-    const label=name.replace(/([a-z])([A-Z])/g,"$1 $2").replaceAll("_"," ").toLowerCase();
-    const time=typeof v==="number"&&/(?:deadline|Until|ExpiresAt|ReadyAt|Deadline|createdAt)$/.test(name);
-    const text=time?new Date(v<1e12?v*1000:v).toLocaleString():
-      Array.isArray(v)&&v.every(x=>typeof x==="string")?v.join(", "):
-      typeof v==="object"?JSON.stringify(v):String(v);
-    return wrap(label.padEnd(18)+"  "+text,width).map(label=>({label}));
-  });
-}
-
-const task = (op:string,args?:Args):Link=>({op,args,form:true});
-function menu(ops:string[],args:Args={}):Row[]{
-  const rows:Row[]=[];
-  for(const name of ops){
-    const command=commands.find(c=>c.name===name);
-    if(!command)continue;
-    const preset=Object.fromEntries(Object.entries(args).filter(([k])=>Object.hasOwn(command.params,k)));
-    const direct=preset.id&&["trade.chat","trade.case"].includes(name);
-    rows.push({label:command.name.padEnd(24)+command.description,link:{op:name,args:preset,form:!direct}});
-  }
-  return rows;
-}
-
-export function screenRows({op,value,args}:View,width:number):Row[]{
-  const result=data(value);
-  const id=args.id||String(result.id??"");
-  if(op==="commands")return menu(commands.map(c=>c.name));
-  if(op==="wallet.list"){
-    const wallets=strings(result.wallets);
-    return [...wallets.map(name=>({
-      label:name===result.active?"* "+name+(result.unlocked?"  unlocked":"  locked"):"  "+name+"  → switch",
-      link:name===result.active?task(result.unlocked?"wallet.lock":"wallet.unlock"):task("wallet.switch",{name}),
-    })),...menu(["wallet.create","wallet.import",...(result.active?["wallet.status"]:[])])];
-  }
-  if(op==="balance"){
-    const {availableSats,reservedSats,totalSats,partial,notice,...more}=result;
-    const amounts=detailRows({availableSats,reservedSats,totalSats,partial,notice},width);
-    const options=more.ordinaryCheckNeeded?["wallet.check-payments",...rails]:rails;
-    return [...amounts,...menu(options),...detailRows(more,width)];
-  }
-  if(op==="payment"&&result.pending)return [...menu(["wallet.check-payments"]),...detailRows(value,width)];
-  if(rails.includes(op)&&op!=="receive"&&!readable.has(op)){
-    const status=op==="send"?"payment":op.split(".")[0]+".status";
-    // Conversion IDs identify boarding batches, never withdrawal receipts.
-    const receipt=id&&["send","lightning.pay","lightning.receive","bitcoin.withdraw"].includes(op);
-    return [{label:"Check "+status,link:{op:status,args:receipt?{id}:{}}},...detailRows(value,width)];
-  }
-  if(["book","trades","history"].includes(op)){
-    const items=Array.isArray(result.items)?result.items.map(data):[];
-    const pending=new Set(strings(result.pendingTradeIDs));
-    const rows:Row[]=items.map(item=>{
-      if(op==="history"){
-        const date=typeof item.createdAt==="number"?new Date(item.createdAt).toLocaleDateString():"";
-        const label=[date,item.kind,item.direction,item.amount+" sats",item.status].join("  ");
-        return {label,detail:item};
-      }
-      const label=[
-        String(op==="book"?item.makerRole:item.state).padEnd(op==="book"?7:14),
-        ((item.estimated?"~":"")+String(item.sats??"—")).padStart(10)+" sats",
-        (item.minimum&&item.minimum!==item.amount?item.minimum+"–":"")+String(item.amount??"—")+" "+item.currency,
-        item.premium!=null?String(item.premium)+"%":"",
-        item.method||strings(item.methods).join(", "),
-      ].join("  ");
-      const id=String(item.id);
-      return {label:(pending.delete(id)?"Pending  ":"")+label,link:{op:op==="book"?"offer.show":"trade.show",args:{id}}};
-    });
-    if(op==="trades"&&!args.after&&args.history!=="true"){
-      for(const id of pending)rows.push({label:"Pending trade  "+id,link:{op:"trade.show",args:{id}}});
-    }
-    if(!rows.length)rows.push({label:"No results"});
-    if(result.notice)rows.unshift(...wrap(result.notice,width).map(label=>({label})));
-    if(typeof result.next==="string"&&result.next){
-      const cursor=op==="history"?"before":"after";
-      rows.push({label:"Next page →",link:{op,args:{...args,[cursor]:result.next}}});
-    }
-    return rows;
-  }
-  const {actions,...details}=result;
-  const choices=strings(actions).filter(name=>/^(trade|offer)\./.test(name));
-  if(["trade.chat","trade.case"].includes(op)&&Array.isArray(result.messages)){
-    const rows=menu([...choices,"trade.show"],{id});
-    if(result.frozen||result.closed)rows.push({label:"Conversation closed"});
-    if(!result.messages.length)rows.push({label:args.after?"No newer messages":"No messages"});
-    for(const message of result.messages){
-      const {author,text,pending,createdAt}=data(message);
-      rows.push({label:[author==="trader"?"you":author,pending?"pending":createdAt].filter(Boolean).join("  ")});
-      rows.push(...wrap(text,width-2).map(line=>({label:"  "+line})));
-    }
-    if(typeof result.cursor==="string"&&result.cursor&&result.cursor!==args.after)
-      rows.push({label:"Check newer messages →",link:{op,args:{id,after:result.cursor}}});
-    return rows;
-  }
-  if(op==="activity"){
-    const links=typeof result.tradeID==="string"?menu(["trade.show"],{id:result.tradeID}):
-      typeof result.lightningReceiptID==="string"?menu(["lightning.status"],{id:result.lightningReceiptID}):
-      result.kind==="Bitcoin withdrawal"&&id?menu(["bitcoin.status"],{id}):
-      result.kind==="Ark transfer"&&result.direction==="out"&&typeof result.txid==="string"?menu(["payment"],{id:result.txid}):[];
-    return [...links,...detailRows(value,width)];
-  }
-  const body=actions?{next:details.next,...details}:value;
-  return [...menu([...new Set(choices)],id?{id}:{}),...detailRows(body,width)];
-}
-
-async function parameters(op:string,preset:Args){
-  const command=commands.find(c=>c.name===op);
-  if(!command)throw new Error("Unknown command");
-  const fields=Object.keys(command.params).filter(k=>!Object.hasOwn(preset,k));
-  if(!fields.length)return preset;
-  const args={...preset};
-  const input=createInterface({input:stdin,output:stdout,historySize:0});
-  const cancel=new AbortController();
-  input.on("SIGINT",()=>cancel.abort());
-  input.on("close",()=>cancel.abort());
-  try{
-    stdout.write(command.description+"\nEnter skips optional fields. A single dot skips the rest. Ctrl+C cancels.\n\n");
-    for(const name of fields){
-      const required=command.required.includes(name);
-      const signal=AbortSignal.any([cancel.signal,AbortSignal.timeout(idleMs)]);
-      const answer=await input.question(name+(required?" *":"")+"  "+command.params[name]+"\n> ",{signal});
-      if(!required&&answer===".")break;
-      if(required&&!answer.trim())return;
-      if(answer.trim())args[name]=answer.trim();
-    }
-    return args;
-  }catch(error){if(!cancel.signal.aborted)throw error;}
-  finally{input.close();}
-}
-
-function keypress(expires:number,pollAt=Infinity){
-  return new Promise<string>(resolve=>{
-    const quit=()=>done("q");
-    const timer=setTimeout(()=>done(pollAt<expires?"poll":"q"),Math.max(0,Math.min(expires,pollAt)-Date.now()));
-    const resize=()=>done("resize");
-    const read=(str:string|undefined,key:Key)=>done(key.ctrl&&key.name==="c"?"q":key.name||str||"");
-    function done(value:string){
-      clearTimeout(timer);
-      stdin.off("end",quit);stdin.off("keypress",read);stdout.off("resize",resize);
-      stdin.setRawMode(false);stdin.pause();
-      resolve(value);
-    }
-    stdin.setRawMode(true);stdin.resume();
-    stdout.once("resize",resize);stdin.once("end",quit);stdin.once("keypress",read);
-  });
-}
-
-const clear="\x1b[2J\x1b[H",normal="\x1b[0m",cursor="\x1b[?25h";
-
-// Alternate screens have no scrollback. Show all the terms before handing
-// control back to the same confirmation prompt used by a one-shot command.
+// In an alternate screen there is no scrollback. Show every line of the
+// approval before the common, explicit confirmation prompt.
 export async function reviewPages(formatted:string){
+  const {stdout}=process;
+  const input=navigationInput(),expires=Date.now()+90_000;
   let page=0;
-  const expires=Date.now()+90_000;
-  while(true){
-    const width=Math.max(8,stdout.columns-2),height=Math.max(1,stdout.rows-4);
-    const lines=formatted.split("\n").flatMap(line=>wrap(line,width));
-    const pages=Math.ceil(lines.length/height);
-    page=Math.min(page,pages-1);
-    stdout.write(clear+"Review  "+(page+1)+" / "+pages+"\n"+lines.slice(page*height,(page+1)*height).join("\n")+"\n");
-    if(pages===1)return;
-    const last=page===pages-1;
-    stdout.write("Enter "+(last?"Continue to confirmation":"Next")+"    ← Previous    Esc Cancel");
-    const key=await keypress(expires);
-    if(key==="escape"||key==="q")throw Error("Review cancelled or expired.");
-    if(key==="resize")page=0;
-    if(key==="left"||key==="up")page=Math.max(0,page-1);
-    if(key==="return"&&last){stdout.write("\n");return;}
-    if(!last&&(key==="return"||key==="right"||key==="down"||key==="space"))page++;
-  }
+  try{
+    while(true){
+      const width=Math.max(1,size().columns-2),height=Math.max(1,size().lines-4);
+      const lines=formatted.split("\n").flatMap(line=>wrap(line,width));
+      const pages=Math.ceil(lines.length/height);
+      page=Math.min(page,pages-1);
+      stdout.write(clear+"Review  "+(page+1)+" / "+pages+"\n"+lines.slice(page*height,(page+1)*height).join("\n")+"\n");
+      if(pages===1)return;
+      const last=page===pages-1;
+      stdout.write("Enter "+(last?"Continue to confirmation":"Next")+"    ← Previous    Esc Cancel");
+      const {name}=await input.next(expires);
+      if(["escape","q","ctrl+c","timeout"].includes(name))throw Error("Review cancelled or expired.");
+      if(name==="redraw")page=0;
+      if(name==="left"||name==="up")page=Math.max(0,page-1);
+      if(name==="return"&&last){stdout.write("\n");return;}
+      if(!last&&["return","right","down","space"].includes(name))page++;
+    }
+  }finally{input.pause();}
 }
 
-const columns=()=>Math.max(16,stdout.columns-2);
-function draw(v:View,profile:Data){
-  const width=columns(),height=Math.max(1,stdout.rows-6);
-  const rows=screenRows(v,width-2);
-  v.pos=Math.min(Math.max(0,v.pos),Math.max(0,rows.length-1));
-  const start=Math.max(0,Math.min(v.pos-Math.floor(height/2),rows.length-height));
-  const clip=(text:string)=>wrap(text,width)[0];
-  const title=names[tabs.indexOf(v.op)]??v.op;
-  const body=rows.slice(start,start+height).map((row,i)=>i+start===v.pos?
-    "\x1b[7m"+clip("> "+row.label)+normal:clip("  "+row.label));
-  const hints=v.op==="book"?"Maker · sats · fiat · premium · methods    f Filter    n New offer    r Refresh":
-    v.op==="wallet.list"?"Enter  Switch wallets or lock / unlock the active wallet":
-    v.op==="trades"?"Enter  Trade details and actions    f Filter    n New offer":
-    readable.has(v.op)?"r Refresh":"";
-  const lines=[
-    "\x1b[1;38;5;208mARKET"+normal+clip("  "+[profile.network,profile.active,profile.active?(profile.unlocked?"unlocked":"locked"):""].filter(Boolean).join(" · ")).slice(0,width-5),
-    clip("1 Wallets   2 Balance   3 History   4 Orderbook   5 Trades   ? Commands"),
-    "\x1b[1m"+clip(title+"  "+(rows.length?v.pos+1:0)+"/"+rows.length)+normal,
-    ...body,...Array<string>(height-body.length).fill(""),
-    clip(hints),clip("↑↓ Move   Enter Open   Esc Back   ? Commands   q Quit"),
-  ];
-  stdout.write("\x1b[?25l"+clear+lines.join("\n"));
-  return {row:rows[v.pos],height};
+function resultView(op:string,args:Args,value:unknown){
+  // A receipt links to a read. Refresh may never repeat the effect.
+  const result=data(value);
+  if(!readable.has(op)&&typeof result.state==="string"&&Array.isArray(result.actions))
+    return view("trade.show",value,{id:String(result.id)});
+  if(op==="trade.reply"&&Array.isArray(result.messages))return view("trade.case",value,{id:args.id});
+  return view(op,value,readable.has(op)?args:args.id?{id:args.id}:{});
 }
 
-// Every action for a trade has the same ID. Never move the selection to
-// another approval just because the action list changed during refresh.
-export function refreshedPosition(row:Row|undefined,rows:Row[],previous:number){
-  const link=row?.link;
-  if(link){
-    const index=rows.findIndex(r=>r.link?.op===link.op&&r.link.args?.id===link.args?.id);
-    if(index>=0)return index;
-    const detail=rows.findIndex(r=>!r.link);
-    if(detail>=0)return detail;
-  }else if(row?.detail?.id){
-    const index=rows.findIndex(r=>r.detail?.id===row.detail?.id);
-    if(index>=0)return index;
-  }
-  return previous;
+function repaint(v:View,value:unknown){
+  // The user can move while a page request is in flight. Match the row
+  // selected at completion, never an earlier position or a neighboring offer.
+  const width=Math.max(1,size().columns-4);
+  const row=screenRows(v,width)[v.pos];
+  v.value=value;v.loading=false;v.error=undefined;v.updated=Date.now();
+  const rows=screenRows(v,width);
+  v.pos=!row&&v.op==="balance"?Math.max(0,rows.findIndex(r=>r.link)):refreshedPosition(row,rows,v.pos);
 }
 
 export async function tui(run:Run):Promise<void>{
-  if(!stdin.isTTY||!stdout.isTTY)throw new Error("The interactive interface requires a terminal.");
-  let profile=data(await run("wallet.list",{}));
-  let current=walletScreen(profile);
-  let expires=Date.now()+idleMs,pollAt=Date.now()+15_000;
-  const back:View[]=[];
-  function wallets(value:unknown,reset=false){
-    const next=data(value);
+  const {stdin,stdout}=process;
+  if(!stdin.isTTY||!stdout.isTTY)throw Error("The interactive interface requires a terminal.");
+  let profile=data(await run("wallet.list",{})),current=walletScreen(profile);
+  let section=0,expires=Date.now()+idleMs,pollAt=Date.now()+refreshMs;
+  let searching=false,previous:string[]|undefined,lastWidth=0;
+  const back:View[]=[],roots=new Map<number,View>();
+  const input=navigationInput();
+  function setProfile(next:Data,reset=false){
     const changed=reset||next.active!==profile.active||!!profile.unlocked&&!next.unlocked;
-    if(changed){
-      current=walletScreen(next);
-      back.length=0;
-    }
     profile=next;
+    if(changed){
+      roots.clear();back.length=0;section=0;
+      current=walletScreen(profile);searching=false;
+    }
     return changed;
   }
-  const reset=()=>{stdin.setRawMode(false);stdin.pause();stdout.write(normal+cursor+"\x1b[?1049l");};
-  emitKeypressEvents(stdin);
+  function leave(){
+    current=back.pop()??walletScreen(profile);
+    if(current.op==="wallet.list")section=0;
+    searching=current.op==="commands";
+  }
+  function push(next:View){
+    back.push(current);current=next;
+    searching=next.op==="commands";
+  }
+  function selectTab(index:number,next:View){
+    section=index;
+    roots.set(index,next);
+    current=next;back.length=0;searching=false;
+  }
+  function refreshPage(target:View){
+    if(target.loading)return;
+    target.loading=true;target.error=undefined;
+    const privateTab=!anonymous.has(target.op);
+    void run(target.op,target.args,privateTab).then(value=>repaint(target,value)).catch(error=>{
+      target.loading=false;target.error=message(error);
+    }).finally(()=>{
+      if(target===current)input.redraw();
+    });
+  }
+  function redraw(){
+    const {columns,lines}=size();
+    const screen=layout(current,profile,section,searching,columns,lines);
+    if(lastWidth!==columns||previous?.length!==screen.frame.length)previous=undefined;
+    const output=paint(screen.frame,previous);
+    if(output)stdout.write(output);
+    previous=screen.frame;lastWidth=columns;
+    return screen;
+  }
+  function prompt(){
+    input.pause();previous=undefined;
+    stdout.write(cursor+clear);
+  }
+  async function perform(next:Link,tab:number,refresh:boolean,filter:boolean){
+    const {op}=next;
+    if(op==="commands"){push(view(op,null));return;}
+    if(!profile.active&&!walletSelection.has(op)&&!anonymous.has(op)){
+      if(tab>=0)selectTab(tab,view("setup",null));
+      else if(current.op!=="setup")push(view("setup",null));
+      return;
+    }
+    let args=next.args??{};
+    if(next.form){
+      prompt();
+      const filled=await parameters(op,args,filter?current.args:undefined);
+      if(!filled)return;
+      args=filled;
+    }
+    if(op==="book"&&!refresh&&!filter&&!next.form&&!next.args)tab=tabs.indexOf(op);
+    if(anonymous.has(op)||profile.unlocked&&walletTabs.has(op)){
+      if(tab>=0){
+        const root=roots.get(tab)??view(op,undefined,args);
+        selectTab(tab,root);
+      }else if(filter){
+        current=view(op,undefined,args);
+        if(!back.length)roots.set(section,current);
+      }else if(!refresh)push(view(op,undefined,args));
+      if(tab<0||current.error||Date.now()-(current.updated??0)>=refreshMs)refreshPage(current);
+      return;
+    }
+    if(op==="wallet.list"){
+      if(!setProfile(data(await run(op,{}))))selectTab(0,walletScreen(profile));
+      return;
+    }
+    // Only the wallet session can own a private prompt. Hold navigation
+    // until the request has finished and clear any type-ahead first.
+    prompt();
+    stdout.write(bold+clip(op.replaceAll("."," ")+"…",size().columns-1)+normal+"\n\n");
+    if(!readable.has(op))for(const root of roots.values())root.updated=undefined;
+    const value=await run(op,args);
+    pollAt=Date.now()+refreshMs;
+    if(walletSelection.has(op)){
+      setProfile(data(await run("wallet.list",{})),true);
+      return;
+    }
+    if(profile.active&&setProfile(data(await run("wallet.list",{}))))return;
+    if(refresh){repaint(current,value);return;}
+    const updated=resultView(op,args,value);
+    if(op==="balance")updated.pos=Math.max(0,screenRows(updated,size().columns-4).findIndex(r=>r.link));
+    if(tab>=0){
+      updated.updated=Date.now();
+      selectTab(tab,updated);
+    }else if(updated.op===current.op&&updated.args.id&&updated.args.id===current.args.id&&!args.after){
+      current=updated;
+    }else push(updated);
+  }
+
+  const reset=()=>{input.pause();stdout.write(normal+cursor+"\x1b[?1049l");};
   stdout.write("\x1b[?1049h");
   process.once("exit",reset);
   try{
     while(true){
-      const {row,height}=draw(current,profile);
-      const key=await keypress(expires,profile.unlocked||current.op==="book"?pollAt:Infinity);
-      if(key==="q")return;
-      if(key==="poll"){
-        pollAt=Date.now()+15_000;
-        // The worker can expire independently while the user scrolls.
-        if(profile.unlocked)wallets(await run("wallet.list",{}));
-        if(current.op!=="book")continue;
+      const {row,height,pos,length}=redraw();
+      const poll=profile.unlocked||current.op==="book";
+      const {name:key,char}=await input.next(poll?Math.min(expires,pollAt):expires);
+      if(key==="redraw")continue;
+      if(key==="timeout"){
+        if(Date.now()>=expires)return;
+        pollAt=Date.now()+refreshMs;
+        if(profile.unlocked)setProfile(data(await run("wallet.list",{}).catch(()=>({}))));
+        if(current.op==="book"&&!searching&&Date.now()-(current.updated??0)>=refreshMs)refreshPage(current);
+        continue;
       }
-      if(key!=="resize"&&key!=="poll")expires=Date.now()+idleMs;
-      if(key==="up"||key==="k"){current.pos--;continue;}
-      if(key==="down"||key==="j"){current.pos++;continue;}
-      if(key==="pageup"||key==="pagedown"){current.pos+=key==="pageup"?-height:height;continue;}
-      if(key==="home"||key==="end"){current.pos=key==="home"?0:Infinity;continue;}
-      if(key==="escape"||key==="left"){current=back.pop()??walletScreen(profile);continue;}
-      const open=key==="return"||key==="right";
-      if(open&&row?.detail){back.push(current);current=view("activity",row.detail);continue;}
-      const refresh=(key==="r"||key==="poll")&&readable.has(current.op);
-      const tab=key==="?"?"commands":tabs[Number(key)-1];
-      const next:Link|undefined=tab?{op:tab}:refresh?{op:current.op,args:current.args}:
-        open?row?.link:key==="n"?task("offer.create"):key==="f"&&["book","trades"].includes(current.op)?task(current.op):undefined;
-      if(!next)continue;
-      const {op}=next;
-      try{
-        if(key!=="poll")stdout.write(cursor+clear+op+"\n\n");
-        const args=next.form?await parameters(op,next.args??{}):next.args??{};
-        if(!args)continue;
-        const value=op==="commands"?null:await run(op,args);
-        pollAt=Date.now()+15_000;
-        if(walletSelection.has(op)){
-          wallets(op==="wallet.list"?value:await run("wallet.list",{}),true);
+      expires=Date.now()+idleMs;
+      if(key==="ctrl+c")return;
+      if(searching){
+        if(key==="escape"){
+          if(current.op==="commands")leave();
+          else{searching=false;current.query="";current.pos=0;}
           continue;
         }
-        if(profile.active&&key!=="poll"&&wallets(await run("wallet.list",{})))continue;
-        // Refresh a receipt through an authenticated read, never by repeating
-        // the operation which produced it.
-        const result=data(value);
-        const room=!readable.has(op)&&typeof result.state==="string"&&Array.isArray(result.actions);
-        const updated=room?view("trade.show",value,{id:String(result.id)}):
-          op==="trade.reply"&&Array.isArray(result.messages)?view("trade.case",value,{id:args.id}):
-          view(op,value,readable.has(op)?args:args.id?{id:args.id}:{});
-        const sameRoom=updated.op===current.op&&updated.args.id&&updated.args.id===current.args.id&&!args.after;
-        if(tab&&op!=="commands")back.length=0;
-        else if(!refresh&&!sameRoom)back.push(current);
-        if(op==="balance"&&!refresh)updated.pos=screenRows(updated,columns()-2).findIndex(r=>r.link);
-        if(refresh)updated.pos=refreshedPosition(row,screenRows(updated,columns()-2),current.pos);
-        current=updated;
-      }catch(error){
-        // Even an unsuccessful import can have closed the previous wallet.
-        if(profile.active||walletSelection.has(op))
-          wallets(await run("wallet.list",{}).catch(()=>({})),walletSelection.has(op));
-        back.push(current);
-        current=view("Error",error instanceof Error?error.message:"The command could not be completed.");
+        const query=current.query??"";
+        if(key==="backspace"||key==="ctrl+u"||(char&&terminalText(char)===char&&[...char].length===1)){
+          current.query=key==="ctrl+u"?"":key==="backspace"?[...query].slice(0,-1).join(""):(query+char).slice(0,128);
+          current.pos=0;continue;
+        }
+        if(!["up","down","pageup","pagedown","home","end","return","right"].includes(key))continue;
+        if(current.op!=="commands"&&(key==="return"||key==="right"))searching=false;
+      }
+      if(key==="q")return;
+      if(key==="up"||key==="k"){current.pos=Math.max(0,pos-1);continue;}
+      if(key==="down"||key==="j"){current.pos=Math.max(0,Math.min(pos+1,length-1));continue;}
+      if(key==="pageup"||key==="pagedown"){current.pos=Math.max(0,Math.min(length-1,pos+(key==="pageup"?-height:height)));continue;}
+      if(key==="home"||key==="end"){current.pos=key==="home"?0:Math.max(0,length-1);continue;}
+      if(key==="escape"||key==="left"){
+        if(current.query){current.query="";current.pos=0;}
+        else leave();
+        continue;
+      }
+      if(char==="/"&&lists.has(current.op)){searching=true;continue;}
+      if(char==="?"||char==="/"||key==="ctrl+p"){push(view("commands",null));continue;}
+      const open=key==="return"||key==="right";
+      if(open&&row?.detail){push(view("activity",row.detail));continue;}
+      const refresh=key==="r"&&readable.has(current.op);
+      const filter=key==="f"&&["book","trades"].includes(current.op);
+      const tab=key==="tab"?(section+1)%tabs.length:key==="backtab"?(section+tabs.length-1)%tabs.length:
+        /^[1-5]$/.test(key)?Number(key)-1:-1;
+      const next=tab>=0?{op:tabs[tab]}:refresh?{op:current.op,args:current.args}:open?row?.link:
+        key==="n"?task("offer.create"):filter?task(current.op):key==="ctrl+l"&&profile.unlocked?task("wallet.lock"):undefined;
+      if(!next)continue;
+      try{await perform(next,tab,refresh,filter);}
+      catch(error){
+        if(profile.active||walletSelection.has(next.op))
+          setProfile(data(await run("wallet.list",{}).catch(()=>({}))),walletSelection.has(next.op));
+        if(message(error)!=="Cancelled.")push(view("Error",message(error)));
       }
     }
   }finally{process.off("exit",reset);reset();}

@@ -12,23 +12,11 @@ export function deployment(){
 }
 export type Deployment=ReturnType<typeof deployment>;
 const base="/__arket_cli__/";
-async function bundle(config:Deployment){
-  const {build}=await import("esbuild");
-  const result=await build({
-    absWorkingDir:fileURLToPath(new URL("..",import.meta.url)),
-    entryPoints:{app:"cli/bridge.ts",worker:"web/src/wallet/worker.ts"},
-    outdir:"cli-build",format:"esm",platform:"browser",target:"es2023",bundle:true,splitting:true,
-    write:false,logLevel:"silent",minify:true,
-    define:{"import.meta.env":JSON.stringify({MODE:"terminal",PROD:true,DEV:false}),
-      __ARKET_WEB_RELEASE__:JSON.stringify(config.release)},
-  });
-  return new Map(result.outputFiles.map(file=>[base+file.path.split("/").pop(),file.contents]));
-}
-
 export function browserFactory(config:Deployment){
-  let scripts:ReturnType<typeof bundle>|undefined;
+  let scripts:Promise<Map<string,string>>|undefined;
   return async function open(profile:string){
-    const [assets,{chromium}]=await Promise.all([scripts??=bundle(config),import("@playwright/test")]);
+    scripts??=import("./browser-assets.ts").then(({walletScripts})=>walletScripts(config.release));
+    const [assets,{chromium}]=await Promise.all([scripts,import("@playwright/test")]);
     const executablePath=process.env.ARKET_CHROMIUM||
       (!existsSync(chromium.executablePath())&&existsSync("/usr/bin/chromium")?"/usr/bin/chromium":undefined);
     let context:BrowserContext;
@@ -49,8 +37,11 @@ export function browserFactory(config:Deployment){
             contentType:"text/html",body:'<!doctype html><meta charset="utf-8"><script type="module" src="./app.js"></script>',
             headers:{"Content-Security-Policy":"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src https: wss: http: ws:"},
           });
-          const asset=assets.get(url.pathname===base+"worker.ts"?base+"worker.js":url.pathname);
-          if(asset)return route.fulfill({body:Buffer.from(asset),contentType:"application/javascript"});
+          if(url.pathname.startsWith(base)){
+            const name=url.pathname.slice(base.length);
+            const asset=assets.get(name==="worker.ts"?"worker.js":name);
+            if(asset)return route.fulfill({body:asset,contentType:"application/javascript"});
+          }
           if(["/wasm_exec.js","/exit-verify.wasm"].includes(url.pathname)){
             const path=fileURLToPath(new URL("../web/public"+url.pathname,import.meta.url));
             return existsSync(path)?route.fulfill({path}):route.abort();

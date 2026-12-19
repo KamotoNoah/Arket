@@ -1,12 +1,8 @@
-import {ed25519} from "@noble/curves/ed25519.js";
-import type {components} from "../web/src/api.gen";
-import {COORDINATOR,NETWORK,hex,type Snapshot,type Trade} from "../web/src/protocol";
-import {channelSessionBytes, CoordinatorChannel, digest, fetchServiceConnection} from "../web/src/service";
-import {currencyMinor,expiredOffer,minorText,satsForFiat,type ExchangeRate} from "../web/src/trade/catalog";
+import {type Snapshot,type Trade} from "../web/src/protocol";
+import {digest} from "../web/src/service";
+import {currencyMinor,minorText,satsForFiat,type ExchangeRate} from "../web/src/trade/catalog";
 import {fetchRate,request} from "../web/src/trade/client";
 import {details,roleOf,selectTradeAmount,verifyTradeConsent} from "../web/src/trade/model";
-import {offerPolicy} from "../web/src/trade/offer-limits";
-import {matchesPaymentFilter} from "../web/src/trade/payment-id";
 import {personaGrants} from "../web/src/trade/persona-grants";
 import {freshRate,takeRateUsable,verifyRate} from "../web/src/trade/rates";
 import {captureTradeReview,tradeReviewIsCurrent} from "../web/src/trade/signing";
@@ -15,43 +11,9 @@ import {closedTrade} from "../web/src/trade/view";
 import {freshPersonaAppearance} from "../web/src/ui/animals/identity.mjs";
 import {wallet} from "../web/src/wallet/client";
 import type {ChatResult,TradeActionRequest,WalletState} from "../web/src/wallet/types";
-import {draftTerms,policyView,room,signing,summary} from "./market-view";
+import {draftTerms,room,signing,summary} from "./market-view";
 
 type Args=Record<string,string>;
-
-// An anonymous observer proves control of its own ephemeral session. No access
-// to a saved wallet, participant grants or signing commands is needed.
-async function browse(op:string, args:Args) {
-  if(args.role&&args.role!=="buyer"&&args.role!=="seller")throw new Error("Choose buyer or seller.");
-  const channel=new CoordinatorChannel(await fetchServiceConnection(location.href));
-  const secret=crypto.getRandomValues(new Uint8Array(32));
-  try {
-    if(op==="market.policy"){
-      const config=await channel.call<components["schemas"]["WalletNetwork"]>("configuration");
-      const policy=offerPolicy(config);
-      if(config.network!==NETWORK||config.coordinator!==COORDINATOR||!policy)
-        throw new Error("Trade policy is unavailable for this deployment.");
-      return policyView(policy,args.currency?.toUpperCase());
-    }
-    const actor=hex(ed25519.getPublicKey(secret));
-    channel.bindSession(actor,nonce=>hex(ed25519.sign(channelSessionBytes(nonce,actor,channel.publicKey),secret)),()=>{});
-    await channel.authenticateSession();
-    if(op==="offer.show"){
-      const offer=await channel.call<Trade>("listing",{id:args.id});
-      if(offer.id!==args.id||offer.state!=="listed")throw new Error("Offer unavailable.");
-      verifyTradeConsent(offer);
-      return room(offer);
-    }
-    const page=await channel.call<Snapshot>("snapshot",{listed:true,after:args.after});
-    const items=page.trades.filter(t=>t.state==="listed"&&!expiredOffer(t)).map(t=>summary(t)).filter(t=>
-      (!args.currency||t.currency===args.currency.toUpperCase())&&(!args.role||args.role===t.makerRole)&&
-      (!args.method||t.methods?.some(m=>matchesPaymentFilter(m,args.method))));
-    return {items,next:page.next};
-  } finally {
-    secret.fill(0);
-    channel.close();
-  }
-}
 
 export async function participantPage(args:Args,session:string){
   if(args.history!==undefined&&!["true","false"].includes(args.history))throw new Error("Use true or false for history.");
@@ -220,7 +182,6 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
 }
 
 export async function market(op:string,args:Args,state:()=>WalletState):Promise<unknown>{
-  if(op==="book"||op==="offer.show"||op==="market.policy")return browse(op,args);
   const session=state().sessionActor;
   if(!session)throw new Error("Unlock a wallet first.");
   await wallet.prepareMarketplace();

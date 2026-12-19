@@ -60,7 +60,11 @@ test("real wallet worker saves independent encrypted profiles and closes unlocke
   const saved=phrase,original=password;
   await assert.rejects(app.run("wallet.create",{name:"first"}),/already in use/);
   await app.close();
-  const restored=session(config,{},io);
+  const restored=session(config,{tui:true},io);
+  for(const op of ["balance","history","trades"])
+    await assert.rejects(restored.run(op,{},true),/Unlock the selected wallet first/);
+  await assert.rejects(restored.run("wallet.unlock",{},true),/foreground/);
+  await assert.rejects(restored.run("send",{address:"recipient",amount:"1"},true),/foreground/);
   t.after(()=>restored.close());
   const list=async()=>await restored.run("wallet.list",{}) as {wallets:string[];active:string;unlocked:boolean};
   assert.equal((await list()).active,"first");

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {commands} from "./commands.ts";
-import {refreshedPosition,screenRows,terminalText} from "./tui.ts";
+import {layout} from "./screen.ts";
+import {refreshedPosition,screenRows,view} from "./views.ts";
+import {cells,clear,paint,terminalText} from "./terminal.ts";
 
 const rows=(op:string,value:unknown,args:Record<string,string>={})=>screenRows({op,args,value,pos:0},78);
 
@@ -11,7 +13,7 @@ test("the command menu exposes the complete shared command set",()=>{
 
 test("wallet setup, switching and locking use only local names",()=>{
   const wallets=["work","personal"];
-  assert.deepEqual(rows("wallet.list",{wallets:[]}).map(r=>r.link?.op),["wallet.create","wallet.import"]);
+  assert.deepEqual(rows("wallet.list",{wallets:[]}).map(r=>r.link?.op),["wallet.create","wallet.import","book"]);
   const list=rows("wallet.list",{wallets,active:"personal",unlocked:true});
   assert.deepEqual(list[0].link,{op:"wallet.switch",args:{name:"work"},form:true});
   assert.equal(list[1].link?.op,"wallet.lock");
@@ -40,7 +42,8 @@ test("partial history and trade pages retain their warning",()=>{
 test("orderbook keeps filters on pagination and opens a listing before taking",()=>{
   const item={id:"a",makerRole:"buyer",amount:"20",minimum:"15",currency:"EUR",sats:"20000",methods:["sepa"],estimated:true};
   const [offer,page]=rows("book",{items:[item],next:"2"},{currency:"EUR",after:"1"});
-  assert.match(offer.label,/buyer.*~20000 sats.*15–20 EUR.*sepa/);
+  assert.match(offer.label,/Sell.*15–20 EUR.*sepa/);
+  assert.match(offer.hint!,/20,000 sats.*Maker buyer/);
   assert.deepEqual(offer.link,{op:"offer.show",args:{id:"a"}});
   assert.deepEqual(page.link,{op:"book",args:{currency:"EUR",after:"2"}});
   const [take]=rows("offer.show",{...item,actions:["offer.take"]},offer.link.args);
@@ -98,4 +101,33 @@ test("peer messages cannot move the cursor, set clipboard text or inject a menu 
   assert.deepEqual(chat.flatMap(r=>r.link?[r.link.op]:[]),["trade.show"]);
   assert.match(chat.at(-1)!.label,/Send 10 sats/);
   assert.doesNotMatch(chat.at(-1)!.label,/[\p{Cc}\p{Cf}]/u);
+});
+
+test("moving in the market reuses its rows and repaints only focus, position and details",()=>{
+  const page=view("book",{items:Array.from({length:100},(_,i)=>({
+    id:String(i),currency:"EUR",amount:i+1,makerRole:i%2?"buyer":"seller",methods:["sepa"],
+  }))});
+  const draw=()=>layout(page,{},3,false,86,24).frame;
+  const before=draw(),rows=screenRows(page,82);
+  assert.match(rows[0].label,/Buy/);
+  page.pos=1;
+  const after=draw();
+  assert.equal(screenRows(page,82),rows);
+  assert.equal(paint(before,before),"");
+  const delta=paint(after,before);
+  assert.ok(!delta.includes(clear));
+  assert.equal(delta.split("\x1b[2K").length-1,4);
+  assert.ok(delta.length<paint(after).length/2);
+});
+
+test("small screens keep local search, partial notices and wide text inside the viewport",()=>{
+  const page=view("trades",{items:[{id:"x",role:"buyer",amount:"88",currency:"EUR",methods:["銀行振込\u001b[2J\u202e"]}],notice:"Incomplete results"});
+  page.query="EUR";
+  const {frame,row}=layout(page,{network:"mutinynet"},4,true,35,13);
+  const plain=frame.map(line=>line.replace(/\x1b\[[0-9;]*m/g,""));
+  assert.equal(frame.length,13);
+  assert.equal(row?.link?.args?.id,"x");
+  assert.ok(plain.every(line=>cells(line)<=34));
+  assert.match(plain.join(" "),/Incomplete results/);
+  assert.doesNotMatch(plain.join(" "),/[\p{Cc}\p{Cf}]/u);
 });
