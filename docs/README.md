@@ -88,6 +88,11 @@ route at the app's `/relay`. When the browser uses that proxy, set strfry's
 (for example, `wss://wallet.example.org/relay`). Keep the loopback address
 as the proxy's upstream when using owner-authenticated reads.
 
+For HTTPS, publish each relay over WSS. To proxy two independent local stores,
+set a fixed HTTPS `-origin`, configure exactly two distinct loopback WS routes
+and set `-backup-relay-proxy` to the second HTTP target. Its public WebSocket
+path is `/recovery-relay`. Configure that relay’s own service URL accordingly.
+
 Keep the relay database out of application
 packages, back it up consistently, monitor free disk and verify recovery after restart.
 Public hosting still needs tested capacity and abuse controls. No retention SLA is

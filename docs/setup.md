@@ -50,7 +50,7 @@ In another terminal, run the coordinator from the checkout root.
 This fixture seeds simulated listings and disables coordinator settlement. Use the [local escrow regtest](#local-escrow-regtest) for funded scenarios.
 
 Start with a fresh database, browser or app profile and test phrase for `arket-market-v5`.
-The coordinator installs the schema in one transaction. Use `-check-schema` for a read-only check of the core trading schema.
+The coordinator installs the schema in one transaction. Use `-check-schema` for a read-only check of the database identity and core trading schema. This check only needs the deployment database URL and the matching coordinator binary. It works without frontend assets, signing files or external providers.
 Check optional services such as Telegram separately at startup.
 Required structures include private case chat and the unique index that limits
 each writer to one pending submission. Wallet keys and SDK reservations stay

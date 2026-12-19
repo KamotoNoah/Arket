@@ -25,7 +25,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	neturl "net/url"
 	"os"
 	"os/signal"
@@ -89,6 +88,23 @@ type packageIdentity struct {
 	Origin             string
 	Service            string
 	TreasuryDescriptor string
+}
+
+func openDatabase(ctx context.Context, url string) *store.Store {
+	if url == "" {
+		slog.Error("set ARKET_DATABASE_URL to the deployment database")
+		os.Exit(1)
+	}
+	db, err := store.Open(ctx, url)
+	if err != nil {
+		slog.Error("database connection failed")
+		os.Exit(1)
+	}
+	if err = db.CheckDeployment(ctx, market.Network, market.Coordinator); err != nil {
+		slog.Error("database deployment check failed", "error", err)
+		os.Exit(1)
+	}
+	return db
 }
 
 func main() {
@@ -164,6 +180,20 @@ func main() {
 		fmt.Println(deployment.Network, deployment.Coordinator)
 		return
 	}
+	if err := godotenv.Load(*envFile); err != nil && (!errors.Is(err, os.ErrNotExist) || *envFile != ".env") {
+		slog.Error("cannot load deployment environment file", "path", *envFile)
+		os.Exit(1)
+	}
+	url := os.Getenv("ARKET_DATABASE_URL")
+	if *checkSchema {
+		db := openDatabase(ctx, url)
+		defer db.Pool.Close()
+		if err := db.CheckSchema(ctx); err != nil {
+			slog.Error("schema check failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if strings.HasPrefix(*adminKey, "npub1") {
 		prefix, value, err := nip19.Decode(*adminKey)
 		if err != nil || prefix != "npub" {
@@ -186,10 +216,6 @@ func main() {
 	} else if *adminOrigin != "" {
 		slog.Error("-admin-origin requires -admin-pubkey")
 		os.Exit(2)
-	}
-	if err := godotenv.Load(*envFile); err != nil && (!errors.Is(err, os.ErrNotExist) || *envFile != ".env") {
-		slog.Error("cannot load deployment environment file", "path", *envFile)
-		os.Exit(1)
 	}
 	if *serviceRelays == "" {
 		*serviceRelays = os.Getenv("ARKET_SERVICE_RELAYS")
@@ -226,14 +252,17 @@ func main() {
 			os.Exit(2)
 		}
 	}
-	if *serviceRelays != "" {
-		if err := validateServiceRelays(*serviceRelays); err != nil {
-			slog.Error("invalid service relay routes", "error", err)
-			os.Exit(2)
-		}
+	if *fixtureClockOffset != 0 && !*fixture {
+		slog.Error("the fixture clock offset requires -fixture")
+		os.Exit(2)
 	}
-	if *backupRelayProxy != "" && (*relayProxy == "" || !strings.HasPrefix(*origin, "https://")) {
-		slog.Error("the backup relay proxy requires the primary proxy and an HTTPS origin")
+	if packagedDescriptor != "" && *serviceRelays == "" {
+		slog.Error("the packaged wallet requires coordinator relay routes")
+		os.Exit(2)
+	}
+	frontend, browserRoutes, err := browserRelays(assets, *serviceRelays, *origin, *relayProxy, *backupRelayProxy)
+	if err != nil {
+		slog.Error("invalid service relay routes", "error", err)
 		os.Exit(2)
 	}
 	if *disputeAcceptance {
@@ -242,16 +271,7 @@ func main() {
 			os.Exit(2)
 		}
 	}
-	url := os.Getenv("ARKET_DATABASE_URL")
-	if url == "" {
-		slog.Error("set ARKET_DATABASE_URL to a fresh PostgreSQL database")
-		os.Exit(1)
-	}
-	db, err := store.Open(ctx, url)
-	if err != nil {
-		slog.Error("database connection failed")
-		os.Exit(1)
-	}
+	db := openDatabase(ctx, url)
 	defer db.Pool.Close()
 	if *descriptor != "" {
 		db.Treasury, err = market.ParseTreasury(*descriptor)
@@ -259,17 +279,6 @@ func main() {
 			slog.Error("invalid treasury descriptor")
 			os.Exit(2)
 		}
-	}
-	if err = db.CheckDeployment(ctx, market.Network, market.Coordinator); err != nil {
-		slog.Error("database deployment check failed", "error", err)
-		os.Exit(1)
-	}
-	if *checkSchema {
-		if err = db.CheckSchema(ctx); err != nil {
-			slog.Error("schema check failed", "error", err)
-			os.Exit(1)
-		}
-		return
 	}
 	if err = db.InitializeSchema(ctx); err != nil {
 		slog.Error("schema initialization failed", "error", err)
@@ -307,12 +316,8 @@ func main() {
 		}
 	}
 	go hub.Listen(ctx, url)
-	if *fixtureClockOffset != 0 && !*fixture {
-		slog.Error("the fixture clock offset requires -fixture")
-		os.Exit(2)
-	}
 	api := &httpapi.API{AdminWebDir: *web, AdminKey: *adminKey, Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
-		ExpectedServicePubKey: *servicePin}
+		ExpectedServicePubKey: *servicePin, ServiceBrowserRelays: browserRoutes}
 	// The operator opens this path for one unsettled ruling. The executor
 	// still has to select Bitcoin and supply the verified handoff.
 	api.BitcoinDisputesAcceptance = !*fixture
@@ -353,33 +358,6 @@ func main() {
 	if *fixture {
 		api.Offchain = nil
 	} // Browser fixtures cannot escape to live financial transport.
-	frontend := assets
-	relays := strings.Split(*serviceRelays, ",")
-	if *relayProxy != "" {
-		target, e := localRelayProxy(*relayProxy, relays[0])
-		if e != nil {
-			slog.Error("relay proxy must name the first loopback service relay")
-			os.Exit(1)
-		}
-		mux := http.NewServeMux()
-		api.ServiceBrowserRelays = append([]string{"/relay"}, relays[1:]...)
-		mux.Handle("/relay", http.StripPrefix("/relay", httputil.NewSingleHostReverseProxy(target)))
-		if *backupRelayProxy != "" {
-			if len(relays) != 2 || relays[0] == relays[1] {
-				slog.Error("the backup relay proxy requires two distinct relay routes")
-				os.Exit(2)
-			}
-			backup, err := localRelayProxy(*backupRelayProxy, relays[1])
-			if err != nil {
-				slog.Error("backup relay proxy must name the second loopback service relay")
-				os.Exit(2)
-			}
-			api.ServiceBrowserRelays[1] = "wss://" + strings.TrimPrefix(*origin, "https://") + "/recovery-relay"
-			mux.Handle("/recovery-relay", http.StripPrefix("/recovery-relay", httputil.NewSingleHostReverseProxy(backup)))
-		}
-		mux.Handle("/", frontend)
-		frontend = mux
-	}
 	bot, err := configuredTelegram(ctx, db)
 	if err != nil {
 		slog.Error("Telegram configuration error", "error", err)
@@ -399,7 +377,7 @@ func main() {
 		if path == "" && *arbiterKey != "" {
 			path = *arbiterKey + ".service"
 		}
-		channel, e := api.StartServiceChannel(ctx, path, relays)
+		channel, e := api.StartServiceChannel(ctx, path, strings.Split(*serviceRelays, ","))
 		if e != nil {
 			slog.Error("service channel unavailable", "error", e)
 			os.Exit(1)
@@ -423,15 +401,6 @@ func main() {
 		slog.Error("http server failed", "error", serveErr)
 		os.Exit(1)
 	}
-}
-
-func localRelayProxy(proxy, route string) (*neturl.URL, error) {
-	u, err := neturl.Parse(proxy)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil ||
-		u.Port() == "" || proxy != "http://"+u.Host || route != "ws://"+u.Host {
-		return nil, errors.New("relay proxy must match its loopback service route")
-	}
-	return u, nil
 }
 
 func pinnedSigningKey(path, publicKey string) bool {
@@ -466,46 +435,6 @@ func checkMainnetChain(ctx context.Context) error {
 	if err != nil || resp.StatusCode != http.StatusOK ||
 		strings.TrimSpace(string(body)) != "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f" {
 		return errors.New("Bitcoin reader returned a different genesis block")
-	}
-	return nil
-}
-
-func validateServiceRelays(raw string) error {
-	seen := map[string]bool{}
-	for _, route := range strings.Split(raw, ",") {
-		u, err := neturl.Parse(route)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
-			return errors.New("invalid relay URL")
-		}
-		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		ip := net.ParseIP(host)
-		local := host == "localhost" || ip != nil && ip.IsLoopback()
-		if u.Scheme != "wss" && !(u.Scheme == "ws" && local) {
-			return errors.New("relay requires WSS or loopback WS")
-		}
-		port := u.Port()
-		if port == "" {
-			if u.Scheme == "ws" {
-				port = "80"
-			} else {
-				port = "443"
-			}
-		}
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return errors.New("invalid relay port")
-		}
-		if local {
-			host = "localhost"
-		}
-		id := u.Scheme + "://" + net.JoinHostPort(host, strconv.Itoa(n)) + strings.TrimRight(u.EscapedPath(), "/")
-		if seen[id] {
-			return errors.New("duplicate relay URL")
-		}
-		seen[id] = true
-	}
-	if len(seen) > 3 {
-		return errors.New("configure one to three distinct service relay routes")
 	}
 	return nil
 }
