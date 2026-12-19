@@ -315,3 +315,30 @@ test("backpressure bounds outstanding reads and flushes every complete response"
   assert.ok(peak>1&&peak<=16);
   assert.deepEqual(ids.sort((a,b)=>a-b),Array.from({length:count},(_,i)=>i));
 });
+
+test("the byte limit applies across chunks and an oversized request cannot consume the next line", async()=>{
+  const limit=1024*1024;
+  const discovery=JSON.stringify(request(1,"server/discover"));
+  const balance=JSON.stringify(call(2,"arket_balance"));
+  const line=Buffer.from(discovery.padEnd(limit));
+  const chunks=[
+    line.subarray(0,137),line.subarray(137),Buffer.from("\n"),
+    Buffer.alloc(limit-1,32),Buffer.from("円"),Buffer.from(balance+"\n"),
+    Buffer.from(" ".repeat(limit+1)+balance+"\n"+JSON.stringify(request(3,"server/discover"))+"\n"),
+    Buffer.alloc(limit+1,32),Buffer.from(balance),
+  ];
+  const replies:{id?:number;result?:unknown;error?:{code:number;message:string}}[]=[];
+  const calls:string[]=[];
+  await mcp(async op=>calls.push(op), actions, Readable.from(chunks),new Writable({
+    write(data,_,done){replies.push(JSON.parse(data.toString()));done();}
+  }));
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(replies.filter(r=>r.result).map(r=>r.id),[1,3]);
+  const errors=replies.filter(r=>r.error);
+  assert.equal(errors.length,2);
+  for(const reply of errors){
+    assert.equal(reply.error!.code,-32600);
+    assert.match(reply.error!.message,/1 MiB/);
+    assert.equal("id" in reply,false);
+  }
+});

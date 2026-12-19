@@ -128,6 +128,8 @@ For public market access, point an MCP client at the executable using an absolut
 
 The server accepts only [MCP 2026-07-28](https://modelcontextprotocol.io/docs/2026-07-28/learn/versioning) over stdio. Check the protocol version your client sends. Clients that only support an older `initialize` handshake need a compatible client or adapter. A public server exposes no local wallet names. A pinned server sees only its selected profile.
 
+Send one UTF-8 JSON object per line, up to 1 MiB before the newline. An oversized line is rejected without closing the session. A final line without a newline is discarded.
+
 Use `server/discover` for capabilities and `tools/list` for schemas. To check the connection without a wallet, send this single line to `./arket-cli mcp`.
 
 ```json
