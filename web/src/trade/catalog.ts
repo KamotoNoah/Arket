@@ -129,14 +129,14 @@ function checkMethods(values:unknown,stored:boolean):values is string[]{
 }
 export const validPaymentMethods=(values:unknown):values is string[]=>checkMethods(values,false);
 export const validStoredPaymentMethods=(values:unknown):values is string[]=>checkMethods(values,true);
-type DraftDisplay={discardedAt?:number;draftExpiresAt?:number;reserved:boolean};
+type DraftDisplay=Pick<import("./model").TradeDetails,"discardedAt"|"draftExpiresAt"|"rollover"|"locks"|"funding">;
+export function draftReserved(d:DraftDisplay){
+ return !!d.rollover||!!d.locks?.length||!!Object.keys(d.funding??{}).length;
+}
 export function inactiveDraft(trade:{state:string;details?:string},now=Date.now(),parsed?:DraftDisplay):boolean {
  if(trade.state!=="draft"||!trade.details)return false;
- if(!parsed){
-  const {discardedAt,draftExpiresAt,locks,funding,rollover}=JSON.parse(trade.details);
-  parsed={discardedAt,draftExpiresAt,reserved:!!rollover||!!locks?.length||!!Object.keys(funding??{}).length};
- }
- return !!parsed.discardedAt||!!parsed.draftExpiresAt&&now>=parsed.draftExpiresAt*1000&&!parsed.reserved;
+ const d=parsed??JSON.parse(trade.details) as DraftDisplay;
+ return !!d.discardedAt||!!d.draftExpiresAt&&now>=d.draftExpiresAt*1000&&!draftReserved(d);
 }
 export function expiredOffer(trade:{state:string;details?:string;listing_display?:{publicUntil?:number}},now=Date.now(),parsed?:{publicUntil?:number}):boolean {
  if(!["listed","paused"].includes(trade.state))return false;

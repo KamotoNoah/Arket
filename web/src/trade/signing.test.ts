@@ -172,12 +172,23 @@ test("only a live, unreserved draft can start or confirm a new publication",()=>
   {locks:[{role:"maker_bond"}]},{rollover:{}}]){
   const reserved={...trade,details:JSON.stringify({...d,...change})};
   assert.equal(fundingReviewState(reserved,actor,{now:LAB_TIME}).action,undefined);
-  assert.equal(fundingReviewState(reserved,actor,{now:expires}).draftInactive,"discardedAt" in change);
  }
  assert.equal(tradeReviewIsCurrent(review,trade,actor,"session",{now:LAB_TIME,pending:true}),false);
+ assert.equal(tradeReviewIsCurrent(review,trade,actor,"session",{now:LAB_TIME,availability:{action:"discard",pending:true}}),false);
  assert.equal(fundingReviewState(trade,"another identity",{now:LAB_TIME}).action,undefined);
  const retired=labFixture({scene:"draft",maker:"buyer",viewer:"buyer",scenario:"retired"});
  assert.equal(fundingReviewState(retired.trade,actor,{now:LAB_TIME}).action,undefined);
+});
+
+test("a saved change blocks withdrawal even after review and expiry",()=>{
+ const {trade,actor}=labFixture({scene:"listed",maker:"buyer",viewer:"buyer",scenario:"retired"});
+ const review=captureTradeReview(trade,actor,"session",{action:"withdraw"});
+ const end=details(trade).publicUntil!*1000;
+ for(const now of [end-1,end]){
+  assert.equal(tradeReviewIsCurrent(review,trade,actor,"session",{now}),true);
+  for(const availability of [{action:"pause",pending:true},{action:"resume",pending:false,unknown:true}] as const)
+   assert.equal(tradeReviewIsCurrent(review,trade,actor,"session",{now,availability}),false);
+ }
 });
 
 test("a seller's lock review ends when the funding window closes",()=>{

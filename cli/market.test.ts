@@ -3,6 +3,7 @@ import {test} from "node:test";
 import {labOfferPolicy} from "../web/src/dev/offer-policy";
 import {labFixture,labRate,LAB_TIME,type SceneID} from "../web/src/dev/trade-scenes";
 import {disputeCryptoFixture,paidTradeFixture,signDirectFixture} from "../web/test/trade-fixture";
+import {readTradeDetails} from "../web/src/trade/lifecycle";
 import {wallet} from "../web/src/wallet/client";
 import {market,participantPage} from "./market";
 import {draftTerms,policyView,room} from "./market-view";
@@ -75,6 +76,20 @@ test("available actions distinguish maker, taker, timeout, cancellation and disp
     const {trade,actor}=labFixture({scene:"refunding",viewer,maker:"seller"});
     assert.match(room(trade,actor,LAB_TIME).next??"",viewer==="buyer"?/Wait for the seller/:/Run trade sync/);
   }
+});
+
+test("maker guidance offers renewal only after expiry and never under a retired key",()=>{
+  for(const scene of ["listed","paused","withdrawn"] as const)for(const scenario of ["loaded","retired"] as const){
+    const {trade,actor}=labFixture({scene,maker:"buyer",viewer:"buyer",scenario});
+    const end=readTradeDetails(trade).publicUntil!*1000;
+    const offers=(at:number)=>room(trade,actor,at).actions.filter(name=>name.startsWith("offer."));
+    const withdrawal=scene==="withdrawn"?[]:["offer.withdraw"];
+    const change=scene==="listed"?"offer.pause":"offer.resume";
+    assert.deepEqual(offers(end-1),scenario==="loaded"&&scene!=="withdrawn"?[change,...withdrawal]:withdrawal);
+    assert.deepEqual(offers(end),scenario==="loaded"?["offer.renew",...withdrawal]:withdrawal);
+  }
+  const {trade,actor}=labFixture({scene:"draft",maker:"seller",viewer:"seller",scenario:"retired"});
+  assert.deepEqual(room(trade,actor,LAB_TIME).actions,["offer.discard","trade.sync"]);
 });
 
 test("one failed persona grant leaves other saved trades and partial status visible",async t=>{

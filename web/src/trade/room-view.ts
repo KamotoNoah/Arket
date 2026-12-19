@@ -72,7 +72,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
   const settling=agreedReturn||trade.state==="releasing";
 
   function view({funding,lockAmount,makerTimeoutAvailable,chatReady,chatReadOnly,failed,checking}:Display){
-    const {action,pendingFunding,fundingWindowClosed,waitingForMakerPairing}=funding;
+    const {action,offer:{pendingFunding},fundingWindowClosed,waitingForMakerPairing}=funding;
     const needsFunding=action==="publish"||action==="lock";
     const matched=trade.state==="matched"&&!!d.taker&&!!role;
     const canChat=chatWritable(trade)||matched&&(role==="buyer"||sellerFunded(trade,d));

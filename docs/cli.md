@@ -49,7 +49,9 @@ Run each command below after `./arket-cli`. Use positive whole sats. Replace upp
 
 `bitcoin receive` enables automatic conversion of eligible deposits at zero fee while the wallet is running. Use `bitcoin pause` to pause it and `bitcoin convert` to review a conversion, including any fee. `bitcoin status` checks deposits and confirmations without enabling conversion. Once receiving has been configured, `balance` also shows pending Bitcoin, including the confirmed portion. These deposits become spendable in Ark after conversion.
 
-Check the destination, amount, fees and network in each review. Type `yes` to approve. Use `--preview` to stop at the review. If a result is pending or the process stops, check status and history before repeating an action. Use `wallet check-payments` to check and finalize saved Ark payments. Use `history --before CURSOR` for the next page. Older trade transfers may appear individually.
+Check the destination, amount, fees and network in each review. Type `yes` to approve. Use `--preview` to stop at the review. If a result is pending or the process stops, check status and history before repeating an action. Use `wallet check-payments` to check and finalize saved Ark payments.
+
+When `history` returns a `next` cursor, pass it to `history --before CURSOR` for the next page. A full page without a cursor is the last page. Older trade transfers may appear individually.
 
 ## Market and trades
 

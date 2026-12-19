@@ -49,23 +49,19 @@ export function summary(t:Trade,actor?:string,d=t.details?details(t):undefined) 
 // approvals, membership and all financial admission rules before it signs.
 function guidance(t:Trade,d:TradeDetails,actor:string,now:number) {
   const role=roleOf(t,actor),actions:string[]=[];
-  const {action,draftInactive,retiredOffer,pendingFunding,fundingWindowClosed,offerAvailable}=fundingReviewState(t,actor,{terms:d,now});
+  const {action,offer,fundingWindowClosed,offerAvailable}=fundingReviewState(t,actor,{terms:d,now});
   if(!role)return {actions:offerAvailable?["offer.take"]:[]};
   const isMaker=actor===t.maker,closed=closedTrade(t,actor,d);
   let next:string|undefined;
-  if(t.state==="draft"&&!draftInactive){
-    if(action==="publish"){
-      actions.push("offer.publish");
-      next="Review and publish the draft to lock your deposit.";
-    }
-    if(!pendingFunding&&!d.rollover&&!d.locks.length)actions.push("offer.discard");
+  const {pendingFunding}=offer;
+  if(action==="publish"){
+    actions.push("offer.publish");
+    next="Review and publish the draft to lock your deposit.";
   }
-  if(isMaker&&["listed","paused","withdrawn"].includes(t.state)){
-    if(!retiredOffer&&d.publicUntil&&now>=d.publicUntil*1000)actions.push("offer.renew");
-    else if(t.state==="listed"&&!retiredOffer&&d.publicUntil)actions.push("offer.pause");
-    else if(t.state==="paused"&&d.publicUntil&&!retiredOffer)actions.push("offer.resume");
-    if(t.state!=="withdrawn")actions.push("offer.withdraw");
-  }
+  if(offer.discard)actions.push("offer.discard");
+  if(offer.change)actions.push("offer."+offer.change);
+  if(offer.renew&&!offer.renew.disabled)actions.push("offer.renew");
+  if(offer.withdraw&&!offer.withdraw.disabled)actions.push("offer.withdraw");
   if(t.state==="matched"){
     const timedOut=t.taker&&canCloseMakerTimeout(t,t.taker,now,d);
     if(action==="lock"){

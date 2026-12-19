@@ -1,5 +1,10 @@
 import type {ActivityList,WalletActivity,WalletActivityPage} from "./activity";
 
+// Group only the transfers covered by this account's verified trade details.
+export function uncoveredActivity(rows:WalletActivity[],covered:ReadonlySet<string>){
+  return rows.filter(row=>!row.txid||!covered.has(row.txid));
+}
+
 // Only observed ordinary payments celebrate; submitted work and maintenance do not.
 export function celebratable(row:WalletActivity):boolean {
   return ["observed","completed"].includes(row.status) &&

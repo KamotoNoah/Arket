@@ -179,7 +179,7 @@ observations before Activity reports broadcast or confirmation.
 | Vault, keys, local exclusivity | `web/src/wallet/keys.ts`, `web/src/wallet/vault.ts`, `web/src/wallet/storage.ts`, `web/src/wallet/client.ts` |
 | Session composition and command routing | `web/src/wallet/worker.ts`, `web/src/wallet/command-admission.ts` |
 | SDK connection, exact dispatch policy, Ark-only views | `web/src/wallet/ark.ts`, `web/src/wallet/input-exclusions.ts` |
-| Balance, events and lazy Activity | `web/src/wallet/activity.ts` |
+| Balance, events, live Activity pages and stateless history | `web/src/wallet/activity.ts` |
 | Lightning consent/display and SDK client lifecycle | `web/src/wallet/lightning.ts` |
 | SDK batch durability, renewal and boarding | `web/src/wallet/sdk-maintenance.ts` |
 | Exact cooperative Bitcoin withdrawal review/receipt | `web/src/wallet/withdrawal.ts` |
@@ -191,6 +191,7 @@ observations before Activity reports broadcast or confirmation.
 | Interrupted escrow renewal and registration checkpoints | `server/internal/httpapi/renewal_recovery.go`, `server/internal/store/trade.go` |
 | Listing reads, availability and the public offline cache | `web/src/trade/listings.ts` |
 | Offer defaults, pricing and payment windows for the wizard and CLI | `web/src/trade/offer-draft.ts` |
+| Maker actions in the offer list, trade room and CLI | `web/src/trade/offer-actions.ts` |
 | Private trade projection and worker notifications | `web/src/trade/owned-trades.ts` |
 | Observer read coalescing, retries and warnings | `web/src/trade/market-reads.ts` |
 | Trade room progress, chat hints and action controls | `web/src/trade/room-view.ts` |
@@ -999,6 +1000,14 @@ Status observations last only for one review. Execution checks live spendability
 
 ### Offer availability and management
 
+The [maker action projection](web/src/trade/offer-actions.ts) uses the recorded
+trade details, actor, current time and pending work to decide which actions to
+show. An expired offer with a retired provider key still permits withdrawal.
+Renewal requires a current key. While an availability command is uncertain,
+the maker can retry that saved command. The trade room checks the selected
+terms and eligibility again before requesting a renewal quote. The wallet
+independently verifies each command before signing.
+
 Availability uses the trade state (`listed <-> paused`, and `listed` or `paused -> withdrawing -> withdrawn`):
 only the maker may pause or resume an unmatched offer through signed `pause`/`resume`
 commands (`server/internal/market/command.go`). Pause performs no Ark, writer, balance,
@@ -1346,6 +1355,13 @@ market observer), while Activity renders the history and payment rows. Withdrawa
 (`web/src/wallet/withdrawal.ts`) decodes each unchanged intent proof once and persists
 verified chain observations atomically as metadata in the native intent repository without
 overwriting SDK lifecycle fields.
+
+[Activity](web/src/wallet/activity.ts) uses the IDs retained by the browser to
+update or remove loaded rows and find gaps after a refresh. CLI history has no
+retained rows. For that read the worker excludes transfers covered by verified
+trades before selecting up to 51 older wallet rows. Activity merges these with
+the trade rows using the same cursor order and returns up to 50 entries. Only
+an extra entry earns a continuation cursor, even when the final page is full.
 
 The optional `?diagnostics=1` recorder (`web/src/diagnostics/client.tsx`,
 `web/src/diagnostics/recorder.ts`, `web/src/diagnostics/worker.ts`) captures bounded

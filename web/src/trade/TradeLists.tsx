@@ -4,15 +4,15 @@ import {MarketArrow,marketArrowPress} from "../ui/MarketArrow";
 import {ActivityDays,ActivityTime} from "../ui/ActivityDates";
 import type {Trade} from "../protocol";
 import {sats} from "../protocol";
-import {activeSignerAfter} from "../deployment";
 import {Button,Dialog,Empty,HelpTip,Notice} from "../ui/controls";
 import {Persona} from "../ui/Persona";
 import {freshRate} from "./rates";
-import {fiat,quotedOfferRange,type ExchangeRate,currencies,paymentMethodLabel,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
+import {fiat,quotedOfferRange,type ExchangeRate,currencies,paymentMethodLabel,expiredOffer,premiumPercent} from "./catalog";
 import type {TradeDetails} from "./model";
 import {listingDisplay} from "./listings";
+import {offerActions,type AvailabilityState} from "./offer-actions";
 import {ListingClock} from "./TradeNavigation";
-import {participantRole} from "./lifecycle";
+import {participantRole,readTradeDetails,sameReviewTerms} from "./lifecycle";
 import {MethodAsset,PaymentMethodFilter,premiumExplanation} from "./PaymentMethod";
 import {matchesPaymentFilter} from "./payment-id";
 import {useNow} from "../ui/time";
@@ -20,8 +20,7 @@ import {activityAction,closedTrade,estimatedTrade,historyOrder,statusTone,tradeE
 import type {Attention} from "./attention";
 import type {WalletReply} from "../wallet/types";
 
-export type OfferAction="pause"|"resume"|"discard";
-type AvailabilityState={action:OfferAction;pending:boolean;unknown?:boolean;error?:string};
+export type OfferAction=AvailabilityState["action"];
 type AvailabilityActions={tradeAction:(request:{trade:Trade;action:OfferAction})=>Promise<WalletReply>};
 export function useOfferAvailability(actions:AvailabilityActions,onTrade:(trade:Trade)=>void,scope?:string,
   retained:NonNullable<WalletReply["pendingAvailability"]>=[]){
@@ -60,13 +59,13 @@ function ListContinuation({page,onMore,label="trades"}:{page:ListPage;onMore:()=
       {page.loading?`Loading ${label}...`:page.error?`Retry ${label}`:`More ${label}`}</Button>}
   </>;
 }
-export function OfferAvailabilityControls({trade,availability,at}:{trade:Trade;availability:OfferAvailability;at?:number}){
-  const state=availability.state(trade.id),action=state?.unknown?state.action:trade.state==="paused"?"resume":"pause";
-  const view=offerDisplay(trade);
-  if(view.retired&&!state?.unknown&&!state?.pending)return null;
-  const valid=["listed","paused"].includes(trade.state)&&!!view.publicUntil&&!expiredOffer(trade,at,view)||state?.unknown;
+export function OfferAvailabilityControls({trade,availability,offer}:{
+  trade:Trade;availability:OfferAvailability;offer:ReturnType<typeof offerActions>;
+}){
+  const state=availability.state(trade.id),action=offer.change;
+  if(!action&&!state?.error)return null;
   return <div className="offer-availability">
-    {valid&&<Button variant="secondary" aria-disabled={state?.pending||undefined} aria-busy={state?.pending||undefined}
+    {action&&<Button variant="secondary" aria-disabled={state?.pending||undefined} aria-busy={state?.pending||undefined}
       onClick={()=>{if(!state?.pending)void availability.change(trade,action);}}>
       {state?.pending?action==="discard"?"Deleting draft…":action==="pause"?"Pausing...":"Resuming...":state?.unknown?"Check saved result":action==="pause"?"Pause offer":"Resume offer"}
     </Button>}
@@ -78,17 +77,12 @@ export function OfferAvailabilityControls({trade,availability,at}:{trade:Trade;a
 }
 // Presentation only. Immutable rows share a small projection for as long as
 // they are displayed. Execution still consumes the original signed trade.
-const displays=new WeakMap<Trade,{
-  minimumFiat?:string;premiumBps?:number;publicUntil?:number;draftExpiresAt?:number;discardedAt?:number;
-  renewing?:boolean;retired?:boolean;reserved:boolean;methods:string[];appearance?:string;
-}>();
+const displays=new WeakMap<Trade,NonNullable<Trade["listing_display"]>&{terms?:TradeDetails}>();
 function offerDisplay(trade:Trade){
   let view=displays.get(trade);
   if(!view){
-    const d:Partial<TradeDetails>=trade.details?JSON.parse(trade.details):{};
-    view=trade.listing_display?{...trade.listing_display,reserved:true}:{...listingDisplay(d),draftExpiresAt:d.draftExpiresAt,
-      discardedAt:d.discardedAt,renewing:!!d.rollover,reserved:!!d.rollover||!!d.locks?.length||!!Object.keys(d.funding??{}).length};
-    if(d.operator&&activeSignerAfter(d.operator))view.retired=true;
+    const terms=trade.details?readTradeDetails(trade):undefined;
+    view={...(trade.listing_display??listingDisplay(terms??{})),terms};
     displays.set(trade,view);
   }
   return view;
@@ -242,8 +236,9 @@ function useOfferClock(trades:Trade[],at?:number){
   const current=at??Date.now();
   let next:number|undefined;
   for(const trade of trades){
+    if(!isOffer(trade))continue;
     const display=offerDisplay(trade);
-    const end=trade.state==="draft"?display.draftExpiresAt:display.publicUntil;
+    const end=trade.state==="draft"?display.terms?.draftExpiresAt:display.publicUntil;
     if(end&&end*1000>current&&(next===undefined||end*1000<next))next=end*1000;
   }
   return useNow(at===undefined&&trades.length?30000:0,next);
@@ -395,19 +390,25 @@ export function OwnedOffers({
   const clock = useOfferClock(trades,at);
   const now = at ?? clock;
   const [deleting, setDeleting] = useState<Trade>();
-  const own = trades.filter(
-    (trade) => ownOffer(trade, actorFor(trade)) && !inactiveDraft(trade, now, offerDisplay(trade)),
-  );
+  const own=trades.flatMap(trade=>{
+    const actor=actorFor(trade);
+    if(!ownOffer(trade,actor))return [];
+    const state=availability.state(trade.id),view=offerDisplay(trade);
+    const offer=offerActions(trade,actor,{terms:view.terms,now,availability:state});
+    return offer.draftInactive?[]:[{trade,view,state,offer}];
+  });
+  const currentDraft=deleting&&own.find(row=>row.offer.discard&&sameReviewTerms(row.trade,deleting))?.trade;
+  useEffect(()=>{if(deleting&&!currentDraft)setDeleting(undefined);},[deleting,currentDraft]);
   const groups = [
-    { title: "Your public offers", trades: own.filter(wasPublished) },
-    { title: "Unpublished offers", trades: own.filter(trade => !wasPublished(trade)) },
+    { title: "Your public offers", rows: own.filter(({trade})=>wasPublished(trade)) },
+    { title: "Unpublished offers", rows: own.filter(({trade})=>!wasPublished(trade)) },
   ];
   const section = useRef<HTMLElement>(null);
   const order = useRef<string[]>([]);
   const focused = useRef<{ id: string; node: HTMLElement } | undefined>(undefined);
   useLayoutEffect(() => {
     const previous = order.current;
-    order.current = groups.flatMap(group => group.trades.map(trade => trade.id));
+    order.current = groups.flatMap(group => group.rows.map(({trade}) => trade.id));
     const lost = focused.current;
     const root = section.current;
     if (!lost || lost.node.isConnected || !root) return;
@@ -460,7 +461,8 @@ export function OwnedOffers({
           <Notice key={trade.id}>
             {state.error ?? "This offer was taken. Open the trade to continue."}
             {state.unknown && (
-              <OfferAvailabilityControls trade={trade} availability={availability} at={now} />
+              <OfferAvailabilityControls trade={trade} availability={availability}
+                offer={offerActions(trade,actorFor(trade),{now,availability:state})} />
             )}
             <Button variant="quiet" onClick={() => onOpen(trade)}>
               Open trade
@@ -468,12 +470,10 @@ export function OwnedOffers({
           </Notice>
         );
       })}
-      {groups.map(group => group.trades.length > 0 && (
+      {groups.map(group => group.rows.length > 0 && (
         <section key={group.title} className="managed-offers" aria-label={group.title}>
           <h2>{group.title}</h2>
-          {group.trades.map((trade) => {
-            const state = availability.state(trade.id);
-            const view = offerDisplay(trade);
+          {group.rows.map(({trade,view,state,offer}) => {
             return (
               <article className="managed-offer" data-owned-offer={trade.id} key={trade.id}>
                 <div className="offer-person">
@@ -485,36 +485,32 @@ export function OwnedOffers({
                   {trade.state==="listed" && view.publicUntil ? <ListingClock end={view.publicUntil} now={now}/> : <span>{offerStatus(trade, now)}</span>}
                   <strong>
                     {trade.state === "draft"
-                      ? view.renewing?"Renewing offer…":"Deposit not locked"
+                      ? view.terms?.rollover?"Renewing offer…":"Deposit not locked"
                       : `${sats(trade.maker_bond_sats)} sats locked`}
                   </strong>
                 </div>
                 <div className="offer-actions">
-                  <OfferAvailabilityControls trade={trade} availability={availability} at={now} />
+                  <OfferAvailabilityControls trade={trade} availability={availability} offer={offer} />
                   <Button variant="quiet" disabled={state?.pending} onClick={() => onOpen(trade)}>
                     {trade.state === "draft" ? "Continue" : "Open offer"}
                   </Button>
-                  {trade.state === "draft" && !view.reserved && (
+                  {offer.discard && (
                     <Button
                       variant="quiet"
-                      aria-disabled={state?.pending || undefined}
-                      aria-busy={state?.pending || undefined}
-                      onClick={() => {
-                        if (!state?.pending) setDeleting(trade);
-                      }}
+                      onClick={() => setDeleting(trade)}
                     >
                       Delete draft
                     </Button>
                   )}
-                  {expiredOffer(trade,now,view)&&<Button variant="quiet" disabled={state?.pending||state?.unknown}
+                  {offer.renew&&<Button variant="quiet" disabled={offer.renew.disabled}
                     onClick={()=>onClose(trade,"renew")}>Renew offer</Button>}
-                  {["listed", "paused"].includes(trade.state) && (
+                  {offer.withdraw && (
                     <Button
                       variant="quiet"
-                      disabled={state?.pending || state?.unknown}
+                      disabled={offer.withdraw.disabled}
                       onClick={() => onClose(trade)}
                     >
-                      {expiredOffer(trade,now,view)?"Withdraw now":"Close offer"}
+                      {offer.withdraw.review?"Close offer":"Withdraw now"}
                     </Button>
                   )}
                 </div>
@@ -530,7 +526,7 @@ export function OwnedOffers({
       )}
       <ListContinuation page={page} onMore={onMore} />
       <Dialog
-        open={!!deleting}
+        open={!!currentDraft}
         onClose={() => setDeleting(undefined)}
         title="Delete draft?"
         description="This offer has no reserved funding."
@@ -540,7 +536,9 @@ export function OwnedOffers({
             <Button
               variant="primary"
               onClick={() => {
-                if (deleting) void availability.change(deleting, "discard");
+                if(currentDraft&&offerActions(currentDraft,actorFor(currentDraft),{
+                  now:at,availability:availability.state(currentDraft.id),
+                }).discard)void availability.change(currentDraft,"discard");
                 setDeleting(undefined);
               }}
             >

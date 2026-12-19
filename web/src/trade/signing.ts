@@ -1,7 +1,6 @@
 import {closedTrade,estimatedTrade} from "./view";
 import {POLICY,type Trade} from "../protocol";
-import {activeSignerAfter} from "../deployment";
-import {expiredOffer,inactiveDraft} from "./catalog";
+import {offerActions,type AvailabilityState} from "./offer-actions";
 import type {FundingRequest} from "./funding-request";
 import type {SigningDiagram,SigningPerson,SigningParty} from "../ui/SigningFlow";
 import {sameReleaseAfterRenewalApproval,canCancelEarly,canCloseMakerTimeout,contributionTotal,details,earlyReturnAmounts,fundingClosurePlan,fundingContributions,makerTimeoutSplit,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers,type TradeDetails} from "./model";
@@ -17,30 +16,27 @@ export function isFundingAction(action:string):action is FundingRequest["action"
  return action==="publish"||action==="lock"||action==="match";
 }
 
-type FundingContext={terms?:TradeDetails;available?:boolean;pending?:boolean;now?:number};
+type FundingContext={terms?:TradeDetails;available?:boolean;pending?:boolean;now?:number;availability?:AvailabilityState};
 
 // A saved operation can outlive the deadline. Keep it visible for recovery,
 // but never authorize a second contribution through a fresh review.
-export function fundingReviewState(trade:Trade,actor:string,{terms:d=details(trade),available=true,pending=false,now=Date.now()}:FundingContext={}){
+export function fundingReviewState(trade:Trade,actor:string,{terms:d=details(trade),available=true,pending=false,now=Date.now(),availability}:FundingContext={}){
  const role=roleOf(trade,actor);
- const pendingFunding=Object.keys(d.funding??{}).length>0;
- const retiredOffer=!!activeSignerAfter(d.operator);
- const retiredDraft=trade.state==="draft"&&retiredOffer&&!pendingFunding&&!pending;
- const draftInactive=inactiveDraft(trade,now);
- const fundingTermsAvailable=!retiredOffer&&trade.policy_id===POLICY&&!!makerBondMaturity(d);
- const offerAvailable=available&&trade.state==="listed"&&fundingTermsAvailable&&!expiredOffer(trade,now,trade.listing_display??d);
+ const offer=offerActions(trade,actor,{terms:d,now,pending,availability});
+ const fundingTermsAvailable=!offer.retired&&trade.policy_id===POLICY&&!!makerBondMaturity(d);
+ const offerAvailable=available&&trade.state==="listed"&&fundingTermsAvailable&&!offer.expired;
  const fundingWindowClosed=trade.state==="matched"&&!!d.fundingDeadline&&now>=d.fundingDeadline*1000;
  const waitingForMakerPairing=trade.state==="matched"&&!d.makerBondPaired&&!d.outcome;
  const sellerSecureReview=waitingForMakerPairing&&actor===trade.maker&&role==="seller";
  const targets=role&&(!waitingForMakerPairing||sellerSecureReview)&&!d.outcome&&["draft","matched"].includes(trade.state)
   ?fundingContributions(trade,actor,d):[];
  let action:FundingRequest["action"]|undefined;
- if(actor&&!pending&&!pendingFunding&&!d.rollover&&!d.outcome){
+ if(offer.publish&&targets.length)action="publish";
+ else if(actor&&!pending&&!offer.pendingFunding&&!d.rollover&&!d.outcome){
   if(!role&&offerAvailable)action="match";
-  if(targets.length&&trade.state==="draft"&&actor===trade.maker&&!d.locks.length&&!draftInactive&&!retiredOffer)action="publish";
   if(targets.length&&sellerSecureReview&&!fundingWindowClosed)action="lock";
  }
- return {action,targets,pendingFunding,retiredOffer,retiredDraft,draftInactive,offerAvailable,
+ return {action,targets,offer,offerAvailable,
   fundingWindowClosed,waitingForMakerPairing};
 }
 
@@ -91,6 +87,7 @@ export function reviewAfterRenewalApproval(review:TradeReview|undefined,trade:Tr
 export function tradeReviewIsCurrent(review:TradeReview, trade:Trade,actor:string,session:string|undefined,context?:FundingContext){
  return review.actor===actor&&review.session===session&&sameReviewTerms(review.source,trade)
   &&(!review.funding||fundingReviewState(trade,actor,context).action===review.action)
+  &&(review.action!=="withdraw"||offerActions(trade,actor,context).withdraw?.disabled===false)
   &&(review.action!=="cancel_early"||canCancelEarly(trade,actor,review.terms)&&
     canCloseMakerTimeout(trade,actor,context?.now??Date.now(),review.terms)===(review.earlyReturn?.kind==="closure"))
   &&(review.action!=="release"||!closedTrade(trade));

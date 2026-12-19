@@ -6,7 +6,7 @@ import {fixtureSwap} from "../../test/swap-record";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {TxType,type Wallet,type ArkTransaction} from "@arkade-os/sdk";
-import {arkHistory,walletActivity,activityPage,walletActivityReader,observeWallet} from "./activity";
+import {arkHistory,walletActivity,activityPage,activityHistory,walletActivityReader,observeWallet} from "./activity";
 import "fake-indexeddb/auto";
 import {emptyArkBalance} from "../../test/ark-fixture";
 import {lightningAttemptStatus} from "./types";
@@ -332,6 +332,58 @@ test("wallet activity pages are bounded, stable and independent of navigation; p
   assert.equal(new Set([...a.items,...b.items,...c.items].map(row=>row.id)).size,125);
   assert.ok(a.items.every(row=>row.status==="observed"));
   assert.equal(activityPage([...rows,...walletActivity([tx("new",999)])],a.next,a.items.map(row=>row.id)).items[0].id,b.items[0].id);
+});
+
+test("forward history resolves equal timestamps by identity and never repairs a newer gap",async t=>{
+  const rows=Array.from({length:105},(_,i)=>tx(String(i).padStart(3,"0"),100));
+  const read=async(request:import("./activity").ActivityRequest)=>{
+    // A new process need not return the SDK rows in the same order.
+    const sdk={getTransactionHistory:async()=>rows.slice().reverse()} as unknown as Wallet;
+    const reader=walletActivityReader("fixture",arkHistory(sdk),()=>({operations:[]}));
+    t.after(()=>reader.close());
+    return {activity:await reader.read(request)};
+  };
+  const first=await activityHistory(read,"fixture",[],()=>undefined);
+  assert.ok(first.next);
+  rows.reverse();
+  rows.push(tx("newer",101));
+  const second=await activityHistory(read,"fixture",[],()=>undefined,first.next);
+  assert.ok(second.next);
+  const last=await activityHistory(read,"fixture",[],()=>undefined,second.next);
+  assert.equal(last.next,undefined);
+  assert.deepEqual([...first.items,...second.items,...last.items].map(row=>row.txid),
+    Array.from({length:105},(_,i)=>String(104-i).padStart(3,"0")));
+});
+
+test("forward history fills the page even when covered transfers span an entire SDK page",async t=>{
+  const rows=Array.from({length:150},(_,i)=>tx(String(i),150-i));
+  const sdk={getTransactionHistory:async()=>rows} as unknown as Wallet;
+  const reader=walletActivityReader("fixture",arkHistory(sdk),()=>({operations:[]}));
+  t.after(()=>reader.close());
+  const covered=rows.slice(0,100).map(row=>row.key.arkTxid);
+  const page=await reader.read({account:"fixture",history:{covered}});
+  assert.deepEqual(page.items.map(row=>row.txid),rows.slice(100).map(row=>row.key.arkTxid));
+});
+
+for(const delayed of [false,true])
+test(`one-shot history reads escrow evidence once, with a bounded wait for ${delayed?"slow":"ready"} storage`,async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const id="a".repeat(64),input={txid:"b".repeat(64),vout:0,script:"51",spender:"c".repeat(64)};
+  let entered!:()=>void,release!:()=>void,reads=0;
+  const started=new Promise<void>(resolve=>{entered=resolve;}),held=new Promise<void>(resolve=>{release=resolve;});
+  const sdk={getTransactionHistory:async()=>[tx("ordinary")],walletRepository:{async getVtxosForScriptPage(){
+    reads++;entered();if(delayed)await held;
+    return {items:[{address:"watch",vtxo:{...input,isSpent:true,spentBy:input.spender}}]};
+  }}} as unknown as Wallet;
+  const reader=walletActivityReader("fixture",arkHistory(sdk),()=>({operations:[]}),sdk);
+  t.after(()=>{reader.close();release();});
+  const pending=reader.read({account:"fixture",history:{covered:[]},tradeTxids:[id],tradeSpends:[{id,trade:"trade",inputs:[input]}]});
+  await started;
+  if(delayed)t.mock.timers.tick(250);
+  const page=await pending;
+  assert.equal(reads,1);
+  assert.equal(page.items[0].txid,"ordinary");
+  assert.deepEqual(page.observedTransactions,delayed?[]:[{id}]);
 });
 
 test("SDK exit history identifies a withdrawal without claiming Bitcoin confirmation",()=>{

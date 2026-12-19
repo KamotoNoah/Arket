@@ -10,7 +10,7 @@ import { feedbackHaptic } from "../ui/feedback";
 import type { WalletState } from "./types";
 import type {Trade} from "../protocol";
 import {participantRole} from "../trade/lifecycle";
-import {celebratable,activityOrder,markPaymentSeen,mergeActivityPage} from "./activity-presentation";
+import {celebratable,activityOrder,markPaymentSeen,mergeActivityPage,uncoveredActivity} from "./activity-presentation";
 import type {
   WalletActivity as Entry,
   ActivityList,
@@ -66,7 +66,7 @@ export function WalletActivity({
   const projected=useMemo(()=>projection?.tradeActivity(owned,actorFor,observedTransactions)??noProjection,[projection,owned,actorFor,observedTransactions]);
   const {next}=page;
   const waitingForProjection=needsProjection&&!projection;
-  const items=useMemo(()=>!loaded?localRows:waitingForProjection?[]:[...page.items.filter(row=>!row.txid||!projected.covered.has(row.txid)),...projected.rows].sort(activityOrder),[loaded,localRows,page.items,projected,waitingForProjection]);
+  const items=useMemo(()=>!loaded?localRows:waitingForProjection?[]:[...uncoveredActivity(page.items,projected.covered),...projected.rows].sort(activityOrder),[loaded,localRows,page.items,projected,waitingForProjection]);
   const [error, setError] = useState("");
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [selected,setSelected]=useState<string>();

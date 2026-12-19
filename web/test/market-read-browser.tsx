@@ -5,7 +5,8 @@ import {wallet} from "../src/wallet/client";
 import {all,rememberTrades} from "../src/trade/storage";
 import {POLICY,NETWORK,COORDINATOR,type Trade,type Change} from "../src/protocol";
 import {TradeRoom,type TradeRoomActions} from "../src/trade/TradeRoom";
-import {OfferAvailabilityControls,useOfferAvailability,type OfferAction} from "../src/trade/TradeLists";
+import {OfferAvailabilityControls,OwnedOffers,useOfferAvailability,type OfferAction} from "../src/trade/TradeLists";
+import {offerActions} from "../src/trade/offer-actions";
 import type {WalletReply} from "../src/wallet/types";
 import {labCommand,labFixture,labRate,LAB_TIME} from "../src/dev/trade-scenes";
 import {details,tradeMembershipRequired} from "../src/trade/model";
@@ -128,6 +129,37 @@ export async function tradeFailureProbe(){
  }finally{await act(async()=>root.unmount());host.remove();}
 }
 
+export async function expiredOfferProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
+ const availability={state:()=>undefined,change:async()=>{}};
+ const page={loaded:true,loading:false,error:""};
+ const calls:string[]=[],rows=[];
+ const actions:TradeRoomActions={...wallet,prepareMarketplace:async()=>{},tradeAction:async({action})=>{
+   if(action!=="sync")calls.push(action);
+   return {};
+ }};
+ const controls=()=>[...host.querySelectorAll("button")]
+   .filter(button=>!button.disabled).map(button=>button.textContent)
+   .filter(label=>["Pause offer","Resume offer","Close offer","Renew offer","Withdraw now"].includes(label!)).sort();
+ try{
+   for(const maker of ["buyer","seller"] as const)for(const scene of ["listed","paused"] as const)
+   for(const scenario of ["loaded","retired"] as const)for(const expired of [false,true]){
+     const {trade,state,actor}=labFixture({scene,maker,viewer:maker,scenario});
+     const at=details(trade).publicUntil!*1000-(expired?0:1);
+     await act(async()=>root.render(<OwnedOffers trades={[trade]} actorFor={()=>actor} availability={availability}
+       at={at} onOpen={()=>{}} onClose={()=>{}} page={page} onMore={()=>{}}/>));
+     const list=controls();
+     await act(async()=>root.render(<TradeRoom trade={trade} ownActor={actor} state={state} at={at}
+       wallet={actions} readRate={async()=>{calls.push("rate");return labRate("USD",at);}}
+       onTrade={()=>{}} onActor={()=>{}} onWallet={()=>{}} onRecovery={()=>{}} chatRevision={0} receivedAt={0}
+       availability={availability} offerReview={{trade,action:"renew"}}/>));
+     rows.push({maker,scene,scenario,expired,list,room:controls(),calls:calls.splice(0)});
+   }
+   return rows;
+ }finally{await act(async()=>root.unmount());host.remove();}
+}
+
 export async function offerAvailabilityProbe(){
  (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
  const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
@@ -140,7 +172,8 @@ export async function offerAvailabilityProbe(){
  }};
  function Offer({retained}:{retained?:WalletReply["pendingAvailability"]}){
    const availability=useOfferAvailability(actions,()=>{},fixture.actor,retained);
-   return <OfferAvailabilityControls trade={trade} availability={availability} at={LAB_TIME}/>;
+   return <OfferAvailabilityControls trade={trade} availability={availability}
+     offer={offerActions(trade,fixture.actor,{now:LAB_TIME,availability:availability.state(trade.id)})}/>;
  }
  const button=()=>host.querySelector("button")!;
  try{

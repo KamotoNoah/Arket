@@ -4,7 +4,7 @@ import {CHAIN} from "../deployment";
 import {diagnosticStage} from "../diagnostics/tap";
 import {captureTradeReview,fundingReviewState,isFundingAction,reviewAfterRenewalApproval,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft,useNow,useProgressDelay} from "../ui/time";
-import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethodLabel,isCryptoPayment,expiredOffer,premiumLabel,premiumPercent,exchangeRateLabel,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethodLabel,isCryptoPayment,premiumLabel,premiumPercent,exchangeRateLabel,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {marketRates} from "./client";
 import {takeRateUsable,verifyRate} from "./rates";
 import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,type ComponentProps,type ReactNode} from "react";
@@ -206,11 +206,11 @@ function ReadyTradeRoom({
     agreedTimeElapsed,cancellationRequester,agreedReturn,settling,stage}=room;
   const methods=useMemo(()=>d.paymentOptions.map(o=>o.method),[d.paymentOptions]);
   const [selectedMethod,setSelectedMethod]=useState(d.taker || methods.length===1 ? d.paymentMethod : preferredMethod && methods.includes(preferredMethod)?preferredMethod:"");
-  const fundingContext={terms:d,available,pending:!!(progress?.pending&&progress.funding),now:at};
+  const fundingContext={terms:d,available,pending:!!(progress?.pending&&progress.funding),now:at,availability:availability.state(trade.id)};
   const fundingState=useMemo(()=>fundingReviewState(trade,actor,{...fundingContext,now}),
-    [trade,actor,d,available,fundingContext.pending,now]);
-  const {action:fundingAction,targets,pendingFunding,retiredOffer,retiredDraft,draftInactive,
-    offerAvailable,fundingWindowClosed}=fundingState;
+    [trade,actor,d,available,fundingContext.pending,fundingContext.availability,now]);
+  const {action:fundingAction,targets,offer,offerAvailable,fundingWindowClosed}=fundingState;
+  const {pendingFunding,retiredDraft,draftInactive}=offer;
   const [openedReview,setConfirmation]=useState<TradeReview>();
   const confirmation=useMemo(()=>reviewAfterRenewalApproval(openedReview,trade),[openedReview,trade]);
   const [acceptedReview,setAcceptedReview]=useState<TradeReview>();
@@ -235,18 +235,25 @@ function ReadyTradeRoom({
     return ()=>{currentReview.current=()=>"changed";};
   });
   const [renewOfferQuote,setRenewOfferQuote]=useState<{trade:Trade;rate:ExchangeRate;amount:bigint;session?:string}>();
-  function currentOfferReview(offer:Trade,session:string|undefined){
-    return recovery.current.sessionActor===session&&currentActor.current===offer.maker&&sameReviewTerms(offer,current.current);
+  const renewalAllowed=useRef(false);
+  useLayoutEffect(()=>{
+    renewalAllowed.current=offer.renew?.disabled===false;
+    return ()=>{renewalAllowed.current=false;};
+  },[offer.renew]);
+  function currentOfferReview(source:Trade,session:string|undefined){
+    return renewalAllowed.current&&recovery.current.sessionActor===session&&
+      currentActor.current===source.maker&&sameReviewTerms(source,current.current);
   }
   async function reviewReturnedOffer(){
+    if(busy||!offer.renew||offer.renew.disabled)return;
     setActionError(undefined);
-    const finish=beginCommand(trade.state==="withdrawn"?"check_offer":"renew_offer");
+    const finish=beginCommand(offer.renew.review?"check_offer":"renew_offer");
     try{
       const rate=await readRate(trade.fiat_currency,new AbortController().signal,true);
-      verifyRate(rate,d.arbiter,true);
+      verifyRate(rate,d.arbiter,true,at);
       if(!currentOfferReview(trade,state.sessionActor))return;
       const quote={trade,rate,session:state.sessionActor,amount:depositSats(BigInt(satsForFiat(trade.maximum_fiat_minor!,rate,d.premiumBps)),trade.economics)};
-      if(trade.state==="withdrawn")setRenewOfferQuote(quote);
+      if(offer.renew.review)setRenewOfferQuote(quote);
       else await renewReturnedOffer(quote);
     }catch(error){setActionError({phase:trade.state,error:error instanceof Error?error:new Error("Could not check the renewal.")});}
     finally{finish();}
@@ -592,7 +599,7 @@ function ReadyTradeRoom({
     early?"Deposit return pending":"Pending return";
   const refundToMe = BigInt(d.locks.find(lock=>lock.role===bondRole)?.value??0);
   const estimatedAmount = estimatedTrade(trade)&&!takePending;
-  const waitingForMatch = trade.state === "listed" && actor === trade.maker && !expiredOffer(trade, now, d);
+  const waitingForMatch = trade.state==="listed"&&!!offer.withdraw&&!offer.expired&&!offer.retired;
   const fundingLabel = `Lock ${sats(String(lockAmount))} sats${trade.state==="draft"?" and publish offer":""}`;
   // A cached balance can describe the wallet, but cannot size a new top-up.
   const {required,shortfall,covered}=fundingNeed(fundingAction,takeAmount??lockAmount,fundingReady?state.availableSats:undefined,reserve);
@@ -637,21 +644,20 @@ function ReadyTradeRoom({
     if(step==="review")ask(funding.action);
   },[funding,step]);
   function withdrawOffer(){
-    if(expiredOffer(trade,now,d))void run(captureTradeReview(trade,actor,state.sessionActor,{action:"withdraw"}));
-    else ask("withdraw");
+    if(busy||!offer.withdraw||offer.withdraw.disabled)return;
+    if(offer.withdraw.review)ask("withdraw");
+    else void run(captureTradeReview(trade,actor,state.sessionActor,{action:"withdraw"}));
   }
   const handledReview=useRef<OfferReviewRequest|undefined>(undefined);
   useEffect(()=>{
-    if(!visible||!offerReview||handledReview.current===offerReview||actor!==trade.maker||
-      offerReview.trade.id!==trade.id||offerReview.trade.revision!==trade.revision)return;
+    if(!visible||!offerReview||handledReview.current===offerReview||actor!==trade.maker)return;
     handledReview.current=offerReview;
+    if(!sameReviewTerms(offerReview.trade,trade))return;
     if(offerReview.action==="publish"){
       if(fundingAction==="publish"&&fundingReady&&covered&&!checking&&!busy)ask("publish");
-    }else if(trade.state==="listed"||trade.state==="paused"){
-      if(offerReview.action==="renew")void reviewReturnedOffer();
-      else withdrawOffer();
-    }
-  },[offerReview,visible,actor,trade.id,trade.revision,trade.state]);
+    }else if(offerReview.action==="renew")void reviewReturnedOffer();
+    else withdrawOffer();
+  },[offerReview,visible,actor,trade]);
   useEffect(()=>{
     if(confirmation?.funding&&confirmation.action!==fundingAction)setConfirmation(undefined);
   },[fundingAction,confirmation]);
@@ -1021,7 +1027,7 @@ function ReadyTradeRoom({
       {heading}
       {!!helpActions && !d.dispute && !closed && !!d.followUpAt && now>=d.followUpAt*1000 && <Notice tone="caution">If payment is still unresolved, use the trade options to get help.</Notice>}
       <header className={`trade-introduction ${conversation||settling ? "is-conversation" : ""}`}>
-        {stage!==undefined && !taking && !draftInactive && !retiredDraft && !expiredOffer(trade,now,d) && (
+        {stage!==undefined && !taking && !draftInactive && !retiredDraft && !offer.expired && (
           <ol className="progress-rail" aria-label="Trade progress">
             {["Offer", trade.state==="paused"?"Paused":"Public", "Match", "Pay", "Finish"].map((label, i) => (
               <li
@@ -1094,19 +1100,20 @@ function ReadyTradeRoom({
           </Button>}
           </>
         )}
-        {["listed","paused"].includes(trade.state)&&actor===trade.maker && !busy && (
+        {trade.state==="draft"&&offer.change&&<OfferAvailabilityControls trade={trade} availability={availability} offer={offer}/>}
+        {offer.withdraw && !busy && (
           <div className="trade-offer-controls">
           {trade.state==="paused" && !d.publicUntil && <p role="status">Offer wasn't published. Your deposit is still locked because its lifetime could not cover the offer. Close the offer to return your deposit.</p>}
-          {retiredOffer&&<p role="status">Ark changed its signing key. Request your deposit back before creating a new offer.</p>}
-          <OfferAvailabilityControls trade={trade} availability={availability} at={now}/>
+          {offer.retired&&<p role="status">Ark changed its signing key. Request your deposit back before creating a new offer.</p>}
+          <OfferAvailabilityControls trade={trade} availability={availability} offer={offer}/>
           <div className="trade-action-help">
             <Button
-              disabled={busy||availability.state(trade.id)?.pending||availability.state(trade.id)?.unknown}
+              disabled={offer.withdraw.disabled}
               onClick={withdrawOffer}
             >
-              {expiredOffer(trade,now,d)?"Withdraw now":"Close offer"}
+              {offer.withdraw.review?"Close offer":"Withdraw now"}
             </Button>
-            {!retiredOffer&&expiredOffer(trade,now,d)&&<Button disabled={busy} onClick={()=>void reviewReturnedOffer()}>Renew offer</Button>}
+            {offer.renew&&<Button disabled={offer.renew.disabled} onClick={()=>void reviewReturnedOffer()}>Renew offer</Button>}
             <HelpTip label="closing your offer">You can close this unmatched offer and return your full {sats(trade.maker_bond_sats)}-sat deposit. No fee or penalty.</HelpTip>
           </div>
           </div>
@@ -1175,7 +1182,7 @@ function ReadyTradeRoom({
           <div className="receipt" role="status">
             <Check aria-hidden="true" />
             <h3>{statusText("Offer withdrawn.")}</h3>
-            {!retiredOffer&&actor===trade.maker&&d.publicUntil&&now>=d.publicUntil*1000&&<Button disabled={busy} onClick={()=>void reviewReturnedOffer()}>Renew offer</Button>}
+            {offer.renew&&<Button disabled={busy||offer.renew.disabled} onClick={()=>void reviewReturnedOffer()}>Renew offer</Button>}
             {renewOfferQuote&&currentOfferReview(renewOfferQuote.trade,renewOfferQuote.session)&&<Dialog open title="Renew offer" onClose={()=>setRenewOfferQuote(undefined)}>
               <dl className="value-list"><div><dt>Deposit from your wallet</dt><dd>{sats(String(renewOfferQuote.amount))} sats</dd></div><div><dt>Listing duration</dt><dd>{formatWindow(d.publicDuration)}</dd></div></dl>
               <Button disabled={busy} onClick={()=>void renewReturnedOffer()}>Lock {sats(String(renewOfferQuote.amount))} sats and renew</Button>

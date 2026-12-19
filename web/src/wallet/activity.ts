@@ -8,6 +8,10 @@ import {withdrawalDetails,intentBinding,type ObservedIntent} from "./withdrawal"
 import {arkSnapshot,arkOnlyHistory} from "./ark";
 import {lightningAttemptStatus,lightningRecordIssue} from "./types";
 import {retryDelay} from "./recovery";
+import type {Trade} from "../protocol";
+import {tradeActivity,tradeActivityBindings,type TradeSpend} from "../trade/activity";
+import {participantRole} from "../trade/lifecycle";
+import {activityOrder,uncoveredActivity} from "./activity-presentation";
 
 export type WalletActivity={id:string;kind:"Trade"|"Trade lock"|"Ark transfer"|"Lightning receive"|"Lightning send"|"Bitcoin boarding"|"Bitcoin withdrawal"|"Ark renewal";
   direction:"in"|"out";amount:number;status:"prepared"|"submitted"|"observed"|"completed"|"waiting"|"expired"|"cancelled"|"refunded"|"broadcast"|"confirmed";
@@ -15,9 +19,10 @@ export type WalletActivity={id:string;kind:"Trade"|"Trade lock"|"Ark transfer"|"
     tradeAmount:number;principal:number;deposit:number;returned:number;penalty:number;fee:number;payout:number;
     compensation?:{amount:number;received:boolean};
   }};
-import type {TradeSpend} from "../trade/activity";
-
-export type ActivityRequest={account:string;before?:string;refresh?:boolean;local?:boolean;ids:string[];tradeTxids?:string[];tradeSpends?:TradeSpend[]};
+export type ActivityRequest={account:string;before?:string;refresh?:boolean;tradeTxids?:string[];tradeSpends?:TradeSpend[]}&(
+  | {ids:string[];local?:boolean;history?:never}
+  | {history:{covered:string[]};ids?:never;local?:never}
+);
 export type WalletActivityPage={items:WalletActivity[];updates:WalletActivity[];removed:string[];next?:string;observedTransactions?:{id:string;createdAt?:number}[]};
 export type ActivityList={items:WalletActivity[];next?:string};
 type ActivityRecords={operations:Iterable<Pick<FinancialOperation,"id"|"status">>};
@@ -201,29 +206,53 @@ export function walletActivity(history:ArkTransaction[],covered:ReadonlySet<stri
   }
   return rows;
 }
-const pending=(row:WalletActivity)=>["prepared","submitted","waiting"].includes(row.status);
-export const activityCursor=(row:WalletActivity)=>`${pending(row)?"1":"0"}:${String(row.createdAt??0).padStart(16,"0")}:${row.id}`;
+const pageSize=50;
+function activityCursor(row:WalletActivity){
+  const pending=row.status==="prepared"||row.status==="submitted"||row.status==="waiting";
+  const time=String(row.createdAt??0).padStart(16,"0");
+  const sequence=(row.eventSequence??"0").padStart(20,"0");
+  return `${pending?"1":"0"}:${time}:${sequence}:${row.id}`;
+}
+function orderedActivity(rows:WalletActivity[],before?:string){
+  // Compute each key once. A tied time or trade sequence still has a unique ID.
+  const entries=rows.map(row=>({row,key:activityCursor(row)}));
+  const selected=before===undefined?entries:entries.filter(entry=>entry.key<before);
+  return selected.sort((a,b)=>a.key<b.key?1:a.key>b.key?-1:0);
+}
+
+// A one-shot reader cannot repair gaps from previously displayed IDs. Keep
+// signed trades on the client. The worker filters covered transfers across the
+// full SDK snapshot and sends at most one page plus a lookahead. Adding trade
+// rows can only push those candidates later, so the final cut is exact.
+export async function activityHistory(
+  read:(request:ActivityRequest)=>Promise<{activity?:WalletActivityPage}>,
+  account:string,trades:readonly Trade[],actorFor:(trade:Trade)=>string|undefined,before?:string,
+):Promise<ActivityList>{
+  const owned=trades.filter(trade=>participantRole(trade,actorFor(trade)));
+  const {txids,spends,covered}=tradeActivityBindings(owned);
+  const {activity}=await read({account,before,refresh:!before,history:{covered:[...covered]},tradeTxids:txids,tradeSpends:spends});
+  if(!activity)throw new Error("Wallet activity is unavailable.");
+  const projection=tradeActivity(owned,actorFor,activity.observedTransactions??[]);
+  const entries=orderedActivity([...activity.items,...projection.rows],before);
+  return {items:entries.slice(0,pageSize).map(entry=>entry.row).sort(activityOrder),
+    next:entries.length>pageSize?entries[pageSize-1].key:undefined};
+}
+
 export function activityPage(rows:WalletActivity[],before?:string,ids:string[]=[]):WalletActivityPage{
-  // Compute immutable ordering keys once per row, not for every comparison.
-  const keys=new Map<WalletActivity,string>(),present=new Set<string>();
-  for(const row of rows){
-    keys.set(row,activityCursor(row));
-    present.add(row.id);
-  }
-  const sorted=[...rows].sort((a,b)=>keys.get(a)!<keys.get(b)!?1:keys.get(a)!>keys.get(b)!?-1:0),known=new Set(ids);
-  const items=sorted.filter(row=>(before===undefined||activityCursor(row)<before)&&
-    (before===undefined||!known.has(row.id))).slice(0,50);
+  const sorted=orderedActivity(rows),known=new Set(ids);
+  const items=sorted.filter(({key,row})=>before===undefined||key<before&&!known.has(row.id))
+    .slice(0,pageSize).map(entry=>entry.row);
   const shown=new Set([...known,...items.map(row=>row.id)]);
-  const missing=sorted.findIndex(row=>!shown.has(row.id));
+  const missing=sorted.findIndex(({row})=>!shown.has(row.id));
   // A changed row can cross any previously loaded cursor. Updates are selected
   // by identity from this same projection, independently of page membership.
   // Continue at the first unseen row, including a new gap above an old cursor.
-  const pageIDs=new Set(items.map(row=>row.id));
+  const pageIDs=new Set(items.map(row=>row.id)),present=new Set(rows.map(row=>row.id));
   return {items,updates:rows.filter(row=>known.has(row.id)&&!pageIDs.has(row.id)),
     // This projection covers the complete snapshot, unlike the returned page.
     // SDK grouping can replace a raw transfer with its Lightning receipt.
     removed:ids.filter(id=>!present.has(id)),
-    next:missing<0?undefined:missing===0?"~":activityCursor(sorted[missing-1])};
+    next:missing<0?undefined:missing===0?"~":sorted[missing-1].key};
 }
 export function walletActivityReader(account:string,history:ReturnType<typeof arkHistory>,records:()=>ActivityRecords,wallet?:Pick<Wallet,"walletRepository">&Partial<Pick<Wallet,"indexerProvider">>,changed=()=>{}){
   type Metadata={eventID:string;observed?:string[]}|undefined;
@@ -308,7 +337,7 @@ export function walletActivityReader(account:string,history:ReturnType<typeof ar
       reconcile();
     });
   }
-  return {async read({before,refresh,ids,tradeTxids=[],tradeSpends=[]}:ActivityRequest):Promise<WalletActivityPage>{
+  return {async read({before,refresh,ids,history:forward,tradeTxids=[],tradeSpends=[]}:ActivityRequest):Promise<WalletActivityPage>{
     if(closed)throw new Error("Wallet session changed.");
     if(refresh)history.invalidate();
     const transactions=await history.read();
@@ -325,7 +354,11 @@ export function walletActivityReader(account:string,history:ReturnType<typeof ar
       projection=[...walletActivity(transactions,covered).filter(row=>!intentIDs.has(row.id)),...lightning?.rows??[],...intents];
       inputs=next;
     }
-    const page=activityPage(projection,before,ids);
+    const page=forward?{
+      items:orderedActivity(uncoveredActivity(projection,new Set(forward.covered)),before)
+        .slice(0,pageSize+1).map(entry=>entry.row),
+      updates:[],removed:[],
+    }:activityPage(projection,before,ids);
     const wanted=new Set(tradeTxids);
     const observedTransactions:{id:string;createdAt?:number}[]=transactions.filter(tx=>wanted.has(activityID(tx))).map(tx=>({id:activityID(tx),createdAt:tx.createdAt}));
     for(const operation of operations)if(wanted.has(operation.id)&&operation.status==="observed"&&!observedTransactions.some(row=>row.id===operation.id))observedTransactions.push({id:operation.id});
@@ -340,8 +373,17 @@ export function walletActivityReader(account:string,history:ReturnType<typeof ar
       if(refresh){const value=tradeReads.get(spend.id)!;value.after=0;value.attempt=0;value.dirty=true;}
     }
     if(newer||refresh)reconcile();
-    for(const value of tradeReads.values())if(value.observed)observedTransactions.push({id:value.spend.id});
+    const bindings=[...tradeReads.values()];
+    // A one-shot reader closes after this reply. Give the current observation
+    // pass a bounded chance to contribute. Live views wake on changes instead.
+    if(forward&&tradeWork&&nextSpends.length){
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try{await Promise.race([tradeWork,new Promise<void>(resolve=>{timer=setTimeout(resolve,250);})]);}
+      finally{clearTimeout(timer);}
+    }
     if(closed)throw new Error("Wallet session changed.");
+    for(const value of bindings)if(value.observed&&tradeReads.get(value.spend.id)===value)
+      observedTransactions.push({id:value.spend.id});
     return {...page,observedTransactions};
   },tradeHint(script?:string){
     for(const value of tradeReads.values())if(!script||value.spend.inputs.some(input=>input.script===script)){value.after=0;value.attempt=0;value.dirty=true;}

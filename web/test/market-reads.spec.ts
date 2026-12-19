@@ -19,6 +19,20 @@ test("an overdue disputed trade keeps background renewal quiet and recovers with
   expect(result).toEqual({quiet:true,actionable:true,recoveryOpened:true,checks:3,cleared:true});
 });
 
+test("at expiry both maker views allow withdrawal and reject stale renewal with a retired provider key",async({page,moduleURL})=>{
+  await page.goto(moduleURL);
+  const rows=await page.evaluate(async()=>{const {expiredOfferProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return expiredOfferProbe();});
+  expect(rows).toHaveLength(16);
+  for(const row of rows){
+    const available=[row.expired?"Withdraw now":"Close offer"];
+    if(row.scenario==="loaded")available.push(row.expired?"Renew offer":row.scene==="listed"?"Pause offer":"Resume offer");
+    available.sort();
+    expect(row.list,JSON.stringify(row)).toEqual(available);
+    expect(row.room,JSON.stringify(row)).toEqual(available);
+    expect(row.calls,JSON.stringify(row)).toEqual(available.includes("Renew offer")?["rate","renew_offer"]:[]);
+  }
+});
+
 test("offer controls retry the saved action even before pending membership arrives",async({page,moduleURL})=>{
   await page.goto(moduleURL);
   const result=await page.evaluate(async()=>{const {offerAvailabilityProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return offerAvailabilityProbe();});
