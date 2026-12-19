@@ -1,7 +1,7 @@
-import {releaseIdentity,webRelease,releaseDescriptor,requireReleaseIdentity} from "./release";
+import {releaseIdentity,webRelease,releaseDescriptor,requireReleaseIdentity,verifyRelayDeployment} from "./release";
 import {ARKET_RUMOR_KIND, matchesRumor, rumorTags, type MessageType} from "./arket-rumor";
 import {timings} from "./wallet/timings";
-import {relayHints,retryDelay,noteServiceRelayActivity,verifyRelayDeployment} from "./wallet/recovery";
+import {relayHints,retryDelay,noteServiceRelayActivity} from "./wallet/recovery";
 import {finalizeEvent,generateSecretKey,getPublicKey,verifyEvent,type Event} from "nostr-tools/pure";
 import {createRumor,createSeal} from "nostr-tools/nip59";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";

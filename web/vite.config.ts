@@ -1,6 +1,7 @@
 import {parseWebProxyPreview,parseWebRelease} from "./src/release.ts";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { moduleWorkers } from "./module-workers.ts";
 import { compressWeb } from "./compress.ts";
@@ -8,6 +9,10 @@ import { helpMarkdown } from "./help-markdown.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig(({mode}) => {
+  // Vite copies public assets regardless of Git ignore rules.
+  const recording=readdirSync(new URL("./public/", import.meta.url), {recursive:true,encoding:"utf8"})
+    .find(path=>/\.(mp4|m4v|webm|mov|mkv|avi|mpg|mpeg|wmv|flv|ogv|m2ts|mts|mxf|vob|asf|3g2|3gp|gif)$/i.test(path));
+  if(recording)throw new Error(`Move the recording out of web/public before building: ${recording}`);
   const release=process.env.ARKET_WEB_RELEASE===undefined?null:parseWebRelease(process.env.ARKET_WEB_RELEASE);
   const proxyPreview=process.env.ARKET_WEB_PROXY_PREVIEW===undefined?null:parseWebProxyPreview(process.env.ARKET_WEB_PROXY_PREVIEW);
   const nativeBackupAuthRelays=mode==="native"?JSON.parse(process.env.ARKET_NATIVE_BACKUP_AUTH_RELAYS??"{}"):{};

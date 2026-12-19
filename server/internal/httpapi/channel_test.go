@@ -296,7 +296,7 @@ func TestServiceConfigurationTransportObservations(t *testing.T) {
 	defer direct.Close()
 	script := `const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));let counting=false,sentAt=0,replyAt=0,ackAt=0;const timeline=[],mark=phase=>{if(timeline.length<128)timeline.push([Math.round(performance.now()),phase]);};const counts={sent:{},received:{},sentBytes:0,receivedBytes:0};const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{constructor(...args){super(...args);this.addEventListener('message',event=>{const value=String(event.data),kind=JSON.parse(value)[0];mark('receive_'+kind);if(!counting)return;if(kind==='EVENT')replyAt=performance.now();if(kind==='OK')ackAt=performance.now();counts.received[kind]=(counts.received[kind]??0)+1;counts.receivedBytes+=Buffer.byteLength(value);});}send(value){mark('send_'+JSON.parse(String(value))[0]);if(counting){const kind=JSON.parse(String(value))[0];if(kind==='EVENT')sentAt=performance.now();counts.sent[kind]=(counts.sent[kind]??0)+1;counts.sentBytes+=Buffer.byteLength(String(value));}return super.send(value);}};const {CoordinatorChannel}=await import('./web/src/service.ts');const channel=new CoordinatorChannel(input.connection);try{mark('channel_created');const http=async()=>{const response=await fetch(input.url);if(!response.ok)throw Error('read');return response.json();};const check=(a,b)=>{if(JSON.stringify(a)!==JSON.stringify(b))throw Error('different application results');};check(await http(),await channel.call('configuration'));mark('warmup_complete');const samples={http:[],nostr:[]};for(let i=0;i<5;i++){let a,b;for(const transport of i%2?['nostr','http']:['http','nostr']){const start=performance.now();const value=transport==='http'?await http():await channel.call('configuration');samples[transport].push(performance.now()-start);if(transport==='http')a=value;else b=value;}check(a,b);}await new Promise(resolve=>setTimeout(resolve,50));const heapBefore=process.memoryUsage().heapUsed;const {timings}=await import('./web/src/wallet/timings.ts');const before={...timings};counting=true;await channel.call('configuration');await new Promise(resolve=>setTimeout(resolve,50));counting=false;console.log(JSON.stringify({fixture:'same current public configuration handler',pairs:5,samplesMs:samples,trafficPass:counts,sendToAuthenticatedReplyFrameMs:replyAt-sentAt,relayAckMs:ackAt-sentAt,transportMs:Object.fromEntries(['serviceWrapMs','serviceVerifyMs','serviceWriteMs','serviceReplyReads','serviceCursorReads'].map(k=>[k,timings[k]-before[k]])),sampledHeapBefore:heapBefore,sampledHeapAfter:process.memoryUsage().heapUsed,peakHeapMeasured:false,settlementMeasured:false}));}catch(error){console.error(JSON.stringify({fixture:'configuration failure phases',error:error.name,timeline}));throw error;}finally{channel.close();}`
 	input, _ := json.Marshal(map[string]any{"connection": channel.Connection, "url": direct.URL})
-	command := walletfixture.ServiceCommand(ctx, channel.Connection.Service, script)
+	command := walletfixture.ServiceCommand(ctx, channel.Connection, script)
 	command.Stdin = strings.NewReader(string(input))
 	result, err := command.CombinedOutput()
 	if err != nil {
@@ -479,7 +479,7 @@ try{
 }finally{subscription?.close();pool.destroy();closed.destroy();for(const key of keys)key.fill(0);delay.disable();console.log(JSON.stringify({timeline,eventLoopMaxMs:delay.max/1e6,wrapMs:timings.serviceWrapMs,verifyMs:timings.serviceVerifyMs,writeMs:timings.serviceWriteMs}));}
 `
 	input, _ := json.Marshal(map[string]any{"connection": channel.Connection, "secrets": secrets})
-	command := walletfixture.ServiceCommand(ctx, channel.Connection.Service, script)
+	command := walletfixture.ServiceCommand(ctx, channel.Connection, script)
 	command.Stdin = strings.NewReader(string(input))
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatal("control read blocked by occupied effects", err, string(output))
@@ -682,7 +682,7 @@ const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
  constructor(...args){super(...args);this.addEventListener('open',()=>mark('socket_open'));this.addEventListener('message',event=>{const frame=JSON.parse(String(event.data));mark('receive_'+frame[0]+(frame[0]==='EVENT'&&frame[2].tags.some(t=>t[0]==='e')?'_reply':''));});}
  send(value){mark('send_'+JSON.parse(String(value))[0]);return super.send(value);}
 };`
-		command := walletfixture.ServiceCommand(commandCtx, channel.Connection.Service, "("+"async()=>{"+trace+"try{"+script+"}finally{console.log(JSON.stringify({timeline}));}})().then(()=>process.exit(0),error=>{console.error(error.name);process.exit(1)});")
+		command := walletfixture.ServiceCommand(commandCtx, channel.Connection, "("+"async()=>{"+trace+"try{"+script+"}finally{console.log(JSON.stringify({timeline}));}})().then(()=>process.exit(0),error=>{console.error(error.name);process.exit(1)});")
 		command.Stdin = strings.NewReader(string(input))
 		if output, err := command.CombinedOutput(); err != nil {
 			channel.mu.Lock()

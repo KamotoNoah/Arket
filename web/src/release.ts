@@ -18,8 +18,17 @@ const browserLocation=globalThis.location;
 export const webRelease:WebRelease|null=fixedRelease??(proxyPreview&&browserLocation?.protocol==="https:"
   ?{...proxyPreview,origin:browserLocation.origin}:null);
 
-declare const __ARKET_NATIVE_IDENTITY__:ReleaseIdentity|null;
+declare const __ARKET_NATIVE_IDENTITY__:(ReleaseIdentity & {relays:string[]})|null;
 export const releaseIdentity=webRelease ?? (typeof __ARKET_NATIVE_IDENTITY__==="undefined"?null:__ARKET_NATIVE_IDENTITY__);
+
+// Local development uses ephemeral ports. A pinned build must opt in to the
+// exact loopback route instead of guessing the deployment from its port.
+export function verifyRelayDeployment(url:URL, release:typeof releaseIdentity=releaseIdentity){
+  if(!release||!/(?:^|\.)localhost\.?$|^127\.(?:\d+\.){2}\d+$|^\[::(?:1|ffff:7f[0-9a-f]{2}:[0-9a-f]+)\]$/.test(url.hostname))return;
+  if("origin" in release && url.href===release.origin.replace(/^https:/,"wss:")+"/relay")return;
+  if("relays" in release && release.relays.some(route=>new URL(route).href===url.href))return;
+  throw new Error("Use a relay for this Arket deployment.");
+}
 
 function validReleaseIdentity(value:ReleaseIdentity){
   return ["mutinynet","mainnet"].includes(value.network)&&

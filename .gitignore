@@ -108,7 +108,13 @@ arket-diagnostics-*.json
 *.[fF][lL][vV]
 *.[oO][gG][vV]
 *.[mM]2[tT][sS]
-*.MTS
+*.[mM][tT][sS]
+# The wallet also uses .mts for TypeScript modules and declarations.
+!/web/src/**/*.mts
+*.[mM][xX][fF]
+*.[vV][oO][bB]
+*.[aA][sS][fF]
+*.3[gG]2
 *.3[gG][pP]
 *.[gG][iI][fF]
 

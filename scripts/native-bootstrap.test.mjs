@@ -13,11 +13,15 @@ test("local configuration and signing files stay out of Git and native staging",
   const source = join(root, "input");
   const stage = join(root, "stage");
   const privateFiles = [
-    ".work/film.mp4", ".local/profile/wallet.db", ".settings/session.json",
+    "walkthrough.mp4", "assets/Demo.MOV", "docs/test.webm", "web/public/capture.MkV",
+    "camera/export.mts", "web/public/demo.MtS", "demo.MXF", "trailer.VOB",
+    "notes/draft.md", "marketing/plan.md", "recordings/cut.txt", "videos/index.html",
+    "wallets/sample/Current", "profiles/user/History", "release.json", "source.bundle",
+    "native/ios/dev.mobileprovision", "local.apk", "signer.nsec", "arket-preview.tar.gz", ".work/film.mp4", ".local/profile/wallet.db", ".settings/session.json",
     ".env", ".env.local", "operator/arbiter.key.standing", "operator/arbiter.key.service",
     "operator/signing.p12", "operator/secret.token", "web/playwright-report/data.zip",
   ];
-  const shared = ["web/src/main.tsx", "scripts/native-bootstrap.mjs"];
+  const shared = ["web/src/main.tsx", "web/src/entry.mts", "web/src/ui/catalog.d.mts", "scripts/native-bootstrap.mjs", "patches/sdk.tgz", "market.example.jsonc"];
   for (const name of [...privateFiles, ...shared, ".github/workflows/checks.yml", ".env.example"]) {
     const file = join(source, name);
     mkdirSync(dirname(file), { recursive: true });
@@ -37,6 +41,8 @@ test("local configuration and signing files stay out of Git and native staging",
     t.diagnostic("Skipped the native staging check because rsync is unavailable.");
     return;
   }
+  mkdirSync(join(stage, "web/public"), { recursive: true });
+  writeFileSync(join(stage, "web/public/capture.MkV"), "stale");
   const copy = fileURLToPath(new URL("native-web.sh", import.meta.url));
   run("bash", ["-euc", 'source "$1"; copy_build_source "$PWD" "$2"', "stage", copy, stage]);
   for (const name of privateFiles) assert.equal(existsSync(join(stage, name)), false, name);

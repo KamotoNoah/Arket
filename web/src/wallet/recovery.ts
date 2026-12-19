@@ -17,7 +17,7 @@ import {gzipSync} from "fflate";
 import {decodeGzipText} from "../gzip";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR,NETWORK,hex,toBase64,fromBase64} from "../protocol";
-import {backupAuthTags} from "../release";
+import {backupAuthTags,verifyRelayDeployment} from "../release";
 
 const KIND = 78;
 const DOMAIN = "arket.recovery.v2";
@@ -66,11 +66,6 @@ type AuthSigner=(event:EventTemplate)=>Promise<VerifiedEvent>;
 type HintRetry={after:(relay:string)=>number;failed:(relay:string)=>void;ready:(relay:string)=>void;
   authenticate?:(relay:string,connection:Awaited<ReturnType<SimplePool["ensureRelay"]>>)=>Promise<unknown>};
 const authenticationRequired=(reason:string)=>/^(?:ERROR:\s*)?auth-required:/.test(reason);
-export function verifyRelayDeployment(url:URL) {
-  if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname.replace(/\.$/,"")))return;
-  const siblingPorts=NETWORK==="mainnet"?["8195","8196"]:["9101","9102"];
-  if(siblingPorts.includes(url.port))throw new Error("Use a relay for this Arket deployment.");
-}
 export function validateReplicas(relays: string[]): string[] {
   if (relays.length < 2 || relays.length > 3)
     throw new Error("Configure two or three different recovery relays.");

@@ -44,9 +44,10 @@ func TestNativeStoredMultipartRequestResumesAfterServiceReconnect(t *testing.T) 
 	key := nostr.Generate()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	script := `const input=JSON.parse((await import('node:fs')).readFileSync(process.argv[1],'utf8'));const {CoordinatorChannel,serviceAttemptEvents}=await import('./web/src/service.ts');const c=new CoordinatorChannel(input);try{const started=performance.now();const relay=await c.pool.ensureRelay(input.relays[0]);const attempt=c.prepare('configuration',{padding:'x'.repeat(7*1024*1024)});attempt.retry=true;const prepared=performance.now();await Promise.all(Array.from(serviceAttemptEvents(attempt,c.secret)).map(event=>c.pool.publish(input.relays,event,{maxWait:20000})[0]));console.log(JSON.stringify({stored:attempt.seals.length,prepareMs:prepared-started,wrapAndStoreMs:performance.now()-prepared}));await new Promise(resolve=>process.stdin.once('data',resolve));const resumed=performance.now();const result=await c.send(attempt);if(result.status!==200)throw Error('no admitted result');console.log(JSON.stringify({restored:result.status,resumeMs:performance.now()-resumed}));}finally{c.close();}`
-	path := nativeConnectionFile(t, key.Public(), strings.Split(relay, ","))
-	cmd := walletfixture.ServiceCommand(ctx, key.Public().Hex(), script, path)
+	script := `const input=globalThis.__ARKET_NATIVE_IDENTITY__;const {CoordinatorChannel,serviceAttemptEvents}=await import('./web/src/service.ts');const c=new CoordinatorChannel(input);try{const started=performance.now();const relay=await c.pool.ensureRelay(input.relays[0]);const attempt=c.prepare('configuration',{padding:'x'.repeat(7*1024*1024)});attempt.retry=true;const prepared=performance.now();await Promise.all(Array.from(serviceAttemptEvents(attempt,c.secret)).map(event=>c.pool.publish(input.relays,event,{maxWait:20000})[0]));console.log(JSON.stringify({stored:attempt.seals.length,prepareMs:prepared-started,wrapAndStoreMs:performance.now()-prepared}));await new Promise(resolve=>process.stdin.once('data',resolve));const resumed=performance.now();const result=await c.send(attempt);if(result.status!==200)throw Error('no admitted result');console.log(JSON.stringify({restored:result.status,resumeMs:performance.now()-resumed}));}finally{c.close();}`
+	cmd := walletfixture.ServiceCommand(ctx, wire.ServiceConnection{
+		Coordinator: market.Coordinator, Network: market.Network, Service: key.Public().Hex(), Relays: strings.Split(relay, ","),
+	}, script)
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
 	stderr, _ := os.Create(t.TempDir() + "/stderr")
