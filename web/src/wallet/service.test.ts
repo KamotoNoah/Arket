@@ -276,6 +276,66 @@ test("multipart service admission reserves completion capacity and resumes defer
  assert.equal(completed,3);assert.ok(refused>0);key.fill(0);receiver.fill(0);
 });
 
+test("a complete reply needs no multipart reservation and expired groups have no missing positions", t=>{
+ const key=generateSecretKey(),receiver=generateSecretKey(),pub=getPublicKey(receiver);
+ const packets=(value:ServiceResponse)=>wrapServiceReply(value,key,pub).map(e=>openService(e,receiver,getPublicKey(key))!);
+ const full=replyFixture({value:"x".repeat(40000)}),small=replyFixture({ok:true});
+ const group=packets(full),first=group[0]!,packet=packets(small)[0]!;
+ const assembly=new ServiceAssembly(group.length*16000);
+ assert.equal(assembly.add(first.author,first.part),undefined);
+ assert.deepEqual(assembly.add(packet.author,packet.part),small);
+ assert.equal(assembly.missing(first.author,full.id).length,group.length-1);
+ t.mock.timers.enable({apis:["Date"],now:(first.part.e+1)*1000});
+ assert.deepEqual(assembly.missing(first.author,full.id),[]);
+});
+
+test("cancelled one-shot reads release their incomplete reply reservations",async()=>{
+ const f=await fixture(),abort=new AbortController();
+ const pending=f.channel.call("configuration",{},abort.signal);
+ const rejected=assert.rejects(pending,{name:"AbortError"});
+ try{
+  await until(()=>f.requests.length===1);
+  const request=f.requests[0]!,author=f.channel.connection.service;
+  const value={...replyFixture({text:"x".repeat(40000)}),id:request.id,service:author,digest:serviceRequestDigest(request)};
+  const packets=wrapServiceReply(value,f.key,request.reply);
+  const assembly=f.channel["assembly"];
+  f.relay.publish(packets[0]!);
+  await until(()=>assembly.missing(author,request.id).length===packets.length-1);
+  abort.abort();
+  await rejected;
+  assert.deepEqual(assembly.missing(author,request.id),[]);
+ }finally{abort.abort();await f.close();}
+});
+
+test("a change page cannot move backwards, replay out of order, or ask for the same page forever",async()=>{
+ const f=await fixture();
+ const change={kind:"chat_changed",trade_id:crypto.randomUUID()};
+ const errors:Error[]=[],accepted:string[]=[];
+ const stop=f.channel.observe("4",e=>accepted.push(e.trade_id),err=>{if(err)errors.push(err);});
+ try{
+  const invalid=[
+   {events:[{seq:"5",change},{seq:"7",change}],cursor:"6",more:false},
+   {events:[{seq:"6",change},{seq:"5",change}],cursor:"6",more:false},
+   {events:[],cursor:"4",more:true},
+   {events:[],cursor:"3",more:false},
+   {events:[{seq:"5",change}],cursor:"5",more:"false"},
+  ];
+  for(const [i,page] of invalid.entries()){
+   if(i)f.channel.resume();
+   await until(()=>f.requests.length>i);
+   assert.equal(JSON.parse(f.requests[i]!.payload).after,"4");
+   f.reply(f.requests[i]!,page);
+   await until(()=>errors.length>i||accepted.length>0||f.requests.length>i+1);
+   assert.deepEqual(accepted,[]);
+   assert.equal((errors[i] as {code?:string})?.code,"invalid_cursor");
+  }
+  f.channel.resume();
+  await until(()=>f.requests.length>invalid.length);
+  f.reply(f.requests.at(-1)!,{events:[{seq:"5",change}],cursor:"9",more:false});
+  await until(()=>accepted.length===1);
+ }finally{stop();await f.close();}
+});
+
 test("an idle market defers more pages and resumes at the last verified cursor",async()=>{
  const f=await fixture();
  let idle=false,states=0,events=0;

@@ -251,20 +251,34 @@ export function openService(
   }
 }
 
+function verifiedMessage(text:string,group:string){
+  if (text.length > MAX_MESSAGE_CHARS || digest(text) !== group)
+    throw new Error("Service response failed verification.");
+  return fromBase64(text);
+}
+
 export class ServiceBackpressure extends Error {}
 export class ServiceAssembly {
   private groups = new Map<string, { parts: Map<number, string>; n: number; e: number; r?: string }>();
   private reserved = 0;
   constructor(private bound = 64 * 1024 * 1024) {}
-  protected assemble(author: string, p: Part) {
+  prune(abandoned?: string) {
+    const before = this.groups.size;
+    if (!before) return false;
     const now = Math.floor(Date.now() / 1000);
     for (const [id, g] of this.groups)
-      if (g.e < now) {
+      if (g.e < now || (abandoned !== undefined && g.r === abandoned)) {
         this.reserved -= g.n * PART_CHARS;
         this.groups.delete(id);
       }
+    return this.groups.size < before;
+  }
+  protected assemble(author: string, p: Part) {
+    this.prune();
     const id = author + p.g;
     let g = this.groups.get(id);
+    // Hints and complete replies never occupy the multipart queue.
+    if (!g && p.n === 1) return verifiedMessage(p.t, p.g);
     if (!g) {
       if (this.groups.size >= 64 || this.reserved + p.n * PART_CHARS > this.bound)
         throw new ServiceBackpressure("Service buffer busy. Retry the saved request.");
@@ -279,9 +293,7 @@ export class ServiceAssembly {
     const text = Array.from({ length: g.n }, (_, i) => g.parts.get(i)!).join("");
     this.groups.delete(id);
     this.reserved -= g.n * PART_CHARS;
-    if (text.length > MAX_MESSAGE_CHARS || digest(text) !== p.g)
-      throw new Error("Service response failed verification.");
-    return fromBase64(text);
+    return verifiedMessage(text, p.g);
   }
   add(author: string, p: Part): unknown {
     const data=this.assemble(author,p);
@@ -292,6 +304,7 @@ export class ServiceAssembly {
       :new TextDecoder("utf-8",{fatal:true}).decode(data));
   }
   missing(author: string, reply: string) {
+    this.prune();
     for (const [id, g] of this.groups)
       if (id.startsWith(author) && g.r === reply)
         return Array.from({ length: g.n }, (_, i) => i).filter((i) => !g.parts.has(i));
@@ -303,6 +316,26 @@ export class ServiceAssembly {
   }
 }
 export class ServiceError extends Error{constructor(public status:number,public code:string,message:string){super(message);}}
+type ChangePage = {events:{seq:string;change:import("./protocol").Change}[];cursor:string;more:boolean};
+const sequence = (value:string)=>typeof value==="string" && /^(0|[1-9][0-9]{0,17})$/.test(value);
+
+// Check the whole page before publishing a single change. A complete page
+// may skip invisible events. An unfinished one must make visible progress.
+function validPage(page:ChangePage,after:string){
+  if(!page || !Array.isArray(page.events) || page.events.length>100 || typeof page.more!=="boolean" ||
+     !sequence(page.cursor) || !sequence(after))return false;
+  let position=BigInt(after);
+  const end=BigInt(page.cursor);
+  if(end<position)return false;
+  for(const event of page.events){
+    if(!event?.change || !sequence(event.seq))return false;
+    const next=BigInt(event.seq);
+    if(next<=position || next>end)return false;
+    position=next;
+  }
+  return !page.more || (page.events.length>0 && position===end);
+}
+
 type ServiceRelay=Awaited<ReturnType<SimplePool["ensureRelay"]>>;
 type ServiceRoute={connection?:ServiceRelay;frames:number;gap:boolean;ready?:boolean};
 export type ServiceAttempt={request:ServiceRequest;seals:string[];route:ServiceConnection;sessionBinding?:string;retry?:true};
@@ -362,7 +395,7 @@ export class CoordinatorChannel{
   const work=(async()=>{
    const challenge=await this.call<{nonce:string;network:string;coordinator:string}>("challenge");identity.guard();
    if(challenge.network!==NETWORK||challenge.coordinator!==COORDINATOR)throw new Error("Unexpected platform.");
-   const response=await this.send(this.prepare("authenticate",{nonce:challenge.nonce,public_key:identity.actor,signature:identity.sign(challenge.nonce)}));identity.guard();
+   const response=await this.once("authenticate",{nonce:challenge.nonce,public_key:identity.actor,signature:identity.sign(challenge.nonce)});identity.guard();
    if(response.status!==200)throw new ServiceError(response.status,"session_required","Reconnect to renew trade access.");
    const result=JSON.parse(response.payload);if(typeof result.token!=="string"||!result.session)throw new Error("Invalid service session.");
    this.session=result.token;this.sessionReceipt={...response,payload:JSON.stringify(result.session)};
@@ -395,7 +428,7 @@ export class CoordinatorChannel{
  async read(operation:"trade"|"snapshot"|"chat"|"case_chat",payload:unknown,authorize:()=>Promise<unknown>,guard:()=>void=()=>{}){
   for(let retry=0;retry<2;retry++){
    guard();if(this.identity)await this.authenticateSession();await authorize();guard();this.identity?.guard();const token=this.session;
-   const response=await this.send(this.prepare(operation,payload));guard();this.identity?.guard();
+   const response=await this.once(operation,payload);guard();this.identity?.guard();
    if(this.session===token&&response.status!==401)return response;
    if(retry){if(this.session!==token)throw new Error("Service session changed. Retry the read.");return response;}
    if(response.status===401&&this.session===token&&this.identity)this.invalidateSession();
@@ -423,12 +456,15 @@ export class CoordinatorChannel{
   let value:ServiceResponse|undefined;
   try{value=this.assembly.add(opened.author,opened.part) as ServiceResponse|undefined;}catch(error){if(error instanceof ServiceBackpressure&&replyID){const pending=this.pending.get(replyID);if(pending){pending.deferred=true;if(pending.probe)pending.probe.deferred++;}}return;}
   if(!value)return;
-  for(const [id,pending]of this.pending)if(pending.deferred){pending.deferred=false;this.readReply(id);}
+  this.resumeDeferred();
   if(value.protocol!=="arket.service.v1"||value.network!==NETWORK||value.service!==this.connection.service)return;
   if((value.operation==="hint")!==(opened.type==="hint")||typeof value.status!=="number")return;
   if(value.operation==="hint"){for(const hint of this.hints.keys())hint();return;}
   const pending=this.pending.get(value.id);if(!pending||value.digest!==pending.binding||value.operation!==pending.request.operation)return;
   pending.resolve(value);
+ }
+ private resumeDeferred(){
+  for(const [id,pending]of this.pending)if(pending.deferred){pending.deferred=false;this.readReply(id);}
  }
  private readReply(id:string){
   const pending=this.pending.get(id);if(!pending||this.closed)return;if(pending.reading){pending.again=true;return;}pending.reading=true;
@@ -539,8 +575,14 @@ export class CoordinatorChannel{
   try{if(retry)this.readReply(attempt.request.id);publish();const result=await response;this.finish(probe,result.status>=400?"refused":"ok",result.status);if(result.status===401&&attempt.request.session===this.session)this.invalidateSession();return result;}
   finally{clearTimeout(catchUp);this.finish(probe,"ended");signal.removeEventListener("abort",abort);abortPublication.abort();this.pending.delete(id);this.pendingBytes-=pendingBytes;if(!this.pending.size)noteServiceRelayActivity(attempt.route.relays,0);}
  }
+ // Unlike a retained attempt, an ordinary read never reuses this request ID.
+ private async once(operation:ServiceOperation,payload:unknown,signal?:AbortSignal){
+  const attempt=this.prepare(operation,payload);
+  try{return await this.send(attempt,signal);}
+  finally{if(this.assembly.prune(attempt.request.id))this.resumeDeferred();}
+ }
  async call<T>(operation:ServiceOperation,payload:unknown={},signal?:AbortSignal):Promise<T>{
-  const response=await this.send(this.prepare(operation,payload),signal);
+  const response=await this.once(operation,payload,signal);
   let result;try{result=JSON.parse(response.payload);}catch{throw new Error("The authenticated service reply was unreadable. Saved work is retained.");}
   if(response.status>=400)throw new ServiceError(response.status,result.code??"unavailable",result.message??"The trade service could not complete this request.");
   return (response.status===204?undefined:result) as T;
@@ -566,12 +608,11 @@ export class CoordinatorChannel{
      for(const route of this.routes.values())route.gap=false;
      timings.serviceCursorReads++;
      const callAt=performance.now();
-     const page=await this.call<{events:{seq:string;change:import("./protocol").Change}[];cursor:string;more:boolean}>("changes",{after:cursor},abort.signal);
-     diagnosticStage("service.cursor",callAt,{events:page.events.length,more:page.more?1:0});
+     const page=await this.call<ChangePage>("changes",{after:cursor},abort.signal);
      if(!owned())return;
-     if(!/^[0-9]+$/.test(page.cursor)||BigInt(page.cursor)<BigInt(cursor))throw new ServiceError(400,"invalid_cursor","Invalid market cursor.");
+     if(!validPage(page,cursor))throw new ServiceError(400,"invalid_cursor","Invalid market cursor.");
+     diagnosticStage("service.cursor",callAt,{events:page.events.length,more:page.more?1:0});
      for(const event of page.events){
-      if(BigInt(event.seq)<=BigInt(cursor))continue;
       const {detail,update}=event.change;
       if(detail&&(event.change.kind!=="trade_changed"||update?.source!=="peer"||update.seq!==event.seq||detail.event_seq!==event.seq))
         delete event.change.detail;
