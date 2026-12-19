@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Reproduce the stock Arti arm64 executable used by the Android build.
 set -euo pipefail
+source "$(dirname "$0")/native-web.sh"
 export ARKET_ARTIFACTS
 ARKET_ARTIFACTS=$(node "$(dirname "$0")/artifact-root.mjs")
 artifacts=$ARKET_ARTIFACTS
@@ -21,7 +22,8 @@ sources=("$CARGO_HOME"/registry/src/index.crates.io-*/"arti-$version")
 [[ ${#sources[@]} == 1 && -f ${sources[0]}/Cargo.lock ]] || { echo 'Missing locked Arti source.' >&2; exit 1; }
 source_dir="$artifacts/android-arti-source"
 rsync -a --delete "${sources[0]}/" "$source_dir/"
-cargo rustc --manifest-path "$source_dir/Cargo.toml" --locked --release --target aarch64-linux-android \
+flags=$(cd "$source_dir" && native_path_flags)
+cargo --config "target.'cfg(target_os = \"android\")'.rustflags=$flags" rustc --manifest-path "$source_dir/Cargo.toml" --locked --release --target aarch64-linux-android \
   --no-default-features --features tokio,rustls-ring,static-sqlite,compression,harden,onion-service-client,hsc \
   --bin arti -- -C link-arg=-Wl,-z,max-page-size=16384
 binary="$CARGO_TARGET_DIR/aarch64-linux-android/release/arti"
@@ -29,5 +31,6 @@ stage=$(mktemp -d "$artifacts/native-android/.arti.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 "$tools/llvm-strip" --strip-unneeded -o "$stage/arti" "$binary"
 "$tools/llvm-readelf" -l "$stage/arti" | awk '$1=="LOAD" {n++;if ($NF!="0x4000") bad++} END{exit (!n||bad)}'
+verify_native_paths "$stage/arti" "$source_dir"
 mv -f -- "$stage/arti" "$artifacts/native-android/arti"
 printf 'Android Arti: %s/native-android/arti\n' "$artifacts"

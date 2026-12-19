@@ -24,6 +24,10 @@ source_dir="$artifacts/native-android-source"
 exec 9>"$artifacts/native-build.lock"
 flock -n 9 || { echo 'Another native build is running.' >&2; exit 1; }
 source "$repo/scripts/native-web.sh"
+if [[ -n "$arti" ]] && ! verify_native_paths "$arti" "$artifacts/android-arti-source"; then
+  echo 'Rebuild ARKET_ANDROID_ARTI with bash scripts/build-android-arti.sh.' >&2
+  exit 1
+fi
 prepare_native_web "$bootstrap" "$source_dir"
 if [[ -z "$arti" ]] && node -e 'process.exit(require("./.local/native-service.json").torRelays?.length ? 0 : 1)'; then
   echo 'Installed Tor routes require the bundled Arti executable.' >&2; exit 1
@@ -43,8 +47,8 @@ expected_cli=$(node -p 'require(process.argv[1]).dependencies["@tauri-apps/cli"]
 mkdir -p .cargo
 printf "[target.'cfg(target_os = \"android\")']\nrustflags = %s\n" "$(native_path_flags)" > .cargo/config.toml
 cd native
-# The pinned CLI owns the generated scaffold. Reuse Gradle caches, not old manifest edits.
-if [[ ! -d gen/android ]]; then "$cli" android init --ci; fi
+# Recreate the project from the pinned CLI and keep Gradle's external cache.
+"$cli" android init --ci
 # The npm CLI's generated Gradle task invokes `node tauri` from native/.
 ln -sfn "$(realpath "$cli")" tauri
 app=gen/android/app
@@ -121,10 +125,7 @@ libraries=$(unzip -Z1 "$apk" | grep '^lib/.*\.so$' | LC_ALL=C sort)
 [[ "$libraries" == "$expected" ]] || { echo 'Unexpected native APK contents.' >&2; exit 1; }
 while IFS= read -r entry; do
   unzip -p "$apk" "$entry" > "$stage/library.so"
-  if [[ $entry == */libarket_installed.so ]] && grep -aFq -e "$CARGO_HOME/" -e "$CARGO_TARGET_DIR/" -e "$source_dir/" "$stage/library.so"; then
-    echo 'Local build paths remain in the Android wallet library.' >&2
-    exit 1
-  fi
+  verify_native_paths "$stage/library.so" "$source_dir"
   android_elf "$stage/library.so" || { echo "Wrong architecture or ELF alignment: $entry" >&2; exit 1; }
 done <<< "$libraries"
 mv -f -- "$apk" "$out"

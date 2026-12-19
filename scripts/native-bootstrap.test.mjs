@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -14,7 +14,7 @@ test("local configuration and signing files stay out of Git and native staging",
   const stage = join(root, "stage");
   const privateFiles = [
     "walkthrough.mp4", "assets/Demo.MOV", "docs/test.webm", "web/public/capture.MkV",
-    "camera/export.mts", "web/public/demo.MtS", "demo.MXF", "trailer.VOB",
+    "native/gen/android/app/src/main/java/Retired.kt", "camera/export.mts", "web/public/demo.MtS", "demo.MXF", "trailer.VOB",
     "notes/draft.md", "marketing/plan.md", "recordings/cut.txt", "videos/index.html",
     "wallets/sample/Current", "profiles/user/History", "release.json", "source.bundle",
     "native/ios/dev.mobileprovision", "local.apk", "signer.nsec", "arket-preview.tar.gz", ".work/film.mp4", ".local/profile/wallet.db", ".settings/session.json",
@@ -43,6 +43,13 @@ test("local configuration and signing files stay out of Git and native staging",
   }
   mkdirSync(join(stage, "web/public"), { recursive: true });
   writeFileSync(join(stage, "web/public/capture.MkV"), "stale");
+  const stale = join(stage, "native/gen/android/app/src/main/java/Retired.kt");
+  mkdirSync(dirname(stale), { recursive: true });
+  writeFileSync(stale, "old scaffold");
+  // A changed file can keep both its timestamp and its byte length.
+  mkdirSync(join(stage, "web/src"), { recursive: true });
+  writeFileSync(join(stage, "web/src/main.tsx"), "olddata");
+  for (const dir of [source, stage]) utimesSync(join(dir, "web/src/main.tsx"), 1, 1);
   const copy = fileURLToPath(new URL("native-web.sh", import.meta.url));
   run("bash", ["-euc", 'source "$1"; copy_build_source "$PWD" "$2"', "stage", copy, stage]);
   for (const name of privateFiles) assert.equal(existsSync(join(stage, name)), false, name);
@@ -312,4 +319,18 @@ test("installed builds reject unusable companion web descriptors before packagin
   const loopback = write(join(dir, "web"), {...web, relays:["ws://127.0.0.1:8196"]});
   const local = run("--check-alignment",loopback,write(join(dir, "linux"),linux),write(join(dir, "app"),android));
   assert.equal(local.status, 0, local.stderr);
+});
+
+test("native packaging checks both current and separately built Cargo binaries", t => {
+  const dir = mkdtempSync(join(tmpdir(), "arket-native-check-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL("native-web.sh", import.meta.url));
+  const check = text => {
+    const binary = join(dir, "fixture");
+    writeFileSync(binary, "\0" + text);
+    return spawnSync("bash", ["-euc", 'source "$1"; verify_native_paths "$2" "$3"', "check", script, binary, dir]);
+  };
+  for (const leaked of [dir+"/native/src/main.rs", "/build/native-cargo/registry/src/dep", "/build/android-arti-source/src/main.rs"])
+    assert.notEqual(check(leaked).status, 0);
+  assert.equal(check("cargo/registry/src/dep").status, 0);
 });

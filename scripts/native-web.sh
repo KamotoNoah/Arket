@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 copy_build_source() {
   # Hidden directories and ignored build inputs stay outside the staging tree.
-  rsync -a --delete --filter='R /web/public/***' --exclude='.*' --include='/web/src/**.mts' --exclude-from="$1/.gitignore" "$1/" "$2/"
+  # Reused stages may have same-size edits or files generated for a different network.
+  rsync -ac --delete --filter='R /web/public/***' --filter='R /native/gen/***' \
+    --exclude='.*' --include='/web/src/**.mts' --exclude-from="$1/.gitignore" "$1/" "$2/"
 }
 
 # Source from a native build. Installed apps ship the same validated frontend.
@@ -52,6 +54,17 @@ native_path_flags() {
   ' "${CARGO_HOME:-$HOME/.cargo}" "${CARGO_TARGET_DIR:-$PWD/native/target}"
 }
 
+# A separately compiled Arti can come from another build root.
+verify_native_paths() {
+  local file=$1 source=$2
+  [[ -f "$file" && -r "$file" ]] || { echo "Cannot read ${file##*/}." >&2; return 1; }
+  if LC_ALL=C grep -aFq -e "${CARGO_HOME:-$HOME/.cargo}/" -e "${CARGO_TARGET_DIR:-$source/native/target}/" \
+      -e "$source/" -e '/native-cargo/registry/src/' -e '/.cargo/registry/src/' -e '/android-arti-source/' "$file"; then
+    echo "Local Rust build paths remain in ${file##*/}." >&2
+    return 1
+  fi
+}
+
 build_linux_desktop() {
   local flags
   flags=$(native_path_flags) || return
@@ -60,6 +73,7 @@ build_linux_desktop() {
   build_native_release "${cargo[@]}" build "${profile[@]}" || return
   build_native_release "${cargo[@]}" test "${profile[@]}" --bins || return
   local dest="${CARGO_TARGET_DIR:-native/target}/release"
+  verify_native_paths "$dest/arket-desktop" "$PWD" || return
   install -m 755 native/install-links.sh "$dest/install-links.sh"
   install -m 644 native/icons/icon.png "$dest/arket-icon.png"
 }
