@@ -59,20 +59,32 @@ function ListContinuation({page,onMore,label="trades"}:{page:ListPage;onMore:()=
       {page.loading?`Loading ${label}...`:page.error?`Retry ${label}`:`More ${label}`}</Button>}
   </>;
 }
-export function OfferAvailabilityControls({trade,availability,offer}:{
-  trade:Trade;availability:OfferAvailability;offer:ReturnType<typeof offerActions>;
+const actionLabels={
+  discard:{ready:"Delete draft",pending:"Deleting draft…",status:"Deleting this unfunded draft…",retry:"The deletion result is unknown. Retry the saved action."},
+  pause:{ready:"Pause offer",pending:"Pausing...",status:"Pausing this offer...",retry:"Checking whether your offer paused. Retry the saved action to check its result."},
+  resume:{ready:"Resume offer",pending:"Resuming...",status:"Checking the deposit before resuming...",retry:"Checking whether your offer resumed. Retry the saved action to check its result."},
+};
+export function OfferAvailabilityControls({trade,availability,offer,onDiscard}:{
+  trade:Trade;availability:OfferAvailability;offer:ReturnType<typeof offerActions>;onDiscard?:()=>void;
 }){
-  const state=availability.state(trade.id),action=offer.change;
+  const state=availability.state(trade.id);
+  const confirmDiscard=offer.discard?onDiscard:undefined;
+  const action=confirmDiscard?"discard":offer.change;
   if(!action&&!state?.error)return null;
+  const label=action&&actionLabels[action];
+  const status=state?.pending?label?.status:state?.unknown?label?.retry:state?.error;
+  // Keep the dialog opener mounted through pending and retry states so the
+  // list can move focus to the next offer when this row disappears.
   return <div className="offer-availability">
-    {action&&<Button variant="secondary" aria-disabled={state?.pending||undefined} aria-busy={state?.pending||undefined}
-      onClick={()=>{if(!state?.pending)void availability.change(trade,action);}}>
-      {state?.pending?action==="discard"?"Deleting draft…":action==="pause"?"Pausing...":"Resuming...":state?.unknown?"Check saved result":action==="pause"?"Pause offer":"Resume offer"}
+    {action&&label&&<Button variant={action==="discard"?"quiet":"secondary"} aria-disabled={state?.pending||undefined} aria-busy={state?.pending||undefined}
+      onClick={()=>{
+        if(state?.pending)return;
+        if(confirmDiscard)confirmDiscard();
+        else void availability.change(trade,action);
+      }}>
+      {state?.pending?label.pending:state?.unknown?"Check saved result":label.ready}
     </Button>}
-    {(state?.pending||state?.unknown||state?.error)&&<p role="status" className="caption">
-      {state.pending?action==="discard"?"Deleting this unfunded draft…":action==="pause"?"Pausing this offer...":"Checking the deposit before resuming...":state.unknown?
-        action==="discard"?"The deletion result is unknown. Retry the saved action.":`Checking whether your offer ${action==="pause"?"paused":"resumed"}. Retry the saved action to check its result.`:state.error}
-    </p>}
+    {status&&<p role="status" className="caption">{status}</p>}
   </div>;
 }
 // Presentation only. Immutable rows share a small projection for as long as
@@ -474,6 +486,10 @@ export function OwnedOffers({
         <section key={group.title} className="managed-offers" aria-label={group.title}>
           <h2>{group.title}</h2>
           {group.rows.map(({trade,view,state,offer}) => {
+            const draft=trade.state==="draft";
+            const open=<Button variant="quiet" disabled={state?.pending} onClick={()=>onOpen(trade)}>
+              {draft?"Continue":"Open offer"}
+            </Button>;
             return (
               <article className="managed-offer" data-owned-offer={trade.id} key={trade.id}>
                 <div className="offer-person">
@@ -490,18 +506,9 @@ export function OwnedOffers({
                   </strong>
                 </div>
                 <div className="offer-actions">
-                  <OfferAvailabilityControls trade={trade} availability={availability} offer={offer} />
-                  <Button variant="quiet" disabled={state?.pending} onClick={() => onOpen(trade)}>
-                    {trade.state === "draft" ? "Continue" : "Open offer"}
-                  </Button>
-                  {offer.discard && (
-                    <Button
-                      variant="quiet"
-                      onClick={() => setDeleting(trade)}
-                    >
-                      Delete draft
-                    </Button>
-                  )}
+                  {draft&&open}
+                  <OfferAvailabilityControls trade={trade} availability={availability} offer={offer} onDiscard={()=>setDeleting(trade)}/>
+                  {!draft&&open}
                   {offer.renew&&<Button variant="quiet" disabled={offer.renew.disabled}
                     onClick={()=>onClose(trade,"renew")}>Renew offer</Button>}
                   {offer.withdraw && (

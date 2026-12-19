@@ -61,6 +61,9 @@ test("a tab with an in-flight trade command keeps the writer until the command f
     await row.getByRole("button",{name:"Delete draft",exact:true}).click();
     await page.getByRole("dialog",{name:"Delete draft?"}).getByRole("button",{name:"Delete draft",exact:true}).click();
     await started;
+    const deleting=row.getByRole("button",{name:"Deleting draft…",exact:true});
+    await expect(deleting).toBeFocused();
+    await expect(deleting).toBeDisabled();
     // The deletion is an in-flight effect: a second tab cannot take the writer.
     const peer=await context.newPage();await peer.goto(f.url);
     await expect(peer.getByLabel("Wallet password",{exact:true})).toBeVisible({timeout:15000});
