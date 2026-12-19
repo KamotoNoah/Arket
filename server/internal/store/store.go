@@ -21,6 +21,9 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed schema_check.sql
+var schemaCheck string
+
 type Store struct {
 	Pool     *pgxpool.Pool
 	Treasury *market.Treasury
@@ -104,14 +107,18 @@ func (s *Store) InitializeSchema(ctx context.Context) error {
 func (s *Store) CheckSchema(ctx context.Context) error {
 	_, err := s.Pool.Exec(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades LIMIT 0;
 SELECT descriptor,last_index FROM arket_v1.treasury LIMIT 0;
-SELECT listing FROM arket_v1.events LIMIT 0;
+SELECT actor,command_id,digest,status,result,recovery_seq,publication_key FROM arket_v1.commands LIMIT 0;
+SELECT seq,kind,trade_id,revision,occurred_at,actor,action,command_id,state,listing,audience FROM arket_v1.events LIMIT 0;
+SELECT trade_id,command_id,message,created_at FROM arket_v1.trade_chat LIMIT 0;
 SELECT trade_id,generation,maker,standing_window,snapshot FROM arket_v1.offer_cycles LIMIT 0;
 SELECT actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at,due FROM arket_v1.pending_observations LIMIT 0;
 SELECT trade_id,dispute_id,participant,ordinal,message_id,author,cipher,signature,created_at FROM arket_v1.case_chat LIMIT 0;
 SELECT arket_v1.escrow_follow_up_due(details) FROM arket_v1.trades LIMIT 0;
 SELECT point,trade_id,generation,operation_id FROM arket_v1.trade_bitcoin_inputs LIMIT 0;
-SELECT trade_id,due_at FROM arket_v1.bitcoin_handoffs LIMIT 0;
-SELECT transport_key FROM arket_v1.sessions LIMIT 0;
+SELECT trade_id,package,due_at FROM arket_v1.bitcoin_handoffs LIMIT 0;
+SELECT nonce,expires_at FROM arket_v1.challenges LIMIT 0;
+SELECT token_hash,actor,transport_key,expires_at FROM arket_v1.sessions LIMIT 0;
+SELECT token_hash,actor FROM arket_v1.session_actors LIMIT 0;
 SELECT key,device,fence,expires_at FROM arket_v1.wallet_writers LIMIT 0;
 SELECT key,command_id,digest,status,result FROM arket_v1.writer_commands LIMIT 0;
 SELECT key,operation_id,phase,digest,completed,effect_started,effect_result,effect_timing,input_points,account_key FROM arket_v1.writer_operations LIMIT 0;
@@ -122,29 +129,18 @@ SELECT trade_id,actor,window_key,operation,writer_key,outcome FROM arket_v1.stan
 		return fmt.Errorf("coordinator schema is incomplete: %w", err)
 	}
 	var activeSubmit, availability, policy, publicationKey, standingAttempts bool
-	if err = s.Pool.QueryRow(ctx, `SELECT
- EXISTS (SELECT 1 FROM pg_index WHERE indrelid='arket_v1.writer_operations'::regclass AND indexrelid=to_regclass('arket_v1.writer_active_submit')
-   AND indisunique AND indisvalid AND indnkeyatts=1 AND pg_get_indexdef(indexrelid,1,true)='key'
-   AND pg_get_expr(indpred,indrelid)='((phase = ''submit''::text) AND (NOT completed))'),
- EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_state_check' AND convalidated AND pg_get_constraintdef(oid) LIKE '%''paused''%'),
- EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_policy_id_check' AND convalidated
-   AND pg_get_expr(conbin,conrelid)=format('(policy_id = %L::text)', $1::text)),
- EXISTS (SELECT 1 FROM pg_index WHERE indrelid='arket_v1.commands'::regclass AND indexrelid=to_regclass('arket_v1.commands_publication_key')
-   AND indisunique AND indisvalid AND indnkeyatts=1 AND pg_get_indexdef(indexrelid,1,true)='publication_key'
-   AND pg_get_expr(indpred,indrelid)='(publication_key IS NOT NULL)'),
- EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='arket_v1.standing_window_trades'::regclass
-   AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (trade_id, actor, operation)')
- AND EXISTS (SELECT 1 FROM pg_index WHERE indrelid='arket_v1.standing_window_trades'::regclass
-   AND indexrelid=to_regclass('arket_v1.standing_window_active_participant')
-   AND indisunique AND indisvalid AND indnkeyatts=2 AND pg_get_indexdef(indexrelid,1,true)='trade_id'
-   AND pg_get_indexdef(indexrelid,2,true)='actor' AND pg_get_expr(indpred,indrelid)='(outcome IS NULL)')`, market.PolicyID).Scan(&activeSubmit, &availability, &policy, &publicationKey, &standingAttempts); err != nil {
+	var missing string
+	if err = s.Pool.QueryRow(ctx, schemaCheck, market.PolicyID).Scan(&activeSubmit, &availability, &policy, &publicationKey, &standingAttempts, &missing); err != nil {
 		return err
+	}
+	if missing != "" {
+		return fmt.Errorf("coordinator schema is missing %s", missing)
 	}
 	if !activeSubmit {
 		return errors.New("missing unique writer_active_submit index for pending submissions")
 	}
 	if !standingAttempts {
-		return errors.New("standing reservations require per-operation history and one active attempt per participant")
+		return errors.New("standing reservations require one active attempt per participant")
 	}
 	if !policy {
 		return fmt.Errorf("incompatible trade policy: use a fresh database for %s", market.PolicyID)

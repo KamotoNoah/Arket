@@ -51,10 +51,12 @@ This fixture seeds simulated listings and disables coordinator settlement. Use t
 
 Start with a fresh database, browser or app profile and test phrase for `arket-market-v5`.
 The coordinator installs the schema in one transaction. Use `-check-schema` for a read-only check of the database identity and core trading schema. This check only needs the deployment database URL and the matching coordinator binary. It works without frontend assets, signing files or external providers.
+After a restore, run the check before accepting traffic. It verifies the tables
+and columns used by login, chat and trades, required keys and the event and
+recovery sequence defaults. It also checks that each writer can have only one
+pending submission. If a check fails, restore the missing structures from your
+backup. The coordinator leaves existing records untouched.
 Check optional services such as Telegram separately at startup.
-Required structures include private case chat and the unique index that limits
-each writer to one pending submission. Wallet keys and SDK reservations stay
-tied to the account.
 
 Use a new profile for the current IndexedDB schemas (wallet 8, batch registrations 2 and swaps 7). The app leaves earlier databases untouched and does not upgrade older profiles or backups.
 

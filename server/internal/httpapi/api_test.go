@@ -641,6 +641,19 @@ func TestIncompleteSchemaIsRejectedWithoutRewritingSavedRecords(t *testing.T) {
 	for _, defect := range []struct {
 		name, remove, present string
 	}{
+		{"challenges", `DROP TABLE arket_v1.challenges`, `SELECT to_regclass('arket_v1.challenges') IS NOT NULL`},
+		{"session_actors", `DROP TABLE arket_v1.session_actors`, `SELECT to_regclass('arket_v1.session_actors') IS NOT NULL`},
+		{"trade_chat", `DROP TABLE arket_v1.trade_chat`, `SELECT to_regclass('arket_v1.trade_chat') IS NOT NULL`},
+		{"commands_recovery_seq", `ALTER TABLE arket_v1.commands DROP COLUMN recovery_seq`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='commands' AND column_name='recovery_seq')`},
+		{"events_audience", `ALTER TABLE arket_v1.events DROP COLUMN audience`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='events' AND column_name='audience')`},
+		{"bitcoin_handoffs_package", `ALTER TABLE arket_v1.bitcoin_handoffs DROP COLUMN package`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='bitcoin_handoffs' AND column_name='package')`},
+		{"sessions_expires_at", `ALTER TABLE arket_v1.sessions DROP COLUMN expires_at`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='sessions' AND column_name='expires_at')`},
+		{"trade_bitcoin_inputs_pkey", `ALTER TABLE arket_v1.trade_bitcoin_inputs DROP CONSTRAINT trade_bitcoin_inputs_pkey`, `SELECT to_regclass('arket_v1.trade_bitcoin_inputs_pkey') IS NOT NULL`},
+		{"commands_pkey", `ALTER TABLE arket_v1.commands DROP CONSTRAINT commands_pkey`, `SELECT to_regclass('arket_v1.commands_pkey') IS NOT NULL`},
+		{"events_trade_id_revision_kind_key", `ALTER TABLE arket_v1.events DROP CONSTRAINT events_trade_id_revision_kind_key`, `SELECT to_regclass('arket_v1.events_trade_id_revision_kind_key') IS NOT NULL`},
+		{"wrong_writer_key", `ALTER TABLE arket_v1.writer_operations DROP CONSTRAINT writer_operations_pkey, ADD PRIMARY KEY(key,operation_id)`, `SELECT pg_get_indexdef('arket_v1.writer_operations_pkey'::regclass) LIKE '%phase%'`},
+		{"event_order", `ALTER TABLE arket_v1.events ALTER COLUMN seq DROP DEFAULT`, `SELECT atthasdef FROM pg_attribute WHERE attrelid='arket_v1.events'::regclass AND attname='seq'`},
+		{"recovery_order", `ALTER TABLE arket_v1.commands ALTER COLUMN recovery_seq SET DEFAULT 1`, `SELECT column_default LIKE 'nextval%' FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='commands' AND column_name='recovery_seq'`},
 		{"case_chat", `DROP TABLE arket_v1.case_chat`, `SELECT to_regclass('arket_v1.case_chat') IS NOT NULL`},
 		{"publication_key", `DROP INDEX arket_v1.commands_publication_key`, `SELECT to_regclass('arket_v1.commands_publication_key') IS NOT NULL`},
 		{"wrong_publication_key", `DROP INDEX arket_v1.commands_publication_key; CREATE UNIQUE INDEX commands_publication_key ON arket_v1.commands(command_id) WHERE publication_key IS NOT NULL`, `SELECT pg_get_indexdef('arket_v1.commands_publication_key'::regclass,1,true)='publication_key'`},
