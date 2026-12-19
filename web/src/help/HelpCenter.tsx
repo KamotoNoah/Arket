@@ -6,7 +6,7 @@ import {
 import { Brand } from "../ui/Brand";
 import { Button } from "../ui/controls";
 import { features, insideArket, overview, resolveGuide, searchGuides, topics, type Guide } from "./library";
-import { navigateToHelp, returnToArket } from "./navigation";
+import { navigateToHelp, returnToArket, useHelpDialog } from "./navigation";
 import { CheckpointExample, FeeExample, PersonaPreview, SignatureExample, TradePartners, WalletRoutes } from "./TradeExample";
 import "./help.css";
 
@@ -132,7 +132,7 @@ function TechnicalDirectory({ heading }: { heading: Heading }) {
 }
 
 export default function HelpCenter({ route }: { route: string }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useHelpDialog();
   const heading = useRef<HTMLHeadingElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -149,18 +149,6 @@ export default function HelpCenter({ route }: { route: string }) {
     input.current?.focus();
   }
 
-  useLayoutEffect(() => {
-    const surface = dialog.current!;
-    const priorTitle = document.title;
-    surface.showModal();
-    return () => {
-      surface.close();
-      document.title = priorTitle;
-      const trigger = Array.from(document.querySelectorAll<HTMLElement>("[data-help-trigger]"))
-        .find(button => button.getClientRects().length);
-      (trigger ?? document.getElementById("main-content"))?.focus({ preventScroll: true });
-    };
-  }, []);
   useLayoutEffect(() => {
     document.title = title ? `${title} · Arket Help Center` : "Arket Help Center";
     const surface = dialog.current!;

@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import { useLayoutEffect, useRef, type MouseEvent } from "react";
 
 export function helpRoute() {
   const hash = window.location.hash;
@@ -46,4 +46,21 @@ export function returnToArket() {
     history.replaceState({ ...history.state, helpDepth: undefined }, "", location.pathname + location.search);
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   }
+}
+
+export function useHelpDialog() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const surface = dialog.current!;
+    const priorTitle = document.title;
+    surface.showModal();
+    return () => {
+      surface.close();
+      document.title = priorTitle;
+      const trigger = Array.from(document.querySelectorAll<HTMLElement>("[data-help-trigger]"))
+        .find(button => button.getClientRects().length);
+      (trigger ?? document.getElementById("main-content"))?.focus({ preventScroll: true });
+    };
+  }, []);
+  return dialog;
 }

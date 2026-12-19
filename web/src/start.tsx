@@ -1,4 +1,5 @@
-import {lazy,Suspense,useState,useLayoutEffect,useEffect} from "react";
+import {Component,lazy,Suspense,useState,useLayoutEffect,useEffect} from "react";
+import {StartupError} from "./ui/StartupError";
 import {AppHeader} from "./ui/AppHeader";
 import {DesktopActions} from "./ui/DesktopActions";
 import {TorSplash,useTorBootstrap} from "./ui/TorSplash";
@@ -10,7 +11,21 @@ import "./connection.css";
 import "./ui/onboarding.css";
 
 const Session = lazy(()=>import("./main"));
-export default function Wallet(){
+
+// A deployment can retire an open tab's lazy chunks. Do not leave a
+// signing session behind an empty screen or repeat the interrupted action.
+export default class Wallet extends Component {
+  state={failed:false};
+  static getDerivedStateFromError(){return {failed:true};}
+  componentDidCatch(){wallet.lock();}
+  render(){
+    return this.state.failed
+      ? <StartupError message="Could not open this screen. The wallet is locked. After reopening, check the status before repeating any action."/>
+      : <WalletScreen/>;
+  }
+}
+
+function WalletScreen(){
   const online=useOnline();
   const identity=useWallet();
   // Start opening alongside the lazy session bundle, even on a cold launch.

@@ -1,6 +1,6 @@
 import {observeWallet,walletState} from "../../scripts/live-lightning";
 import {chooseReceiveFormat,confirmOffer,prepareOfferReview,openSettingsSection,openDisclosure,navigate} from "../../scripts/live-browser";
-import {receiveArkAddress,createWallet,restoreWallet,unlockWallet,configureRecovery} from "./helpers";
+import {receiveArkAddress,createWallet,restoreWallet,unlockWallet,configureRecovery,password} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress, DefaultVtxo, HDDescriptorProvider, InMemoryWalletRepository, deriveDescriptorLeafPubKey } from "@arkade-os/sdk";
 import {deriveKeys} from "../src/wallet/keys";
@@ -299,4 +299,24 @@ test("retrying storage returns to the original locked wallet",async({page})=>{
   await expect(page.getByRole("heading",{name:"Welcome back."})).toBeVisible();
   await unlockWallet(page);
   await expect(page.getByRole("button",{name:"Lock wallet",exact:true})).toBeVisible();
+});
+
+test("a missing session script locks the wallet and offers a clean reload",async({page})=>{
+  const errors:string[]=[];
+  page.on("pageerror",error=>errors.push(error.message));
+  await page.goto("/");
+  await createWallet(page);
+  await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
+  const script="**/assets/main-*.js";
+  await page.route(script,route=>route.abort());
+  await page.reload();
+  await page.getByLabel("Wallet password",{exact:true}).fill(password);
+  await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Wallet unavailable"})).toBeVisible({timeout:5000});
+  await expect(page.getByRole("alert")).toContainText("locked");
+  await page.unroute(script);
+  await page.getByRole("button",{name:"Retry",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Welcome back."})).toBeVisible();
+  await unlockWallet(page,false);
+  expect(errors).toEqual([]);
 });

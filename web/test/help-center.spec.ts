@@ -466,3 +466,24 @@ test("section links can be shared and revisited from a different screen size", a
   await page.goBack();
   await expect(heading).toBeFocused();
 });
+
+test("a missing Help script offers a return to the unfinished wallet form", async ({page})=>{
+  const errors:string[]=[];
+  page.on("pageerror",error=>errors.push(error.message));
+  await page.route("**/assets/HelpCenter-*.js",route=>route.abort());
+  await page.goto("/");
+  await page.getByRole("button",{name:"Restore wallet",exact:true}).click();
+  await page.getByRole("button",{name:"Restore an Arket account",exact:true}).click();
+  const word=page.getByLabel("Word 1",{exact:true});
+  await word.fill("unfinished");
+  const help=page.getByRole("button",{name:"Help",exact:true});
+  await help.click();
+  await page.getByRole("link",{name:"Help Center",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"Arket Help Center"});
+  await expect(dialog.getByRole("alert")).toContainText("Could not load",{timeout:4000});
+  await dialog.getByRole("button",{name:"Return to Arket"}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(help).toBeFocused();
+  await expect(word).toHaveValue("unfinished");
+  expect(errors).toEqual([]);
+});
