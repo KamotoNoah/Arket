@@ -329,7 +329,7 @@ export class CoordinatorChannel{
  private writeBytes=0;
  private pendingBytes=0;
  private assembly=new ServiceAssembly();private stop?:ReturnType<typeof relayHints>;private closed=false;session?:string;
- constructor(readonly connection:ServiceConnection,readonly pool:SimplePool=new ServicePool({enablePing:false,enableReconnect:false}),private readonly ownsPool=true,torRoute?:(ready:boolean)=>void){
+ constructor(readonly connection:ServiceConnection,readonly pool:SimplePool=new WalletRelayPool({enablePing:false,enableReconnect:false}),private readonly ownsPool=true,torRoute?:(ready:boolean)=>void){
   if(releaseIdentity)requireReleaseIdentity(connection,releaseIdentity);
   if(connection.network!==NETWORK||connection.coordinator!==COORDINATOR||!/^[0-9a-f]{64}$/.test(connection.service)||connection.relays.length<1||connection.relays.length>3)throw new Error("Invalid service connection.");
   for(const url of connection.relays){
@@ -675,28 +675,11 @@ function serviceConnection(tor:boolean){
  }).catch(e=>{connection=undefined;throw e;});
 }
 
-// nostr-tools 2.24.1 drops the relay from its pool when connect times out
-// without closing the WebSocket. Retire that exact relay before owner retry.
-class ServicePool extends WalletRelayPool {
- private retired=new WeakSet<object>();
- override async ensureRelay(url:string,options?:Parameters<SimplePool["ensureRelay"]>[1]){
-  const attempt=super.ensureRelay(url,options), relay=this.relays.get(normalizeURL(url));
-  try{return await attempt;}catch(error){
-   if(relay&&!this.retired.has(relay)){
-    this.retired.add(relay);
-    relay.onclose=null; // A newer connection owns the pool entry now.
-    relay.close();
-   }
-   throw error;
-  }
- }
-}
-
 let currentChannel:Promise<CoordinatorChannel>|undefined;
 let currentPool:SimplePool|undefined;
 // Locking ends the authenticated channel and its subscriptions; the relay
 // sockets stay open for the next unlock and close with the worker.
-export function coordinatorPool(){return currentPool??=new ServicePool({enablePing:false,enableReconnect:false});}
+export function coordinatorPool(){return currentPool??=new WalletRelayPool({enablePing:false,enableReconnect:false});}
 export function coordinator(torRoute?:(ready:boolean)=>void):Promise<CoordinatorChannel>{
  if(!currentChannel){const pool=coordinatorPool();const pending=serviceConnection(!!torRoute).then(c=>{if(currentPool!==pool)throw new Error("Service session closed.");return new CoordinatorChannel(c,pool,false,torRoute&&((ready)=>{if(currentChannel===pending)torRoute(ready);}));}).catch(e=>{if(currentChannel===pending)currentChannel=undefined;throw e;});currentChannel=pending;}
  return currentChannel;

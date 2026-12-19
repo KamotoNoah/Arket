@@ -199,6 +199,8 @@ test("a v3 onion WebSocket is an installed Linux Tor route and backup alias", t 
 
   for (const invalid of [
     { ...descriptor, relays: [onion] },
+    { ...descriptor, relays: [tor] },
+    { ...descriptor, relays: [tor.replace(".onion/",".onion./")] },
     { ...descriptor, torRelays: ["ws://relay.example.test/relay"] },
     { ...descriptor, torRelays: [`${onion}?secret=invalid`] },
   ]) assert.notEqual(run(write(input, invalid), output).status, 0);

@@ -79,7 +79,8 @@ test("a saved onion backup never opens a socket outside Tor",async ()=>{
  useWebSocketImplementation(UnexpectedSocket as unknown as typeof WebSocket);
  try{
   const pool=new WalletRelayPool();
-  await assert.rejects(pool.ensureRelay(onion),/requires Tor mode/);
+  for(const route of [onion,onion.replace("ws:", "wss:"),onion.replace("ws:", "wss:").replace(".onion/", ".onion./")])
+   await assert.rejects(pool.ensureRelay(route),/requires Tor mode/);
   assert.equal(opened,false);
  }finally{useWebSocketImplementation(WebSocket);}
 });
@@ -103,7 +104,7 @@ test("a proxied client without an onion route keeps the advertised WSS relay",as
  assert.deepEqual((await fetchServiceConnection("https://tauri.localhost/",true)).relays,relays);
 });
 
-test("a timed-out coordinator socket is closed before the next attempt",async()=>{
+test("coordinator and recovery pools retire timed-out sockets before retry",async()=>{
  const sockets:{closed:number}[]=[];
  class HeldSocket {
   static CLOSING=2;static CLOSED=3;
@@ -113,13 +114,16 @@ test("a timed-out coordinator socket is closed before the next attempt",async()=
  }
  useWebSocketImplementation(HeldSocket);
  try {
-  const pool=coordinatorPool(),url="wss://fixture.invalid";
-  await Promise.all([10,10].map(async connectionTimeout=>{
-   await assert.rejects(pool.ensureRelay(url,{connectionTimeout}));
-  }));
-  assert.deepEqual(sockets.map(s=>s.closed),[1]);
-  await assert.rejects(pool.ensureRelay(url,{connectionTimeout:10}));
-  assert.deepEqual(sockets.map(s=>s.closed),[1,1]);
+  for(const pool of [coordinatorPool(), new WalletRelayPool({enableReconnect:false})]){
+   const url="wss://fixture.invalid";
+   sockets.length=0;
+   await Promise.all([10,10].map(async connectionTimeout=>{
+    await assert.rejects(pool.ensureRelay(url,{connectionTimeout}));
+   }));
+   assert.deepEqual(sockets.map(s=>s.closed),[1]);
+   await assert.rejects(pool.ensureRelay(url,{connectionTimeout:10}));
+   assert.deepEqual(sockets.map(s=>s.closed),[1,1]);
+  }
  } finally {closeCoordinator();useWebSocketImplementation(WebSocket);}
 });
 

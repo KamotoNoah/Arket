@@ -8,7 +8,7 @@ extracted package and compare both values with the table below.
 The two builds use [separate loopback ports](setup.md#ports-and-frontend-tools) for
 the wallet and optional dashboard. Keep their public origins separate too.
 Changing a port or relay cannot change the compiled network. For loopback relays, a pinned
-browser build accepts only its own secure `/relay` route. An installed app accepts
+browser build accepts only its own secure `/relay` and `/recovery-relay` routes. An installed app accepts
 only loopback routes explicitly included in its Direct connection descriptor.
 
 ## Two deployments

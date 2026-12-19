@@ -11,10 +11,11 @@ for (const [network, coin, prefix, other] of [
     const web={...identity,origin:"https://localhost:9443"};
     const native={...identity,relays:["ws://127.0.0.1:9210","wss://localhost:9443/native"]};
     verifyRelayDeployment(new URL("wss://localhost:9443/relay"),web);
+    verifyRelayDeployment(new URL("wss://localhost:9443/recovery-relay"),web);
     verifyRelayDeployment(new URL("ws://127.0.0.1:9210/"),native);
     verifyRelayDeployment(new URL("wss://localhost:9443/native"),native);
     assert.throws(()=>verifyRelayDeployment(new URL("wss://localhost:9443/relay"),native), /deployment/);
-    for(const raw of ["wss://localhost:9443/other","ws://127.0.0.1:9211","ws://[::1]:9210","wss://127.1.2.3","wss://localhost."]){
+    for(const raw of ["wss://localhost:9443/other","wss://localhost:9443/recovery-relay?other","wss://localhost:9444/recovery-relay","ws://127.0.0.1:9211","ws://[::1]:9210","wss://127.1.2.3","wss://localhost."]){
       const url=new URL(raw);
       verifyRelayDeployment(url,null);
       for(const pin of [native,web])assert.throws(()=>verifyRelayDeployment(url,pin), /deployment/);

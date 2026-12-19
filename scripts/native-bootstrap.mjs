@@ -24,7 +24,12 @@ function nativeDescriptor(descriptor, torOverride) {
   }
   const { treasuryDescriptor } = descriptor;
   validateTreasuryPin(network, treasuryDescriptor);
-  const routes = relays.map(value => nativeRoute(value).href);
+  const routes = relays.map(value => {
+    const route = nativeRoute(value);
+    if (/\.onion\.?$/.test(route.hostname))
+      throw new Error("The installed app requires Direct relay routes outside Tor. Put onion addresses in torRelays.");
+    return route.href;
+  });
   if (new Set(routes).size !== routes.length) throw new Error("Duplicate native relay URL.");
   const torRoutes = torOverride ?? configuredTor;
   if (!Array.isArray(torRoutes)) throw new Error("Expected an array of Tor relays.");
@@ -61,7 +66,7 @@ function checkAlignment(web, platforms) {
     if (treasuryDescriptor !== web.treasuryDescriptor)
       throw new Error(`${platform} must use the same treasury descriptor as the web deployment.`);
     const direct = relays.map(value => new URL(value));
-    if (!direct.length || direct.some(route => onion(route.hostname.replace(/\.$/, ""))))
+    if (!direct.length)
       throw new Error(`${platform} requires Direct relay routes for a coordinated build.`);
     if (platform !== "Linux" && direct.some(route => route.protocol !== "wss:" || loopback(route.hostname)))
       throw new Error(`${platform} Direct routes must use non-loopback WSS addresses.`);

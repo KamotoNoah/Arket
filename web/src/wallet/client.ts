@@ -1,7 +1,7 @@
 import {fromBase64,toBase64} from "../protocol";
 import {DEPLOYMENT} from "../deployment";
 import {installed as shell,mobileShell,appVisible as visible} from "../installed";
-import {nativeOnionWebSocket} from "../tor-capability";
+import {nativeOnionWebSocket,nativeTor} from "../tor-capability";
 import { useSyncExternalStore } from "react";
 import {handoverAdmission} from "./command-admission";
 import {loadVault,removeVault,walletLockName,walletLockWaitMs,vaultDeviceBinding} from "./vault";
@@ -13,8 +13,7 @@ function download(name:string,blob:Blob){
   const link=document.createElement("a");link.href=url;link.download=name;link.click();URL.revokeObjectURL(url);
 }
 
-// Set only by an installed shell that has applied its real Tor proxy.
-export const nativeTor=import.meta.env?.MODE==="native"&&(globalThis as {arketTorRoute?:true}).arketTorRoute===true;
+export {nativeTor};
 let torRoute:TorRoute|undefined=nativeTor?"idle":undefined;
 let worker: Worker | undefined;
 // Optional local diagnostics observes the existing worker; it never starts a wallet.

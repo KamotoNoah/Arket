@@ -1,3 +1,4 @@
+import {nativeTor} from "../tor-capability";
 import {CHAIN,DEPLOYMENT,knownSigner} from "../deployment";
 import {rulingUsesBitcoin, sameSignedRuling, details, binding, fundingTarget, roleOf, type TradeDetails, type TradeMember} from "../trade/model";
 import {ServiceError,coordinator as rawCoordinator,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
@@ -769,7 +770,7 @@ function publishFinancialRecovery() {
   if(summary.observed)trading?.reconcile();
 }
 // Only Linux's already-proxied wallet window gives its worker this name.
-const reportTorRoute=["arket-wallet-tor","arket-wallet-tor-onion"].includes(self.name)?(ready:boolean)=>self.postMessage({torReady:ready}):undefined;
+const reportTorRoute=nativeTor?(ready:boolean)=>self.postMessage({torReady:ready}):undefined;
 async function coordinator(){
  const channel=await rawCoordinator(reportTorRoute),owner=keys,session=state.sessionActor,signer=observer;
  if(owner&&session&&signer)channel.bindSession(session,nonce=>hex(ed25519.sign(channelSessionBytes(nonce,session,channel.publicKey),signer)),()=>{

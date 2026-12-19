@@ -25,7 +25,10 @@ export const releaseIdentity=webRelease ?? (typeof __ARKET_NATIVE_IDENTITY__==="
 // exact loopback route instead of guessing the deployment from its port.
 export function verifyRelayDeployment(url:URL, release:typeof releaseIdentity=releaseIdentity){
   if(!release||!/(?:^|\.)localhost\.?$|^127\.(?:\d+\.){2}\d+$|^\[::(?:1|ffff:7f[0-9a-f]{2}:[0-9a-f]+)\]$/.test(url.hostname))return;
-  if("origin" in release && url.href===release.origin.replace(/^https:/,"wss:")+"/relay")return;
+  if("origin" in release){
+    const secure=release.origin.replace(/^https:/,"wss:");
+    if(url.href===secure+"/relay"||url.href===secure+"/recovery-relay")return;
+  }
   if("relays" in release && release.relays.some(route=>new URL(route).href===url.href))return;
   throw new Error("Use a relay for this Arket deployment.");
 }

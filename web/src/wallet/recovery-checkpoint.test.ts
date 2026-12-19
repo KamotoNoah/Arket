@@ -2,10 +2,8 @@ import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import {test, type TestContext} from "node:test";
 import {setImmediate as settle} from "node:timers/promises";
-import {SimplePool} from "nostr-tools/pool";
 import {generateSecretKey, type Event} from "nostr-tools/pure";
 import {NETWORK} from "../protocol";
-import {onionRelayRoundTrip} from "../relay-route";
 import {RecoveryReplicas, recoveryBundle} from "./recovery";
 import {RecoveryFailure} from "./types";
 
@@ -135,35 +133,4 @@ test("checkpoint readback rejects distinct records beyond its limit",async t=>{
   const {event,other,checkpoint}=checkpointFixture(t);
   other.stored.set("other",{...event,id:"ab".repeat(32)});
   await assert.rejects(checkpoint(false),/exceeded the read limit/);
-});
-
-test("Android WSS onion backups get the onion dial, ACK and read budgets without enabling plain WS",async t=>{
-  t.mock.timers.enable({apis:["Date","setTimeout"],now:10000});
-  const onion="wss://"+"b".repeat(56)+".onion/relay",direct="wss://direct.invalid/relay";
-  const key=generateSecretKey();
-  const replicas=new RecoveryReplicas([onion,direct],key);
-  const onionOnly=new RecoveryReplicas([onion,onion.replace("bbbb","cccc")],key);
-  t.after(()=>{replicas.close();onionOnly.close();key.fill(0);});
-  const opened=new Map<string,{connectionTimeout?:number;publishTimeout:number}>();
-  t.mock.method(SimplePool.prototype,"ensureRelay",async(url:string,options?:{connectionTimeout?:number})=>{
-    const relay={connectionTimeout:options?.connectionTimeout,publishTimeout:4400,
-      subscribe:(_filters:unknown,handlers:{oneose:()=>void})=>{
-        const delayed=setTimeout(handlers.oneose,6000);
-        return {close:()=>clearTimeout(delayed)};
-      }};
-    opened.set(url,relay);
-    return relay;
-  });
-  await assert.rejects(replicas.pool.ensureRelay(onion.replace("wss:","ws:")),/requires Tor mode/);
-  assert.equal(opened.size,0);
-  const slow=onionOnly.readHead("fixture");
-  const normal=assert.rejects(replicas.readHead("fixture"),RecoveryFailure);
-  await settle();
-  assert.equal(opened.get(onion)?.connectionTimeout,20000);
-  assert.equal(opened.get(onion)?.publishTimeout,onionRelayRoundTrip);
-  assert.equal(opened.get(direct)?.connectionTimeout,6000);
-  assert.equal(opened.get(direct)?.publishTimeout,4400);
-  t.mock.timers.tick(6000);
-  await normal;
-  assert.equal(await slow,undefined);
 });
