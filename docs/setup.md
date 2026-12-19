@@ -62,7 +62,15 @@ for each deployed coordinator.
 
 Open <http://127.0.0.1:8195> for the app and Help Center. For a frontend development session, start the coordinator with `-addr 127.0.0.1:8086` and run `npm run dev`. Vite serves the app on 8195 and proxies service configuration to the coordinator. Use `npm run preview` in place of the development server to inspect a build. Both frontend commands require port 8195. Stop the two foreground services with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
 
-Run `npm run typecheck`, `npm test`, or `./scripts/check.sh` from the checkout. For a standalone browser test run, install Chromium with `npx playwright install chromium`, run `npm run package` to create the archive exercised by the suite, then run `npm run test:browser`. See [How Arket works](README.md) for the system map, protocol, and relay configuration.
+Run `npm run typecheck`, `npm test`, or `./scripts/check.sh` from the checkout. For a standalone browser run on Linux, prepare the archive and the Bitcoin Core regtest fixture. Without `ARKET_BITCOIND`, tests that need Bitcoin Core can be skipped.
+
+```sh
+npx playwright install chromium
+npm run package
+ARKET_BITCOIND="$(bash scripts/prepare-regtest.sh)" npm run test:browser
+```
+
+See [How Arket works](README.md) for the system map, protocol and relay configuration.
 
 Use `npm run test:browser -- --list` to discover cases without starting the test services. For a focused run, pass a spec or title, for example `npm run test:browser -- web/test/bitcoin-recovery.spec.ts -g maturity`. The runner schedules independent cases across up to eight workers, sized to available CPU and memory. Cases using the shared coordinator run one at a time. Use `--workers=1` for a serial run. UI review captures default to one worker. For a distributed full run, start one Playwright shard on each independent runner, for example `npm run test:browser -- --shard=1/4` through `--shard=4/4`. Each runner needs its own checkout, package and test services. All four shards must pass.
 
@@ -178,11 +186,14 @@ The coordinator checks both values on startup.
 3. Set `ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` for that deployment.
    Configure two or three reachable relay routes for recovery. The launcher reads
    the bundle’s `.env`. Exported environment values take precedence.
-4. For mainnet, supply `-tls-cert`, `-tls-key`, `-service-key`, `-arbiter-key` and
-   `-arbiter-pubkey`. The private signing files must already exist and match distinct
-   public keys. The package pins the service public key. Provision the standing issuer
-   keys at the arbiter key path with `.standing` appended. Keep these files outside
-   the source tree. Review [network isolation](mainnet-readiness.md) before startup.
+4. For either pinned network, pass `-service-key` with the private key file that
+   matches the service public key in the release JSON. Use a separate key for each
+   network. For funded trades, set `-arbiter-key` and `-arbiter-pubkey` to a distinct
+   signing key file and its public key. Keep private files outside the source tree.
+5. Mainnet also requires `-tls-cert` and `-tls-key`. Provision the signing files and
+   the standing issuer keys in advance. The standing issuer path is the arbiter key
+   path with `.standing` appended. Review [network isolation](mainnet-readiness.md)
+   before startup.
 
 ## Release status
 

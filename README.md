@@ -1,22 +1,29 @@
 # Arket
 
-Arket is a self-custodial Ark wallet and a peer-to-peer Bitcoin market. Use Mutinynet test sats and simulate fiat payments.
+Arket is a self-custodial Ark wallet and a peer-to-peer Bitcoin market.
+The buyer and seller lock Bitcoin in escrow and arrange the fiat payment outside Arket.
 
-## Development and contributing
+**Pre-release software.** Use Mutinynet test sats and simulate fiat payments.
+GitHub CI packages use example keys and origins, including packages labelled mainnet.
+Do not deploy them or send real funds.
 
-The default source build is for local development on Mutinynet. To build the web app,
-use Linux x86-64, Node.js 24.22.1–26 and Go 1.26.12 or newer. From the repository root, run
+## Try Arket locally
 
-```sh
-npm ci
-npm run build
-```
+Follow the [setup guide](docs/setup.md#local-development) to install the prerequisites,
+build the web app and start PostgreSQL, the relay and the coordinator. The default
+build uses Mutinynet. The coordinator’s `-fixture` mode simulates offers and disables settlement.
 
-Follow the [local setup guide](docs/setup.md#local-development) to start PostgreSQL, the relay and the coordinator.
-For an operator deployment, [build a pinned package](docs/setup.md#build-and-run-the-app-bundle)
-and [verify its network](docs/mainnet-readiness.md#two-deployments).
-See [How Arket works](docs/README.md), the [API specification](api/openapi.yaml) and the [contributor guide](CONTRIBUTING.md).
-Please [report vulnerabilities privately](SECURITY.md).
+- **Browser** — Open <http://127.0.0.1:8195> after starting the services.
+- **Terminal** — Run `./arket-cli help` for commands or `./arket-cli tui` for an interactive session.
+  The [terminal guide](docs/cli.md) also covers MCP access and approvals.
+- **Desktop and mobile** — See [build instructions](docs/setup.md#installed-app-packages)
+  and [connection settings](web/src/help/guides/problems/connection.md). Tor is available in installed apps.
+
+## Documentation
+
+- [First trade](web/src/help/guides/start/first-trade.md) · [Wallet backups](web/src/help/guides/wallet/backups.md) · [Payment problems](web/src/help/guides/problems/trade-payment.md)
+- [How Arket works](docs/README.md) · [Escrow contracts](CONTRACTS.md) · [API specification](api/openapi.yaml)
+- [Network and release checks](docs/mainnet-readiness.md) · [Contributing](CONTRIBUTING.md) · [Report a vulnerability privately](SECURITY.md)
 
 ## License
 

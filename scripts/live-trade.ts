@@ -35,7 +35,7 @@ export function tradeOptions(args:string[]){
   if(stopBeforeReview&&(!outcome.startsWith("dispute-")||stopAfterRuling||!value("profiles")))
     fail("Stopping before review requires a dispute outcome and dedicated --profiles.");
   if(stopAfterRuling&&(!outcome.startsWith("dispute-")||!value("profiles")||!value("url")||origin.port==="8195"))
-    fail("Dispute preparation requires a dispute outcome, dedicated --profiles and explicit --url on a port other than the development default (8195).");
+    fail("Dispute preparation requires a dispute outcome, dedicated --profiles and an explicit --url on a port other than the development default (8195).");
   return {url,makerRole:makerRole as "buyer"|"seller",outcome:outcome as Outcome,stopAfterRuling,stopBeforeReview,pairOnly,resume:args.includes("--resume"),root:resolve(value("profiles")??".local/trade-live-browsers")};
 }
 
@@ -294,7 +294,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
 
 async function main(){
   if(process.argv.includes("--help")){
-    process.stdout.write("Mutinynet normal-UI trade validation. Required: --mutinynet-owner-authorized\nOptions: --maker=buyer|seller, --outcome=release|cancel|dispute-buyer|dispute-seller, --resume, --url=ORIGIN (default http://127.0.0.1:8195), --profiles=DIR.\n--pair-only ends at the observed pairing receipt before settlement.\n--stop-before-review funds escrow, opens a dispute and reports the observed expiry of each lock. Requires a dispute outcome and dedicated --profiles.\n--stop-after-ruling prepares a funded dispute without settlement; requires a dispute outcome, dedicated --profiles and explicit --url on a port other than the development default (8195). This run stops before executor selection.\nPipe the buyer phrase, buyer device password, seller phrase and seller device password privately to stdin, one value per line. Existing profiles and exact pending work are preserved. No mandatory relay audit, account-wide lease or exit collection.\n");return;
+    process.stdout.write("Mutinynet normal-UI trade validation. Required: --mutinynet-owner-authorized\nOptions: --maker=buyer|seller, --outcome=release|cancel|dispute-buyer|dispute-seller, --resume, --url=ORIGIN (default http://127.0.0.1:8195), --profiles=DIR.\n--pair-only ends at the observed pairing receipt before settlement.\n--stop-before-review funds escrow, opens a dispute and reports the observed expiry of each lock. Requires a dispute outcome and dedicated --profiles.\n--stop-after-ruling prepares a funded dispute without settlement; requires a dispute outcome, dedicated --profiles and an explicit --url on a port other than the development default (8195). This run stops before executor selection.\nPipe the buyer phrase, buyer device password, seller phrase and seller device password privately to stdin, one value per line. Existing profiles and exact pending work are preserved. No mandatory relay audit, account-wide lease or exit collection.\n");return;
   }
   const opt=tradeOptions(process.argv.slice(2)),output:Output=value=>process.stdout.write(JSON.stringify({live:true,samples:1,...value})+"\n");
   if(process.stdin.isTTY){

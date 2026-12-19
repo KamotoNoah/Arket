@@ -1,4 +1,4 @@
-# Arket
+# Arket glossary
 
 Arket is a noncustodial Ark wallet and Bitcoin marketplace. Traders lock Bitcoin in escrow and
 exchange fiat outside the app. [ARCHITECTURE.md](ARCHITECTURE.md) defines the financial and recovery

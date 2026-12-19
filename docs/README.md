@@ -10,7 +10,7 @@ For local development, desktop and mobile builds, or coordinator configuration, 
 3. [Nostr and coordinator authority](nostr-and-authority.md) follows a request from wallet setup to a
    signed reply and explains how chat, dispute evidence and recovery records reach their recipients.
 
-[ARCHITECTURE.md](../ARCHITECTURE.md) describes product boundaries and policy.
+[Architecture](../ARCHITECTURE.md) describes wallet, trade and recovery rules.
 The code and pinned manifests give the exact formats and limits.
 
 Traders can settle a ruling through Ark. The coordinator operator can open Bitcoin recovery for a specific unsettled ruling on either network. The eligible trader reviews and authorizes the Bitcoin payout.

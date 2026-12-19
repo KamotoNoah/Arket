@@ -7,6 +7,9 @@ extracted package and compare both values with the table below.
 
 Both builds default to `127.0.0.1:8195`. When running them together, assign distinct
 addresses and origins. Changing a port or relay cannot change the compiled network.
+Local development can use arbitrary loopback ports. For loopback relays, a pinned
+browser build accepts only its own secure `/relay` route. An installed app accepts
+only loopback routes explicitly included in its Direct connection descriptor.
 
 ## Two deployments
 

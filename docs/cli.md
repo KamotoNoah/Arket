@@ -51,6 +51,9 @@ If you see `WALLET_BUSY`, the wallet is already open. The message identifies the
 
 You can still browse public listings or use another wallet. Never delete profile or lock files to force access. The operating system releases the lock when the process exits. If you see `WALLET_STORAGE_UNAVAILABLE` after closing other sessions, check free space and write permissions on the wallet’s filesystem.
 
+If setup stopped before completion, `WALLET_INCOMPLETE` means the profile directory
+still exists. Keep it intact and choose another name for a new wallet or import.
+
 Private commands unlock on demand. `--wallet NAME` selects a profile for one invocation. `wallet switch NAME` saves the selection. Each single command locks on exit. In the TUI, press **1**, select the active wallet and press **Enter** to unlock. Use **Ctrl+L** to lock that session. An unlocked wallet automatically locks after 30 minutes. Check `wallet status` inside the TUI or pass `--password-fd` to refresh the status in one command. Use `wallet recover` for saved records on configured relays and `wallet renew` for eligible funds.
 
 ## Funds and payments
@@ -93,7 +96,7 @@ Omit `--premium` to use the permitted percentage closest to zero. If the market 
 
 If a pause, resume or discard is interrupted, open `trade show ID`. Follow the suggested command to check the saved result, even if the listing has already changed. The review identifies the original revision.
 
-As a taker, use `offer take ID` with `--amount` for a range and `--method` to choose among methods. Review the terms and funding before accepting. Use `trades` for your active offers and trades, `trades --history true` for older ones and `--after CURSOR` to follow a returned `next` cursor.
+As a taker, use `offer take ID` with `--amount` for a range and `--method` to choose among methods. Review the terms and funding before accepting. Use `trades` for your active offers and trades, `trades --history true` for older ones and `--after CURSOR` to follow a returned `next` cursor. A page can contain no matching trades. Keep following `next` until the cursor is absent.
 
 1. Open `trade show ID` after each step. It suggests commands for your role and the current state. Use `trade lock ID` when the seller must fund and `trade sync ID` to continue saved funding, authorization or settlement. Both participants may need to sync.
 2. Read `trade chat ID`. Use `trade message ID "text"` or the TUI to exchange payment details. Shell arguments can remain in shell history.
@@ -123,7 +126,7 @@ For public market access, point an MCP client at the executable using an absolut
 }
 ```
 
-The server accepts only [MCP 2026-07-28](https://modelcontextprotocol.io/docs/2026-07-28/learn/versioning) over stdio. Use a client that supports per-request version metadata. A public server exposes no local wallet names. A pinned server sees only its selected profile.
+The server accepts only [MCP 2026-07-28](https://modelcontextprotocol.io/docs/2026-07-28/learn/versioning) over stdio. Check the protocol version your client sends. Clients that only support an older `initialize` handshake need a compatible client or adapter. A public server exposes no local wallet names. A pinned server sees only its selected profile.
 
 Use `server/discover` for capabilities and `tools/list` for schemas. To check the connection without a wallet, send this single line to `./arket-cli mcp`.
 
@@ -144,7 +147,10 @@ Use strings for arguments. Check the schema for permitted choices and formats. T
 
 Read [structured tool results](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#structured-content) from `result.structuredContent`. Arket leaves `content` empty on success. For tool failures, check `result.isError`, use `result.structuredContent.code` and show the message from `result.content[0].text`. Protocol errors use the JSON-RPC `error` field.
 
-The server handles public reads and discovery concurrently. Wallet calls run in order within one process. Match replies by request ID because they can arrive out of order.
+The server accepts up to 16 outstanding tool calls. Public reads run concurrently.
+Wallet calls run in order. Match replies by request ID. A busy error (`-32000`)
+means the rejected call never started. Wait for a pending call to finish before
+retrying. Discovery and cancellation remain available at the limit.
 
 To access one private profile, have a trusted launcher supply an inherited password pipe. For example, with a configured `pass` entry in Bash or Zsh, run `./arket-cli mcp --wallet daily --password-fd 3 3< <(pass show arket/daily | head -n 1)`. The server reads the credential once on first private use. If the wallet locks, restart with a fresh pipe. Create, import, switch, lock and unlock stay local.
 
