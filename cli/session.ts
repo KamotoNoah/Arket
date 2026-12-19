@@ -103,7 +103,7 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
       if(create)await io.backup(await next.call<string>("generate"));
       const account=phrase===undefined?await next.call<string>("protect",{password}):await next.call<string>("import",{password,phrase});
       if(!/^[a-f0-9]{64}$/.test(account))throw Error("Could not verify the wallet.");
-      active=setup.save(digest(account));
+      active=await setup.save(digest(account));
       return {...info,active,unlocked:true,restored:!create};
     }catch(error){
       await close();

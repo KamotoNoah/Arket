@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import {spawnSync} from "node:child_process";
+import {once} from "node:events";
+import {spawn,spawnSync} from "node:child_process";
 import {mkdtempSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test,type TestContext} from "node:test";
 import {browserFactory,deployment} from "./browser.ts";
-import {claimProfile} from "./profile.ts";
+import {claimProfile,walletProfiles} from "./profile.ts";
 
 function directory(t:TestContext){
   const path=mkdtempSync(join(tmpdir(),"arket-profile-"));
@@ -48,4 +49,36 @@ test("storage and browser failures are distinct from contention and leave the pr
   });
   await assert.rejects(browserFactory(deployment())(path),{code:"BROWSER_UNAVAILABLE",message:/install chromium/});
   (await claimProfile(path,"MCP")).close();
+});
+
+test("simultaneous imports under distinct names publish one wallet", {timeout:15_000},async t=>{
+  const root=directory(t);
+  const workers=["first","second","third"].map(name=>{
+    const child=spawn(process.execPath,["--import","tsx","--input-type=module","-e",`
+      import {walletProfiles} from ${JSON.stringify(new URL("./profile.ts",import.meta.url).href)};
+      import {once} from "node:events";
+      const profiles=walletProfiles(process.argv[1]), name=process.argv[2];
+      profiles.available(name);
+      const setup=profiles.reserve(name);
+      process.stdout.write("ready");
+      await once(process.stdin,"data");
+      try{ await setup.save("a".repeat(64)); }
+      catch(error){
+        setup.discardUnfinished();
+        if(error.code!=="WALLET_EXISTS")throw error;
+        process.exitCode=2;
+      }
+    `,root,name],{stdio:["pipe","pipe","inherit"]});
+    t.after(()=>{if(child.exitCode===null)child.kill();});
+    return child;
+  });
+  const results=workers.map(child=>once(child,"exit"));
+  await Promise.all(workers.map(async child=>{
+    await once(child.stdout,"readable");
+    assert.equal(child.stdout.read(5)?.toString(),"ready");
+  }));
+  for(const child of workers)child.stdin.end("save");
+  assert.deepEqual((await Promise.all(results)).map(([code])=>code).sort(),[0,2,2]);
+  const profiles=walletProfiles(root);
+  assert.deepEqual(profiles.list(),[profiles.selected()]);
 });

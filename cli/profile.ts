@@ -21,6 +21,10 @@ export function profileStorageError(directory:string){
     `Cannot open storage for wallet "${basename(directory)}". Close any other TUI or MCP session using it. Check free disk space and write permissions, then retry.`);
 }
 
+function busy(error:unknown){
+  return error instanceof Error&&"errcode" in error&&error.errcode===5; // SQLITE_BUSY
+}
+
 // Chromium headless shell can open the same directory twice and only fail
 // when IndexedDB opens the vault. Hold an OS-backed SQLite writer lock before
 // launch. A crash releases it automatically. The owner label is advisory only.
@@ -36,7 +40,7 @@ export async function claimProfile(directory:string,owner:ProfileOwner){
     return lock;
   }catch(error){
     lock?.close();
-    if(error instanceof Error&&"errcode" in error&&error.errcode===5){ // SQLITE_BUSY
+    if(busy(error)){
       let hint:string|undefined;
       try{hint=readFileSync(label,"utf8");}catch{/* The owner may still be starting. */}
       throw profileBusy(directory,hint);
@@ -138,11 +142,23 @@ export function walletProfiles(root:string){
     let saved=false;
     return {
       directory,
-      save(identity:string){
-        if(savedProfiles().some(other=>other.identity===identity))
-          throw new CommandError("WALLET_EXISTS","That wallet is already saved. Switch to the existing profile.");
-        profileFiles(()=>writeFileSync(join(directory,"ready"),identity,{flag:"wx",mode:0o600}));
-        saved=true;
+      async save(identity:string){
+        // Different profile names can be importing the same account. Hold a
+        // setup lock only across the duplicate check and publication.
+        const {DatabaseSync}=await import("node:sqlite");
+        profileFiles(()=>{
+          const lock=new DatabaseSync(join(profiles,"setup.lock"),{timeout:5000});
+          try{
+            lock.exec("BEGIN IMMEDIATE");
+            if(savedProfiles().some(other=>other.identity===identity))
+              throw new CommandError("WALLET_EXISTS","That wallet is already saved. Switch to the existing profile.");
+            writeFileSync(join(directory,"ready"),identity,{flag:"wx",mode:0o600,flush:true});
+            saved=true;
+          }catch(error){
+            if(busy(error))throw new CommandError("WALLET_BUSY","Another wallet setup is in progress. Wait a moment and try again.");
+            throw error;
+          }finally{lock.close();}
+        });
         return select(name,true);
       },
       discardUnfinished(){
