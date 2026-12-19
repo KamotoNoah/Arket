@@ -126,7 +126,7 @@ export function humanOutput(op:string,value:unknown,args:Args={},wallet?:string)
   if(op==="wallet.list")return wallets(value);
   const walletFlag=wallet?" --wallet "+argument(wallet,"NAME"):"";
   const {partial,notice,...row}=value;
-  const {refresh,page,check}=resultReads(op,args,row);
+  const {refresh,page,check}=resultReads(op,args,row,"shell");
   const lines=[heading(headings[op]??label(op.replaceAll(/[.-]/g," ")))+(wallet?"  ·  "+text(wallet):"")];
   if(partial)lines.push("Partial result. Some information is unavailable.");
   if(row.unknown)lines.push("Outcome unknown. Check status and history before trying again.");
@@ -142,7 +142,7 @@ export function humanOutput(op:string,value:unknown,args:Args={},wallet?:string)
     }
     if(lines.at(-1)!=="")lines.push("");
     if(op==="book")lines.push(items.length?"Inspect an offer    arket-cli offer show ID":"Check filters       arket-cli market policy");
-    if(op==="trades")lines.push(items.length?"Open a trade        arket-cli trade show ID"+walletFlag:
+    if(op==="trades"&&(items.length||!page))lines.push(items.length?"Open a trade        arket-cli trade show ID"+walletFlag:
       "Browse offers       arket-cli book");
     if(page)lines.push(...readCommand("Next page",page,walletFlag));
     for(const key of Object.keys(info))if(Array.isArray(info[key])&&!info[key].length)delete info[key];
@@ -158,7 +158,10 @@ export function humanOutput(op:string,value:unknown,args:Args={},wallet?:string)
     if(page)lines.push(...readCommand("New messages",page,walletFlag));
     if(row.unlocked)lines.push("","The wallet locks on exit. Use arket-cli tui to keep working.");
   }
-  if(check)lines.push("",...readCommand(check.op==="payment"?"Check payment":"Check status",check,walletFlag));
+  if(check){
+    const label=check.op==="history"?"Incoming Ark funds":check.op==="payment"?"Check payment":"Check status";
+    lines.push("",...readCommand(label,check,walletFlag));
+  }
   if(refresh&&refresh.op!==op&&!page)lines.push("",...readCommand("Refresh",refresh,walletFlag));
   return lines.join("\n").trimEnd();
 }

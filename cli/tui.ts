@@ -142,11 +142,20 @@ export async function tui(run:Run):Promise<void>{
     if(!readable(op))for(const root of roots.values())root.updated=undefined;
     const value=await run(op,args);
     pollAt=Date.now()+refreshMs;
-    if(walletSelection.has(op)){
-      setProfile(data(await run("wallet.list",{})),true);
+    // A second read can fail after the wallet has already acted. Forget
+    // private views if the session changed, but acknowledge the first reply.
+    const selection=walletSelection.has(op);
+    const after=await run("wallet.list",{}).then(data,()=>undefined);
+    const issue=!after?"Could not refresh wallets. Press 1 to reload them.":
+      selection?undefined:after.active!==profile.active?"The selected wallet changed. Open the original wallet.":
+      !after.unlocked&&op!=="wallet.status"?"The wallet locked. Unlock it to continue.":undefined;
+    if(setProfile(after??{},selection||!!issue)){
+      if(issue){
+        const check=selection||readable(op)?"":" Check Activity or Trades before repeating the action.";
+        push(view("Command finished",issue+check));
+      }
       return;
     }
-    if(profile.active&&setProfile(data(await run("wallet.list",{}))))return;
     if(refresh){repaint(current,value);return;}
     const updated=view(op,value,args);
     if(op==="balance")updated.pos=Math.max(0,screenRows(updated,size().columns-4).findIndex(r=>r.link));

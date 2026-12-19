@@ -99,9 +99,9 @@ function content({op,value,args,query}:View,width:number):Row[]{
     if(op==="trades"&&!args.after&&args.history!=="true"){
       for(const id of pending)rows.push({label:"Pending trade  "+id,link:{op:"trade.show",args:{id}}});
     }
-    if(!rows.length)rows.push({label:op==="book"?"No offers on this page":op==="trades"?"No trades on this page":"No activity on this page"});
+    if(!rows.length&&!page)rows.push({label:op==="book"?"No offers on this page":op==="trades"?"No trades on this page":"No activity on this page"});
+    if(page)rows.push({label:rows.length?"Next page →":"Next page →  No matches on this page",link:page});
     if(result.notice)rows.unshift(...wrap(result.notice,width).map(label=>({label})));
-    if(page)rows.push({label:"Next page →",link:page});
     return rows;
   }
   const {actions,...details}=result;

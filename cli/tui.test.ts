@@ -27,6 +27,8 @@ test("balance offers Ark, Lightning and Bitcoin, with direct links to the correc
   for(const [name,status] of [["send","payment"],["lightning.receive","lightning.status"],["lightning.pay","lightning.status"],["bitcoin.withdraw","bitcoin.status"]]){
     assert.deepEqual(rows(name,{id:"receipt"})[0].link,{op:status,args:{id:"receipt"}});
   }
+  assert.deepEqual(rows("lightning.receive",{id:"lnurl:hash"})[0].link,{op:"lightning.status",args:{id:"lnurl:hash"}});
+  assert.deepEqual(rows("lightning.lnurl",{lnurl:"code"})[0].link,{op:"history",args:{}});
   assert.deepEqual(rows("bitcoin.convert",{id:"deposit"})[0].link,{op:"bitcoin.status",args:{}});
   const receipt=rows("activity",{id:"lightning:tx",lightningReceiptID:"tx"})[0].link;
   assert.equal(receipt?.op,"lightning.status");

@@ -5,7 +5,7 @@ import {join,resolve} from "node:path";
 import {isDeepStrictEqual} from "node:util";
 import {browserFactory,type BrowserWallet,type Deployment} from "./browser.ts";
 import {publicReads,validate,walletName,walletTabs} from "./commands.ts";
-import {CommandError} from "./errors.ts";
+import {CommandError,errorCode} from "./errors.ts";
 import {prompts} from "./prompt.ts";
 
 type Args=Record<string,string>;
@@ -60,8 +60,18 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
       .filter(e=>e.isDirectory()&&walletName.test(e.name)&&existsSync(join(profiles,e.name,"ready")))
       .map(e=>e.name).sort();
   }
+  function checkSetup(name:string){
+    const directory=path(name);
+    if(!existsSync(directory))return false;
+    if(!existsSync(join(directory,"ready")))throw new CommandError("WALLET_INCOMPLETE",
+      `Setup for wallet "${name}" is incomplete. Wait for setup to finish or choose another name. Keep the existing wallet files.`);
+    return true;
+  }
   function known(name:string){
-    if(!list().includes(valid(name)))throw new CommandError("WALLET_NOT_FOUND","Wallet not found. See wallet list.");
+    if(!list().includes(valid(name))){
+      checkSetup(name);
+      throw new CommandError("WALLET_NOT_FOUND","Wallet not found. See wallet list.");
+    }
     return name;
   }
   function selected(){
@@ -98,14 +108,19 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
     return browser;
   }
   async function inspect(current:BrowserWallet,refresh=false){
-    const status=await current.call<{status:string}>("wallet.status",refresh?{refresh:"true"}:{});
+    const status=await current.call<{status:string}>("wallet.status",refresh?{refresh:"true"}:{}).catch(async error=>{
+      // A failed local snapshot leaves no usable session. A remote refresh
+      // can fail on a healthy wallet when the coordinator is offline.
+      if(!refresh||errorCode(error)==="SESSION_INTERRUPTED")await releaseWallet();
+      throw error;
+    });
     if(status.status!=="unlocked")await releaseWallet();
     return status;
   }
   async function install(name:string,create:boolean){
     const directory=path(name);
     mkdirSync(profiles,{recursive:true,mode:0o700});
-    if(existsSync(directory))throw new CommandError("WALLET_EXISTS","Wallet name already in use. Choose another name.");
+    if(checkSetup(name))throw new CommandError("WALLET_EXISTS","Wallet name already in use. Choose another name.");
     const password=await io.password(name,true);
     if(password.length<12)throw new CommandError("INVALID_ARGUMENT","Use a password with at least 12 characters.");
     const phrase=create?undefined:await io.phrase();

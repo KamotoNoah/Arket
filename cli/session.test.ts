@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {spawnSync} from "node:child_process";
-import {mkdtempSync,readdirSync,rmSync,writeFileSync} from "node:fs";
+import {mkdirSync,mkdtempSync,readdirSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {commands,parse,shellCommands} from "./commands.ts";
 import {Approval,session} from "./session.ts";
 import {format} from "./prompt.ts";
-import {deployment} from "./browser.ts";
+import {BrowserWallet,deployment} from "./browser.ts";
+import {CommandError} from "./errors.ts";
 import {claimProfile} from "./profile.ts";
 
 test("one catalog validates positional arguments, known options and private fields",()=>{
@@ -67,6 +68,12 @@ test("real wallet worker saves independent encrypted profiles and closes unlocke
   const restored=session(config,{tui:true},io);
   const root=join(home,readdirSync(home)[0]);
   const path=join(root,"wallets","first");
+  const incomplete=join(root,"wallets","unfinished");
+  mkdirSync(incomplete);
+  writeFileSync(join(incomplete,"vault"),"preserve");
+  for(const op of ["wallet.create","wallet.import","wallet.switch"])
+    await assert.rejects(restored.run(op,{name:"unfinished"}),{code:"WALLET_INCOMPLETE",message:/unfinished.*incomplete.*another name/});
+  assert.deepEqual(readdirSync(incomplete),["vault"]);
   const checkReleased=async()=>{(await claimProfile(path,"CLI")).close();};
   for(const op of ["balance","history","trades"])
     await assert.rejects(restored.run(op,{},true),/Unlock the selected wallet first/);
@@ -115,7 +122,15 @@ test("real wallet worker saves independent encrypted profiles and closes unlocke
   assert.equal((await list()).unlocked,false);
   password=original;
   await restored.run("wallet.unlock",{});
-  await restored.run("wallet.lock",{});
+  const failOnce=(code:string)=>t.mock.method(BrowserWallet.prototype,"call",async()=>{
+    throw new CommandError(code,"Could not refresh.");
+  },{times:1});
+  failOnce("SERVICE_UNAVAILABLE");
+  await assert.rejects(restored.run("wallet.status",{}),{code:"SERVICE_UNAVAILABLE"});
+  assert.ok((await list()).unlocked);
+  failOnce("SESSION_INTERRUPTED");
+  await assert.rejects(list(),{code:"SESSION_INTERRUPTED"});
+  await checkReleased();
   assert.equal((await list()).unlocked,false);
   const server=session(config,{mcp:true},io);
   assert.deepEqual((await server.run("wallet.list",{}) as {wallets:string[]}).wallets,[]);

@@ -19,12 +19,13 @@ function read(op:string,source:Result):Read|undefined{
   if(command.required.every(key=>Object.hasOwn(args,key)))return {op,args};
 }
 
-function status(op:string,result:Result){
+function status(op:string,result:Result,mode:"session"|"shell"){
   switch(op){
     case "send":return read("payment",result);
-    case "lightning.pay":
-    case "lightning.receive":return read("lightning.status",result);
-    case "lightning.lnurl":return read("lightning.status",{});
+    case "lightning.pay":return read("lightning.status",result);
+    // Only the issuing wallet session can track its current LNURL invoice.
+    case "lightning.receive":return mode==="session"?read("lightning.status",result):read("history",{});
+    case "lightning.lnurl":return read("history",{});
     case "bitcoin.withdraw":return read("bitcoin.status",result);
     // A boarding batch ID is not a withdrawal receipt.
     case "bitcoin.convert":
@@ -33,7 +34,7 @@ function status(op:string,result:Result){
   }
 }
 
-export function resultReads(op:string,args:Args,result:Result){
+export function resultReads(op:string,args:Args,result:Result,mode:"session"|"shell"="session"){
   // Some actions return an updated room or conversation. Refresh those
   // in place. A payment receipt instead links to a separate status read.
   const conversation=op==="trade.chat"||op==="trade.case"||op==="trade.reply";
@@ -54,5 +55,5 @@ export function resultReads(op:string,args:Args,result:Result){
     if(typeof cursor==="string"&&cursor.trim()&&cursor!==args[key])
       page={op,args:{...args,[key]:cursor}};
   }
-  return {refresh,page,check:status(op,result)};
+  return {refresh,page,check:status(op,result,mode)};
 }

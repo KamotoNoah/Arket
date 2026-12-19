@@ -55,7 +55,7 @@ for(const [op,description] of Object.entries({
   publish:"Publish a draft and lock the maker deposit",pause:"Pause an unmatched listing",resume:"Resume a paused listing",
   discard:"Discard an unpublished draft",withdraw:"Close an offer and return its deposit",renew:"Renew an offer and its deposit",
 }))add("offer."+op,description,id,{},true);
-add("trades","List this wallet's trades, drafts and offers",{},{history:"true for past trades",...after});
+add("trades","List this wallet's trades, drafts and offers",{},{history:"true for past trades",after:"Follow the next cursor even if the previous page was empty"});
 add("trade.show","Inspect current trade state, terms and available actions",id);
 add("trade.chat","Read encrypted trader chat",id,{after:"Last message ID from cursor"});
 add("trade.message","Send a message to the other trader",text,{},true);

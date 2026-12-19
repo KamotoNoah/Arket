@@ -130,6 +130,17 @@ test("human balances, receipts and history show units, warnings and page boundar
   assert.doesNotMatch(history,/page-1/);
 });
 
+test("one-shot Lightning receipts point to incoming Ark funds after the issuing session closes",()=>{
+  for(const [op,result] of [
+    ["lightning.receive",{invoice:"invoice",id:"lnurl:hash",lnurl:true}],
+    ["lightning.lnurl",{lnurl:"code"}],
+  ] as const){
+    const output=humanOutput(op,result,{},"daily");
+    assert.match(output,/Incoming Ark funds +arket-cli history --wallet daily$/);
+    assert.doesNotMatch(output,/arket-cli lightning status/);
+  }
+});
+
 test("list and trade navigation use current IDs, filters and permitted actions",()=>{
   const row={amount:"45.50",currency:"EUR",minimum:"15.00",sats:"62000",state:"listed",id:"trade-1",makerRole:"seller",estimated:true};
   const details=fields(row).join("\n");
@@ -139,6 +150,9 @@ test("list and trade navigation use current IDs, filters and permitted actions",
   const book=humanOutput("book",{items:[row],next:"p2"},{currency:"EUR",after:"p1"});
   assert.match(book,/15.00–45.50 EUR .*≈ 62,000 sats/);
   assert.match(book,/book --currency EUR --after p2/);
+  const empty=humanOutput("trades",{items:[],next:"page2"},{},"daily");
+  assert.match(empty,/Next page +arket-cli trades --after page2 --wallet daily/);
+  assert.doesNotMatch(empty,/Browse offers/);
   const trade=humanOutput("trade.show",{...row,actions:["trade.chat","offer.withdraw","bad"],next:"Check details."},{},"daily");
   assert.match(trade,/Check details\.[\s\S]*trade chat trade-1 --wallet daily/);
   assert.match(trade,/offer withdraw trade-1 --wallet daily --preview/);
