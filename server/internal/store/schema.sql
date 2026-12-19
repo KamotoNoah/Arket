@@ -164,6 +164,7 @@ CREATE TABLE arket_v1.session_actors (
 CREATE INDEX session_actors_by_actor ON arket_v1.session_actors(actor,token_hash);
 CREATE INDEX challenges_by_expiry ON arket_v1.challenges(expires_at);
 CREATE INDEX sessions_by_expiry ON arket_v1.sessions(expires_at);
+CREATE INDEX sessions_by_transport ON arket_v1.sessions(transport_key, expires_at);
 CREATE TABLE arket_v1.wallet_writers (
  key text PRIMARY KEY,
  device text NOT NULL,

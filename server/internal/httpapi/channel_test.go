@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -352,29 +353,114 @@ func TestServiceRequestCoalescingBindsExactAuthenticatedContent(t *testing.T) {
 }
 
 func TestServiceResponseRetentionBoundsAndExpiry(t *testing.T) {
-	channel := &ServiceChannel{requests: make(map[serviceRequestKey]*serviceRequestResult)}
+	synctest.Test(t, func(t *testing.T) {
+		channel := &ServiceChannel{requests: make(map[serviceRequestKey]*serviceRequestResult)}
+		author := nostr.Generate().Public()
+		for i := range serviceResultBytes / serviceMessageChars {
+			request := wire.ServiceRequestHeader{Id: strconv.Itoa(i), Expires: time.Now().Unix() + 60}
+			if _, owner, err := channel.admit(request, author, serviceDigest(request.Id)); err != nil || !owner {
+				t.Fatal("capacity refused", err)
+			}
+		}
+		request := wire.ServiceRequestHeader{Id: "overflow", Expires: time.Now().Unix() + 60}
+		if _, _, err := channel.admit(request, author, serviceDigest("overflow")); err == nil {
+			t.Fatal("unbounded in-flight response capacity")
+		}
+		for _, entry := range channel.requests {
+			entry.running = false
+		}
+		time.Sleep(61 * time.Second)
+		request.Expires = time.Now().Unix() + 60
+		if _, owner, err := channel.admit(request, author, serviceDigest("overflow")); err != nil || !owner {
+			t.Fatal("expired result capacity not reclaimed", err)
+		}
+		if len(channel.requests) != 1 || channel.resultBytes != serviceMessageChars {
+			t.Fatal("expired result retained memory")
+		}
+	})
+}
+
+func TestSingleFrameRequestNeedsNoMultipartCapacity(t *testing.T) {
 	author := nostr.Generate().Public()
-	for i := range serviceResultBytes / serviceMessageChars {
-		request := wire.ServiceRequestHeader{Id: strconv.Itoa(i), Expires: time.Now().Unix() + 60}
-		if _, owner, err := channel.admit(request, author, serviceDigest(request.Id)); err != nil || !owner {
-			t.Fatal("capacity refused", err)
+	var assembly serviceAssembly
+	assembly.reserved = serviceBufferChars
+	p := servicePart{Count: 1, Text: "e30=", Expires: time.Now().Unix() + 60}
+	p.Group = serviceDigest(p.Text)
+	decoded, err := assembly.add(author, p)
+	if err != nil || string(decoded) != "{}" || assembly.reserved != serviceBufferChars || len(assembly.groups) != 0 {
+		t.Fatal("single frame consumed multipart capacity", err)
+	}
+	p.Text = "AAAA"
+	if _, err := assembly.add(author, p); err == nil {
+		t.Fatal("accepted a mismatched single frame digest")
+	}
+}
+
+func TestServiceKeepsActiveRecipientsFreshAtCapacity(t *testing.T) {
+	author := nostr.Generate().Public()
+	now := time.Now()
+	channel := &ServiceChannel{requests: make(map[serviceRequestKey]*serviceRequestResult), seen: make(map[string]time.Time)}
+	for i := range 1023 {
+		channel.seen[strconv.Itoa(i)] = now
+	}
+	channel.seen[author.Hex()] = now.Add(-11 * time.Minute)
+	request := wire.ServiceRequestHeader{Id: "active", Expires: now.Unix() + 60}
+	if _, owner, err := channel.admit(request, author, serviceDigest(request.Id)); !owner || err != nil {
+		t.Fatal("active request refused", err)
+	}
+	if len(channel.seen) != 1024 || channel.seen[author.Hex()].Before(now) {
+		t.Fatal("active channel would miss public changes")
+	}
+}
+
+func TestNotificationPagesKeepPrivateAudiencesAndDistinctSessions(t *testing.T) {
+	db, _ := setup(t)
+	channel := &ServiceChannel{api: &API{Store: db}}
+	ctx := t.Context()
+	// Each transport has two live sessions. Only the second grants the
+	// additional actor, including on both sides of the page boundary.
+	_, err := db.Pool.Exec(ctx, `
+		INSERT INTO arket_v1.sessions(token_hash, actor, transport_key, expires_at)
+		SELECT i::text || '-' || j, 'owner', lpad(i::text, 3, '0'),
+			now() + CASE WHEN i = 36 THEN interval '-1 hour' ELSE j * interval '1 hour' END
+		FROM generate_series(1,36) i, generate_series(1,2) j;
+		INSERT INTO arket_v1.session_actors SELECT token_hash, actor FROM arket_v1.sessions;
+		INSERT INTO arket_v1.session_actors SELECT token_hash, 'participant' FROM arket_v1.sessions
+		WHERE token_hash LIKE '%-2' AND transport_key <> '002';`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		audience []string
+		skip     int
+	}{{nil, 0}, {[]string{"participant"}, 2}, {[]string{"owner", "participant"}, 0}} {
+		after := ""
+		want := 1
+		for page := 0; page < 2; page++ {
+			rows, err := channel.notificationPage(ctx, after, tc.audience)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page == 0 && len(rows) != notificationPageSize {
+				t.Fatalf("first page has %d recipients", len(rows))
+			}
+			for _, r := range rows {
+				if want == tc.skip {
+					want++
+				}
+				if r.key != fmt.Sprintf("%03d", want) || time.Until(r.expires) < 90*time.Minute {
+					t.Fatalf("audience %v expected latest session for %d, got %v", tc.audience, want, r)
+				}
+				after = r.key
+				want++
+			}
+		}
+		if want != 36 {
+			t.Fatalf("audience %v ended at %d", tc.audience, want)
 		}
 	}
-	request := wire.ServiceRequestHeader{Id: "overflow", Expires: time.Now().Unix() + 60}
-	if _, _, err := channel.admit(request, author, serviceDigest("overflow")); err == nil {
-		t.Fatal("unbounded in-flight response capacity")
-	}
-	channel.mu.Lock()
-	for _, entry := range channel.requests {
-		entry.expires = time.Now().Unix() - 1
-		entry.running = false
-	}
-	channel.mu.Unlock()
-	if _, owner, err := channel.admit(request, author, serviceDigest("overflow")); err != nil || !owner {
-		t.Fatal("expired result capacity not reclaimed", err)
-	}
-	if len(channel.requests) != 1 || channel.resultBytes != serviceMessageChars {
-		t.Fatal("expired result retained memory")
+	if rows, err := channel.notificationPage(ctx, "", []string{"unrelated"}); err != nil || len(rows) != 0 {
+		t.Fatalf("unexpected private recipients %v, %v", rows, err)
 	}
 }
 

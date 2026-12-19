@@ -171,15 +171,20 @@ type serviceAssembly struct {
 }
 
 func (b *serviceAssembly) add(author nostr.PubKey, p servicePart) ([]byte, error) {
-	if b.groups == nil {
-		b.groups = map[string]*serviceGroup{}
-	}
 	now := time.Now().Unix()
 	for key, g := range b.groups {
 		if g.expires < now {
 			b.reserved -= g.count * servicePartChars
 			delete(b.groups, key)
 		}
+	}
+	// Single-frame reads require no retained storage, even while large
+	// requests occupy the multipart budget.
+	if p.Count == 1 {
+		return decodeServiceText(p.Text, p.Group)
+	}
+	if b.groups == nil {
+		b.groups = map[string]*serviceGroup{}
 	}
 	key := author.Hex() + p.Group
 	g := b.groups[key]
@@ -203,15 +208,20 @@ func (b *serviceAssembly) add(author nostr.PubKey, p servicePart) ([]byte, error
 		return nil, nil
 	}
 	var text strings.Builder
+	text.Grow(g.count * servicePartChars)
 	for i := 0; i < g.count; i++ {
 		text.WriteString(g.parts[i])
 	}
 	b.reserved -= g.count * servicePartChars
 	delete(b.groups, key)
-	if text.Len() > serviceMessageChars || serviceDigest(text.String()) != p.Group {
+	return decodeServiceText(text.String(), p.Group)
+}
+
+func decodeServiceText(text, group string) ([]byte, error) {
+	if len(text) > serviceMessageChars || serviceDigest(text) != group {
 		return nil, errors.New("invalid assembled message")
 	}
-	return base64.StdEncoding.Strict().DecodeString(text.String())
+	return base64.StdEncoding.Strict().DecodeString(text)
 }
 
 // One configured channel on the existing application. Partial requests and
@@ -222,11 +232,11 @@ type ServiceChannel struct {
 	secret          nostr.SecretKey
 	api             *API
 	mu              sync.Mutex
-	assembly        serviceAssembly
 	active          chan struct{}
 	reads           chan struct{}
 	requests        map[serviceRequestKey]*serviceRequestResult
 	seen            map[string]time.Time
+	sweptAt         int64
 	resultBytes     int
 	replying        atomic.Int32
 	metrics         serviceTransportMetrics
@@ -364,23 +374,28 @@ func (s *ServiceChannel) admit(request wire.ServiceRequestHeader, author nostr.P
 	if s.seen == nil {
 		s.seen = make(map[string]time.Time)
 	}
-	if len(s.seen) >= 1024 {
-		cutoff := time.Now().Add(-15 * time.Minute)
-		for k, t := range s.seen {
-			if t.Before(cutoff) {
-				delete(s.seen, k)
+	// Expiries have whole-second resolution. Sweep once per second of
+	// activity so each request can look up its own response directly.
+	now := time.Now()
+	if second := now.Unix(); second != s.sweptAt {
+		s.sweptAt = second
+		for key, entry := range s.requests {
+			if entry.expires < second && !entry.running {
+				delete(s.requests, key)
+				s.resultBytes -= entry.bytes
+			}
+		}
+		if len(s.seen) >= 1024 {
+			cutoff := now.Add(-15 * time.Minute)
+			for key, last := range s.seen {
+				if last.Before(cutoff) {
+					delete(s.seen, key)
+				}
 			}
 		}
 	}
-	if len(s.seen) < 1024 {
-		s.seen[author.Hex()] = time.Now()
-	}
-	now := time.Now().Unix()
-	for key, entry := range s.requests {
-		if entry.expires < now && !entry.running {
-			delete(s.requests, key)
-			s.resultBytes -= entry.bytes
-		}
+	if id := author.Hex(); len(s.seen) < 1024 || !s.seen[id].IsZero() {
+		s.seen[id] = now
 	}
 	key := serviceRequestKey{author, request.Id}
 	// Assembly already verified the group SHA-256 over the exact encoded bytes.
@@ -406,6 +421,7 @@ func (s *ServiceChannel) admit(request wire.ServiceRequestHeader, author nostr.P
 
 func (s *ServiceChannel) run(ctx context.Context) {
 	service := s.secret.Public()
+	var assembly serviceAssembly
 	events := make(chan nostr.Event, 16)
 	for _, route := range s.routes {
 		go s.watch(ctx, route, events)
@@ -432,9 +448,7 @@ func (s *ServiceChannel) run(ctx context.Context) {
 					continue
 				}
 			}
-			s.mu.Lock()
-			raw, err := s.assembly.add(author, part)
-			s.mu.Unlock()
+			raw, err := assembly.add(author, part)
 			if err != nil || raw == nil {
 				continue
 			}
@@ -700,6 +714,40 @@ func (s *ServiceChannel) yieldToReplies(ctx context.Context) {
 	}
 }
 
+const notificationPageSize = 32
+
+type notificationRecipient struct {
+	key     string
+	expires time.Time
+	seen    time.Time
+}
+
+// Keep two query plans. Public pages can walk the ordered transport index.
+// Private changes start from the small set of authorized actors.
+func (s *ServiceChannel) notificationPage(ctx context.Context, after string, audience []string) ([]notificationRecipient, error) {
+	query := `SELECT transport_key, max(expires_at)
+		FROM arket_v1.sessions WHERE expires_at > now() AND transport_key > $1`
+	args := []any{after, notificationPageSize}
+	if len(audience) != 0 {
+		query += ` AND token_hash IN (SELECT token_hash FROM arket_v1.session_actors WHERE actor = ANY($3::text[]))`
+		args = append(args, audience)
+	}
+	rows, err := s.api.Store.Pool.Query(ctx, query+` GROUP BY transport_key ORDER BY transport_key LIMIT $2`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	recipients := make([]notificationRecipient, 0, notificationPageSize)
+	for rows.Next() {
+		var r notificationRecipient
+		if err := rows.Scan(&r.key, &r.expires); err != nil {
+			return nil, err
+		}
+		recipients = append(recipients, r)
+	}
+	return recipients, rows.Err()
+}
+
 // Hub already coalesces hints. Read bounded SQL pages before relay publication,
 // releasing the database connection while a bounded batch fans out in parallel.
 func (s *ServiceChannel) notify(ctx context.Context) {
@@ -711,24 +759,7 @@ func (s *ServiceChannel) notify(ctx context.Context) {
 		after := ""
 		for ctx.Err() == nil {
 			sqlAt := time.Now()
-			rows, err := s.api.Store.Pool.Query(ctx, `SELECT transport_key, max(expires_at) FROM arket_v1.sessions WHERE expires_at>now() AND transport_key>$1 AND (COALESCE(cardinality($2::text[]),0)=0 OR token_hash IN (SELECT token_hash FROM arket_v1.session_actors WHERE actor=ANY($2))) GROUP BY transport_key ORDER BY transport_key LIMIT 32`, after, audience)
-			if err != nil {
-				break
-			}
-			type recipientEntry struct {
-				key     string
-				expires time.Time
-				seen    time.Time
-			}
-			recipients := make([]recipientEntry, 0, 32)
-			for rows.Next() {
-				var r recipientEntry
-				if rows.Scan(&r.key, &r.expires) == nil {
-					recipients = append(recipients, r)
-				}
-			}
-			readErr := rows.Err()
-			rows.Close()
+			recipients, readErr := s.notificationPage(ctx, after, audience)
 			s.metrics.notifySQLMicros.Add(time.Since(sqlAt).Microseconds())
 			s.metrics.notifyPages.Add(1)
 			s.metrics.notifyRecipients.Add(int64(len(recipients)))
@@ -751,7 +782,7 @@ func (s *ServiceChannel) notify(ctx context.Context) {
 			}
 			recipients = filtered
 			s.mu.Unlock()
-			slices.SortFunc(recipients, func(a, b recipientEntry) int {
+			slices.SortFunc(recipients, func(a, b notificationRecipient) int {
 				if c := b.seen.Compare(a.seen); c != 0 {
 					return c
 				}
@@ -790,7 +821,7 @@ func (s *ServiceChannel) notify(ctx context.Context) {
 				}
 				batch.Wait()
 			}
-			if pageLen < 32 {
+			if pageLen < notificationPageSize {
 				break
 			}
 		}
