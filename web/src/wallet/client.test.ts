@@ -10,6 +10,7 @@ class WorkerFixture {
   messages:{id:string;command:WalletCommand}[]=[];
   onmessage?: (event:{data:unknown})=>void;
   onerror?: (event:ErrorEvent)=>void;
+  onmessageerror?: (event:MessageEvent)=>void;
   terminated=false;
   constructor(){WorkerFixture.instances.push(this);}
   postMessage(message:{id:string;command:WalletCommand}){this.messages.push(message);}
@@ -621,4 +622,42 @@ for(const available of [true,false])test(`logout terminates pending work before 
   active.onmessage?.({data:{state:{status:'unlocked',connected:true,accountID:account,sessionActor:'late'}}});
   await assert.rejects(wallet.tradeIDs(),/Unlock your wallet/);assert.equal(WorkerFixture.instances.length,before);
  }finally{release();lockWallet();if(lockDescriptor)Object.defineProperty(navigator,'locks',lockDescriptor);else Reflect.deleteProperty(navigator,'locks');globalThis.indexedDB=nativeDB;}
+});
+
+test("a rejected command cannot publish a stale wallet snapshot after relock",async()=>{
+  lockWallet();
+  try{
+    const opening=wallet.inspect(),worker=WorkerFixture.instances.at(-1)!;
+    worker.reply({state:{status:"unlocked",connected:true,sessionActor:"previous"}});
+    await opening;
+    const old=wallet.destination("previous"),id=worker.messages.at(-1)!.id;
+    const rejected=assert.rejects(old,/Wallet locked/);
+    wallet.lock();
+    await rejected;
+    const current=wallet.inspect();
+    worker.reply({state:{status:"unlocked",connected:true,sessionActor:"current"}});
+    await current;
+    worker.onmessage?.({data:{id,error:"interrupted",state:{status:"unlocked",connected:false,sessionActor:"previous"}}});
+    assert.equal(wallet.snapshot().sessionActor,"current");
+    assert.equal(wallet.snapshot().connected,true);
+  }finally{lockWallet();}
+});
+
+test("an unreadable worker reply releases waiting callers and permits a fresh worker",async()=>{
+  lockWallet();
+  const pending=wallet.inspect(),worker=WorkerFixture.instances.at(-1)!;
+  const rejected=assert.rejects(pending,/wallet worker stopped/);
+  try{
+    worker.onmessageerror?.(new MessageEvent("messageerror"));
+    assert.equal(worker.terminated,true);
+    await rejected;
+    const next=wallet.inspect(),replacement=WorkerFixture.instances.at(-1)!;
+    assert.notEqual(worker,replacement);
+    replacement.reply({state:{status:"locked",connected:false}});
+    await next;
+  }finally{
+    if(!worker.terminated)worker.onerror?.({preventDefault(){}} as ErrorEvent);
+    await rejected;
+    lockWallet();
+  }
 });

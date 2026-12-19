@@ -263,13 +263,18 @@ function send(command: WalletCommand, transfer:Transferable[]=[], display?:(repl
     !["inspect", "unlock", "create", "restore"].includes(command.method)
   )
     return Promise.reject(new Error("Unlock your wallet first."));
-  worker ??= start();
+  try { worker ??= start(); }
+  catch { return Promise.reject(new Error("Could not start the wallet worker. Reload Arket and retry.")); }
   const blocksHandover=handoverAdmission(command.method)==="posted";
   if(blocksHandover)activeEffects++;
   return new Promise<WalletReply>((resolve, reject) => {
     const id = crypto.randomUUID();
     calls.set(id, { resolve, reject, display, resumeTicket:command.method==="inspect"?command.handoff?.ticket:undefined });
-    worker!.postMessage({ id, command },transfer);
+    try { worker!.postMessage({ id, command },transfer); }
+    catch {
+      calls.delete(id);
+      reject(new Error("The wallet could not receive this request."));
+    }
   }).finally(()=>{if(blocksHandover)activeEffects--;});
 }
 function start(): Worker {
@@ -296,13 +301,16 @@ function start(): Worker {
       }
       return;
     }
+    // A lock cancels calls but keeps the transport. A late refusal carries
+    // the old wallet snapshot alongside its id, outside the result object.
+    const call = calls.get(event.data.id);
+    if(event.data.id && !call)return;
     if(event.data.state&&(state.status==="unlocked"||event.data.state.status!=="unlocked"))update(event.data.state);
     if(event.data.chat){
       for(const notify of chatResults)notify(event.data.chat);
       return;
     }
     if(event.data.serviceEvent){const update=event.data.serviceEvent,subscriber=marketSubscribers.get(update.observer);if(subscriber){if(update.change)subscriber.change(update.change);else subscriber.state(update.error?Object.assign(new Error(update.error),{code:update.code}):undefined);}return;}
-    const call = calls.get(event.data.id);
     if (!call) return;
     if(event.data.display){call.display?.(event.data.display);return;}
     calls.delete(event.data.id);
@@ -335,11 +343,14 @@ function start(): Worker {
       }
     }
   };
-  instance.onerror = (event) => {
+  const failed = (event: Event) => {
     event.preventDefault();
     if(worker!==instance)return;
-    lockWorker("The wallet worker stopped. Unlock again to continue.",undefined,true);
+    const opening: WalletState | undefined = state.status==="loading"||state.status==="empty"||state.status==="backup"
+      ? {status:"unavailable",openingIssue:"worker",connected:false} : undefined;
+    lockWorker("The wallet worker stopped. Unlock again and check activity before repeating an action.",opening,true);
   };
+  instance.onerror = instance.onmessageerror = failed;
   return instance;
 }
 // Terminal sessions end with the process. Never issue or redeem a browser
