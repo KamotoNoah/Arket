@@ -51,9 +51,26 @@ test("local configuration and signing files stay out of Git and native staging",
   writeFileSync(join(stage, "web/src/main.tsx"), "olddata");
   for (const dir of [source, stage]) utimesSync(join(dir, "web/src/main.tsx"), 1, 1);
   const copy = fileURLToPath(new URL("native-web.sh", import.meta.url));
-  run("bash", ["-euc", 'source "$1"; copy_build_source "$PWD" "$2"', "stage", copy, stage]);
+  const stageSource = dir => run("bash", ["-euc", 'source "$1"; copy_build_source "$PWD" "$2"', "stage", copy, dir]);
+  stageSource(stage);
   for (const name of privateFiles) assert.equal(existsSync(join(stage, name)), false, name);
   for (const name of shared) assert.equal(readFileSync(join(stage, name), "utf8"), "fixture");
+
+  assert.throws(() => stageSource(join(source, "web")), /separate directory/);
+  assert.throws(() => stageSource(source), /separate directory/);
+  const cache = "build cache [1]";
+  const nested = join(source, cache, "native-linux-source");
+  mkdirSync(join(nested, cache), { recursive: true });
+  writeFileSync(join(nested, cache, "stale"), "previous run");
+  writeFileSync(join(source, cache, "toolchain"), "local");
+  mkdirSync(join(source, "build cache 1"));
+  writeFileSync(join(source, "build cache 1", "source"), "keep");
+  for (let i = 0; i < 2; i++) {
+    stageSource(nested);
+    assert.equal(existsSync(join(nested, cache)), false);
+    assert.equal(readFileSync(join(nested, "build cache 1", "source"), "utf8"), "keep");
+    assert.equal(readFileSync(join(source, cache, "toolchain"), "utf8"), "local");
+  }
 });
 const identity = { network: "mutinynet", coordinator: "arket-local-v1", service: "a".repeat(64) };
 const tor = `wss://${"b".repeat(56)}.onion/relay`;

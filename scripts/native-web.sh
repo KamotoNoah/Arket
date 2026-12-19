@@ -1,9 +1,24 @@
 #!/usr/bin/env bash
 copy_build_source() {
+  local source stage cache pattern
+  local -a filters=()
+  source=$(realpath -e "$1")
+  stage=$(realpath -e "$2")
+  cache=$(dirname "$stage")
+  if [[ "$source/" == "$stage/"* || $cache == "$source" ]]; then
+    echo 'Choose a separate directory for ARKET_ARTIFACTS.' >&2
+    return 1
+  fi
+  # A custom cache under the checkout contains the stage itself. Hide it on
+  # the sender so --delete also clears copies left by an earlier build.
+  if [[ $cache == "$source/"* ]]; then
+    pattern=$(printf '%s' "${cache#"$source"/}" | sed 's/[][?*\\]/\\&/g')
+    filters+=("--filter=H /$pattern/")
+  fi
   # Hidden directories and ignored build inputs stay outside the staging tree.
   # Reused stages may have same-size edits or files generated for a different network.
-  rsync -ac --delete --filter='R /web/public/***' --filter='R /native/gen/***' \
-    --exclude='.*' --include='/web/src/**.mts' --exclude-from="$1/.gitignore" "$1/" "$2/"
+  rsync -ac --delete "${filters[@]}" --filter='R /web/public/***' --filter='R /native/gen/***' \
+    --exclude='.*' --include='/web/src/**.mts' --exclude-from="$source/.gitignore" "$source/" "$stage/"
 }
 
 # Source from a native build. Installed apps ship the same validated frontend.
