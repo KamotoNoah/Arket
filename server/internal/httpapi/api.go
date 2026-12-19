@@ -15,8 +15,8 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/jackc/pgx/v5"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"slices"
@@ -101,48 +101,60 @@ func (a *API) now() int64 { return time.Now().Unix() + a.FixtureOnlyClockOffset 
 // browser API calls still have to match their own origin (or the explicit one).
 func validRequestHost(host string) bool {
 	u, err := url.Parse("http://" + host)
-	if err != nil || host == "" || u.Host != host || u.User != nil || strings.HasSuffix(host, ":") {
+	return err == nil && u.Host == host && validAuthority(u)
+}
+
+func validAuthority(u *url.URL) bool {
+	name := u.Hostname()
+	if name == "" || u.User != nil || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(name, "\\% \t\r\n") {
 		return false
 	}
-	if u.Hostname() == "" || strings.ContainsAny(u.Hostname(), "\\% \t\r\n") {
+	if strings.ContainsAny(name, ":[]") && !strings.HasPrefix(u.Host, "[") {
 		return false
 	}
-	if u.Port() != "" {
-		port, err := strconv.Atoi(u.Port())
-		if err != nil || port < 1 || port > 65535 {
+	if p := u.Port(); p != "" {
+		port, err := strconv.Atoi(p)
+		if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != p {
 			return false
 		}
 	}
 	return true
 }
 
-// Empty configuration follows the browser-facing host, including TLS proxies
-// that preserve Host. An explicit origin also supports Vite or rewritten Host.
-func ValidBrowserOrigin(origin string) bool {
-	u, err := url.Parse(origin)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.User == nil && origin == u.Scheme+"://"+u.Host && validRequestHost(u.Host)
+func withoutDefaultPort(host, scheme string) string {
+	if scheme == "https" {
+		return strings.TrimSuffix(host, ":443")
+	}
+	return strings.TrimSuffix(host, ":80")
 }
-func originHost(host, scheme string) string {
-	u, _ := url.Parse(scheme + "://" + host)
-	port := u.Port()
-	if port == "" {
-		if scheme == "https" {
-			port = "443"
-		} else {
-			port = "80"
+
+// Compare fixed origins exactly as a browser serializes them. A proxy's Host
+// can still include the default port and mixed-case DNS labels.
+func parseBrowserOrigin(origin string) *url.URL {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || origin != u.Scheme+"://"+u.Host ||
+		!validAuthority(u) || u.Host != withoutDefaultPort(u.Host, u.Scheme) || u.Host != strings.ToLower(u.Host) || u.String() != origin {
+		return nil
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(u.Hostname())
+		if err != nil || !ip.Is6() || ip.String() != u.Hostname() {
+			return nil
 		}
 	}
-	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+	return u
 }
+
+func ValidBrowserOrigin(origin string) bool { return parseBrowserOrigin(origin) != nil }
+
+// Empty configuration follows the browser-facing host, including TLS proxies
+// that preserve Host. An explicit origin also supports Vite or rewritten Host.
 func allowsOrigin(fixed, origin, host string) bool {
 	if fixed != "" {
 		return origin == fixed
 	}
-	if !ValidBrowserOrigin(origin) {
-		return false
-	}
-	u, _ := url.Parse(origin)
-	return originHost(u.Host, u.Scheme) == originHost(host, u.Scheme)
+	u := parseBrowserOrigin(origin)
+	return u != nil && strings.EqualFold(u.Host, withoutDefaultPort(host, u.Scheme))
 }
 
 func (a *API) Handler(frontend http.Handler) http.Handler {
@@ -232,6 +244,7 @@ func mountPage(mux *http.ServeMux, frontend http.Handler, entry string) {
 }
 
 func browserHandler(mux *http.ServeMux, fixed string, admin bool) http.Handler {
+	origin := parseBrowserOrigin(fixed)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -241,8 +254,7 @@ func browserHandler(mux *http.ServeMux, fixed string, admin bool) http.Handler {
 			return
 		}
 		if admin || deployment.Mainnet {
-			origin, err := url.Parse(fixed)
-			if err != nil || (!admin && origin.Scheme != "https") || !strings.EqualFold(r.Host, origin.Host) {
+			if origin == nil || (!admin && origin.Scheme != "https") || !strings.EqualFold(withoutDefaultPort(r.Host, origin.Scheme), origin.Host) {
 				fail(w, http.StatusForbidden, "host", "Use this release’s configured address.")
 				return
 			}

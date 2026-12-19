@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strconv"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -26,27 +26,28 @@ const labAddress = "127.0.0.1:8197"
 
 // TLS terminates at the operator's proxy. Plain HTTP stays on this machine.
 func validateListener(addr string) error {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return errors.New("use a loopback IP and port for HTTP")
-	}
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		return errors.New("use a valid local listen port")
+	listener, err := netip.ParseAddrPort(addr)
+	ip := listener.Addr()
+	if err != nil || !ip.IsLoopback() || ip.Is4In6() || ip.Zone() != "" || listener.Port() == 0 || listener.String() != addr {
+		return errors.New("use a loopback IP and decimal port, for example 127.0.0.1:8195")
 	}
 	return nil
+}
+
+func localOrigin(addr string) string {
+	return "http://" + strings.TrimSuffix(addr, ":80")
 }
 
 func dashboardOrigin(addr, origin, walletAddr, walletOrigin string) (string, error) {
 	if err := validateListener(addr); err != nil {
 		return "", err
 	}
-	local := "http://" + addr
+	local := localOrigin(addr)
 	if origin == "" {
 		origin = local
 	}
 	if !httpapi.ValidBrowserOrigin(origin) || (origin != local && !strings.HasPrefix(origin, "https://")) {
-		return "", errors.New("use the local dashboard URL or an exact HTTPS origin for -admin-origin")
+		return "", errors.New("use the local dashboard URL or an exact lowercase HTTPS origin without the default port for -admin-origin")
 	}
 	if addr == walletAddr || strings.EqualFold(origin, walletOrigin) {
 		return "", errors.New("use separate wallet and administration addresses and origins")

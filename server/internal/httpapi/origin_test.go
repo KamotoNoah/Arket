@@ -29,6 +29,7 @@ func TestBrowserOriginFollowsHTTPSProxyHostWithoutCrossOriginAccess(t *testing.T
 		{"direct request", "wallet.example.com", "", "", "", proxyHost},
 		{"configured rewritten host", "127.0.0.1:8195", "https://wallet.example.com", "same-origin", "https://wallet.example.com", proxyHost},
 		{"configured HTTPS", "Wallet.Example.com", "https://wallet.example.com", "same-origin", "https://wallet.example.com", true},
+		{"configured HTTPS default port", "Wallet.Example.com:443", "https://wallet.example.com", "same-origin", "https://wallet.example.com", true},
 		{"configured HTTP", "wallet.example.com", "http://wallet.example.com", "same-origin", "http://wallet.example.com", !deployment.Mainnet},
 		{"configured cross-site", "wallet.example.com", "", "cross-site", "https://wallet.example.com", false},
 		{"fixed origin mismatch", "wallet.example.com", "https://other.example.com", "same-origin", "https://wallet.example.com", false},

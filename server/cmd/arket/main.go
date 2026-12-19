@@ -29,7 +29,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,7 +40,7 @@ func validateLocal(addr, origin, web string) error {
 		return err
 	}
 	if origin != "" && !httpapi.ValidBrowserOrigin(origin) {
-		return errors.New("use an exact http/https browser origin, without a path or credentials")
+		return errors.New("use a lowercase HTTP or HTTPS browser origin without a default port, path or credentials")
 	}
 	return checkAssets(web, "index.html", "exit-verify.wasm", "wasm_exec.js")
 }
@@ -59,10 +58,8 @@ func checkAssets(web string, names ...string) error {
 // An explicit local acceptance run may use real Mutinynet providers. It does
 // not change the per-ruling authorization required in ordinary services.
 func validateIsolatedAcceptance(addr, origin, key, relays string, fixture bool) error {
-	host, port, err := net.SplitHostPort(addr)
-	n, portError := strconv.Atoi(port)
-	if err != nil || portError != nil || n < 1 || n > 65535 || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() || n == 8195 ||
-		origin != "http://"+addr || key == "" || fixture {
+	if validateListener(addr) != nil || strings.HasSuffix(addr, ":8195") ||
+		origin != localOrigin(addr) || key == "" || fixture {
 		return errors.New("isolated acceptance requires a separate loopback origin, arbiter key and real Mutinynet providers")
 	}
 	routes := strings.Split(relays, ",")

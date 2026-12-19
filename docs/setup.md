@@ -222,6 +222,8 @@ The coordinator checks both values on startup.
 Arket serves HTTP on [loopback only](#ports-and-frontend-tools). Mainnet requires a
 fixed public HTTPS wallet origin (`-origin`), such as `https://market.example`.
 The pinned package sets this from the release descriptor and rejects overrides.
+For both sites, copy the exact value of `location.origin` from the browser. It uses
+a lowercase hostname and omits the trailing slash and default port (`443` for HTTPS or `80` for HTTP).
 
 Set `-admin-pubkey` to the operator’s Amber public key to start a separate dashboard
 at the root of `-admin-addr`. Its independent `-admin-origin` defaults to that local

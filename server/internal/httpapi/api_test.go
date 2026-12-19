@@ -89,6 +89,9 @@ func TestSeparateHTTPListeners(t *testing.T) {
 		want         int
 	}{
 		{"admin.example", admin, 200},
+		{"ADMIN.example:443", admin, 200},
+		{"admin.example:80", admin, 403},
+		{"admin.example:444", admin, 403},
 		{"admin.example", wallet, 403},
 		{"admin.example", "", 403},
 		{"wallet.example", admin, 403},
