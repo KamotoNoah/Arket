@@ -11,11 +11,17 @@ async function errorMessage(path:string,response:Response){
       return typeof message==="string"&&message.trim()?message.trim().slice(0,200):fallback;
     }catch{return fallback;}
   }
-  if(response.status===404&&(path==="challenge"||path==="login"))return "Amber access is not configured.";
+  if(path==="challenge"||path==="login"){
+    if(response.status===404)return "Amber access is not configured.";
+    if(response.status===429)return "The dashboard is busy. Wait a moment and try signing in again.";
+    if(response.status===403)return path==="login"
+      ?"Could not verify this sign-in. Check the Amber account and sign a fresh request."
+      :"Open the configured dashboard address and try again.";
+  }
   return body.slice(0,200)||fallback;
 }
-export async function post(path:string,data?:unknown){
-  const response=await fetch("/api/admin/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data??{})});
+export async function post(path:string,data?:unknown,signal?:AbortSignal){
+  const response=await fetch("/api/admin/"+path,{signal,method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data??{})});
   if(response.status===403&&["query","review","case-status","case-chat","ruling","open-bitcoin"].includes(path))window.dispatchEvent(new Event("arket-admin-expired"));
   if(!response.ok)throw new AdminRequestError(response.status,await errorMessage(path,response));
   return response;

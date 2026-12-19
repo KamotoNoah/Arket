@@ -8,6 +8,8 @@ for(const [path,status,body,expected] of [
   ["review",422,"The coordinator could not verify this case operation.\n","The coordinator could not verify this case operation."],
   ["case-status",404,"Case unavailable.\n","Case unavailable."],
   ["challenge",404,"404 page not found\n","Amber access is not configured."],
+  ["login",403,"invalid login\n","Could not verify this sign-in. Check the Amber account and sign a fresh request."],
+  ["challenge",429,"busy\n","The dashboard is busy. Wait a moment and try signing in again."],
   ["query",500,{code:"internal",message:null},"The admin request failed (HTTP 500)."],
   ["query",400,{code:"invalid",message:"x".repeat(210)},"x".repeat(200)],
 ] as const)test(`admin ${path} shows the error message for HTTP ${status}`,async t=>{

@@ -5,10 +5,11 @@ import {v2} from "nostr-tools/nip44";
 for(const method of ["QR","bunker"])test(`Amber dashboard login via ${method}`,async({page})=>{
   const key=generateSecretKey(), pubkey=getPublicKey(key);
   const adminURL=process.env.ARKET_TEST_ADMIN_URL!;
-  let loggedIn=false;
+  let loggedIn=false,closed=false;
   let uri:URL|undefined, subscription="", client="", initiated=false;
   if(method==="QR")await page.routeWebSocket("wss://relay.primal.net/**",socket=>socket.close());
   await page.routeWebSocket(method==="QR"?"wss://relay.ditto.pub/**":"wss://relay.nsec.app/**",socket=>{
+    socket.onClose(()=>{closed=true;});
     function reply(result:string,id:string){
       const conversation=v2.utils.getConversationKey(key,client);
       const event=finalizeEvent({kind:24133,created_at:Math.floor(Date.now()/1000),tags:[["p",client]],
@@ -53,6 +54,7 @@ for(const method of ["QR","bunker"])test(`Amber dashboard login via ${method}`,a
     await page.getByRole("button",{name:"Sign in with Amber"}).click();
   }
   await expect(page.getByRole("button",{name:"Sign out of dashboard"})).toBeVisible({timeout:15000});
+  await expect.poll(()=>closed,{timeout:3000}).toBe(true);
 });
 
 test("restored Amber access keeps its first deadline without a second session request",async({page})=>{
@@ -89,4 +91,34 @@ test("a missing case workspace leaves operator sign-out available",async({page})
   await page.getByRole("button",{name:"Sign out of dashboard"}).click();
   await expect(page.getByRole("heading",{name:"Sign in with Amber"})).toBeVisible();
   expect(logouts).toBe(1);
+});
+
+for (const end of ["cancel", "timeout"]) test(`a silent Amber bunker releases its relay on ${end}`, async ({page}) => {
+  await page.clock.install();
+  const key = getPublicKey(generateSecretKey());
+  let accepted = false, closed = false, logins = 0;
+  await page.route("**/api/admin/session", route => route.fulfill({status:403}));
+  await page.route("**/api/admin/login", route => {logins++; return route.fulfill({status:403});});
+  await page.routeWebSocket("wss://relay.nsec.app/**", socket => {
+    socket.onClose(()=>{closed=true;});
+    socket.onMessage(message => {
+      const [type,event] = JSON.parse(String(message));
+      if (type !== "EVENT") return;
+      accepted=true;
+      socket.send(JSON.stringify(["OK",event.id,true,""]));
+    });
+  });
+  await page.goto(process.env.ARKET_TEST_ADMIN_URL!);
+  await page.getByLabel(/Desktop bunker URI/).fill(`bunker://${key}?relay=wss%3A%2F%2Frelay.nsec.app`);
+  const login = page.getByRole("button",{name:"Sign in with Amber"});
+  await login.click();
+  await expect.poll(()=>accepted).toBe(true);
+  if (end==="cancel") await page.getByRole("button",{name:"Cancel pairing"}).click({timeout:2500});
+  else {
+    await page.clock.fastForward(121_000);
+    await expect(page.getByRole("alert")).toContainText(/expired|timed out/i,{timeout:2500});
+  }
+  await expect(login).toBeEnabled();
+  await expect.poll(()=>closed).toBe(true);
+  expect(logins).toBe(0);
 });
