@@ -4,6 +4,7 @@ import {enableCompileCache} from "node:module";
 import {fileURLToPath} from "node:url";
 import {parseWebRelease} from "../web/src/release.ts";
 import {CommandError} from "./errors.ts";
+import {claimProfile,profileBusy,profileStorageError,type ProfileOwner} from "./profile.ts";
 
 export function deployment(){
   let release:ReturnType<typeof parseWebRelease>|null=null;
@@ -18,9 +19,35 @@ export function deployment(){
 }
 export type Deployment=ReturnType<typeof deployment>;
 const base="/__arket_cli__/";
-export function browserFactory(config:Deployment){
+function launchError(profile:string,cause:unknown){
+  // Playwright diagnostics include environment-specific paths and command lines.
+  const reason=cause instanceof Error?cause.message:"";
+  if(/ProcessSingleton|profile is already in use|Opening in existing browser session/i.test(reason))
+    return profileBusy(profile);
+  if(/ENOSPC|no space left on device|disk quota exceeded/i.test(reason))
+    return new CommandError("STORAGE_FULL","Insufficient disk space to start the wallet. Free up space and retry.");
+  if(/Executable doesn't exist|spawn .*ENOENT/i.test(reason))
+    return new CommandError("BROWSER_UNAVAILABLE","Chromium was not found. Check ARKET_CHROMIUM or run npx playwright install chromium.");
+  if(/Chromium sandboxing failed|No usable sandbox/i.test(reason))
+    return new CommandError("BROWSER_UNAVAILABLE","Chromium could not start its sandbox. Check the system sandbox configuration.");
+  return new CommandError("BROWSER_UNAVAILABLE","Could not start Chromium for the wallet. Check the Chromium installation and profile permissions.");
+}
+
+export function browserFactory(config:Deployment,owner:ProfileOwner="CLI"){
   let scripts:Promise<Map<string,string>>|undefined;
   return async function open(profile:string){
+    // An empty path asks Playwright for a fresh temporary profile.
+    const lock=profile?await claimProfile(profile,owner):undefined;
+    try{
+      const wallet=await launch(profile);
+      wallet.context.once("close",()=>lock?.close());
+      return wallet;
+    }catch(error){
+      lock?.close();
+      throw error;
+    }
+  };
+  async function launch(profile:string){
     // Let Node reuse Playwright bytecode across CLI processes when the
     // installation is writable. Wallet scripts are still checked on load.
     enableCompileCache(fileURLToPath(new URL("../.local/node-compile-cache",import.meta.url)));
@@ -36,8 +63,7 @@ export function browserFactory(config:Deployment){
       scripts??=import("./browser-assets.ts").then(({walletScripts})=>walletScripts(config.release)),
     ]);
     if(bundle.status==="rejected")scripts=undefined;
-    if(launch.status==="rejected")
-      throw new CommandError("BROWSER_UNAVAILABLE","Cannot open the isolated Chromium profile. Close other sessions for this wallet or install Chromium with npx playwright install chromium.");
+    if(launch.status==="rejected")throw launchError(profile,launch.reason);
     const context=launch.value;
     try{
       if(bundle.status==="rejected")throw bundle.reason;
@@ -70,19 +96,20 @@ export function browserFactory(config:Deployment){
       if(!config.release)await context.grantPermissions(["local-network-access"],{origin:config.origin});
       await page.goto(config.origin+base);
       await page.waitForFunction(()=>window.arketReady?.(),undefined,{timeout:10000});
-      return new BrowserWallet(context,page);
+      return new BrowserWallet(context,page,profile);
     }catch(error){
       await context.close();
       throw error;
     }
-  };
+  }
 }
 export class BrowserWallet{
-  constructor(readonly context:BrowserContext,private page:Page){}
+  constructor(readonly context:BrowserContext,private page:Page,private profile:string){}
   async call<T=unknown>(op:string,args:Record<string,string>={}):Promise<T>{
     const response=await this.page.evaluate(({op,args})=>window.arketTerminal(op,args),{op,args}).catch(()=>{
       throw new CommandError("SESSION_INTERRUPTED","Wallet session interrupted. Check saved status before repeating an action.");
     });
+    if(response.error==="Browser storage is unavailable.")throw profileStorageError(this.profile);
     if(response.error)throw new CommandError(response.code??"COMMAND_FAILED",response.error);
     return response.value as T;
   }

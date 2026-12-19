@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
+import {spawnSync} from "node:child_process";
 import {mkdtempSync,readdirSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {fileURLToPath} from "node:url";
 import {commands,parse,shellCommands} from "./commands.ts";
 import {Approval,session} from "./session.ts";
 import {format} from "./prompt.ts";
 import {deployment} from "./browser.ts";
+import {claimProfile} from "./profile.ts";
 
 test("one catalog validates positional arguments, known options and private fields",()=>{
   assert.equal(new Set(commands.map(c=>c.name)).size,commands.length);
@@ -62,6 +65,9 @@ test("real wallet worker saves independent encrypted profiles and closes unlocke
   await assert.rejects(app.run("wallet.create",{name:"first"}),/already in use/);
   await app.close();
   const restored=session(config,{tui:true},io);
+  const root=join(home,readdirSync(home)[0]);
+  const path=join(root,"wallets","first");
+  const checkReleased=async()=>{(await claimProfile(path,"CLI")).close();};
   for(const op of ["balance","history","trades"])
     await assert.rejects(restored.run(op,{},true),/Unlock the selected wallet first/);
   await assert.rejects(restored.run("wallet.unlock",{},true),/foreground/);
@@ -70,11 +76,31 @@ test("real wallet worker saves independent encrypted profiles and closes unlocke
   const list=async()=>await restored.run("wallet.list",{}) as {wallets:string[];active:string;unlocked:boolean};
   assert.equal((await list()).active,"first");
   assert.equal((await restored.run("wallet.status",{}) as {status:string}).status,"locked");
+  await checkReleased();
   password=crypto.randomUUID();
   await assert.rejects(restored.run("wallet.unlock",{}),/Incorrect password|unlock/i);
+  await checkReleased();
   password=original;
   await restored.run("wallet.unlock",{});
   assert.ok((await list()).unlocked);
+  const agent=session(config,{mcp:true,wallet:"first",passwordFd:3},io);
+  t.after(()=>agent.close());
+  await assert.rejects(agent.run("wallet.status",{}),{code:"WALLET_BUSY",message:/first.*TUI.*Ctrl\+L/});
+  await restored.run("wallet.lock",{});
+  await agent.run("wallet.status",{});
+  assert.equal((await list()).unlocked,false);
+  await assert.rejects(restored.run("wallet.unlock",{}),{code:"WALLET_BUSY",message:/first.*MCP.*PID.*Disconnect/});
+  const env:NodeJS.ProcessEnv={...process.env,ARKET_CLI_ORIGIN:config.origin};
+  delete env.ARKET_WEB_RELEASE;
+  const busy=spawnSync(fileURLToPath(new URL("../arket-cli",import.meta.url)),["wallet","status","--json"],
+    {env,encoding:"utf8",timeout:15_000});
+  assert.equal(busy.status,1);
+  const failure=JSON.parse(busy.stderr);
+  assert.equal(failure.code,"WALLET_BUSY");
+  assert.ok(failure.error.includes("MCP (PID "+process.pid+")"));
+  assert.ok(!failure.error.includes(home));
+  await agent.close();
+  await restored.run("wallet.unlock",{});
   await assert.rejects(restored.run("wallet.import",{name:"duplicate"}),/already saved/);
   // A fresh test mnemonic, never read from a real profile.
   const {generateMnemonic}=await import("@scure/bip39");
@@ -99,7 +125,6 @@ test("real wallet worker saves independent encrypted profiles and closes unlocke
   await assert.rejects(server.run("balance",{}),{code:"WALLET_REQUIRED"});
   await assert.rejects(server.run("trade.paid",{id:"a",approval:"x"}),/disabled/);
   await server.close();
-  const root=join(home,readdirSync(home)[0]);
   writeFileSync(join(root,"active"),"missing");
   const unselected=session(config,{},io);
   assert.equal((await unselected.run("wallet.list",{}) as {active?:string}).active,undefined);

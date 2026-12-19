@@ -43,7 +43,7 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
   const root=resolve(process.env.ARKET_CLI_HOME||join(process.env.XDG_DATA_HOME||join(homedir(),".local/share"),"arket-cli"),
     network+"-"+digest(JSON.stringify({release,origin,network,coordinator})).slice(0,20));
   const profiles=join(root,"wallets"),selection=join(root,"active");
-  const open=browserFactory(config);
+  const open=browserFactory(config,mode.mcp?"MCP":mode.tui?"TUI":"CLI");
   let market:ReturnType<typeof openMarket>|undefined;
   function openMarket(){
     // Only failed startup or worker shutdown invalidates the shared reader.
@@ -80,11 +80,14 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
     renameSync(tmp,selection);
     active=name;
   }
-  async function close(){
+  async function releaseWallet(){
     approvals.clear();
     const current=browser;browser=undefined;profile=undefined;
+    await current?.close();
+  }
+  async function close(){
     const observer=market;market=undefined;
-    await Promise.all([current?.close(),observer?.then(reader=>reader.close(),()=>{})]);
+    await Promise.all([releaseWallet(),observer?.then(reader=>reader.close(),()=>{})]);
   }
   async function use(name:string){
     if(!browser||profile!==name){
@@ -94,7 +97,11 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
     }
     return browser;
   }
-  const unlocked=async()=>!!browser&&!!active&&profile===active&&(await browser.call<{status:string}>("wallet.status")).status==="unlocked";
+  async function inspect(current:BrowserWallet,refresh=false){
+    const status=await current.call<{status:string}>("wallet.status",refresh?{refresh:"true"}:{});
+    if(status.status!=="unlocked")await releaseWallet();
+    return status;
+  }
   async function install(name:string,create:boolean){
     const directory=path(name);
     mkdirSync(profiles,{recursive:true,mode:0o700});
@@ -141,7 +148,8 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
     if(approval!==undefined&&(!cmd.effect||!mode.mcp||!mode.allowActions))throw new CommandError("ACCESS_DENIED","Action approvals are disabled.");
     if(op==="wallet.list"){
       const wallets=mode.mcp?(active?[active]:[]):list();
-      return {...info,wallets,active,unlocked:await unlocked()};
+      const unlocked=!!browser&&profile===active&&(await inspect(browser)).status==="unlocked";
+      return {...info,wallets,active,unlocked};
     }
     if(op==="wallet.create"||op==="wallet.import")return install(args.name,op==="wallet.create");
     if(op==="wallet.switch"){
@@ -154,13 +162,20 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
       return (await (market??=openMarket())).read(op,args);
     if(!active)throw new CommandError("WALLET_REQUIRED","Select a wallet first. Use wallet create, wallet import or --wallet NAME.");
     const current=await use(active);
-    const inspectLocked=op==="wallet.status"&&mode.passwordFd===undefined;
-    if(!inspectLocked&&!await unlocked()){
-      approvals.clear();
-      await current.call("unlock",{password:await io.password(active,false)});
+    if(op==="wallet.status"&&mode.passwordFd===undefined)return {...info,active,...await inspect(current,true)};
+    try{
+      if((await current.call<{status:string}>("wallet.status")).status!=="unlocked"){
+        approvals.clear();
+        await current.call("unlock",{password:await io.password(active,false)});
+      }
+    }catch(error){
+      // A cancelled prompt or failed unlock cannot leave a locked profile
+      // occupied by a long-lived TUI or MCP server.
+      await releaseWallet();
+      throw error;
     }
     if(op==="wallet.unlock")return {...info,active,unlocked:true};
-    if(op==="wallet.status")return {...info,active,...await current.call<object>(op,{refresh:"true"})};
+    if(op==="wallet.status")return {...info,active,...await inspect(current,true)};
     if(cmd.effect&&!approval)approvals.clear();
     const execute=(a:Args)=>current.call(op,a);
     let result=await execute(approval?approvals.consume(approval,active,op,args):args);

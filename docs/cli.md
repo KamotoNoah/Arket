@@ -43,6 +43,14 @@ Create and import select the new profile. Use a private terminal. The CLI asks o
 
 Profiles are separate from the browser and installed apps. Each deployment has its own directory under `$XDG_DATA_HOME/arket-cli` (default `~/.local/share/arket-cli`). Override the base directory with `ARKET_CLI_HOME`. Keep the whole directory private. Open a profile in one process at a time.
 
+If you see `WALLET_BUSY`, the wallet is already open. The message identifies the session and its process ID when available. Release it there, then retry in the same terminal.
+
+- For MCP, disconnect the Arket server in your agent. An idle server can keep a wallet open between calls.
+- For the TUI, press **Ctrl+L** to lock the wallet or **q** to quit.
+- For a single command, wait for it to finish.
+
+You can still browse public listings or use another wallet. Never delete profile or lock files to force access. The operating system releases the lock when the process exits. If you see `WALLET_STORAGE_UNAVAILABLE` after closing other sessions, check free space and write permissions on the wallet’s filesystem.
+
 Private commands unlock on demand. `--wallet NAME` selects a profile for one invocation. `wallet switch NAME` saves the selection. Each single command locks on exit. In the TUI, press **1**, select the active wallet and press **Enter** to unlock. Use **Ctrl+L** to lock that session. An unlocked wallet automatically locks after 30 minutes. Check `wallet status` inside the TUI or pass `--password-fd` to refresh the status in one command. Use `wallet recover` for saved records on configured relays and `wallet renew` for eligible funds.
 
 ## Funds and payments
