@@ -4,6 +4,7 @@ import (
 	"arket/server/internal/deployment"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -111,5 +112,28 @@ func TestHTTPDefaults(t *testing.T) {
 		if (err == nil) != (c.want != "") || got != c.want {
 			t.Fatalf("dashboard %q %q got %q %v", c.addr, c.origin, got, err)
 		}
+	}
+}
+
+func TestPackageRequiresFixedHTTPSExceptForMutinynetProxy(t *testing.T) {
+	pin := packageIdentity{Network: deployment.Network, Coordinator: deployment.Coordinator, Service: strings.Repeat("34", 32)}
+	if pin.valid() {
+		t.Fatal("ordinary package accepted without a pinned origin")
+	}
+	pin.ProxyPreview = true
+	if pin.valid() == deployment.Mainnet {
+		t.Fatal("proxy previews must use Mutinynet")
+	}
+	pin.Origin = "https://wallet.example"
+	if pin.valid() {
+		t.Fatal("ambiguous proxy and fixed origins")
+	}
+	pin.ProxyPreview = false
+	if !pin.valid() {
+		t.Fatal("fixed web package rejected")
+	}
+	pin.Coordinator = "other"
+	if pin.valid() {
+		t.Fatal("foreign coordinator accepted")
 	}
 }

@@ -181,7 +181,9 @@ in `-mutinynet-preview.tar.gz`.
 
 The preview checks the pinned service at `/service.json` on each HTTPS host
 and on loopback HTTP. Configure the local relay proxy to serve `/relay` on
-that same origin. For an unpinned fixture, use the development archive below.
+that same origin. The preview archive requires an existing `-service-key`
+matching the configured service. For an unpinned fixture, use the development
+archive below.
 
 ## Build and run the app bundle
 

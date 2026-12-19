@@ -85,6 +85,17 @@ type packageIdentity struct {
 	Origin             string
 	Service            string
 	TreasuryDescriptor string
+	ProxyPreview       bool
+}
+
+func (p packageIdentity) valid() bool {
+	if p.Network != deployment.Network || p.Coordinator != deployment.Coordinator || !market.ValidKey(p.Service) {
+		return false
+	}
+	if p.ProxyPreview {
+		return !deployment.Mainnet && p.Origin == ""
+	}
+	return httpapi.ValidBrowserOrigin(p.Origin) && strings.HasPrefix(p.Origin, "https://")
 }
 
 func openDatabase(ctx context.Context, url string) *store.Store {
@@ -108,7 +119,7 @@ func main() {
 	var pin packageIdentity
 	if packagedDescriptor != "" {
 		raw, err := base64.StdEncoding.DecodeString(packagedDescriptor)
-		if err != nil || json.Unmarshal(raw, &pin) != nil || pin.Network != deployment.Network || pin.Coordinator != deployment.Coordinator || !httpapi.ValidBrowserOrigin(pin.Origin) || !strings.HasPrefix(pin.Origin, "https://") || !market.ValidKey(pin.Service) {
+		if err != nil || json.Unmarshal(raw, &pin) != nil || !pin.valid() {
 			slog.Error("invalid packaged deployment identity")
 			os.Exit(2)
 		}
@@ -147,7 +158,7 @@ func main() {
 			*addr = labAddress
 		}
 	}
-	if packagedDescriptor != "" && (*origin != pin.Origin || *servicePin != pin.Service || *descriptor != pin.TreasuryDescriptor || *fixture || *disputeAcceptance) {
+	if packagedDescriptor != "" && (!pin.ProxyPreview && *origin != pin.Origin || *servicePin != pin.Service || *descriptor != pin.TreasuryDescriptor || *fixture || *disputeAcceptance) {
 		slog.Error("configuration differs from the packaged deployment")
 		os.Exit(2)
 	}
@@ -172,6 +183,17 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+	// The archive runs -release-profile before publication. Decode the public
+	// account here too, so a malformed or unusable branch fails the build.
+	var treasury *market.Treasury
+	if *descriptor != "" {
+		var err error
+		treasury, err = market.ParseTreasury(*descriptor)
+		if err != nil {
+			slog.Error("invalid treasury descriptor")
+			os.Exit(2)
+		}
 	}
 	if *showProfile {
 		fmt.Println(deployment.Network, deployment.Coordinator)
@@ -244,10 +266,8 @@ func main() {
 			slog.Error("mainnet requires a fixed HTTPS origin, its own pinned keys and relay, and a production wallet configuration")
 			os.Exit(2)
 		}
-		if !pinnedSigningKey(*serviceKey, *servicePin) || !pinnedSigningKey(*arbiterKey, *arbiterPin) {
-			slog.Error("mainnet signing files must already exist, be private and match their pinned public keys")
-			os.Exit(2)
-		}
+	} else if *serviceKey == "" && *arbiterKey != "" {
+		*serviceKey = *arbiterKey + ".service"
 	}
 	if *fixtureClockOffset != 0 && !*fixture {
 		slog.Error("the fixture clock offset requires -fixture")
@@ -268,15 +288,17 @@ func main() {
 			os.Exit(2)
 		}
 	}
+	if *servicePin != "" && !pinnedSigningKey(*serviceKey, *servicePin) {
+		slog.Error("provide an existing private -service-key file matching the pinned service public key")
+		os.Exit(2)
+	}
+	if *arbiterPin != "" && !pinnedSigningKey(*arbiterKey, *arbiterPin) {
+		slog.Error("provide an existing private -arbiter-key file matching the pinned arbiter public key")
+		os.Exit(2)
+	}
 	db := openDatabase(ctx, url)
 	defer db.Pool.Close()
-	if *descriptor != "" {
-		db.Treasury, err = market.ParseTreasury(*descriptor)
-		if err != nil {
-			slog.Error("invalid treasury descriptor")
-			os.Exit(2)
-		}
-	}
+	db.Treasury = treasury
 	if err = db.InitializeSchema(ctx); err != nil {
 		slog.Error("schema initialization failed", "error", err)
 		os.Exit(1)
@@ -370,11 +392,7 @@ func main() {
 	// Initialize handlers and diagnostic metadata before admitting relay work.
 	handler := api.Handler(frontend)
 	if *serviceRelays != "" {
-		path := *serviceKey
-		if path == "" && *arbiterKey != "" {
-			path = *arbiterKey + ".service"
-		}
-		channel, e := api.StartServiceChannel(ctx, path, strings.Split(*serviceRelays, ","))
+		channel, e := api.StartServiceChannel(ctx, *serviceKey, strings.Split(*serviceRelays, ","))
 		if e != nil {
 			slog.Error("service channel unavailable", "error", e)
 			os.Exit(1)

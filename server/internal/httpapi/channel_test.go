@@ -925,3 +925,14 @@ func TestServiceReadinessWaitsForFirstSubscription(t *testing.T) {
 		t.Fatal("first usable relay did not trigger a readiness check")
 	}
 }
+
+func TestPinnedServiceNeverCreatesAnUnrelatedKey(t *testing.T) {
+	api := &API{ExpectedServicePubKey: nostr.Generate().Public().Hex()}
+	path := t.TempDir() + "/service.key"
+	if _, err := api.StartServiceChannel(t.Context(), path, []string{"ws://127.0.0.1:1"}); err == nil {
+		t.Fatal("missing pinned service key accepted")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("a new key replaced the missing pinned key: %v", err)
+	}
+}

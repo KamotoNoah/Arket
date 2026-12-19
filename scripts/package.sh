@@ -12,25 +12,22 @@ export npm_config_cache="${npm_config_cache:-$artifacts/npm-cache}"
 build_tags=()
 link_flags="-w"
 suffix=""
-if [[ -n ${ARKET_WEB_RELEASE:-} ]]; then
-  # Only the browser's validated public fields belong in the binary.
-  # Go otherwise matches JSON keys case-insensitively and stores the entire input.
-  ARKET_WEB_RELEASE=$(node --input-type=module -e '
-    import { parseWebRelease } from "./web/src/release.ts";
-    process.stdout.write(JSON.stringify(parseWebRelease(process.env.ARKET_WEB_RELEASE)));
+if [[ -n ${ARKET_WEB_RELEASE:-} || -n ${ARKET_WEB_PROXY_PREVIEW:-} ]]; then
+  # The browser keeps its relay settings. Only its validated public identity
+  # goes to the coordinator, which otherwise matches JSON keys case-insensitively.
+  profile=$(node --input-type=module -e '
+    import {parseWebProxyPreview,parseWebRelease} from "./web/src/release.ts";
+    const {ARKET_WEB_RELEASE:fixed,ARKET_WEB_PROXY_PREVIEW:preview}=process.env;
+    if(fixed && preview) throw new Error("Choose either a fixed browser release or a proxied preview.");
+    const {network,coordinator,service,treasuryDescriptor,origin}=fixed?parseWebRelease(fixed):parseWebProxyPreview(preview);
+    const identity={network,coordinator,service,treasuryDescriptor,origin,proxyPreview:!fixed};
+    console.log(network,coordinator,Buffer.from(JSON.stringify(identity)).toString("base64"));
   ')
-  network=$(node -p 'JSON.parse(process.env.ARKET_WEB_RELEASE).network')
-  case "$network" in
-    mainnet) build_tags=(-tags arket_mainnet) ;;
-    mutinynet) ;;
-    *) echo "Unknown release network" >&2; exit 1 ;;
-  esac
-  # Base64 keeps the public descriptor a single linker argument.
-  pin=$(node -p 'Buffer.from(process.env.ARKET_WEB_RELEASE).toString("base64")')
+  read -r network coordinator pin <<<"$profile"
+  if [[ $network == mainnet ]]; then build_tags=(-tags arket_mainnet); fi
   link_flags+=" -X main.packagedDescriptor=$pin"
   suffix="-$network"
-elif [[ -n ${ARKET_WEB_PROXY_PREVIEW:-} ]]; then
-  suffix="-mutinynet-preview"
+  if [[ -n ${ARKET_WEB_PROXY_PREVIEW:-} ]]; then suffix+="-preview"; fi
 fi
 mkdir -p .local
 staging=$(mktemp -d .local/package.XXXXXX)
@@ -46,8 +43,7 @@ else
 fi
 (cd server && go build "${build_tags[@]}" -trimpath -ldflags="$link_flags" -o "../$staging/$name/bin/arket" ./cmd/arket)
 if [[ -n "$suffix" ]]; then
-  expected=$(node -p 'const p=JSON.parse(process.env.ARKET_WEB_RELEASE||process.env.ARKET_WEB_PROXY_PREVIEW); p.network+" "+p.coordinator')
-  [[ $("$staging/$name/bin/arket" -release-profile) == "$expected" ]] || { echo "Coordinator identity differs from browser release" >&2; exit 1; }
+  [[ $("$staging/$name/bin/arket" -release-profile) == "$network $coordinator" ]] || { echo "Coordinator identity differs from browser release" >&2; exit 1; }
 fi
 cp web/admin-case.cjs "$staging/$name/admin-case.cjs"
 cp market.example.jsonc "$staging/$name/"

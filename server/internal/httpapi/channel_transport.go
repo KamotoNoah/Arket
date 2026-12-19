@@ -265,12 +265,12 @@ func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []
 	if len(relays) < 1 || len(relays) > 3 {
 		return nil, errors.New("configure one to three service relays")
 	}
-	if keyPath == "" && a.Fixture {
+	if keyPath == "" && a.Fixture && a.ExpectedServicePubKey == "" {
 		key := nostr.Generate()
 		return a.startServiceChannel(ctx, key, relays), nil
 	}
 	raw, err := os.ReadFile(keyPath)
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) && a.ExpectedServicePubKey == "" {
 		key := nostr.Generate()
 		raw = key[:]
 		err = keyfile.Create(keyPath, raw)
