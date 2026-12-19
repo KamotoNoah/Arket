@@ -202,16 +202,16 @@ export function walletActivity(history:ArkTransaction[],covered:ReadonlySet<stri
   return rows;
 }
 const pending=(row:WalletActivity)=>["prepared","submitted","waiting"].includes(row.status);
-const cursor=(row:WalletActivity)=>`${pending(row)?"1":"0"}:${String(row.createdAt??0).padStart(16,"0")}:${row.id}`;
+export const activityCursor=(row:WalletActivity)=>`${pending(row)?"1":"0"}:${String(row.createdAt??0).padStart(16,"0")}:${row.id}`;
 export function activityPage(rows:WalletActivity[],before?:string,ids:string[]=[]):WalletActivityPage{
   // Compute immutable ordering keys once per row, not for every comparison.
   const keys=new Map<WalletActivity,string>(),present=new Set<string>();
   for(const row of rows){
-    keys.set(row,cursor(row));
+    keys.set(row,activityCursor(row));
     present.add(row.id);
   }
   const sorted=[...rows].sort((a,b)=>keys.get(a)!<keys.get(b)!?1:keys.get(a)!>keys.get(b)!?-1:0),known=new Set(ids);
-  const items=sorted.filter(row=>(before===undefined||cursor(row)<before)&&
+  const items=sorted.filter(row=>(before===undefined||activityCursor(row)<before)&&
     (before===undefined||!known.has(row.id))).slice(0,50);
   const shown=new Set([...known,...items.map(row=>row.id)]);
   const missing=sorted.findIndex(row=>!shown.has(row.id));
@@ -223,7 +223,7 @@ export function activityPage(rows:WalletActivity[],before?:string,ids:string[]=[
     // This projection covers the complete snapshot, unlike the returned page.
     // SDK grouping can replace a raw transfer with its Lightning receipt.
     removed:ids.filter(id=>!present.has(id)),
-    next:missing<0?undefined:missing===0?"~":cursor(sorted[missing-1])};
+    next:missing<0?undefined:missing===0?"~":activityCursor(sorted[missing-1])};
 }
 export function walletActivityReader(account:string,history:ReturnType<typeof arkHistory>,records:()=>ActivityRecords,wallet?:Pick<Wallet,"walletRepository">&Partial<Pick<Wallet,"indexerProvider">>,changed=()=>{}){
   type Metadata={eventID:string;observed?:string[]}|undefined;

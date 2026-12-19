@@ -343,10 +343,13 @@ function start(): Worker {
   };
   return instance;
 }
+// Terminal sessions end with the process. Never issue or redeem a browser
+// reload ticket for an unattended command or MCP server.
+const sessionOnly=mobileShell||import.meta.env?.MODE==="terminal";
 function reloadOptions(){
   // A phone process can disappear without observing a subsequent device
   // lock. Restore navigation after reauthentication, never an old unlock.
-  if(mobileShell)return {};
+  if(sessionOnly)return {};
   const ticket=reloadTicket();
   return ticket?{reloadTicket:ticket}:{};
 }
@@ -421,6 +424,7 @@ export async function withLockedWalletForRestart(restart:()=>Promise<void>){
 }
 
 export const wallet = {
+  snapshot:()=>state,
   restWhenHidden(value:boolean){
     if(!shell)return;
     canRest=value;
@@ -488,6 +492,7 @@ export const wallet = {
   destination:(value:string)=>rpc({method:"destination",value}),
   activity:(request:import("./activity").ActivityRequest)=>rpc({method:"activity",...request}),
   receiveBitcoin:(enabled?:boolean)=>rpc({method:"receiveBitcoin",enabled}),
+  bitcoinDeposits:()=>rpc({method:"bitcoinDeposits"}),
   receiveView:(open:boolean)=>worker?.postMessage({command:{method:"receiveView",open}}),
   delegation:(enabled:boolean)=>rpc({method:"delegation",enabled}),
   setAutomaticSaleFunding:(enabled:boolean)=>rpc({method:"automaticSaleFunding",enabled}),
@@ -588,7 +593,7 @@ const subscribe = (listener: () => void) => {
 export const useWallet = () => useSyncExternalStore(subscribe, () => state);
 export const useOnline = () => useSyncExternalStore(subscribe, () => !offline && navigator.onLine);
 function resumeSavedSession(){
-  if(restarting||mobileShell)return Promise.resolve(false);
+  if(restarting||sessionOnly)return Promise.resolve(false);
   return savedSession.resume(
     ()=>!calls.size&&(state.status==="locked"||state.status==="loading"),
     handoff=>send({method:"inspect",handoff}),
@@ -597,7 +602,7 @@ function resumeSavedSession(){
 async function openBrowserWallet(){
   // A phone may have been suspended through the lock signal. Drop any
   // persistent resume credentials before inspecting the saved envelope.
-  if(mobileShell)await savedSession.invalidate().catch(()=>{});
+  if(sessionOnly)await savedSession.invalidate().catch(()=>{});
   else if(await resumeSavedSession())return;
   // The installed Tor window is already proxied. Its existing worker may
   // open the public coordinator route while this reads the local vault header.

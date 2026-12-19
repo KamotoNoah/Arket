@@ -991,6 +991,14 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     }
     return {state};
   }
+  if(command.method==="bitcoinDeposits"){
+    // Reading deposits must also work while automatic conversion is paused.
+    const active=connection;
+    if(!active||!state.boardingEnabled)throw new Error("Bitcoin deposits are unavailable.");
+    const inputs=await active.wallet.getBoardingUtxos();
+    if(connection!==active)throw new Error("Wallet session changed.");
+    return {deposits:inputs.map(coin=>({outpoint:`${coin.txid}:${coin.vout}`,value:Number(coin.value),confirmed:coin.status.confirmed}))};
+  }
   if(command.method==="receiveBitcoin"){
     const owner=keys;
     if(command.enabled===false){

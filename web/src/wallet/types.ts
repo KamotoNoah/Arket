@@ -203,6 +203,7 @@ export type WalletCommand =
   | { method: "configure" }
   | ({ method:"activity" } & import("./activity").ActivityRequest)
   | { method:"receiveBitcoin";enabled?:boolean }
+  | { method:"bitcoinDeposits" }
   | { method:"delegation";enabled:boolean }
   | { method:"automaticSaleFunding";enabled:boolean }
   | { method:"retryDelegation" }
@@ -246,6 +247,7 @@ export type WalletReply = {
   renewalFeeReview?:{id:string;fee:number;change:number};
   lightningInvoiceID?:string;
   receiverLnurl?:string;
+  deposits?:NonNullable<WalletState["receiving"]>["deposits"];
  reload?:{ticket:string;capsule:import("./reload-session").ReloadCapsule};
  offerPolicy?:import("../trade/offer-limits").OfferTimingPolicy;
  offerPresets?:import("../trade/presets").OfferPreset[];

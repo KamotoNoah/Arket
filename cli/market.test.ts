@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {labOfferPolicy} from "../web/src/dev/offer-policy";
+import {labFixture,labRate,LAB_TIME,type SceneID} from "../web/src/dev/trade-scenes";
+import {disputeCryptoFixture,paidTradeFixture,signDirectFixture} from "../web/test/trade-fixture";
+import {wallet} from "../web/src/wallet/client";
+import {market,participantPage} from "./market";
+import {draftTerms,policyView,room} from "./market-view";
+
+test("draft pricing uses the currency precision, live policy and signed payment timers",()=>{
+  const args={role:"seller",currency:"EUR",amount:"102.50",minimum:"51.25",premium:"2.50",method:"sepa-instant,sepa"};
+  const rate=labRate("EUR");
+  const prepare=(change:Record<string,string>={})=>draftTerms({...args,...change},labOfferPolicy,rate,"sample");
+  const terms=prepare();
+  assert.equal(terms.principal,"100000");
+  assert.equal(terms.minimum,"50000");
+  assert.equal(terms.premiumBps,250);
+  assert.equal(terms.fundingWindow,labOfferPolicy.fundingWindows.instant.default);
+  assert.deepEqual(terms.paymentOptions.map(p=>p.seconds),[21600,172800]);
+  assert.throws(()=>prepare({currency:"USD"}),/payment method/);
+  assert.throws(()=>prepare({minimum:"200"}),/range/);
+  assert.throws(()=>prepare({method:"sepa,sepa"}),/payment method/);
+  assert.throws(()=>prepare({funding:"60"}),/windows/);
+  assert.throws(()=>prepare({amount:"120.555"}),/decimal/);
+});
+
+test("custom options preserve the signed name and use the current category window",()=>{
+  const policy={...labOfferPolicy,offerLimits:{...labOfferPolicy.offerLimits,methods:["custom","sepa","ach"]},
+    paymentWindows:labOfferPolicy.paymentWindows.filter(rule=>rule.method!=="ach")};
+  assert.deepEqual(policyView(policy,"USD").methods,["custom"]);
+  const draft=(method:string)=>draftTerms({role:"buyer",amount:"100",currency:"EUR",description:"  Verify reference  ",method},
+    policy,labRate("EUR"),"sample");
+  const named=draft("custom:First\\, Last,sepa");
+  assert.deepEqual(named.paymentOptions.map(o=>o.method),["custom:First, Last","sepa"]);
+  assert.equal(named.contractDescription,"Verify reference");
+  assert.equal(named.paymentOptions[0].seconds,policy.paymentWindows.find(o=>o.method==="custom")?.default);
+  for(const method of ["custom","custom:Bad|name","custom:Bank,custom:bank","ach","wise"])
+    assert.throws(()=>draft(method));
+});
+
+test("available actions distinguish maker, taker, timeout, cancellation and dispute stages",()=>{
+  function actions(scene:SceneID,viewer:"buyer"|"seller",maker:"buyer"|"seller"="seller"){
+    const {trade,actor}=labFixture({scene,viewer,maker});
+    return room(trade,actor,LAB_TIME).actions;
+  }
+  assert.ok(actions("draft","seller").includes("offer.publish"));
+  assert.ok(actions("paused","seller").includes("offer.resume"));
+  assert.ok(actions("matched","seller").includes("trade.lock"));
+  assert.ok(!actions("matched","seller").includes("trade.cancel"));
+  assert.ok(actions("maker-absent","buyer").includes("trade.close-funding"));
+  assert.ok(!actions("maker-absent","buyer").includes("trade.cancel-early"));
+  assert.ok(!actions("maker-absent","seller").includes("trade.cancel-early"));
+  assert.ok(actions("funded","buyer").includes("trade.paid"));
+  assert.ok(!actions("funded","seller").includes("trade.paid"));
+  assert.ok(actions("payment_sent","seller").includes("trade.release"));
+  assert.ok(actions("cancel-requested","buyer").includes("trade.retract"));
+  assert.ok(actions("cancel-received","buyer").includes("trade.refund"));
+  assert.ok(actions("early-cancelled","buyer").includes("trade.return-cancelled"));
+  assert.ok(!actions("early-cancelled","seller").includes("trade.return-cancelled"));
+  assert.ok(actions("disputed","seller").includes("trade.chat"));
+  assert.ok(!actions("disputed","seller").includes("trade.message"));
+  assert.ok(actions("disputed","seller").includes("trade.evidence"));
+  assert.ok(actions("ruling-buyer","buyer").includes("trade.accept-ruling"));
+  assert.ok(!actions("ruling-buyer","seller").includes("trade.accept-ruling"));
+  assert.deepEqual(actions("completed","seller"),[]);
+  for(const viewer of ["buyer","seller"] as const){
+    const {trade,actor}=labFixture({scene:"refunding",viewer,maker:"seller"});
+    assert.match(room(trade,actor,LAB_TIME).next??"",viewer==="buyer"?/Wait for the seller/:/Run trade sync/);
+  }
+});
+
+test("one failed persona grant leaves other saved trades and partial status visible",async t=>{
+  const {trade,actor}=labFixture({scene:"funded",viewer:"buyer",maker:"buyer"});
+  t.mock.method(wallet,"snapshot",()=>({sessionActor:"session"}));
+  t.mock.method(wallet,"tradeIDs",async()=>({tradeIDs:["unavailable",trade.id]}));
+  t.mock.method(wallet,"authorizeTrade",async (id:string)=>{
+    if(id!==trade.id)throw new Error("authorization failed");
+    return actor;
+  });
+  t.mock.method(wallet,"service",async()=>({status:200,payload:JSON.stringify({trades:[trade]})}));
+  const page=await participantPage({},"session");
+  assert.ok(page.partial);
+  assert.deepEqual(page.unavailableTradeIDs,["unavailable"]);
+  assert.equal(page.actors.get(trade.id),actor);
+  assert.equal(page.trades.length,1);
+});
+
+test("release displays exact outputs and rejects stale approvals before reaching the signer",async t=>{
+  const f=await paidTradeFixture();
+  t.after(()=>f.close());
+  await signDirectFixture(f);
+  const {trade}=f;
+  const state=()=>({status:"unlocked" as const,connected:true,sessionActor:"test-session"});
+  t.mock.method(wallet,"prepareMarketplace",async()=>{});
+  t.mock.method(wallet,"service",async (op:string)=>{
+    assert.ok(op==="authenticate"||op==="trade");
+    return {status:200,payload:JSON.stringify(op==="trade"?trade:{})};
+  });
+  t.mock.method(wallet,"tradeIdentity",async()=>({actor:f.sellerMember.actor}));
+  const action=t.mock.method(wallet,"tradeAction",async (request:Parameters<typeof wallet.tradeAction>[0])=>{
+    assert.equal(request.action,"release");
+    return {trade};
+  });
+  const args={id:trade.id};
+  const result=await market("trade.release",args,state) as {review:{outputs:{sats:string}[]};bind:Record<string,string>};
+  assert.deepEqual(result.review.outputs.map(o=>o.sats),["104500","4000","1500"]);
+  assert.doesNotMatch(JSON.stringify(result),/signedArkTx|signature|command_id|details|recovery|checkpointTxs/);
+  const confirm={...args,...result.bind,confirm:"true"};
+  await assert.rejects(market("trade.release",confirm,()=>({...state(),sessionActor:"new-session"})),/changed/);
+  const revision=trade.revision;
+  trade.revision=String(Number(revision)+1);
+  await assert.rejects(market("trade.release",confirm,state),/changed/);
+  trade.revision=revision;
+  const original=trade.details;
+  trade.details=JSON.stringify({...f.data,escrowExpiresAt:100});
+  await assert.rejects(market("trade.release",confirm,state),/changed/);
+  assert.equal(action.mock.callCount(),0);
+  trade.details=original;
+  await market("trade.release",confirm,state);
+  assert.equal(action.mock.callCount(),1);
+});
+
+test("a dispute freezes trader chat, scopes private replies and requires a fresh ruling review",async t=>{
+  const f=await disputeCryptoFixture();
+  t.after(()=>f.close());
+  const {data,trade}=f;
+  const {allocation,approvers,ruling}=data;
+  delete data.rulingConsents;delete data.rulingSelection;delete data.executor;
+  delete data.allocation;delete data.approvers;delete data.ruling;
+  await signDirectFixture(f);
+  const state=()=>({status:"unlocked" as const,connected:true,sessionActor:"session"});
+  t.mock.method(wallet,"prepareMarketplace",async()=>{});
+  t.mock.method(wallet,"service",async()=>({status:200,payload:JSON.stringify(trade)}));
+  t.mock.method(wallet,"tradeIdentity",async()=>({actor:f.buyerMember.actor}));
+  t.mock.method(wallet,"tradeChat",async (_trade:unknown,after?:string)=>{
+    assert.equal(after,undefined);
+    return {messages:[]};
+  });
+  const sent=t.mock.method(wallet,"caseChat",async()=>({closed:false,messages:[]}));
+  const run=(op:string,args={})=>market(op,{id:trade.id,...args},state);
+  assert.deepEqual(await run("trade.chat",{after:"ignored"}),{id:trade.id,frozen:true,cursor:undefined,messages:[],actions:[]});
+  const {bind}=await run("trade.reply",{text:"For the arbiter"}) as {bind:Record<string,string>};
+  const statement=await run("trade.evidence",{text:"Evidence"}) as {review:{shareChat:string}};
+  assert.equal(statement.review.shareChat,"none");
+  assert.equal(sent.mock.callCount(),0);
+  Object.assign(data,{allocation,approvers,ruling});
+  trade.details=JSON.stringify(data);
+  await assert.rejects(run("trade.reply",{text:"For the arbiter",...bind,confirm:"true"}),/unavailable/);
+  assert.equal(sent.mock.callCount(),0);
+  const payment=await run("trade.accept-ruling") as {review:{outputs:{label:string;sats:string}[]}};
+  assert.equal(payment.review.outputs[0].label,"To buyer");
+  assert.equal(payment.review.outputs[0].sats,"110000");
+});

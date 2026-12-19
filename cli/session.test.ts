@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {mkdtempSync,readdirSync,rmSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {commands,parse} from "./commands.ts";
+import {Approval,session} from "./session.ts";
+import {format} from "./prompt.ts";
+import {deployment} from "./browser.ts";
+
+test("one catalog validates positional arguments, known options and private fields",()=>{
+  assert.equal(new Set(commands.map(c=>c.name)).size,commands.length);
+  assert.deepEqual({...parse(["offer","take","trade1","--amount","530.25"]).args},{id:"trade1",amount:"530.25"});
+  for(const c of commands)assert.equal(parse([...c.argv,...c.required.map(()=>"value")]).op,c.name);
+  assert.equal(parse(["offer","create","buyer","EUR","100","sepa","--premium","-2"]).args.premium,"-2");
+  for(const argv of [
+    ["offer.take","x"],["offer","take","x","--confirm","true"],["offer","take","x","--id","y"],["wallet","import","foo","--phrase","words"],
+    ["trade","message","x"],["wallet","unlock","--password","no"],["trade","paid","x","--marketCheck","bad"],["book","--__proto__","bad"],
+  ])assert.throws(()=>parse(argv));
+  const malicious="Text\x1b[31m\u202e123\u009b";
+  const out=format({malicious});
+  assert.doesNotMatch(out,/[\x1b\u202e\u009b]/);
+  assert.equal(JSON.parse(out).malicious,malicious);
+});
+
+test("approval is single use, expires and cannot cross profiles, tools or parameters",t=>{
+  t.mock.timers.enable({apis:["Date"],now:1000});
+  const p=new Approval();
+  const args={id:"a",text:"hello"},bind={revision:"1"};
+  const issue=()=>p.issue("alice","trade.message",args,bind).approval;
+  const id=issue();
+  assert.deepEqual(p.consume(id,"alice","trade.message",{text:"hello",id:"a"}),{...args,...bind,confirm:"true"});
+  assert.throws(()=>p.consume(id,"alice","trade.message",args));
+  assert.throws(()=>p.consume(issue(),"bob","trade.message",args));
+  assert.throws(()=>p.consume(issue(),"alice","trade.reply",args));
+  assert.throws(()=>p.consume(issue(),"alice","trade.message",{...args,text:"changed"}));
+  const stale=issue();t.mock.timers.tick(90_001);
+  assert.throws(()=>p.consume(stale,"alice","trade.message",args));
+});
+
+test("real wallet worker saves independent encrypted profiles and closes unlocked sessions", {timeout:120_000},async t=>{
+  const home=mkdtempSync(join(tmpdir(),"arket-cli-profiles-"));
+  const previous=process.env.ARKET_CLI_HOME;
+  process.env.ARKET_CLI_HOME=home;
+  t.after(()=>{
+    if(previous===undefined)delete process.env.ARKET_CLI_HOME;else process.env.ARKET_CLI_HOME=previous;
+    rmSync(home,{recursive:true,force:true});
+  });
+  const config={...deployment(),origin:"http://127.0.0.1:1",release:null};
+  let phrase="",password=crypto.randomUUID();
+  const io={
+    password:async()=>password,phrase:async()=>phrase,backup:async(value:string)=>{phrase=value;},
+    approve:async()=>assert.fail("unexpected confirmation"),
+  };
+  const app=session(config,{},io);
+  t.after(()=>app.close());
+  await assert.rejects(app.run("wallet.create",{name:"../bad"}));
+  await app.run("wallet.create",{name:"first"});
+  assert.equal(phrase.split(" ").length,12);
+  const saved=phrase,original=password;
+  await assert.rejects(app.run("wallet.create",{name:"first"}),/already in use/);
+  await app.close();
+  const restored=session(config,{},io);
+  t.after(()=>restored.close());
+  const list=async()=>await restored.run("wallet.list",{}) as {wallets:string[];active:string;unlocked:boolean};
+  assert.equal((await list()).active,"first");
+  assert.equal((await restored.run("wallet.status",{}) as {status:string}).status,"locked");
+  password=crypto.randomUUID();
+  await assert.rejects(restored.run("wallet.unlock",{}),/Incorrect password|unlock/i);
+  password=original;
+  await restored.run("wallet.unlock",{});
+  assert.ok((await list()).unlocked);
+  await assert.rejects(restored.run("wallet.import",{name:"duplicate"}),/already saved/);
+  // A fresh test mnemonic, never read from a real profile.
+  const {generateMnemonic}=await import("@scure/bip39");
+  const {wordlist}=await import("@scure/bip39/wordlists/english.js");
+  phrase=generateMnemonic(wordlist);
+  password=crypto.randomUUID();
+  const result=await restored.run("wallet.import",{name:"second"});
+  assert.ok(!JSON.stringify(result).includes(phrase)&&!JSON.stringify(result).includes(saved));
+  assert.deepEqual((await list()).wallets,["first","second"]);
+  assert.equal((await list()).active,"second");
+  await restored.run("wallet.switch",{name:"first"});
+  assert.equal((await list()).unlocked,false);
+  password=original;
+  await restored.run("wallet.unlock",{});
+  await restored.run("wallet.lock",{});
+  assert.equal((await list()).unlocked,false);
+  const server=session(config,{mcp:true},io);
+  assert.deepEqual((await server.run("wallet.list",{}) as {wallets:string[]}).wallets,[]);
+  const pinned=session(config,{mcp:true,wallet:"first"},io);
+  assert.deepEqual((await pinned.run("wallet.list",{}) as {wallets:string[]}).wallets,["first"]);
+  await assert.rejects(server.run("wallet.switch",{name:"first"}));
+  await assert.rejects(server.run("balance",{}),/Select a wallet/);
+  await assert.rejects(server.run("trade.paid",{id:"a",approval:"x"}),/disabled/);
+  await server.close();
+  const root=join(home,readdirSync(home)[0]);
+  writeFileSync(join(root,"active"),"missing");
+  const unselected=session(config,{},io);
+  assert.equal((await unselected.run("wallet.list",{}) as {active?:string}).active,undefined);
+  await assert.rejects(unselected.run("balance",{}),/Select a wallet/);
+  assert.throws(()=>session(config,{wallet:"missing"},io),/not found/);
+  await unselected.run("wallet.switch",{name:"second"});
+  await unselected.close();
+});

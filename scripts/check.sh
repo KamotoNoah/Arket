@@ -9,6 +9,7 @@ npm run generate
 build_boarding_fixture
 npm test
 npm run package
+npm run test:cli
 # Go's cache does not track the TypeScript fixtures launched by Go tests.
 (cd server && go test -race -count=1 ./...)
 # Exercise the mainnet funding, recovery and signer rules with local fixtures.

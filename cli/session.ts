@@ -1,0 +1,162 @@
+import {createHash,randomUUID} from "node:crypto";
+import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,renameSync,rmSync,writeFileSync} from "node:fs";
+import {homedir} from "node:os";
+import {join,resolve} from "node:path";
+import {isDeepStrictEqual} from "node:util";
+import {browserFactory,type BrowserWallet,type Deployment} from "./browser.ts";
+import {validate} from "./commands.ts";
+import {prompts} from "./prompt.ts";
+
+type Args=Record<string,string>;
+type Mode={wallet?:string;mcp?:boolean;tui?:boolean;allowActions?:boolean;preview?:boolean;passwordFd?:number;phraseFd?:number};
+type Review={review:unknown;bind:Args};
+const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
+const walletName=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
+function valid(name:string){
+  if(!walletName.test(name))throw Error("Use 1–48 letters, digits, - or _ for the wallet name. Start with a letter or digit.");
+  return name;
+}
+function isReview(result:unknown):result is Review{
+  return !!result&&typeof result==="object"&&Object.hasOwn(result,"review")&&Object.hasOwn(result,"bind");
+}
+
+// At most one live review. Consume before dispatch, including on interruption.
+// Bind the hidden quote/revision to the wallet, action and exact original input.
+export class Approval{
+  private pending?:{id:string;expires:number;wallet:string;op:string;args:Args;bind:Args};
+  clear(){this.pending=undefined;}
+  issue(wallet:string,op:string,args:Args,bind:Args){
+    const id=randomUUID(),expires=Date.now()+90_000;
+    this.pending={id,expires,wallet,op,args:{...args},bind};
+    return {approval:id,expiresAt:new Date(expires).toISOString()};
+  }
+  consume(id:string,wallet:string,op:string,args:Args){
+    const p=this.pending;this.clear();
+    if(!p||p.id!==id||Date.now()>=p.expires||wallet!==p.wallet||op!==p.op||!isDeepStrictEqual(p.args,{...args}))
+      throw Error("Approval expired, was used, or does not match this request. Review again.");
+    return {...p.args,...p.bind,confirm:"true"};
+  }
+}
+
+export function session(config:Deployment,mode:Mode,io=prompts(mode)){
+  const {release,origin,network,coordinator}=config;
+  const root=resolve(process.env.ARKET_CLI_HOME||join(process.env.XDG_DATA_HOME||join(homedir(),".local/share"),"arket-cli"),
+    network+"-"+digest(JSON.stringify({release,origin,network,coordinator})).slice(0,20));
+  const profiles=join(root,"wallets"),selection=join(root,"active");
+  const open=browserFactory(config);
+  const approvals=new Approval();
+  const path=(name:string)=>join(profiles,valid(name));
+  function list(){
+    if(!existsSync(profiles))return [];
+    return readdirSync(profiles,{withFileTypes:true})
+      .filter(e=>e.isDirectory()&&walletName.test(e.name)&&existsSync(join(profiles,e.name,"ready")))
+      .map(e=>e.name).sort();
+  }
+  function known(name:string){
+    if(!list().includes(valid(name)))throw Error("Wallet not found. See wallet list.");
+    return name;
+  }
+  function selected(){
+    if(mode.wallet)return known(mode.wallet);
+    if(mode.mcp||!existsSync(selection))return;
+    // A missing profile must never select another wallet or block wallet switch.
+    const name=readFileSync(selection,"utf8");
+    return list().includes(name)?name:undefined;
+  }
+  let active=selected();
+  let browser:BrowserWallet|undefined,profile:string|undefined;
+  const info={network,coordinator};
+  function select(name:string){
+    const tmp=selection+"-"+randomUUID();
+    writeFileSync(tmp,name,{mode:0o600,flag:"wx"});
+    renameSync(tmp,selection);
+    active=name;
+  }
+  async function close(){
+    approvals.clear();
+    const current=browser;browser=undefined;profile=undefined;
+    await current?.close();
+  }
+  async function use(name?:string){
+    if(!browser||profile!==name){
+      await close();
+      const directory=name?path(known(name)):"";
+      browser=await open(directory);
+      profile=name;
+    }
+    return browser;
+  }
+  const unlocked=async()=>!!browser&&!!active&&profile===active&&(await browser.call<{status:string}>("wallet.status")).status==="unlocked";
+  async function install(name:string,create:boolean){
+    const directory=path(name);
+    mkdirSync(profiles,{recursive:true,mode:0o700});
+    if(existsSync(directory))throw Error("Wallet name already in use. Choose another name.");
+    const password=await io.password(name,true);
+    if(password.length<12)throw Error("Use a password with at least 12 characters.");
+    const phrase=create?undefined:await io.phrase();
+    await close();
+    mkdirSync(directory,{mode:0o700});
+    let ready=false;
+    try{
+      const next=await open(directory);
+      browser=next;profile=name;
+      if(create)await io.backup(await next.call<string>("generate"));
+      const account=phrase===undefined?await next.call<string>("protect",{password}):await next.call<string>("import",{password,phrase});
+      if(!/^[a-f0-9]{64}$/.test(account))throw Error("Could not verify the wallet.");
+      const identity=digest(account);
+      if(list().some(other=>readFileSync(join(path(other),"ready"),"utf8")===identity))
+        throw Error("That wallet is already saved. Switch to the existing profile.");
+      writeFileSync(join(directory,"ready"),identity,{flag:"wx",mode:0o600});
+      ready=true;
+      select(name);
+      return {...info,active,unlocked:true,restored:!create};
+    }finally{
+      if(!ready){
+        await close();
+        // This directory was exclusively created above. It has never traded.
+        if(!lstatSync(directory).isSymbolicLink())rmSync(directory,{recursive:true});
+      }
+    }
+  }
+  async function run(op:string,input:Args){
+    const {approval,...args}=input;
+    const cmd=validate(op,args);
+    if(mode.mcp&&cmd.local)throw Error("Use the local terminal for this command.");
+    if(approval!==undefined&&(!cmd.effect||!mode.mcp||!mode.allowActions))throw Error("Action approvals are disabled.");
+    if(op==="wallet.list"){
+      const wallets=mode.mcp?(active?[active]:[]):list();
+      return {...info,wallets,active,unlocked:await unlocked()};
+    }
+    if(op==="wallet.create"||op==="wallet.import")return install(args.name,op==="wallet.create");
+    if(op==="wallet.switch"){
+      const name=known(args.name);
+      await close();select(name);
+      return {...info,active,unlocked:false};
+    }
+    if(op==="wallet.lock"){await close();return {...info,active,unlocked:false};}
+    if(op==="book"||op==="offer.show"||op==="market.policy")return (browser??await use()).call(op,args);
+    if(!active)throw Error("Select a wallet first. Use wallet create, wallet import or --wallet NAME.");
+    const current=await use(active);
+    const inspectLocked=op==="wallet.status"&&mode.passwordFd===undefined;
+    if(!inspectLocked&&!await unlocked()){
+      approvals.clear();
+      await current.call("unlock",{password:await io.password(active,false)});
+    }
+    if(op==="wallet.unlock")return {...info,active,unlocked:true};
+    if(op==="wallet.status")return {...info,active,...await current.call<object>(op,{refresh:"true"})};
+    if(cmd.effect&&!approval)approvals.clear();
+    const execute=(a:Args)=>current.call(op,a);
+    let result=await execute(approval?approvals.consume(approval,active,op,args):args);
+    while(isReview(result)){
+      if(!cmd.effect)throw Error("Unexpected review.");
+      const review={...info,wallet:active,action:op,details:result.review};
+      if(mode.preview||mode.mcp&&!mode.allowActions)return {review,execution:"disabled"};
+      const token=approvals.issue(active,op,args,result.bind);
+      if(mode.mcp)return {review,...token};
+      await io.approve(review);
+      result=await execute(approvals.consume(token.approval,active,op,args));
+    }
+    return result;
+  }
+  return {run,close};
+}

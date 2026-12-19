@@ -1,0 +1,8 @@
+#!/usr/bin/env node
+// Keep protocol traces and wallet credentials out of diagnostic logs.
+delete process.env.DEBUG;
+delete process.env.PWDEBUG;
+process.umask(0o077);
+const {register} = await import("tsx/esm/api");
+register();
+await import("./cli/main.ts");

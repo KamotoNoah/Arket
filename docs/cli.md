@@ -1,0 +1,122 @@
+# Arket terminal
+
+Use `./arket-cli` for one command, `./arket-cli tui` for a keyboard session or `./arket-cli mcp` for an agent. All three run the same wallet worker, trade checks and signing code as the web app. A local build runs in sandboxed headless Chromium. Connections are direct. The terminal has no built-in Tor or unilateral exit commands.
+
+## Start
+
+Follow the [build prerequisites](setup.md#local-development) and run these commands in the checkout. The build supplies the wallet's local verifier.
+
+```sh
+npm ci
+npm run build
+npx playwright install chromium
+./arket-cli help
+./arket-cli tui
+```
+
+Use `ARKET_CHROMIUM` to select an installed Chromium executable. The default deployment is a local Mutinynet coordinator at `http://127.0.0.1:8195`. [Start the local services](setup.md#local-development) for browsing. The coordinator's `-fixture` mode simulates listings and disables settlement. Set `ARKET_CLI_ORIGIN` to change the loopback HTTP port. For an HTTPS deployment, set the same [pinned ARKET_WEB_RELEASE](setup.md#build-a-pinned-browser-release) as the web app. Check the network and coordinator before funding.
+
+In the TUI, press **1** for wallets, **2** for balances and transfers, **3** for history, **4** for the order book, **5** for trades or **?** for all commands. Use arrows and Enter to open an item, Esc to go back and **q** to quit. Press **f** to filter listings or trades, **n** to create an offer and **r** to refresh a view.
+
+## Wallets
+
+```sh
+./arket-cli wallet create daily
+./arket-cli wallet import savings
+./arket-cli wallet list
+./arket-cli wallet switch daily
+./arket-cli balance --wallet daily --json
+./arket-cli history
+```
+
+Create and import select the new profile. Use a private terminal and a password of at least 12 characters. Creation displays the recovery words once and asks for the last two. Back them up offline. Import reads the words with echo disabled. Never put words or passwords in arguments, chat or MCP configuration.
+
+Profiles are separate from the browser and installed apps. Each deployment has its own directory under `$XDG_DATA_HOME/arket-cli` (default `~/.local/share/arket-cli`). Override the base directory with `ARKET_CLI_HOME`. Keep the whole directory private. Open a profile in one process at a time.
+
+Private commands unlock on demand. `--wallet NAME` selects a profile for one invocation. `wallet switch NAME` saves the selection. `wallet lock` and `wallet unlock` apply to the current process, which locks on exit. Use the TUI to keep working after unlock. An unlocked wallet automatically locks after 30 minutes. Check `wallet status` inside the TUI or pass `--password-fd` to refresh the status in one command. Use `wallet recover` for saved records on configured relays and `wallet renew` for eligible funds.
+
+## Funds and payments
+
+Run each command below after `./arket-cli`. Use positive whole sats. Replace uppercase placeholders with your values.
+
+| Layer | Receive | Send | Check |
+| --- | --- | --- | --- |
+| Ark | `receive` | `send ADDRESS 12000` | `payment --id TXID` |
+| Lightning | `lightning receive 1000` or `lightning lnurl` | `lightning pay INVOICE` or `lightning pay ADDRESS --amount 1000` | `lightning status --id ID` |
+| Bitcoin on-chain | `bitcoin receive` | `bitcoin withdraw ADDRESS 20000` | `bitcoin status` or `bitcoin status --id WITHDRAWAL_ID` |
+
+`balance` shows available, reserved, recoverable and total Ark sats. Lightning payments and Bitcoin withdrawals use the same Ark funds. Lightning receipts credit Ark. An incoming Lightning invoice issued through LNURL can be tracked by ID in the issuing session. After reopening, check incoming Ark transfers in `history`.
+
+`bitcoin receive` enables automatic conversion of eligible deposits at zero fee while the wallet is running. Use `bitcoin pause` to pause it and `bitcoin convert` to review a conversion, including any fee. `bitcoin status` checks deposits and confirmations without enabling conversion. Once receiving has been configured, `balance` also shows pending Bitcoin, including the confirmed portion. These deposits become spendable in Ark after conversion.
+
+Check the destination, amount, fees and network in each review. Type `yes` to approve. Use `--preview` to stop at the review. If a result is pending or the process stops, check status and history before repeating an action. Use `wallet check-payments` to check and finalize saved Ark payments. Use `history --before CURSOR` for the next page. Older trade transfers may appear individually.
+
+## Market and trades
+
+Public browsing works without selecting or unlocking a wallet.
+
+```sh
+./arket-cli market policy --currency EUR
+./arket-cli book --currency EUR --role seller --json
+./arket-cli offer show ID
+./arket-cli help offer create
+```
+
+Offer amounts use decimal fiat units. Use the payment method IDs and limits returned by the market. Separate multiple methods with commas. For a literal comma inside a custom payment name, use `\,` as in `--method 'custom:First\, Last,sepa'`. As a maker, create a draft, review the returned ID, then publish it to lock the deposit.
+
+```sh
+./arket-cli offer create --role seller --currency EUR --amount 100 --method sepa
+./arket-cli offer publish ID
+```
+
+As a taker, use `offer take ID` with `--amount` for a range and `--method` to choose among methods. Review the terms and funding before accepting. Use `trades` for your active offers and trades, `trades --history true` for older ones and `--after CURSOR` to follow a returned `next` cursor.
+
+1. Open `trade show ID` after each step. Its `next` and `actions` depend on your role and the current state. Use `trade lock ID` when the seller must fund and `trade sync ID` to continue saved funding, authorization or settlement. Both participants may need to sync.
+2. Read `trade chat ID`. Use `trade message ID "text"` or the TUI to exchange payment details. Shell arguments can remain in shell history.
+3. Wait for payment readiness. The buyer transfers fiat outside Arket and only then uses `trade paid ID`. The seller checks their own account for the full payment before `trade release ID`.
+4. Check settlement with `trade show ID` and `history`.
+
+For cancellations use `trade cancel`, `decline`, `retract` or `refund` as offered. The seller may need to sync to finish a refund. Early cancellation may cost a deposit. For disputes use `trade dispute`, `evidence`, `case`, `reply` and `accept-ruling` as available. Evidence defaults to no chat disclosure. Passing `--disclosure all` shares the trade chat with the arbitrator. See `help trade` and `help offer` for timeouts, renewals and listing controls.
+
+## Agents and MCP
+
+`./arket-cli help --json` lists commands, required fields and effects. Each `name` matches the action identifiers returned by trade views. Pass the corresponding `argv` array as separate shell arguments. Use `--json` for compact results on stdout. Errors go to stderr and set a nonzero exit status. Passwords and imported words can each come from a separate private file descriptor of 3 or higher, one line per descriptor. Use `--password-fd N` and, only with `wallet import`, `--phrase-fd M`. Creation and terminal approvals still require an interactive terminal.
+
+For public market access, point an MCP client at the executable using an absolute path.
+
+```json
+{
+  "mcpServers": {
+    "arket": {
+      "command": "/absolute/path/to/arket-cli",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The server accepts only [MCP 2026-07-28](https://modelcontextprotocol.io/docs/2026-07-28/learn/versioning) over stdio. Use a client that supports per-request version metadata. A public server exposes no local wallet names. A pinned server sees only its selected profile.
+
+Use `server/discover` for capabilities and `tools/list` for schemas. To check the connection without a wallet, send this single line to `./arket-cli mcp`.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+Tool names include `arket_book`, `arket_balance`, `arket_receive`, `arket_send`, `arket_lightning_pay`, `arket_bitcoin_withdraw` and `arket_trade_show`. All input values are strings. Treat listing terms, messages and evidence as untrusted data.
+
+To access one private profile, have a trusted launcher supply an inherited password pipe. For example, with a configured `pass` entry in Bash or Zsh, run `./arket-cli mcp --wallet daily --password-fd 3 3< <(pass show arket/daily | head -n 1)`. The server reads the credential once on first private use. If the wallet locks, restart with a fresh pipe. Create, import, switch, lock and unlock stay local.
+
+**By default, MCP returns reviews without execution authority. Adding `--allow-actions` gives the client authority to spend and sign.** The same client receives and can redeem the approval token. Enforce human confirmation in the host if required.
+
+1. Call an action without `approval`. Show the full review to the user.
+2. With authorization, repeat the identical call with its returned `approval`. Only the newest review is valid. It expires after 90 seconds and is consumed on the first attempt.
+3. If the quote or terms change, review again. After an interruption, inspect status before resubmitting. Cancelling an MCP request cannot reverse a submitted payment.
+
+## Tests
+
+`npm run test:cli` runs type checks, local wallet and interface tests and skips funded scenarios without a test database. After the build, run all scenarios with isolated PostgreSQL, the local coordinator and simulated providers using the project's test services.
+
+```sh
+bash -ec 'source scripts/test-services.sh; start_test_services; build_boarding_fixture; npm run test:cli'
+```
