@@ -1,0 +1,55 @@
+{
+  "trade": {
+    "draft": "Offer drafted",
+    "discard": "Draft discarded",
+    "publish": "Offer publication",
+    "pause": "Offer paused",
+    "resume": "Offer resumed",
+    "match": "Offer taken",
+    "pair_bond": "Publication bond paired",
+    "funding": "Funding prepared",
+    "payout": "Payout approved",
+    "replace_payout": "Renewed payout approved",
+    "paid": "Payment reported",
+    "release": "Release authorized",
+    "withdraw": "Offer withdrawn",
+    "cancel": "Cancellation requested",
+    "cancel_early": "Early cancellation approved",
+    "return_cancelled": "Independent return approved",
+    "decline": "Cancellation declined",
+    "retract": "Cancellation retracted",
+    "refund": "Refund approved",
+    "prepared": "Payout preparation saved",
+    "complete": "Outcome observed",
+    "chat": "Message sent",
+    "dispute": "Dispute opened",
+    "renew_escrow": "Escrow renewal approved",
+    "evidence": "Statement submitted",
+    "accept_ruling": "Ruling accepted",
+    "bitcoin": "Unilateral exit authorized",
+    "handoff_bitcoin": "Coordinator received the unilateral exit payout",
+    "review": "Case reviewed",
+    "ruling": "Ruling issued"
+  },
+  "events": {
+    "admin": "Bitcoin settlement progress",
+    "open_bitcoin": "Unilateral exit made available",
+    "case_reply": "Arbiter replied",
+    "escrow_follow_up": "Escrow follow-up",
+    "maker_penalty": "Maker penalty updated"
+  },
+  "requests": {
+    "standing": "Reputation update",
+    "admin": "Dashboard query"
+  },
+  "writer": {
+    "status": "Wallet writer status",
+    "claim": "Claim wallet writer",
+    "release": "Release wallet writer",
+    "dispatch": "Submit wallet operation",
+    "reconcile": "Check wallet operation",
+    "resume": "Resume wallet operation",
+    "cancel": "Cancel wallet operation",
+    "archive": "Wallet archive"
+  }
+}

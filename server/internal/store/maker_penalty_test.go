@@ -61,6 +61,19 @@ func TestMakerPenaltyPersistsAcrossRestartAndSettlesOnce(t *testing.T) {
 	if err != nil || saved.State != "refunded" || saved.Revision != "3" {
 		t.Fatalf("unexpected final trade %s %s: %v", saved.State, saved.Revision, err)
 	}
+	log, err := s.AdminSnapshot(ctx, AdminQuery{View: "activity", TradeId: id})
+	if err != nil || len(log.Activity) != 2 || log.Activity[0].ActorRole == nil || *log.Activity[0].ActorRole != "arbiter" {
+		t.Fatalf("missing platform attribution in dashboard: %+v %v", log.Activity, err)
+	}
+	if _, err = s.Pool.Exec(ctx, `WITH session AS (
+		INSERT INTO arket_v1.sessions VALUES ($1,'taker','test',now()+interval '1 hour') RETURNING token_hash,actor)
+		INSERT INTO arket_v1.session_actors SELECT * FROM session`, id); err != nil {
+		t.Fatal(err)
+	}
+	updates, err := s.TradeUpdates(ctx, id, 0, []string{id})
+	if err != nil || len(updates) != 1 || updates[0].Source != "platform" || updates[0].Action != "maker_penalty" {
+		t.Fatalf("wrong source for penalty update: %+v %v", updates, err)
+	}
 }
 
 func TestExpiredReturnReservesOnlyReviewedRevisionAndCompletesOnce(t *testing.T) {

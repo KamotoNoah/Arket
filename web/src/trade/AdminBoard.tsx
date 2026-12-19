@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { components } from "../api.gen";
+import labels from "../../../server/internal/httpapi/admin-actions.json" with {type:"json"};
 import { Button, Disclosure, Field, HelpTip, Notice, Tabs } from "../ui/controls";
 import { ArrowUpRight, RefreshCw, Search } from "lucide-react";
 import { Persona } from "../ui/Persona";
@@ -22,16 +23,16 @@ const stateLabel = (state: string) => ({
   disputed: "Disputed", adjudicating: "Settlement pending", resolved: "Resolved",
   payment_sent: "Payment reported", listed: "Open offer", paused: "Paused", draft: "Draft",
 }[state] ?? state.replaceAll("_", " "));
-const actions: Record<string, string> = {
-  draft: "Offer drafted", publish: "Offer publication", match: "Offer taken", pair_bond: "Publication bond paired",
-  funding: "Funding prepared", lock: "Funds locked", payout: "Payout approved", replace_payout: "Renewed payout approved", paid: "Payment reported",
-  release: "Release authorized", withdraw: "Offer withdrawn", cancel: "Cancellation requested", cancel_early:"Early cancellation approved", return_cancelled:"Independent return approved",
-  decline: "Cancellation declined", retract: "Cancellation retracted", refund: "Refund approved",
-  prepared: "Payout preparation saved", complete: "Outcome observed", chat: "Message sent", case_reply: "Arbiter replied",
-  dispute: "Dispute opened", renew_escrow: "Escrow renewal approved", evidence: "Statement submitted", accept_ruling: "Ruling accepted",
-  bitcoin: "Unilateral exit authorized", handoff_bitcoin: "Coordinator received the unilateral exit payout",
-  review: "Case reviewed", ruling: "Ruling issued", admin: "Dashboard queried",
-};
+const actions: Record<string,string> = {...labels.trade, ...labels.events};
+const commands: Record<string,string> = {...labels.trade, ...labels.requests} satisfies Record<components["schemas"]["TradeCommand"]["action"],string>;
+const writer: Record<string,string> = labels.writer satisfies Record<components["schemas"]["WriterCommand"]["action"],string>;
+// The action filter covers both request routes. Use the precise label on each row.
+const requestActions = {...commands, ...writer, release:"Release", resume:"Resume", cancel:"Cancel"};
+function requestLabel({route,action}:components["schemas"]["AdminLog"]) {
+  if (!action) return "API request";
+  const names = route === "writer" || route === "execute" ? writer : commands;
+  return Object.hasOwn(names,action) ? names[action] : action;
+}
 const time = (value: string) => new Date(value).toLocaleString();
 const short = (value: string) => `${value.slice(0, 8)}…${value.slice(-6)}`;
 const defaults = (view: View): BoardQuery => ({ view, after: "", filter: view === "disputes" ? "open" : "" });
@@ -137,7 +138,7 @@ export function AdminBoard({ query, onSelect, disabled, revision }: {
             <option value="">Any state</option>{view !== "activity" && <option value="open">Open only</option>}{states.filter(state => view !== "disputes" || ["disputed", "adjudicating", "resolved"].includes(state)).map(state => <option key={state} value={state}>{stateLabel(state)}</option>)}
           </select></Field>}
           {(view === "activity" || view === "logs") && <>
-            <Field label="Action"><select value={draft.action ?? ""} onChange={event => change("action", event.target.value)}><option value="">Any action</option>{Object.entries(actions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+            <Field label="Action"><select value={draft.action ?? ""} onChange={event => change("action", event.target.value)}><option value="">Any action</option>{Object.entries(view === "logs" ? requestActions : actions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
             <Field label="From date"><input type="date" value={dates.from} max={dates.until || undefined} onChange={event => setDates(previous => ({ ...previous, from: event.target.value }))} /></Field>
             <Field label="Through date"><input type="date" value={dates.until} min={dates.from || undefined} onChange={event => setDates(previous => ({ ...previous, until: event.target.value }))} /></Field>
           </>}
@@ -185,7 +186,7 @@ export function AdminBoard({ query, onSelect, disabled, revision }: {
         <div className="help-label"><p className="caption">Latest 500 completed requests since {time(snapshot.logs_started_at)} · resets on restart</p><HelpTip label="request logs">Only authenticated actor keys and safe request metadata are recorded. Payment payloads, private messages and evidence contents are excluded.</HelpTip></div>
         <div className="admin-records">{snapshot.logs.length === 0 ? <p className="admin-empty">No requests match these filters.</p> : snapshot.logs.map(log => <article className="admin-log-row" key={log.seq}>
           <div><strong>{log.route.startsWith(`${log.method} `) ? log.route : `${log.method} ${log.route}`}</strong>
-            <p className="caption">{log.action ? actions[log.action] ?? log.action : "API request"}{log.actor ? ` · ${short(log.actor)}` : " · No authenticated actor"}</p>
+            <p className="caption">{requestLabel(log)}{log.actor ? ` · ${short(log.actor)}` : " · No authenticated actor"}</p>
             <time className="caption" dateTime={log.at} title={log.at}>{time(log.at)}</time>
           </div><span className={log.status >= 400 ? "admin-log-error" : "caption"}>{log.status}</span><span className="admin-duration">{log.duration_ms} ms</span>
           <details className="admin-row-details"><summary>Request details</summary><dl>

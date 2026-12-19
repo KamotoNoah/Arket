@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"arket/server/internal/market"
+	"arket/server/internal/store"
 	"arket/server/internal/wire"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -394,5 +396,65 @@ func TestAdminRequestAttributionRequiresAuthentication(t *testing.T) {
 	}
 	if len(query(strings.Repeat("d", 64)).Logs) != 0 {
 		t.Fatal("unverified claimed actor entered request logs")
+	}
+}
+
+func TestAdminFiltersCoverTradeAndWriterActions(t *testing.T) {
+	db, _ := setup(t)
+	a := &API{Store: db}
+	for _, tc := range []struct {
+		view    string
+		actions []string
+	}{
+		{"activity", []string{"pause", "resume", "discard", "bitcoin", "handoff_bitcoin", "case_reply", "escrow_follow_up", "maker_penalty", "admin", "open_bitcoin"}},
+		{"logs", []string{"bitcoin", "handoff_bitcoin", "standing", "status", "claim", "dispatch", "archive", "reconcile", "admin"}},
+	} {
+		for _, action := range tc.actions {
+			raw, _ := json.Marshal(map[string]any{"at": time.Now().Unix(), "view": tc.view, "action": action})
+			if _, failure := a.readAdmin(context.Background(), raw); failure != nil {
+				t.Errorf("%s action %s rejected: %v", tc.view, action, failure)
+			}
+		}
+	}
+}
+
+func TestRequestLogKeepsNewest500InOrderAcrossWraps(t *testing.T) {
+	var log requestLog
+	start := time.Now()
+	for i := 1; i <= 1254; i++ {
+		action := "status"
+		if i%3 == 0 {
+			action = "claim"
+		}
+		log.addEntry("writer", "NOSTR", 200, start.Add(time.Duration(i)*time.Millisecond), &requestMetadata{action: action})
+	}
+	for _, q := range []store.AdminQuery{{}, {Action: "claim", From: start.Add(time.Second).Format(time.RFC3339Nano), Until: start.Add(1200 * time.Millisecond).Format(time.RFC3339Nano)}} {
+		want, step, last := 1254, 1, 755
+		if q.Action != "" {
+			want, step, last = 1197, 3, 1002
+		}
+		var cursor uint64
+		for {
+			page, next := log.page(cursor, q)
+			if len(page) == 0 || len(page) > 50 {
+				t.Fatalf("page size %d", len(page))
+			}
+			for _, row := range page {
+				if row.Seq != strconv.Itoa(want) || want < last {
+					t.Fatalf("request %s, want %d", row.Seq, want)
+				}
+				want -= step
+			}
+			if next == nil {
+				break
+			}
+			if *next != page[len(page)-1].Seq {
+				t.Fatal("cursor did not match the returned page")
+			}
+			cursor, _ = strconv.ParseUint(*next, 10, 64)
+		}
+		if want >= last {
+			t.Fatalf("missing requests from %d", want)
+		}
 	}
 }

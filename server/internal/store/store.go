@@ -424,9 +424,11 @@ func (s *Store) Events(ctx context.Context, sessionHash string, after, through i
 }
 
 // Only roles leave SQL. Audience is captured at commit, so a later taker grant
-// never grants access to the maker's earlier private events.
+// never grants access to the maker's earlier private events. The only other
+// origin for a private change is the platform, including automatic returns
+// that share an action with a participant command.
 const updateColumns = `e.action,e.state,e.occurred_at,
- CASE WHEN e.actor=ANY(e.actors) THEN 'you' WHEN e.action IN ('ruling','escrow_follow_up','case_reply') THEN 'platform' ELSE 'peer' END,
+ CASE WHEN e.actor=ANY(e.actors) THEN 'you' WHEN e.actor=ANY(e.audience) THEN 'peer' ELSE 'platform' END,
  CASE WHEN t.maker=ANY(e.audience) AND t.maker=ANY(e.actors) THEN t.maker_role
  WHEN t.taker=ANY(e.audience) AND t.taker=ANY(e.actors) THEN CASE WHEN t.maker_role='buyer' THEN 'seller' ELSE 'buyer' END END`
 

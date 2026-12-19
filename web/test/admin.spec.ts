@@ -74,6 +74,9 @@ for (const width of [1440, 768, 390]) test(`admin dashboard: private access, dis
     const activityFilters=page.locator(".admin-search .disclosure");
     await activityFilters.locator("summary").click();
     await expect(activityFilters.locator('option[value="renew_escrow"]')).toHaveText("Escrow renewal approved");
+    for (const action of ["discard","pause","resume","bitcoin","handoff_bitcoin","open_bitcoin","maker_penalty","escrow_follow_up"])
+      await expect(activityFilters.locator(`option[value="${action}"]`)).toHaveCount(1);
+    await expect(activityFilters.locator('option[value="archive"],option[value="lock"]')).toHaveCount(0);
     await page.getByLabel("Action",{exact:true}).selectOption("ruling");
     const today=await page.evaluate(()=>{const date=new Date();return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;});
     await page.getByLabel("From date",{exact:true}).fill(today);await page.getByLabel("Through date",{exact:true}).fill(today);
@@ -87,6 +90,9 @@ for (const width of [1440, 768, 390]) test(`admin dashboard: private access, dis
     await page.getByRole("tab", { name: "Request logs", exact: true }).click();
     const filters=page.locator(".admin-search .disclosure");
     if(!await filters.evaluate(node=>(node as HTMLDetailsElement).open))await filters.locator("summary").click();
+    await expect(filters.locator('option[value="archive"]')).toHaveText("Wallet archive");
+    await expect(filters.locator('option[value="release"]')).toHaveText("Release");
+    await expect(filters.locator('option[value="case_reply"]')).toHaveCount(0);
     await page.getByLabel("Show", { exact: true }).selectOption("errors");
     await page.getByLabel("Transport",{exact:true}).selectOption("NOSTR");
     await page.getByRole("button",{name:"Apply filters",exact:true}).click();
