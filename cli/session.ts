@@ -7,6 +7,7 @@ import {browserFactory,type BrowserWallet,type Deployment} from "./browser.ts";
 import {publicReads,validate,walletName,walletTabs} from "./commands.ts";
 import {CommandError,errorCode} from "./errors.ts";
 import {prompts} from "./prompt.ts";
+import {profileStorageError} from "./profile.ts";
 
 type Args=Record<string,string>;
 type Mode={wallet?:string;mcp?:boolean;tui?:boolean;allowActions?:boolean;preview?:boolean;passwordFd?:number;phraseFd?:number};
@@ -54,24 +55,29 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
   }
   const approvals=new Approval();
   const path=(name:string)=>join(profiles,valid(name));
+  // A completed setup records exactly one account digest. Never treat a torn
+  // marker, a directory or a linked profile as an independent wallet.
+  function ready(directory:string){
+    const marker=lstatSync(join(directory,"ready"),{throwIfNoEntry:false});
+    return !!marker?.isFile()&&marker.size===64;
+  }
   function list(){
     if(!existsSync(profiles))return [];
     return readdirSync(profiles,{withFileTypes:true})
-      .filter(e=>e.isDirectory()&&walletName.test(e.name)&&existsSync(join(profiles,e.name,"ready")))
+      .filter(e=>e.isDirectory()&&walletName.test(e.name)&&ready(join(profiles,e.name)))
       .map(e=>e.name).sort();
   }
-  function checkSetup(name:string){
+  function checkSetup(name:string,optional=false){
     const directory=path(name);
-    if(!existsSync(directory))return false;
-    if(!existsSync(join(directory,"ready")))throw new CommandError("WALLET_INCOMPLETE",
+    const entry=lstatSync(directory,{throwIfNoEntry:false});
+    if(!entry)return false;
+    if(entry.isDirectory()&&ready(directory))return true;
+    if(optional)return false;
+    throw new CommandError("WALLET_INCOMPLETE",
       `Setup for wallet "${name}" is incomplete. Wait for setup to finish or choose another name. Keep the existing wallet files.`);
-    return true;
   }
   function known(name:string){
-    if(!list().includes(valid(name))){
-      checkSetup(name);
-      throw new CommandError("WALLET_NOT_FOUND","Wallet not found. See wallet list.");
-    }
+    if(!checkSetup(name))throw new CommandError("WALLET_NOT_FOUND","Wallet not found. See wallet list.");
     return name;
   }
   function selected(){
@@ -79,7 +85,7 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
     if(mode.mcp||!existsSync(selection))return;
     // A missing profile must never select another wallet or block wallet switch.
     const name=readFileSync(selection,"utf8");
-    return list().includes(name)?name:undefined;
+    return walletName.test(name)&&checkSetup(name,true)?name:undefined;
   }
   let active=selected();
   let browser:BrowserWallet|undefined,profile:string|undefined;
@@ -125,7 +131,12 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
     if(password.length<12)throw new CommandError("INVALID_ARGUMENT","Use a password with at least 12 characters.");
     const phrase=create?undefined:await io.phrase();
     await close();
-    mkdirSync(directory,{mode:0o700});
+    try{mkdirSync(directory,{mode:0o700});}
+    catch(error){
+      if((error as NodeJS.ErrnoException).code==="EEXIST"&&checkSetup(name))
+        throw new CommandError("WALLET_EXISTS","Wallet name already in use. Choose another name.");
+      throw profileStorageError(directory);
+    }
     let ready=false;
     try{
       const next=await open(directory);

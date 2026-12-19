@@ -65,7 +65,7 @@ test("public browsing reuses anonymous access with a selected wallet and no Chro
   const scope=config.network+"-"+hash("sha256",JSON.stringify(config)).slice(0,20);
   const profile=join(home,scope,"wallets","private");
   mkdirSync(profile,{recursive:true});
-  writeFileSync(join(profile,"ready"),"fixture");
+  writeFileSync(join(profile,"ready"),hash("sha256","fixture"));
   const app=session(config,{wallet:"private"});
   try{
     const {methods}=await app.run("market.policy",{currency:"USD"}) as {methods:string[]};

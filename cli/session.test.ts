@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {hash} from "node:crypto";
 import {test} from "node:test";
 import {spawnSync} from "node:child_process";
 import {mkdirSync,mkdtempSync,readdirSync,rmSync,writeFileSync} from "node:fs";
@@ -147,4 +148,39 @@ test("real wallet worker saves independent encrypted profiles and closes unlocke
   assert.throws(()=>session(config,{wallet:"missing"},io),/not found/);
   await unselected.run("wallet.switch",{name:"second"});
   await unselected.close();
+});
+
+test("incomplete profiles stay unselected, even if setup is interrupted while prompting", async t=>{
+  const home=mkdtempSync(join(tmpdir(),"arket-cli-setup-"));
+  const previous=process.env.ARKET_CLI_HOME;
+  process.env.ARKET_CLI_HOME=home;
+  t.after(()=>{
+    if(previous===undefined)delete process.env.ARKET_CLI_HOME;else process.env.ARKET_CLI_HOME=previous;
+    rmSync(home,{recursive:true,force:true});
+  });
+  const config=deployment();
+  const root=join(home,config.network+"-"+hash("sha256",JSON.stringify(config)).slice(0,20));
+  const profiles=join(root,"wallets");
+  const mark=(name:string,value:string)=>{
+    mkdirSync(join(profiles,name),{recursive:true});
+    writeFileSync(join(profiles,name,"ready"),value);
+  };
+  mark("ok",hash("sha256","fixture"));
+  mark("partial","incomplete");
+  mkdirSync(join(profiles,"invalid","ready"),{recursive:true});
+  writeFileSync(join(root,"active"),"partial");
+  const app=session(config,{},{
+    password:async()=>{mark("racing",hash("sha256","other"));return crypto.randomUUID();},
+    phrase:async()=>assert.fail(),approve:async()=>assert.fail(),backup:async()=>assert.fail(),
+  });
+  t.after(()=>app.close());
+  const list=await app.run("wallet.list",{}) as {active?:string;wallets:string[]};
+  assert.equal(list.active,undefined);
+  assert.deepEqual(list.wallets,["ok"]);
+  for(const wallet of ["partial","invalid"]){
+    assert.throws(()=>session(config,{wallet,mcp:true}),{code:"WALLET_INCOMPLETE"});
+    await assert.rejects(app.run("wallet.switch",{name:wallet}),{code:"WALLET_INCOMPLETE"});
+  }
+  await assert.rejects(app.run("wallet.create",{name:"racing"}),{code:"WALLET_EXISTS"});
+  assert.deepEqual(readdirSync(join(profiles,"racing")),["ready"]);
 });
