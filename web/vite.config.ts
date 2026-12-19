@@ -1,5 +1,5 @@
 import {parseWebProxyPreview,parseWebRelease} from "./src/release.ts";
-import { defineConfig, type ViteDevServer } from "vite";
+import { defineConfig, normalizePath, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,13 @@ import { compressWeb } from "./compress.ts";
 import { helpMarkdown } from "./help-markdown.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
+// Match the same entry points as the wallet. Nested copies used only by
+// Nostr stay off the initial page and may have a different version.
+function dependencies(...names: string[]) {
+  const entries = new Set(names.map(name => normalizePath(fileURLToPath(import.meta.resolve(name)))));
+  return (id: string) => entries.has(normalizePath(id));
+}
+
 // Vite otherwise serves every HTML entry from the wallet origin.
 function walletPages({middlewares}:Pick<ViteDevServer,"middlewares">){
   middlewares.use((req,res,next)=>{
@@ -69,11 +76,15 @@ export default defineConfig(({mode}) => {
         output: {codeSplitting: {groups: [
           {name:"react",test:/[/\\]help[/\\]navigation\.ts$|[/\\]node_modules[/\\](react|react-dom|scheduler)[/\\]/},
           {name:"deploy",test:/vite\/preload-helper|[/\\](deployment|release|tor-capability)\.ts$/},
+          {name:"hashes",test:dependencies("@noble/hashes/sha2.js","@noble/hashes/hmac.js")},
           {name:"common",test:/[/\\](protocol|vault|reload-session|types|command-admission|timings|notice-target)\.ts$/},
           {name:"controls",test:/[/\\]ui[/\\](controls|Brand|NetworkLabel)\.tsx$|[/\\]lucide-react[/\\]/},
           {name:"seed",test:/[/\\]@scure[/\\]bip39[/\\]/},
+          {name:"curves",test:dependencies("@noble/curves/secp256k1.js","@scure/base")},
           {name:"lnurl",test:/[/\\]wallet[/\\]lnurl-payer\.ts$/},
           {name:"market",test:/[/\\]trade[/\\](lifecycle|follow-up|offer-limits|rates|storage|view)\.ts$/},
+          // Keep SDK imports independent of deployment pins and trade code.
+          {name:"ark-sdk",test:/[/\\]node_modules[/\\]@arkade-os[/\\]sdk[/\\]/},
           {name:"settlement",test:/[/\\]trade[/\\]model\.ts$/},
           {name:"actions",test:/[/\\]wallet[/\\](ark|trade-runtime)\.ts$/},
         ]}},
