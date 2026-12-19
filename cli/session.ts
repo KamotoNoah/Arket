@@ -52,10 +52,20 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
   let active=mode.wallet?profiles.known(mode.wallet):mode.mcp?undefined:profiles.selected();
   let browser:BrowserWallet|undefined,profile:string|undefined;
   const info={network,coordinator};
-  async function releaseWallet(){
+  let closing=Promise.resolve();
+  function releaseWallet(){
     approvals.clear();
     const current=browser;browser=undefined;profile=undefined;
-    await current?.close();
+    if(current)closing=current.close();
+    return closing;
+  }
+  // An MCP server may never receive another private call. Observe the wallet's
+  // own lock transition without polling or keeping a second idle clock.
+  function releaseOnLock(current:BrowserWallet){
+    const release=()=>{
+      if(current===browser)void releaseWallet().catch(()=>{/* The next use awaits the same close. */});
+    };
+    void current.call("waitForLock").then(release,release);
   }
   async function close(){
     const observer=market;market=undefined;
@@ -64,6 +74,7 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
   async function use(name:string){
     if(!browser||profile!==name){
       if(browser)await close();
+      else await closing;
       browser=await open(profiles.directory(name));
       profile=name;
     }
@@ -135,6 +146,7 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
       if((await current.call<{status:string}>("wallet.status")).status!=="unlocked"){
         approvals.clear();
         await current.call("unlock",{password:await io.password(active,false)});
+        if(mode.mcp)releaseOnLock(current);
       }
     }catch(error){
       // A cancelled prompt or failed unlock cannot leave a locked profile

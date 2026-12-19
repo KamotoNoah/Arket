@@ -95,7 +95,18 @@ test("real wallet worker saves independent encrypted profiles and closes unlocke
   t.after(()=>agent.close());
   await assert.rejects(agent.run("wallet.status",{}),{code:"WALLET_BUSY",message:/first.*TUI.*Ctrl\+L/});
   await restored.run("wallet.lock",{});
+  // Advance the same browser clock that enforces the wallet's idle lock.
+  const {chromium}=await import("@playwright/test");
+  const launch=chromium.launchPersistentContext.bind(chromium);
+  const observed=t.mock.method(chromium,"launchPersistentContext",async (...args:Parameters<typeof launch>)=>{
+    const context=await launch(...args);
+    await context.clock.install();
+    return context;
+  });
   await agent.run("wallet.status",{});
+  const context=await observed.mock.calls[0].result;
+  observed.mock.restore();
+  assert.ok(context);
   assert.equal((await list()).unlocked,false);
   await assert.rejects(restored.run("wallet.unlock",{}),{code:"WALLET_BUSY",message:/first.*MCP.*PID.*Disconnect/});
   const env:NodeJS.ProcessEnv={...process.env,ARKET_CLI_ORIGIN:config.origin};
@@ -107,8 +118,12 @@ test("real wallet worker saves independent encrypted profiles and closes unlocke
   assert.equal(failure.code,"WALLET_BUSY");
   assert.ok(failure.error.includes("MCP (PID "+process.pid+")"));
   assert.ok(!failure.error.includes(home));
-  await agent.close();
+  // No further MCP command should be needed to release an idle profile.
+  await Promise.all([context.waitForEvent("close",{timeout:5000}),context.clock.fastForward(30*60_000+1)]);
+  await checkReleased();
   await restored.run("wallet.unlock",{});
+  await agent.close();
+  assert.ok((await list()).unlocked);
   await assert.rejects(restored.run("wallet.import",{name:"duplicate"}),/already saved/);
   // A fresh test mnemonic, never read from a real profile.
   const {generateMnemonic}=await import("@scure/bip39");

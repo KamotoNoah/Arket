@@ -45,7 +45,7 @@ Profiles are separate from the browser and installed apps. Each deployment has i
 
 If you see `WALLET_BUSY`, the wallet is already open. The message identifies the session and its process ID when available. Release it there, then retry in the same terminal.
 
-- For MCP, disconnect the Arket server in your agent. An idle server can keep a wallet open between calls.
+- For MCP, disconnect the Arket server in your agent to release the wallet immediately. The server also releases the profile when the wallet locks automatically after 30 minutes.
 - For the TUI, press **Ctrl+L** to lock the wallet or **q** to quit.
 - For a single command, wait for it to finish.
 

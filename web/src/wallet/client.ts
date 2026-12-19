@@ -595,14 +595,14 @@ export const wallet = {
     loggingOut=work;return work;
   },
 };
-const subscribe = (listener: () => void) => {
+export const subscribeWallet = (listener: () => void) => {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
 };
-export const useWallet = () => useSyncExternalStore(subscribe, () => state);
-export const useOnline = () => useSyncExternalStore(subscribe, () => !offline && navigator.onLine);
+export const useWallet = () => useSyncExternalStore(subscribeWallet, () => state);
+export const useOnline = () => useSyncExternalStore(subscribeWallet, () => !offline && navigator.onLine);
 function resumeSavedSession(){
   if(restarting||sessionOnly)return Promise.resolve(false);
   return savedSession.resume(

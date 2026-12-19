@@ -1,7 +1,7 @@
 // Browser-side entry. This is bundled locally, never served by the coordinator.
 // Expose only the selected views, never raw WalletReply or WalletState.
 import {TxType} from "@arkade-os/sdk";
-import {wallet} from "../web/src/wallet/client";
+import {subscribeWallet,wallet} from "../web/src/wallet/client";
 import {payer,recipientInvoice} from "../web/src/wallet/lnurl-payer";
 import {FinancialPending,WalletStorageError} from "../web/src/wallet/types";
 import {market} from "./market";
@@ -55,6 +55,14 @@ async function operation(op:string,a:Args):Promise<unknown>{
     case "import":await wallet.restore(a.phrase,a.password);return state().accountID;
     case "unlock":await wallet.unlock(a.password);return status();
     case "lock":wallet.lock();return status();
+    case "waitForLock":
+      if(state().status!=="unlocked")return;
+      return new Promise<void>(resolve=>{
+        const stop=subscribeWallet(()=>{
+          if(state().status==="unlocked")return;
+          stop();resolve();
+        });
+      });
   }
   if(op==="trades"||/^(trade|offer)\./.test(op))return market(op,a,state);
   if(state().status!=="unlocked")throw Error("Unlock the selected wallet first.");
