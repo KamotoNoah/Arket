@@ -38,6 +38,10 @@ if [[ ! -x "$cli" ]] || ! cmp -s "$repo/native/cli/package-lock.json" "$tool_dir
 fi
 expected_cli=$(node -p 'require(process.argv[1]).dependencies["@tauri-apps/cli"]' "$repo/native/cli/package.json")
 [[ $("$cli" --version) == "tauri-cli $expected_cli" ]] || { echo 'Unexpected native CLI version.' >&2; exit 1; }
+# Cargo combines target cfg flags with the NDK linker arguments set by Tauri.
+# Keep this file in the generated checkout, outside the operator's Cargo home.
+mkdir -p .cargo
+printf "[target.'cfg(target_os = \"android\")']\nrustflags = %s\n" "$(native_path_flags)" > .cargo/config.toml
 cd native
 # The pinned CLI owns the generated scaffold. Reuse Gradle caches, not old manifest edits.
 if [[ ! -d gen/android ]]; then "$cli" android init --ci; fi
@@ -117,6 +121,10 @@ libraries=$(unzip -Z1 "$apk" | grep '^lib/.*\.so$' | LC_ALL=C sort)
 [[ "$libraries" == "$expected" ]] || { echo 'Unexpected native APK contents.' >&2; exit 1; }
 while IFS= read -r entry; do
   unzip -p "$apk" "$entry" > "$stage/library.so"
+  if [[ $entry == */libarket_installed.so ]] && grep -aFq -e "$CARGO_HOME/" -e "$CARGO_TARGET_DIR/" -e "$source_dir/" "$stage/library.so"; then
+    echo 'Local build paths remain in the Android wallet library.' >&2
+    exit 1
+  fi
   android_elf "$stage/library.so" || { echo "Wrong architecture or ELF alignment: $entry" >&2; exit 1; }
 done <<< "$libraries"
 mv -f -- "$apk" "$out"

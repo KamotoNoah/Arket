@@ -44,13 +44,17 @@ build_native_release() {
 }
 
 # Rust embeds paths from file!() in release binaries, including Cargo's registry.
-build_linux_desktop() {
-  local flags
-  flags=$(node -e '
+native_path_flags() {
+  node -e '
     const paths = [process.cwd(), process.argv[1], process.argv[2]];
     console.log(JSON.stringify(paths.map((path, i) =>
       "--remap-path-prefix=" + path + "=" + [".", "cargo", "target"][i])));
-  ' "${CARGO_HOME:-$HOME/.cargo}" "${CARGO_TARGET_DIR:-$PWD/native/target}")
+  ' "${CARGO_HOME:-$HOME/.cargo}" "${CARGO_TARGET_DIR:-$PWD/native/target}"
+}
+
+build_linux_desktop() {
+  local flags
+  flags=$(native_path_flags)
   build_native_release cargo --config "target.'cfg(target_os = \"linux\")'.rustflags=$flags" \
     build --locked --release --manifest-path native/Cargo.toml || return
   local dest="${CARGO_TARGET_DIR:-native/target}/release"
