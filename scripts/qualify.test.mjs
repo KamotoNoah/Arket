@@ -67,23 +67,32 @@ test('qualification reuses the verifier only with matching sources and intact ou
   const version=read('scripts/build-exit.sh').match(/^version=(.*)$/m)[1];
   const arch=execFileSync('go',['env','GOHOSTARCH'],{cwd,env,encoding:'utf8'}).trim();
   const tools='toolchains/tinygo'+version+'.linux-'+arch;
-  for(const dir of [tools+'/bin',tools+'/targets','server/internal/bitcoin'])
+  for(const dir of [tools+'/bin',tools+'/targets','server/internal/bitcoin','server/internal/deployment','server/internal/store'])
     mkdirSync(join(cwd,dir),{recursive:true});
-  write('server/go.mod','module fixture\n');
+  write('server/go.mod','module arket/server\n');
   write('server/go.sum','');
   write('server/internal/bitcoin/exit.go','first');
   write(tools+'/targets/wasm_exec.js','runtime');
   write(tools+'/bin/tinygo',`#!/bin/bash
 set -eu
 if [[ $1 == version ]]; then echo fixture; exit 0; fi
+if [[ $1 == list ]]; then
+  printf '%s\\n' runtime arket/server/internal/deployment arket/server/internal/bitcoin
+  exit 0
+fi
 while [[ $1 != -o ]]; do shift; done
 printf x >> builds
 cp internal/bitcoin/exit.go "$2"
 `);
   const wasm='web/public/exit-verify.wasm';
   build();
+  write('server/internal/store/store.go','coordinator only');
+  write('server/internal/bitcoin/exit_test.go','test only');
   build();
   assert.equal(read('server/builds'),'x');
+  write('server/internal/deployment/network.go','dependency');
+  build();
+  assert.equal(read('server/builds'),'xx');
   write(wasm,'incomplete');
   build();
   assert.equal(read(wasm),'first');
@@ -93,5 +102,5 @@ cp internal/bitcoin/exit.go "$2"
   write('web/public/wasm_exec.js','incomplete');
   build();
   assert.equal(read('web/public/wasm_exec.js'),'runtime');
-  assert.equal(read('server/builds'),'xxxx');
+  assert.equal(read('server/builds'),'xxxxx');
 });

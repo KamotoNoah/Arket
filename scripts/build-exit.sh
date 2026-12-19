@@ -44,7 +44,12 @@ tinygo="$toolchain/bin/tinygo"
   "$tinygo" version
   go env GOFLAGS GOEXPERIMENT
   sha256sum go.mod go.sum ../scripts/build-exit.sh "$toolchain/targets/wasm_exec.js"
-  find . -name '*.go' ! -name '*_test.go' -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+  # Ask the compiler which local packages it actually uses for the wasm
+  # target. Include package data and keep unrelated coordinator edits cheap.
+  "$tinygo" list -target=wasm -deps ./cmd/exitverify |
+    grep '^arket/server/' | while IFS= read -r package; do
+      find "./${package#arket/server/}" -type f ! -name '*_test.go' -print0
+    done | LC_ALL=C sort -zu | xargs -0 sha256sum
 ) | sha256sum > "$publish/inputs"
 record() {
   cat "$publish/inputs"
