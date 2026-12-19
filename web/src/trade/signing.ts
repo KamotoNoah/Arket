@@ -5,7 +5,7 @@ import type {FundingRequest} from "./funding-request";
 import type {SigningDiagram,SigningPerson,SigningParty} from "../ui/SigningFlow";
 import {sameReleaseAfterRenewalApproval,canCancelEarly,canCloseMakerTimeout,contributionTotal,details,earlyReturnAmounts,fundingClosurePlan,fundingContributions,makerTimeoutSplit,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers,type TradeDetails} from "./model";
 import {makerBondMaturity,sameReviewTerms} from "./lifecycle";
-import {contributionLabel,contributionOwner,type Allocation} from "./terms";
+import {contributionLabel,contributionOwner,DEFAULT_ECONOMICS,percentText,type Allocation} from "./terms";
 
 type SigningAction="publish"|"match"|"lock"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"refund"|"dispute"|"accept_ruling"|"ruling"|"bitcoin_ruling";
 type TraderReviewAction=Exclude<SigningAction,"ruling"|"bitcoin_ruling">|"paid";
@@ -66,6 +66,12 @@ function paymentReportReview(trade:Trade,terms:TradeDetails,feeSats:string){
  };
 }
 
+export function depositTerms(side:"maker"|"taker",economics=DEFAULT_ECONOMICS){
+ const {depositBps,slashBps,slashPlatformBps}=economics;
+ const trigger=side==="maker"?"cancel early or miss the funding deadline":"cancel early";
+ return `Deposit · ${percentText(depositBps)}%. If you ${trigger}, the penalty is ${percentText(slashBps)}% of your matched deposit. The other trader receives ${percentText(10000-slashPlatformBps)}% of the penalty and the platform receives ${percentText(slashPlatformBps)}%.`;
+}
+
 function snapshot(trade:Trade){
  return {...trade,economics:trade.economics&&{...trade.economics}};
 }
@@ -80,6 +86,7 @@ export function captureTradeReview(current:Trade, actor:string, session:string|u
   // The taker's priced selection differs from the original public offer.
   source:requested.action==="match"?snapshot(requested.offer):trade,
   paymentReport:requested.action==="paid"?paymentReportReview(trade,terms,feeSats):undefined,
+  depositTerms:funding?depositTerms(requested.action==="match"?"taker":"maker",trade.economics):undefined,
   amount:funding?contributionTotal(fundingContributions(trade,actor,terms,requested.action==="match")):0n,
   feeSats,
   estimatedFee:requested.action!=="match"&&estimatedTrade(trade),

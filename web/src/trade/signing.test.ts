@@ -53,7 +53,9 @@ for(const maker of ["buyer","seller"] as const){
  test(`funding diagrams match the publication and paired escrow script branches: ${maker}`,async()=>{
   const f=await tradeCryptoFixture(maker);try{
    const d=details(f.trade),draft={...f.trade,state:"draft" as const,taker:undefined,details:JSON.stringify({...d,taker:undefined,makerBondPaired:undefined,latestMatchAt:1800000000,directFunding:{fundingWindow:9000},locks:[]})};
-   const publish=tradeSigningDiagram(captureTradeReview(draft,draft.maker,"session",{action:"publish"}))!;
+   const review=captureTradeReview(draft,draft.maker,"session",{action:"publish"});
+   assert.match(review.depositTerms!,/cancel early or miss the funding deadline.*100% of your matched deposit.*50%.*50%/);
+   const publish=tradeSigningDiagram(review)!;
    assert.deepEqual(publish.outputs.map(o=>o.amount),[draft.maker_bond_sats]);assert.equal(publish.inputs[0].amount,draft.maker_bond_sats);
    assert.equal(publish.outputs[0].label,"Locked deposit");assert.equal(publish.inputs[0].outpoint,undefined);
    assertEscrowPairs(publish.outputs[0],draft,"maker_bond");

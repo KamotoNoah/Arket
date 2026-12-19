@@ -2,7 +2,7 @@ import {currentFunding,fundingNeed,fundingStep,type FundingRequest} from "./fund
 import {PersonaChoice} from "./PersonaChoice";
 import {CHAIN} from "../deployment";
 import {diagnosticStage} from "../diagnostics/tap";
-import {captureTradeReview,fundingReviewState,isFundingAction,reviewAfterRenewalApproval,tradeReviewIsCurrent,type TradeReview} from "./signing";
+import {captureTradeReview,depositTerms,fundingReviewState,isFundingAction,reviewAfterRenewalApproval,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft,useNow,useProgressDelay} from "../ui/time";
 import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethodLabel,isCryptoPayment,premiumLabel,premiumPercent,exchangeRateLabel,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {marketRates} from "./client";
@@ -690,7 +690,7 @@ function ReadyTradeRoom({
   const sentAmount=control?.action==="paid"
     ? minorText(trade.fiat_minor,trade.fiat_currency).replace(/(\.\d*?[1-9])0+$|\.0+$/,"$1")
     : undefined;
-  const depositTerms = (
+  const depositBreakdown = (
     <>
       <dl className="value-list">
         <div>
@@ -839,9 +839,9 @@ function ReadyTradeRoom({
         method={pendingQuote?.choice.method??(d.taker?d.paymentMethod:selectedMethod)} premiumBps={d.premiumBps} explain={taking&&!takePending}
         windowLabel={fixedMethod?paymentWindow(selectedMethod):undefined}/>
       {!securing && !closed && !["draft", "listed", "paused", "matched"].includes(trade.state) ? (
-        <Disclosure title="Deposits and platform fees">{depositTerms}</Disclosure>
+        <Disclosure title="Deposits and platform fees">{depositBreakdown}</Disclosure>
       ) : (
-        depositTerms
+        depositBreakdown
       )}
       {showAmounts && makerInstructions}
     </section>
@@ -1185,6 +1185,7 @@ function ReadyTradeRoom({
             {offer.renew&&<Button disabled={busy||offer.renew.disabled} onClick={()=>void reviewReturnedOffer()}>Renew offer</Button>}
             {renewOfferQuote&&currentOfferReview(renewOfferQuote.trade,renewOfferQuote.session)&&<Dialog open title="Renew offer" onClose={()=>setRenewOfferQuote(undefined)}>
               <dl className="value-list"><div><dt>Deposit from your wallet</dt><dd>{sats(String(renewOfferQuote.amount))} sats</dd></div><div><dt>Listing duration</dt><dd>{formatWindow(d.publicDuration)}</dd></div></dl>
+              <p>{depositTerms("maker",renewOfferQuote.trade.economics)}</p>
               <Button disabled={busy} onClick={()=>void renewReturnedOffer()}>Lock {sats(String(renewOfferQuote.amount))} sats and renew</Button>
             </Dialog>}
             <p>Your full deposit is available in your wallet.</p>
@@ -1474,7 +1475,7 @@ function ReadyTradeRoom({
               </div>
             </>}
             <Disclosure title="Trade terms">
-              {financialReview.trade.economics&&<p>Deposit · {percentText(reviewedEconomics.depositBps)}%. If you cancel early{financialReview.action!=="match"?" or miss the funding deadline":""}, the penalty is {percentText(reviewedEconomics.slashBps)}% of your matched deposit. The other trader receives {percentText(10000-reviewedEconomics.slashPlatformBps)}% of the penalty and the platform receives {percentText(reviewedEconomics.slashPlatformBps)}%.</p>}
+              <p>{financialReview.depositTerms}</p>
               {financialReview.action!=="match"&&<dl className="value-list">
                 <div><dt>Funding window after match</dt><dd>{formatWindow(financialReview.terms.directFunding.fundingWindow)}</dd></div>
                 {reviewFee}

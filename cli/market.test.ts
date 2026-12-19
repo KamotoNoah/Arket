@@ -5,6 +5,7 @@ import {labFixture,labRate,LAB_TIME,type SceneID} from "../web/src/dev/trade-sce
 import type {Trade} from "../web/src/protocol";
 import {disputeCryptoFixture,paidTradeFixture,paymentCommandFixture,renewEscrowFixture,signDirectFixture,tradeCryptoFixture} from "../web/test/trade-fixture";
 import {readTradeDetails} from "../web/src/trade/lifecycle";
+import {DEFAULT_ECONOMICS,type TradeEconomics} from "../web/src/trade/terms";
 import {wallet} from "../web/src/wallet/client";
 import {market,participantPage} from "./market";
 import {draftTerms,policyView,room} from "./market-view";
@@ -109,15 +110,99 @@ test("one failed persona grant leaves other saved trades and partial status visi
   assert.equal(page.trades.length,1);
 });
 
+test("active trades page through saved memberships even when earlier grants expose later rows",async t=>{
+  const ids=Array.from({length:120},(_,i)=>String(i).padStart(3,"0"));
+  const authorized:string[]=[];
+  t.mock.method(wallet,"snapshot",()=>({sessionActor:"session"}));
+  t.mock.method(wallet,"tradeIDs",async()=>({tradeIDs:ids,pendingTradeIDs:["043"]}));
+  t.mock.method(wallet,"authorizeTrade",async (id:string)=>{authorized.push(id);return "actor";});
+  t.mock.method(wallet,"service",async (_op:string,{after,through}:{after?:string;through?:string})=>{
+    assert.equal(through,undefined);
+    // A retained session grant for 110 crosses the first membership window.
+    // In the second, the coordinator's byte limit stops the page early.
+    const next=after==="049"?"055":after?"":"110";
+    const trades=["055","110"].filter(id=>(!after||id>after)&&(!next||id<=next)).map(id=>({id}));
+    return {status:200,payload:JSON.stringify({trades,next:next||undefined})};
+  });
+  let cursor:string|undefined;
+  for(const [end,expected,count] of [["049",[],50],["055",["055"],50],["105",[],50],[undefined,["110"],14]] as const){
+    const page=await participantPage(cursor?{after:cursor}:{},"session");
+    assert.equal(authorized.length,count);
+    if(!cursor)assert.equal(authorized[0],"043");
+    authorized.length=0;
+    assert.deepEqual(page.trades.map(t=>t.id),expected);
+    assert.equal(page.next,end);
+    cursor=page.next;
+  }
+});
+
+test("activity rechecks pending commands and renewable withdrawals even with recent receipts",async t=>{
+  const {trade}=labFixture({scene:"completed",viewer:"buyer",maker:"buyer"});
+  const trades=[{...trade,id:"withdrawn",state:"withdrawn" as const},{...trade,id:"pending"},trade];
+  const granted:string[]=[];
+  t.mock.method(wallet,"snapshot",()=>({sessionActor:"session"}));
+  t.mock.method(wallet,"tradeIDs",async()=>({tradeIDs:trades.map(t=>t.id),pendingTradeIDs:["pending"]}));
+  t.mock.method(wallet,"authorizeTrade",async (id:string)=>{granted.push(id);return trade.maker;});
+  t.mock.method(wallet,"service",async()=>({status:200,payload:JSON.stringify({trades:[]})}));
+  await participantPage({},"session",Promise.resolve({trades,cursor:"0"}));
+  assert.deepEqual(granted,["pending","withdrawn"]);
+});
+
 function tradeSession(t:TestContext,trade:Trade,actor?:string){
   t.mock.method(wallet,"prepareMarketplace",async()=>{});
   t.mock.method(wallet,"service",async (op:string)=>{
-    assert.ok(op==="authenticate"||op==="trade");
-    return {status:200,payload:JSON.stringify(op==="trade"?trade:{})};
+    assert.ok(["authenticate","trade","listing","rates"].includes(op));
+    return {status:200,payload:JSON.stringify(op==="authenticate"?{}:op==="rates"?readTradeDetails(trade).rate:trade)};
   });
   if(actor)t.mock.method(wallet,"tradeIdentity",async()=>({actor}));
   return ()=>({status:"unlocked" as const,connected:true,sessionActor:"test-session"});
 }
+
+async function listedOffer(t:TestContext,maker:"buyer"|"seller",economics?:TradeEconomics){
+  const f=await tradeCryptoFixture(maker,undefined,undefined,undefined,false);
+  t.after(()=>f.close());
+  const {trade,data}=f;
+  trade.economics=economics;
+  await signDirectFixture(f);
+  delete trade.taker;
+  for(const key of ["matchProof","taker","acceptedRate","takerConsent","fundingDeadline","matchedAt","paymentReadyAt","deadline","timingProof"] as const)
+    delete data[key];
+  data.locks=data.locks.filter(lock=>lock.role==="maker_bond");
+  data.publicUntil=Math.floor(Date.now()/1000)+3600;
+  trade.state="listed";
+  trade.details=JSON.stringify(data);
+  return f;
+}
+
+for(const maker of ["buyer","seller"] as const)test(`offer approval includes the signed deposit penalty and split, maker ${maker}`,async t=>{
+  const economics={...DEFAULT_ECONOMICS,minSats:50000,slashBps:6525,slashPlatformBps:3750};
+  const {trade,data,buyerMember,sellerMember}=await listedOffer(t,maker,economics);
+  t.mock.method(Date,"now",()=>Date.parse(data.rate.as_of));
+  const state=tradeSession(t,trade,(maker==="buyer"?sellerMember:buyerMember).actor);
+  const action=t.mock.method(wallet,"tradeAction",async()=>assert.fail("Unexpected signing request"));
+  const args={id:trade.id};
+  const {review,bind}=await market("offer.take",args,state) as {review:Record<string,string>;bind:Record<string,string>};
+  assert.equal(review.role,maker==="buyer"?"seller":"buyer");
+  assert.match(review.depositTerms,/Deposit · 5%.*cancel early, the penalty is 65\.25% of your matched deposit.*other trader receives 62\.5%.*platform receives 37\.5%/);
+  assert.doesNotMatch(review.depositTerms,/miss the funding deadline/);
+  assert.doesNotMatch(JSON.stringify(review),/signature|command_id|details|recovery|checkpointTxs/);
+  trade.economics={...economics,slashBps:8000};
+  await assert.rejects(market("offer.take",{...args,...bind,confirm:"true"},state),/signed limits, fees or penalties/);
+  assert.equal(action.mock.callCount(),0);
+});
+
+test("dispute approval discloses the renewal the trader signs now",async t=>{
+  const f=await paidTradeFixture();
+  t.after(()=>f.close());
+  await signDirectFixture(f);
+  t.mock.method(Date,"now",()=>f.data.fundingDeadline!*1000);
+  const state=tradeSession(t,f.trade,f.buyerMember.actor);
+  const {review}=await market("trade.dispute",{id:f.trade.id},state) as {review:Record<string,string>};
+  assert.match(review.authorization,/Dispute request and one free renewal/);
+  assert.match(review.effect,/funds stay locked/);
+  assert.match(review.note,/amounts and signing rules unchanged/);
+  assert.doesNotMatch(JSON.stringify(review),/publicKey|signature|command_id|details|recovery|checkpointTxs/);
+});
 
 for(const maker of ["buyer","seller"] as const)test(`payment review binds the buyer's approval before renewal, maker ${maker}`,async t=>{
   const f=await tradeCryptoFixture(maker);
@@ -199,17 +284,7 @@ test("a dispute freezes trader chat, scopes private replies and requires a fresh
 });
 
 test("a lost resume reply remains reviewable on a newer listing without scanning the wallet",async t=>{
-  const f=await tradeCryptoFixture("seller",undefined,undefined,undefined,false);
-  t.after(()=>f.close());
-  await signDirectFixture(f);
-  const {trade,data}=f;
-  delete trade.taker;
-  for(const key of ["matchProof","taker","acceptedRate","takerConsent","fundingDeadline","matchedAt","paymentReadyAt","deadline","timingProof"] as const)
-    delete data[key];
-  data.locks=data.locks.filter(lock=>lock.role==="maker_bond");
-  data.publicUntil=Math.floor(Date.now()/1000)+3600;
-  trade.state="listed";
-  trade.details=JSON.stringify(data);
+  const {trade}=await listedOffer(t,"seller");
   const state=tradeSession(t,trade);
   const run=(op:string,args={})=>market(op,{id:trade.id,...args},state);
   const saved={id:trade.id,action:"resume" as const,revision:"3"};

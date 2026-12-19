@@ -153,7 +153,8 @@ export function signing(review:TradeReview){
   const plan=tradeSigningDiagram(review);
   const early=review.earlyReturn;
   return {
-    effect:plan?.effect,note:plan?.note,
+    effect:plan?.effect,note:plan?.note,authorization:plan?.signers.find(s=>s.when==="now")?.signs,
+    depositTerms:review.depositTerms,
     lockSats:review.funding?String(review.amount):undefined,feeSats:review.funding?review.feeSats:undefined,
     penaltySats:early?.kind==="voluntary"?String(early.penalty):undefined,
     compensationSats:early?.kind==="closure"?String(early.compensation):undefined,

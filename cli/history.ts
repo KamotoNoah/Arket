@@ -10,10 +10,8 @@ export async function history(s:WalletState,before?:string){
   if(!s.accountID||!s.sessionActor)throw new Error("Unlock a wallet to read its activity.");
   // Recent trades have independent account authorization, including on a
   // restored wallet that has not yet recovered every local trade membership.
-  const [active,recent]=await Promise.all([
-    participantPage({},s.sessionActor).catch(()=>undefined),
-    request<Snapshot>("snapshot",{recent:true}).catch(()=>undefined),
-  ]);
+  const receipts=request<Snapshot>("snapshot",{recent:true}).catch(()=>undefined);
+  const [active,recent]=await Promise.all([participantPage({},s.sessionActor,receipts).catch(()=>undefined),receipts]);
   let partial=!active||!!active.next||!!active.partial||!recent;
   const actors=active?.actors??new Map<string,string>();
   const trades=new Map(active?.trades.map(t=>[t.id,t]));

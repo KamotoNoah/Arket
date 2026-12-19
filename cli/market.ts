@@ -6,7 +6,7 @@ import {details,roleOf,selectTradeAmount,verifyTradeConsent} from "../web/src/tr
 import {personaGrants} from "../web/src/trade/persona-grants";
 import {savedOfferChange,type AvailabilityState} from "../web/src/trade/offer-actions";
 import {freshRate,takeRateUsable,verifyRate} from "../web/src/trade/rates";
-import {captureTradeReview,tradeReviewIsCurrent} from "../web/src/trade/signing";
+import {captureTradeReview,depositTerms,tradeReviewIsCurrent} from "../web/src/trade/signing";
 import {depositSats,makerFeeSats} from "../web/src/trade/terms";
 import {closedTrade} from "../web/src/trade/view";
 import {freshPersonaAppearance} from "../web/src/ui/animals/identity.mjs";
@@ -16,12 +16,18 @@ import {draftTerms,room,signing,summary} from "./market-view";
 
 type Args=Record<string,string>;
 
-export async function participantPage(args:Args,session:string){
-  const {tradeIDs=[],pendingTradeIDs=[],pendingAvailability}=await wallet.tradeIDs();
+export async function participantPage(args:Args,session:string,activity?:Promise<Snapshot|undefined>){
+  const [{tradeIDs=[],pendingTradeIDs=[],pendingAvailability},recent]=await Promise.all([wallet.tradeIDs(),activity]);
   const history=args.history==="true";
   const ids=tradeIDs.filter(id=>!args.after||id>args.after).sort();
-  const grant=history?ids.slice(0,50):ids;
+  // Trade lists have their own membership cursor. Activity uses a transfer
+  // cursor and must keep checking older memberships for active locks.
+  const grant=activity?ids:ids.slice(0,50);
   const through=ids.length>grant.length?grant.at(-1):undefined;
+  const pending=new Set(pendingTradeIDs);
+  // The account read already supplies these final receipts. A withdrawn
+  // offer can be relisted, and pending commands always need a fresh grant.
+  const final=new Set(recent?.trades.filter(t=>closedTrade(t)&&t.state!=="withdrawn").map(t=>t.id));
   const actors=new Map<string,string>();
   // Keep accessible trades visible if a single saved identity cannot be granted.
   const current=()=>wallet.snapshot().sessionActor===session;
@@ -31,12 +37,28 @@ export async function participantPage(args:Args,session:string){
     accepted:batch=>batch.forEach((actor,id)=>actors.set(id,actor)),
     failures:errors=>{unavailableTradeIDs=[...errors.keys()];},
   });
-  await grants.request(grant);
+  await grants.request(grant.filter(id=>pending.has(id)||!final.has(id))
+    .sort((a,b)=>Number(pending.has(b))-Number(pending.has(a))));
   if(!current())throw new Error("Wallet session changed.");
-  const page=actors.size?await request<Snapshot>("snapshot",{listed:false,history,after:args.after,through}):undefined;
-  if(page?.next&&(page.next!==page.trades.at(-1)?.id||args.after&&page.next<=args.after))
-    throw new Error("Invalid trade page boundary.");
-  return {trades:page?.trades??[],actors,next:page?.next??through,pendingTradeIDs,pendingAvailability,
+  async function snapshot(after?:string){
+    const page=await request<Snapshot>("snapshot",{listed:false,history,after,through:history?through:undefined});
+    if(page.next&&(page.next!==page.trades.at(-1)?.id||after&&page.next<=after))
+      throw new Error("Invalid trade page boundary.");
+    return page;
+  }
+  const trades:Trade[]=[];
+  let next=through,page=actors.size?await snapshot(args.after):undefined;
+  // A session can retain grants outside this membership window. Never let
+  // those rows or the coordinator's cursor skip the next saved membership.
+  for(let remaining=ids.length;page;remaining--){
+    trades.push(...page.trades.filter(t=>actors.has(t.id)));
+    next=page.next&&(!through||page.next<through)?page.next:through;
+    // Activity has no trade cursor of its own. Follow byte and row cuts with
+    // the same grants, keeping earlier rows and a partial result on failure.
+    if(!activity||!next||!remaining)break;
+    page=await snapshot(next).catch(()=>undefined);
+  }
+  return {trades,actors,next,pendingTradeIDs,pendingAvailability,
     ...(unavailableTradeIDs.length?{partial:true,unavailableTradeIDs,notice:"Some saved trades could not be authorized. Retry this page."}:{})};
 }
 
@@ -162,7 +184,7 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
     if(trade.state!=="withdrawn"&&newDepositSats!==trade.maker_bond_sats)
       throw new Error("The new price changes your deposit. Withdraw it before renewing at this price.");
     const review=approval(op,args,session,{...base,rate:rate.rate,newSats:principal,duration:d.publicDuration,
-      newDepositSats,
+      newDepositSats,depositTerms:depositTerms("maker",trade.economics),fundingWindow:d.directFunding.fundingWindow,
       effect:trade.state==="withdrawn"?"Lock a new deposit and renew.":"Roll the existing deposit into the new offer."},
       trade,{marketRate:JSON.stringify(rate)});
     if(review)return review;

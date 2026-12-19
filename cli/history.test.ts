@@ -44,12 +44,13 @@ test("history folds escrow transfers into a lock, then a verified net receipt",a
   const {trade,data}=f;
   const rows=[transfer(data.locks[0].txid,1),transfer("ordinary",2)];
   t.mock.method(wallet,"snapshot",()=>state);
-  t.mock.method(wallet,"tradeIDs",async()=>({tradeIDs:trade.state==="completed"?[]:[trade.id]}));
-  t.mock.method(wallet,"authorizeTrade",async()=>f.buyerMember.actor);
+  t.mock.method(wallet,"tradeIDs",async()=>({tradeIDs:[trade.id]}));
+  const authorize=t.mock.method(wallet,"authorizeTrade",async()=>f.buyerMember.actor);
   t.mock.method(wallet,"tradeIdentity",async()=>({actor:f.buyerMember.actor}));
   t.mock.method(wallet,"service",async()=>({status:200,payload:JSON.stringify({trades:[trade]})}));
   walletHistory(t,rows);
   const active=await history(state);
+  assert.equal(authorize.mock.callCount(),1);
   assert.equal(active.items.length,2);
   assert.equal(active.items.find(row=>row.kind==="Trade lock")?.amount,5000);
   assert.ok(active.items.some(row=>row.txid==="ordinary"));
@@ -59,6 +60,7 @@ test("history folds escrow transfers into a lock, then a verified net receipt",a
   const payout=financialPSBT(data.released!.signedArkTx).id;
   rows.push(transfer(payout,3));
   const settled=await history(state);
+  assert.equal(authorize.mock.callCount(),1,"a recent final receipt requires no extra persona grant");
   assert.equal(settled.items.length,2);
   const receipt=settled.items.find(row=>row.tradeID===trade.id);
   assert.equal(receipt?.kind,"Trade");
@@ -69,6 +71,39 @@ test("history folds escrow transfers into a lock, then a verified net receipt",a
   const unverified=await history(state);
   assert.ok(unverified.partial);
   assert.deepEqual(unverified.items.map(row=>row.txid),[payout,"ordinary",data.locks[0].txid]);
+});
+
+test("activity follows coordinator page cuts and groups locks beyond the first saved trade page",async t=>{
+  const fixtures=await Promise.all([paidTradeFixture("buyer"),paidTradeFixture("buyer")]);
+  t.after(()=>fixtures.forEach(f=>f.close()));
+  await Promise.all(fixtures.map(signDirectFixture));
+  const [first,last]=fixtures.sort((a,b)=>a.trade.id<b.trade.id?-1:1);
+  const ids=Array.from({length:60},(_,i)=>"-"+String(i).padStart(2,"0"));
+  ids.push(first.trade.id,last.trade.id);
+  const granted:string[]=[];
+  let fail=false;
+  t.mock.method(wallet,"snapshot",()=>state);
+  t.mock.method(wallet,"tradeIDs",async()=>({tradeIDs:ids}));
+  t.mock.method(wallet,"authorizeTrade",async (id:string)=>{
+    granted.push(id);
+    return (id===last.trade.id?last:first).buyerMember.actor;
+  });
+  t.mock.method(wallet,"service",async (_op:string,{recent,after}:{recent?:boolean;after?:string})=>{
+    if(after&&fail)throw Error("Offline");
+    const page=recent?{trades:[]}:after===first.trade.id?{trades:[last.trade]}:{trades:[first.trade],next:first.trade.id};
+    return {status:200,payload:JSON.stringify(page)};
+  });
+  walletHistory(t,fixtures.map((f,i)=>transfer(f.data.locks[0].txid,2-i)));
+  const page=await history(state);
+  assert.deepEqual(granted,ids);
+  assert.ok(!page.partial);
+  assert.deepEqual(page.items.map(row=>row.tradeID).sort(),[first.trade.id,last.trade.id]);
+  assert.ok(page.items.every(row=>row.kind==="Trade lock"));
+  fail=true;
+  const partial=await history(state);
+  assert.ok(partial.partial);
+  assert.ok(partial.items.some(row=>row.tradeID===first.trade.id&&row.kind==="Trade lock"));
+  assert.ok(partial.items.some(row=>row.txid===last.data.locks[0].txid&&row.kind==="Ark transfer"));
 });
 
 test("a grouped receipt at a page cut cannot skip an ordinary transfer or leave an empty continuation",async t=>{
