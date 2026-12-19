@@ -346,6 +346,51 @@ func TestParticipantEventsAndDurableReplay(t *testing.T) {
 	}
 }
 
+func TestEventPageLookaheadUsesOnlyVisibleChanges(t *testing.T) {
+	db, server := setup(t)
+	a := newBrowser(t, server)
+	ctx := t.Context()
+	var snapshot wire.Snapshot
+	a.call(t, "snapshot", map[string]bool{"listed": true}, 200, &snapshot)
+	id := snapshot.Trades[0].Id
+	insert := func(start, end int, actor string) string {
+		t.Helper()
+		var last string
+		err := db.Pool.QueryRow(ctx, `WITH changes AS (
+		 INSERT INTO arket_v1.events(kind,trade_id,revision,audience)
+		 SELECT 'trade_changed',$1,n,ARRAY[$4::text] FROM generate_series($2::int,$3::int) n RETURNING seq)
+		 SELECT max(seq)::text FROM changes`, id, start, end, actor).Scan(&last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return last
+	}
+	read := func(after string, count int, cursor string, more bool) {
+		t.Helper()
+		var page struct {
+			Events []store.Event
+			Cursor string
+			More   bool
+		}
+		a.call(t, "changes", map[string]string{"after": after}, 200, &page)
+		if page.Events == nil || len(page.Events) != count || page.Cursor != cursor || page.More != more {
+			t.Fatalf("after %s: got %d events, cursor %s, more %t; want %d, %s, %t", after, len(page.Events), page.Cursor, page.More, count, cursor, more)
+		}
+	}
+	before := snapshot.Cursor
+	almost := insert(1, 99, a.actor)
+	read(before, 99, almost, false)
+	full := insert(100, 100, a.actor)
+	read(before, 100, full, false)
+	hidden := insert(101, 103, "another actor")
+	read(before, 100, hidden, false)
+	read(full, 0, hidden, false)
+	next := insert(104, 104, a.actor)
+	read(before, 100, full, true)
+	read(full, 1, next, false)
+	read(next, 0, next, false)
+}
+
 func TestEventPageCannotCrossItsCapturedCommittedCursor(t *testing.T) {
 	db, server := setup(t)
 	a := newBrowser(t, server)
@@ -367,9 +412,9 @@ func TestEventPageCannotCrossItsCapturedCommittedCursor(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal("could not reserve expired offer return", err)
 	}
-	events, err := db.Events(ctx, tokenHash(a.token+a.channel.Hex()), 0, through)
-	if err != nil || len(events) != 0 {
-		t.Fatal("page crossed its captured cursor", len(events), err)
+	early, err := db.Events(ctx, tokenHash(a.token+a.channel.Hex()), 0, through)
+	if err != nil || len(early.Events) != 0 {
+		t.Fatal("page crossed its captured cursor", len(early.Events), err)
 	}
 	var page struct {
 		Events []store.Event

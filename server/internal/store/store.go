@@ -254,6 +254,11 @@ func participantView(t wire.Trade, actors []string) (wire.Trade, error) {
 	return t, nil
 }
 
+// Share one decode of each offer between the public projection and its
+// expiry check. Keep the state predicate on trades for the listed index.
+const listingFrom = "arket_v1.trades CROSS JOIN LATERAL (SELECT details::jsonb AS d OFFSET 0) AS listing"
+const visibleListing = `state='listed' AND (coalesce((d->>'publicUntil')::bigint,0)=0 OR (d->>'publicUntil')::bigint>extract(epoch from clock_timestamp()))`
+
 func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, after string, history bool, through string) (wire.Snapshot, error) {
 	out := wire.Snapshot{Trades: []wire.Trade{}}
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -281,12 +286,11 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 		columns = tradeFields + `, CASE WHEN state='refunding' THEN details ELSE NULL::text END`
 	}
 	if listed {
-		from += " CROSS JOIN LATERAL (SELECT details::jsonb AS d OFFSET 0) AS listing"
+		from = listingFrom
 		columns = tradeFields + `,jsonb_build_object('minimumFiat',d->'minimumFiat','premiumBps',d->'premiumBps',
             'publicUntil',d->'publicUntil','paymentOptions',d->'paymentOptions','maker',jsonb_build_object('appearance',d#>'{maker,appearance}'))::text`
-		where = `state='listed' AND (coalesce((details::jsonb->>'publicUntil')::bigint,0)=0 OR (details::jsonb->>'publicUntil')::bigint>extract(epoch from clock_timestamp()))`
+		where = visibleListing + ` AND id > $1`
 		args = []any{after}
-		where += ` AND id > $1`
 	} else {
 		where += ` AND id > $2`
 		if through != "" {
@@ -296,7 +300,9 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 	}
 	// IDs are immutable: state/revision changes cannot move a pagination boundary.
 	// This is an entity list, not a timestamped payment ledger.
-	where += ` AND NOT (state='draft' AND (coalesce((details::jsonb->>'discardedAt')::bigint,0)>0 OR (coalesce((details::jsonb->>'draftExpiresAt')::bigint,0)>0 AND (details::jsonb->>'draftExpiresAt')::bigint<=extract(epoch from clock_timestamp()) AND coalesce(jsonb_array_length(details::jsonb->'locks'),0)=0 AND coalesce(details::jsonb->'funding','{}'::jsonb)='{}'::jsonb)))`
+	if !listed && !history {
+		where += ` AND NOT (state='draft' AND (coalesce((details::jsonb->>'discardedAt')::bigint,0)>0 OR (coalesce((details::jsonb->>'draftExpiresAt')::bigint,0)>0 AND (details::jsonb->>'draftExpiresAt')::bigint<=extract(epoch from clock_timestamp()) AND coalesce(jsonb_array_length(details::jsonb->'locks'),0)=0 AND coalesce(details::jsonb->'funding','{}'::jsonb)='{}'::jsonb)))`
+	}
 	rows, err := tx.Query(ctx, `SELECT `+columns+` FROM `+from+` WHERE `+where+` ORDER BY id LIMIT 51`, args...)
 	if err != nil {
 		return out, err
@@ -344,7 +350,7 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 	return out, tx.Commit(ctx)
 }
 func (s *Store) Listing(ctx context.Context, id string) (wire.Trade, error) {
-	return scanTrade(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1 AND state='listed' AND (coalesce((details::jsonb->>'publicUntil')::bigint,0)=0 OR (details::jsonb->>'publicUntil')::bigint>extract(epoch from clock_timestamp()))`, id))
+	return scanTrade(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+` FROM `+listingFrom+` WHERE id=$1 AND `+visibleListing, id))
 }
 func (s *Store) Trade(ctx context.Context, actors []string, id string, summary bool) (wire.Trade, error) {
 	return participantTrade(ctx, s.Pool, actors, id, summary)
@@ -399,28 +405,44 @@ type Event struct {
 	Change wire.Change `json:"change"`
 }
 
-func (s *Store) Events(ctx context.Context, sessionHash string, after, through int64) ([]Event, error) {
+type EventPage struct {
+	Events []Event `json:"events"`
+	Cursor string  `json:"cursor"`
+	More   bool    `json:"more"`
+}
+
+func (s *Store) Events(ctx context.Context, sessionHash string, after, through int64) (EventPage, error) {
+	page := EventPage{Events: []Event{}, Cursor: strconv.FormatInt(through, 10)}
+	if after == through {
+		return page, nil
+	}
+	// Read one extra visible row. Only a complete page may advance the
+	// cursor past changes for other participants.
 	rows, err := s.Pool.Query(ctx, `WITH grants AS (SELECT ARRAY(SELECT actor FROM arket_v1.session_actors WHERE token_hash=$2) AS actors),
  page AS (SELECT e.*,g.actors FROM arket_v1.events e CROSS JOIN grants g
- WHERE seq>$1 AND seq<=$3 AND (audience IS NULL OR audience && g.actors) ORDER BY seq LIMIT 100)
+ WHERE seq>$1 AND seq<=$3 AND (audience IS NULL OR audience && g.actors) ORDER BY seq LIMIT 101)
  SELECT e.seq::text,CASE WHEN e.kind='listing_changed' AND e.state='removed' THEN 'listing_removed' ELSE e.kind END,e.trade_id,e.revision::text,e.listing,`+updateColumns+`
  FROM page e JOIN arket_v1.trades t ON t.id=e.trade_id ORDER BY e.seq`, after, sessionHash, through)
 	if err != nil {
-		return nil, err
+		return EventPage{}, err
 	}
 	defer rows.Close()
-	out := []Event{}
 	for rows.Next() {
+		if len(page.Events) == 100 {
+			page.More = true
+			page.Cursor = page.Events[len(page.Events)-1].Seq
+			break
+		}
 		var e Event
 		var update tradeUpdateRow
 		dest := []any{&e.Seq, &e.Change.Kind, &e.Change.TradeId, &e.Change.Revision, &e.Change.Listing}
 		if err = rows.Scan(append(dest, update.dest()...)...); err != nil {
-			return nil, err
+			return EventPage{}, err
 		}
 		e.Change.Update = update.project(e.Seq, e.Change.TradeId)
-		out = append(out, e)
+		page.Events = append(page.Events, e)
 	}
-	return out, rows.Err()
+	return page, rows.Err()
 }
 
 // Only roles leave SQL. Audience is captured at commit, so a later taker grant

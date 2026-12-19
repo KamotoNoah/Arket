@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fiatjaf.com/nostr"
-	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -431,22 +430,13 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 				failure = &applicationError{409, "cursor_reset", "Reload the market snapshot."}
 				break
 			}
-			events, e := a.Store.Events(ctx, session.Hash, after, latest)
+			page, e := a.Store.Events(ctx, session.Hash, after, latest)
 			if e != nil {
 				failure = internalError(e)
 				break
 			}
-			// Cursor can cross invisible events only through an authenticated complete page.
-			cursor := fmt.Sprint(latest)
-			if len(events) == 100 {
-				cursor = events[len(events)-1].Seq
-			}
-			a.includePeerTrade(ctx, session, events)
-			respond(struct {
-				Events any    `json:"events"`
-				Cursor string `json:"cursor"`
-				More   bool   `json:"more"`
-			}{events, cursor, len(events) == 100})
+			a.includePeerTrade(ctx, session, page.Events)
+			respond(page)
 		default:
 			failure = &applicationError{400, "operation", "Unsupported service operation."}
 		}

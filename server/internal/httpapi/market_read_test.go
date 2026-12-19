@@ -86,13 +86,15 @@ func TestRolloverWakesOnlyTheAudienceOfItsChanges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		public, err := db.Events(ctx, tokenHash(stranger.token+stranger.channel.Hex()), after, through)
+		publicPage, err := db.Events(ctx, tokenHash(stranger.token+stranger.channel.Hex()), after, through)
+		public := publicPage.Events
 		if err != nil || len(public) != want.public {
 			t.Fatalf("%s renewal produced %d public changes: %v", want.state, len(public), err)
 		}
-		own, err := db.Events(ctx, tokenHash(maker.token+maker.channel.Hex()), after, through)
+		ownPage, err := db.Events(ctx, tokenHash(maker.token+maker.channel.Hex()), after, through)
+		own := ownPage.Events
 		if err != nil || len(own) != 1+len(public) || own[0].Change.Kind != wire.TradeChanged ||
-			own[0].Change.Update == nil || own[0].Change.Update.State != want.state || own[0].Change.Update.Action != "publish" {
+			own[0].Change.Update == nil || own[0].Change.Update.Source != "platform" || own[0].Change.Update.State != want.state || own[0].Change.Update.Action != "publish" {
 			t.Fatalf("missing or duplicated private renewal change: %+v, %v", own, err)
 		}
 		if len(public) == 1 {
