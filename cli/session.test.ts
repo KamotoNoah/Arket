@@ -167,6 +167,7 @@ test("incomplete profiles stay unselected, even if setup is interrupted while pr
   };
   mark("ok",hash("sha256","fixture"));
   mark("partial","incomplete");
+  mark("corrupt","x".repeat(64));
   mkdirSync(join(profiles,"invalid","ready"),{recursive:true});
   writeFileSync(join(root,"active"),"partial");
   const app=session(config,{},{
@@ -177,10 +178,44 @@ test("incomplete profiles stay unselected, even if setup is interrupted while pr
   const list=await app.run("wallet.list",{}) as {active?:string;wallets:string[]};
   assert.equal(list.active,undefined);
   assert.deepEqual(list.wallets,["ok"]);
-  for(const wallet of ["partial","invalid"]){
+  for(const wallet of ["partial","corrupt","invalid"]){
     assert.throws(()=>session(config,{wallet,mcp:true}),{code:"WALLET_INCOMPLETE"});
     await assert.rejects(app.run("wallet.switch",{name:wallet}),{code:"WALLET_INCOMPLETE"});
   }
   await assert.rejects(app.run("wallet.create",{name:"racing"}),{code:"WALLET_EXISTS"});
   assert.deepEqual(readdirSync(join(profiles,"racing")),["ready"]);
+});
+
+test("a saved wallet survives a failed selection and releases its browser", {timeout:60_000},async t=>{
+  const home=mkdtempSync(join(tmpdir(),"arket-cli-save-"));
+  const previous=process.env.ARKET_CLI_HOME;
+  process.env.ARKET_CLI_HOME=home;
+  t.after(()=>{
+    if(previous===undefined)delete process.env.ARKET_CLI_HOME;else process.env.ARKET_CLI_HOME=previous;
+    rmSync(home,{recursive:true,force:true});
+  });
+  const config={...deployment(),origin:"http://127.0.0.1:1",release:null};
+  const root=join(home,config.network+"-"+hash("sha256",JSON.stringify(config)).slice(0,20));
+  const wallet=join(root,"wallets","saved");
+  const io={
+    password:async()=>crypto.randomUUID(),phrase:async()=>assert.fail(),approve:async()=>assert.fail(),
+    // Keep the wallet directory writable, but block the atomic selection update.
+    backup:async()=>{mkdirSync(join(root,"active"));},
+  };
+  const app=session(config,{},io);
+  t.after(()=>app.close());
+  await assert.rejects(app.run("wallet.create",{name:"saved"}),{code:"WALLET_STORAGE_UNAVAILABLE",message:/saved.*--wallet saved/});
+  assert.deepEqual(readdirSync(root).sort(),["active","wallets"]);
+  (await claimProfile(wallet,"CLI")).close();
+  const again=session(config,{},io);
+  t.after(()=>again.close());
+  assert.deepEqual((await again.run("wallet.list",{}) as {wallets:string[]}).wallets,["saved"]);
+  await assert.rejects(again.run("wallet.switch",{name:"saved"}),{code:"WALLET_STORAGE_UNAVAILABLE"});
+  assert.deepEqual(readdirSync(root).sort(),["active","wallets"]);
+  rmSync(join(root,"active"),{recursive:true});
+  assert.equal((await again.run("wallet.switch",{name:"saved"}) as {active:string}).active,"saved");
+  const invalid=join(home,"not-a-directory");
+  writeFileSync(invalid,"");
+  process.env.ARKET_CLI_HOME=invalid;
+  assert.throws(()=>session(config,{wallet:"saved"},io),{code:"WALLET_STORAGE_UNAVAILABLE"});
 });

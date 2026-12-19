@@ -53,6 +53,9 @@ You can still browse public listings or use another wallet. Never delete profile
 
 If setup stopped before completion, `WALLET_INCOMPLETE` means the profile directory
 still exists. Keep it intact and choose another name for a new wallet or import.
+If the CLI says the wallet was saved but could not be selected, use `--wallet NAME`
+to open it. After checking free space and permissions, run `wallet switch NAME`
+to save the default.
 
 Private commands unlock on demand. `--wallet NAME` selects a profile for one invocation. `wallet switch NAME` saves the selection. Each single command locks on exit. In the TUI, press **1**, select the active wallet and press **Enter** to unlock. Use **Ctrl+L** to lock that session. An unlocked wallet automatically locks after 30 minutes. Check `wallet status` inside the TUI or pass `--password-fd` to refresh the status in one command. Use `wallet recover` for saved records on configured relays and `wallet renew` for eligible funds.
 

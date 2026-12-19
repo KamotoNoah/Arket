@@ -1,5 +1,7 @@
-import {closeSync,constants,openSync,readFileSync,writeSync} from "node:fs";
+import {randomUUID} from "node:crypto";
+import {closeSync,constants,lstatSync,mkdirSync,openSync,readFileSync,readdirSync,renameSync,rmSync,writeFileSync,writeSync} from "node:fs";
 import {basename,join} from "node:path";
+import {walletName} from "./commands.ts";
 import {CommandError} from "./errors.ts";
 
 export type ProfileOwner="MCP"|"TUI"|"CLI";
@@ -41,4 +43,119 @@ export async function claimProfile(directory:string,owner:ProfileOwner){
     }
     throw profileStorageError(directory);
   }
+}
+
+function profileFiles<T>(work:()=>T,issue="Cannot access the wallet profiles."):T{
+  try{return work();}
+  catch(error){
+    if(error instanceof CommandError)throw error;
+    const code=(error as NodeJS.ErrnoException).code;
+    if(code==="ENOSPC"||code==="EDQUOT")
+      throw new CommandError("STORAGE_FULL",issue+" Free up disk space and retry.");
+    throw new CommandError("WALLET_STORAGE_UNAVAILABLE",issue+" Check free disk space and file permissions.");
+  }
+}
+function valid(name:string){
+  if(!walletName.test(name))throw new CommandError("INVALID_ARGUMENT","Use 1–48 letters, digits, - or _ for the wallet name. Start with a letter or digit.");
+  return name;
+}
+
+export function walletProfiles(root:string){
+  const profiles=join(root,"wallets"),selection=join(root,"active");
+  const path=(name:string)=>join(profiles,valid(name));
+  // A completed setup records exactly one account digest. Never treat a torn
+  // marker, a directory or a linked profile as an independent wallet.
+  function readMarker(directory:string){
+    const file=join(directory,"ready");
+    const marker=lstatSync(file,{throwIfNoEntry:false});
+    if(!marker?.isFile()||marker.size!==64)return;
+    const value=readFileSync(file,"utf8");
+    return /^[a-f0-9]{64}$/.test(value)?value:undefined;
+  }
+  function savedProfiles(){
+    return profileFiles(()=>{
+      if(!lstatSync(profiles,{throwIfNoEntry:false}))return [];
+      return readdirSync(profiles,{withFileTypes:true}).flatMap(entry=>{
+        if(!entry.isDirectory()||!walletName.test(entry.name))return [];
+        const identity=readMarker(join(profiles,entry.name));
+        return identity?[{name:entry.name,identity}]:[];
+      });
+    });
+  }
+  function checkSetup(name:string,optional=false){
+    const directory=path(name);
+    return profileFiles(()=>{
+      const entry=lstatSync(directory,{throwIfNoEntry:false});
+      if(!entry)return false;
+      if(entry.isDirectory()&&readMarker(directory))return true;
+      if(optional)return false;
+      throw new CommandError("WALLET_INCOMPLETE",
+        `Setup for wallet "${name}" is incomplete. Wait for setup to finish or choose another name. Keep the existing wallet files.`);
+    });
+  }
+  function known(name:string){
+    if(!checkSetup(name))throw new CommandError("WALLET_NOT_FOUND","Wallet not found. See wallet list.");
+    return name;
+  }
+  function selected(){
+    // A missing profile must never select another wallet or block wallet switch.
+    return profileFiles(()=>{
+      const file=lstatSync(selection,{throwIfNoEntry:false});
+      if(!file?.isFile()||file.size>48)return;
+      const name=readFileSync(selection,"utf8");
+      return walletName.test(name)&&checkSetup(name,true)?name:undefined;
+    });
+  }
+  function select(name:string,saved=false){
+    if(!saved)known(name);
+    const tmp=selection+"-"+randomUUID();
+    const issue=saved?`Wallet "${name}" was saved but could not be selected.`:`Could not select wallet "${name}".`;
+    profileFiles(()=>{
+      try{
+        writeFileSync(tmp,name,{mode:0o600,flag:"wx"});
+        renameSync(tmp,selection);
+      }catch(error){
+        if((error as NodeJS.ErrnoException).code!=="EEXIST")rmSync(tmp,{force:true});
+        throw error;
+      }
+    },issue+` Use --wallet ${name} for this wallet.`);
+    return name;
+  }
+  function available(name:string){
+    profileFiles(()=>mkdirSync(profiles,{recursive:true,mode:0o700}));
+    if(checkSetup(name))throw new CommandError("WALLET_EXISTS","Wallet name already in use. Choose another name.");
+  }
+  function reserve(name:string){
+    const directory=path(name);
+    profileFiles(()=>{
+      // A concurrent setup could claim the name during the prompts.
+      try{mkdirSync(directory,{mode:0o700});}
+      catch(error){
+        if((error as NodeJS.ErrnoException).code==="EEXIST")available(name);
+        throw error;
+      }
+    });
+    let saved=false;
+    return {
+      directory,
+      save(identity:string){
+        if(savedProfiles().some(other=>other.identity===identity))
+          throw new CommandError("WALLET_EXISTS","That wallet is already saved. Switch to the existing profile.");
+        profileFiles(()=>writeFileSync(join(directory,"ready"),identity,{flag:"wx",mode:0o600}));
+        saved=true;
+        return select(name,true);
+      },
+      discardUnfinished(){
+        // A completed wallet is usable by name even when the default selection failed.
+        if(!saved)profileFiles(()=>{
+          if(lstatSync(directory,{throwIfNoEntry:false})?.isDirectory())rmSync(directory,{recursive:true});
+        });
+      },
+    };
+  }
+  return {
+    selected,select:(name:string)=>select(name),available,reserve,known,
+    directory:(name:string)=>path(known(name)),
+    list:()=>savedProfiles().map(row=>row.name).sort(),
+  };
 }
