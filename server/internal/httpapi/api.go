@@ -374,6 +374,11 @@ func (a *API) snapshotCall(ctx context.Context, session authSession, in snapshot
 		if len(in.Known) > 50 {
 			return wire.Snapshot{}, &applicationError{400, "invalid_page", "Too many active revisions."}
 		}
+		for id, revision := range in.Known {
+			if _, err := strconv.ParseUint(revision, 10, 63); err != nil || !market.ValidID(id) {
+				return wire.Snapshot{}, &applicationError{400, "invalid_page", "Invalid trade revision hint."}
+			}
+		}
 		out, err := a.Store.RecentTrades(ctx, proof.Command.Key, in.Known)
 		if err != nil {
 			return out, internalError(err)

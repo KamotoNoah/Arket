@@ -505,16 +505,25 @@ func (s *Store) Cursor(ctx context.Context) (int64, error) {
 func (s *Store) RecentTrades(ctx context.Context, account string, known map[string]string) (wire.Snapshot, error) {
 	out := wire.Snapshot{Trades: []wire.Trade{}, Cursor: "0"}
 	bytes := 0
-	// One SQL snapshot binds the full rows to their committed ordering metadata.
-	rows, err := s.Pool.Query(ctx, `WITH recent AS (
- SELECT e.trade_id,max(e.seq) AS sequence,max(e.occurred_at) AS at
- FROM arket_v1.events e JOIN arket_v1.trades t ON t.id=e.trade_id
- WHERE e.kind='trade_changed' AND e.occurred_at IS NOT NULL
- AND EXISTS(SELECT 1 FROM arket_v1.commands c WHERE c.actor=$1 AND c.command_id LIKE 'recovery:%'
- AND convert_from(c.result,'UTF8')::jsonb#>>'{recovery,trade_id}'=t.id
- AND (convert_from(c.result,'UTF8')::jsonb#>>'{recovery,actor}'=t.maker OR convert_from(c.result,'UTF8')::jsonb#>>'{recovery,actor}'=t.taker))
- GROUP BY e.trade_id ORDER BY max(e.seq) DESC LIMIT 10)
- SELECT `+tradeColumns+`,r.sequence::text,r.at FROM arket_v1.trades t JOIN recent r ON t.id=r.trade_id ORDER BY r.sequence DESC`, account)
+	// Decode each account binding once. Look up the newest committed event
+	// only for trades this account participates in. Its clock can run backward.
+	// Revision hints suppress repeated details only after membership selection.
+	rows, err := s.Pool.Query(ctx, `WITH bindings AS MATERIALIZED (
+ SELECT DISTINCT b.trade_id, b.actor
+ FROM arket_v1.commands c
+ CROSS JOIN LATERAL jsonb_to_record(convert_from(c.result,'UTF8')::jsonb->'recovery') AS b(account text,trade_id text,actor text)
+ WHERE c.actor=$1 AND c.command_id LIKE 'recovery:%' AND b.account=c.actor
+), recent AS (
+ SELECT DISTINCT t.id AS trade_id,e.seq,e.occurred_at
+ FROM bindings b JOIN arket_v1.trades t ON t.id=b.trade_id AND b.actor IN (t.maker,t.taker)
+ CROSS JOIN LATERAL (
+   SELECT seq,occurred_at FROM arket_v1.events
+   WHERE trade_id=t.id AND kind='trade_changed' AND occurred_at IS NOT NULL
+   ORDER BY seq DESC LIMIT 1
+ ) e
+ ORDER BY e.seq DESC LIMIT 10)
+ SELECT `+tradeFields+`,CASE WHEN ($2::jsonb->>t.id)=t.revision::text THEN NULL ELSE t.details END,
+ r.seq::text,r.occurred_at FROM arket_v1.trades t JOIN recent r ON t.id=r.trade_id ORDER BY r.seq DESC`, account, known)
 	if err != nil {
 		return out, err
 	}
@@ -529,11 +538,6 @@ func (s *Store) RecentTrades(ctx context.Context, account string, known map[stri
 		stamp := at.UTC().Format(time.RFC3339Nano)
 		trade.EventAt = &stamp
 		trade.EventSeq = &seq
-		// Hints only suppress redundant details after account selection. Keep
-		// the committed event metadata and every changed revision intact.
-		if revision, ok := known[trade.Id]; ok && revision == trade.Revision {
-			trade.Details = nil
-		}
 		trade, err = participantView(trade, nil)
 		if err != nil {
 			return out, err

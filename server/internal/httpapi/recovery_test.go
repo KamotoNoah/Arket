@@ -556,6 +556,32 @@ func TestRecentTradesUsesCommittedOrderAndAccountRecoveryBindings(t *testing.T) 
 			t.Fatal("revision hints lost metadata or suppressed changed details")
 		}
 	}
+	// A later commit can have an earlier timestamp. Use one event for both
+	// pieces of metadata, just like opening a participant trade.
+	changed := out.Trades[1].Id
+	stamp := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	var seq string
+	err := f.db.Pool.QueryRow(ctx, `WITH changed AS (
+ UPDATE arket_v1.trades SET revision=revision+1 WHERE id=$1 RETURNING id,revision)
+ INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at)
+ SELECT 'trade_changed',id,revision,$2,$3 FROM changed RETURNING seq::text`, changed, []string{f.buyer.actor}, stamp).Scan(&seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known[changed] = out.Trades[1].Revision
+	latest, failure := api.snapshotCall(ctx, authSession{}, snapshotInput{Recent: true, Authorization: &proof, Known: known})
+	if failure != nil || len(latest.Trades) != 10 || latest.Cursor != seq {
+		t.Fatal("new commit missing despite previous revision hint")
+	}
+	first := latest.Trades[0]
+	if first.Id != changed || first.Details == nil || first.EventAt == nil || *first.EventAt != stamp.Format(time.RFC3339Nano) || first.EventSeq == nil || *first.EventSeq != seq {
+		t.Fatal("recent trade event time, sequence and changed details must refer to the same commit")
+	}
+	for _, invalid := range []map[string]string{{changed: "not a revision"}, {"unknown": "1"}} {
+		if _, failure = api.snapshotCall(ctx, authSession{}, snapshotInput{Recent: true, Authorization: &proof, Known: invalid}); failure == nil || failure.Status != 400 {
+			t.Fatal("invalid revision hint reached the account query")
+		}
+	}
 	// Full-size opaque evidence must not turn a bounded recent read into an
 	// oversized transport reply. Account bindings and each returned row stay exact.
 	d.Evidence = map[string]wire.SignedTradeCommand{f.buyer.actor: tradeSigned(f.buyer, f.trade, "evidence", market.TradePayload{Generation: d.Generation, Ciphers: []string{strings.Repeat("A", 1400<<10)}})}
