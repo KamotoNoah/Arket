@@ -51,3 +51,47 @@ cp payload .local/arket-fixture.tar.gz
   assert.equal(readFileSync(join(cwd,'payload'),'utf8'),'working copy');
   assert.equal(git('worktree','list','--porcelain').split('\n').filter(line=>line.startsWith('worktree ')).length,1);
 });
+
+test('qualification reuses the verifier only with matching sources and intact outputs', t => {
+  const cwd=mkdtempSync(join(tmpdir(),'arket-verifier-'));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  const env={...process.env, ARKET_ARTIFACTS:cwd, ARKET_ARTIFACT_MOUNT:''};
+  const build=()=>execFileSync('bash',['scripts/build-exit.sh'],{cwd,env});
+  const write=(name,body)=>writeFileSync(join(cwd,name),body,{mode:0o755});
+  const read=name=>readFileSync(join(cwd,name),'utf8');
+  mkdirSync(join(cwd,'scripts'));
+  for(const name of ['artifact-root.mjs','build-exit.sh'])
+    copyFileSync(new URL(name,import.meta.url),join(cwd,'scripts',name));
+
+  // Use a local compiler fixture. The full suite builds the real verifier.
+  const version=read('scripts/build-exit.sh').match(/^version=(.*)$/m)[1];
+  const arch=execFileSync('go',['env','GOHOSTARCH'],{cwd,env,encoding:'utf8'}).trim();
+  const tools='toolchains/tinygo'+version+'.linux-'+arch;
+  for(const dir of [tools+'/bin',tools+'/targets','server/internal/bitcoin'])
+    mkdirSync(join(cwd,dir),{recursive:true});
+  write('server/go.mod','module fixture\n');
+  write('server/go.sum','');
+  write('server/internal/bitcoin/exit.go','first');
+  write(tools+'/targets/wasm_exec.js','runtime');
+  write(tools+'/bin/tinygo',`#!/bin/bash
+set -eu
+if [[ $1 == version ]]; then echo fixture; exit 0; fi
+while [[ $1 != -o ]]; do shift; done
+printf x >> builds
+cp internal/bitcoin/exit.go "$2"
+`);
+  const wasm='web/public/exit-verify.wasm';
+  build();
+  build();
+  assert.equal(read('server/builds'),'x');
+  write(wasm,'incomplete');
+  build();
+  assert.equal(read(wasm),'first');
+  write('server/internal/bitcoin/exit.go','other');
+  build();
+  assert.equal(read(wasm),'other');
+  write('web/public/wasm_exec.js','incomplete');
+  build();
+  assert.equal(read('web/public/wasm_exec.js'),'runtime');
+  assert.equal(read('server/builds'),'xxxx');
+});

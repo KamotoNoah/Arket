@@ -9,21 +9,25 @@ done
 source scripts/test-services.sh
 if [[ -z ${ARKET_TEST_DATABASE_URL:-} || -z ${ARKET_SERVICE_RELAYS:-} ]]; then
   start_test_services
-  # A pinned or proxied dist has no Trade Lab. Local fixtures need all entries
-  # from the current source, including shared data and copied public files.
-  inputs=(web/src web/public web/*.ts web/*.html package{,-lock}.json native/notice-content.json
-    server/internal/market/catalog.json server/internal/httpapi/admin-actions.json
-    server/cmd/exitverify scripts/build-exit.sh)
-  if [[ ! -s web/dist/index.html || ! -s web/dist/admin.html || ! -s web/dist/trade-lab.html ||
-        ! -s web/public/exit-verify.wasm || ! -s web/public/wasm_exec.js ||
-        -n "$(find "${inputs[@]}" -newer web/dist/index.html -print -quit)" ]]; then
-    (unset ARKET_WEB_RELEASE ARKET_WEB_PROXY_PREVIEW; npm run build)
-  fi
+fi
+
+# The shared coordinator needs the local wallet, dashboard and Trade Lab
+# even if the caller supplies the database and relay. A pinned build omits the lab.
+inputs=(web/src web/public web/{vite.config,compress,help-markdown,module-workers}.ts web/*.html
+  package{,-lock}.json native/notice-content.json server/internal/market/catalog.json
+  server/internal/httpapi/admin-actions.json server/{cmd/exitverify,internal/bitcoin,internal/deployment}
+  server/go.{mod,sum} scripts/build-exit.sh)
+if [[ ! -s web/dist/index.html || ! -s web/dist/admin.html || ! -s web/dist/trade-lab.html ||
+      ! -s web/dist/exit-verify.wasm || ! -s web/dist/wasm_exec.js ||
+      ! -s web/public/exit-verify.wasm || ! -s web/public/wasm_exec.js ||
+      -n "$(find "${inputs[@]}" -newer web/dist/index.html -print -quit)" ]]; then
+  (unset ARKET_WEB_RELEASE ARKET_WEB_PROXY_PREVIEW; npm run build)
+else
+  node scripts/build-admin-case.mjs
 fi
 
 # An isolated bundle can borrow the local dispute helper without writing
 # into its parent. All workers share one prebuilt boarding fixture.
-node scripts/build-admin-case.mjs
 if [[ -n ${ARKET_TEST_WEB_ROOT:-} ]]; then
   web_root=$(realpath "$ARKET_TEST_WEB_ROOT")
   if [[ ! -s "$(dirname "$web_root")/admin-case.cjs" ]]; then

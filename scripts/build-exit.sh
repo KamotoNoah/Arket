@@ -18,8 +18,10 @@ case "$(go env GOHOSTOS)/$arch" in
 esac
 name="tinygo$version.linux-$arch"
 toolchain="$artifacts/toolchains/$name"
+mkdir -p .local
 stage=$(mktemp -d "$TMPDIR/arket-verifier.XXXXXX")
-trap 'rm -rf "$stage"' EXIT
+publish=$(mktemp -d "$PWD/.local/verifier.XXXXXX")
+trap 'rm -rf -- "$stage" "$publish"' EXIT
 (
   flock 9
   if [[ ! -x "$toolchain/bin/tinygo" ]]; then
@@ -31,8 +33,34 @@ trap 'rm -rf "$stage"' EXIT
   fi
 ) 9>"$toolchain.lock"
 
-(cd server; "$toolchain/bin/tinygo" build -target=wasm -no-debug -o "$stage/exit-verify.wasm" ./cmd/exitverify)
-cp "$toolchain/targets/wasm_exec.js" "$stage/wasm_exec.js"
+# A clean checkout always builds the verifier. Within one checkout the tests
+# and the different web packages can share it if both outputs still match.
+exec 8>.local/exit-verifier.lock
+flock 8
+manifest=.local/exit-verifier.sha256
+tinygo="$toolchain/bin/tinygo"
+(
+  cd server
+  "$tinygo" version
+  go env GOFLAGS GOEXPERIMENT
+  sha256sum go.mod go.sum ../scripts/build-exit.sh "$toolchain/targets/wasm_exec.js"
+  find . -name '*.go' ! -name '*_test.go' -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+) | sha256sum > "$publish/inputs"
+record() {
+  cat "$publish/inputs"
+  sha256sum web/public/exit-verify.wasm web/public/wasm_exec.js
+}
+if [[ -s $manifest && -s web/public/exit-verify.wasm && -s web/public/wasm_exec.js ]] &&
+    record | cmp -s - "$manifest"; then
+  exit 0
+fi
+
+(cd server; "$tinygo" build -target=wasm -no-debug -trimpath -buildvcs=false -o "$publish/exit-verify.wasm" ./cmd/exitverify)
+cp "$toolchain/targets/wasm_exec.js" "$publish/wasm_exec.js"
 for name in exit-verify.wasm wasm_exec.js; do
-  cp "$stage/$name" "web/public/$name"
+  if ! cmp -s "$publish/$name" "web/public/$name"; then
+    mv -fT "$publish/$name" "web/public/$name"
+  fi
 done
+record > "$publish/manifest"
+mv -fT "$publish/manifest" "$manifest"
