@@ -10,7 +10,7 @@ import {freshRate} from "./rates";
 import {fiat,quotedOfferRange,type ExchangeRate,currencies,paymentMethodLabel,expiredOffer,premiumPercent} from "./catalog";
 import type {TradeDetails} from "./model";
 import {listingDisplay} from "./listings";
-import {offerActions,type AvailabilityState} from "./offer-actions";
+import {offerActions,savedOfferChange,type AvailabilityState} from "./offer-actions";
 import {ListingClock} from "./TradeNavigation";
 import {participantRole,readTradeDetails,sameReviewTerms} from "./lifecycle";
 import {MethodAsset,PaymentMethodFilter,premiumExplanation} from "./PaymentMethod";
@@ -21,7 +21,7 @@ import type {Attention} from "./attention";
 import type {WalletReply} from "../wallet/types";
 
 export type OfferAction=AvailabilityState["action"];
-type AvailabilityActions={tradeAction:(request:{trade:Trade;action:OfferAction})=>Promise<WalletReply>};
+type AvailabilityActions={tradeAction:(request:{trade:Trade;action:OfferAction;retryRevision?:string})=>Promise<WalletReply>};
 export function useOfferAvailability(actions:AvailabilityActions,onTrade:(trade:Trade)=>void,scope?:string,
   retained:NonNullable<WalletReply["pendingAvailability"]>=[]){
   const [rows,setRows]=useState<Record<string,AvailabilityState>>({});
@@ -29,24 +29,27 @@ export function useOfferAvailability(actions:AvailabilityActions,onTrade:(trade:
   if(lifetime.current.scope!==scope)lifetime.current={scope};
   useEffect(()=>setRows({}),[scope]);
   const active=useRef(new Set<string>());
+  const state=(id:string):AvailabilityState|undefined=>rows[id]??savedOfferChange(id,retained);
   async function change(trade:Trade,action:OfferAction){
     const session=lifetime.current,key=`${scope}:${trade.id}`;
     if(active.current.has(key))return;
+    const retryRevision=state(trade.id)?.retryRevision;
     active.current.add(key);setRows(old=>({...old,[trade.id]:{action,pending:true}}));
     try{
-      const result=await current.current.actions.tradeAction({trade,action});
+      const result=await current.current.actions.tradeAction({trade,action,retryRevision});
       if(lifetime.current!==session)return;
       if(result.trade)current.current.onTrade(result.trade);
-      const saved=result.pendingAvailability?.find(row=>row.id===trade.id);
-      const row:AvailabilityState=saved?{action:saved.action,pending:false,unknown:true}:
+      const row:AvailabilityState=savedOfferChange(trade.id,result.pendingAvailability)??
         {action,pending:false,error:result.availabilityFailure};
       setRows(old=>({...old,[trade.id]:row}));
     }catch(error){
       if(lifetime.current!==session)return;
-      setRows(old=>({...old,[trade.id]:{action,pending:false,unknown:true,error:error instanceof Error?error.message:"The result is unknown. Retry the saved action."}}));
+      // A retry after reply loss must never start a new action on a later revision.
+      setRows(old=>({...old,[trade.id]:{action,pending:false,unknown:true,retryRevision:retryRevision??trade.revision,
+        error:error instanceof Error?error.message:"The result is unknown. Retry the saved action."}}));
     }finally{active.current.delete(key);}
   }
-  return {change,state:(id:string):AvailabilityState|undefined=>rows[id]??retained.filter(row=>row.id===id).map(row=>({action:row.action,pending:false,unknown:true}))[0]};
+  return {change,state};
 }
 export type OfferAvailability=ReturnType<typeof useOfferAvailability>;
 export const isOffer=(trade:Trade)=>["draft","listed","paused","withdrawing"].includes(trade.state);

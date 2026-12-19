@@ -226,14 +226,14 @@ export type WalletCommand =
   | {method:"reviewTrade";trade?:import("../protocol").Trade}
   | {method:"escrowRenewal";trade:import("../protocol").Trade;reviewID?:string}
   | {method:"tradeStart";terms:import("../trade/catalog").OfferTerms}
-  | {method:"tradeAction";trade:import("../protocol").Trade;action:"renew_offer"|"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;fundingClosure?:boolean;acceptedDescription?:string}
+  | {method:"tradeAction";trade:import("../protocol").Trade;action:"renew_offer"|"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;fundingClosure?:boolean;acceptedDescription?:string;retryRevision?:string}
   | {method:"tradeEvidence";trade:import("../protocol").Trade;statement:string;chatDisclosure:"all"|"none"}
   | {method:"caseChat";trade:import("../protocol").Trade;after?:string;message?:{id:string;text:string}}
   | {method:"tradeChat";admissionOnly?:boolean;after?:string;trade:import("../protocol").Trade;text?:string}
   | {method:"tradeObserved";trade:import("../protocol").Trade}
   | {method:"bitcoinDispute";action:"review"|"approve"|"handoff";trade:import("../protocol").Trade;id?:string}
   | { method: "writer"; action: "status" | "claim" | "release" }
-  | { method: "tradeIdentity"; tradeID: string }
+  | { method: "tradeIdentity"; tradeID: string; maker?: string }
   | {
       method: "authorize";
       tradeID: string;
@@ -267,7 +267,7 @@ export type WalletReply = {
   cachedTrades?:import("../protocol").Trade[];
   cachedActors?:Record<string,string>;
   recipientRecoveryRequired?:boolean;
-  pendingAvailability?:{id:string;action:"pause"|"resume"|"discard";revision:string}[];
+  pendingAvailability?:import("../trade/offer-actions").SavedAvailability[];
   availabilityFailure?:string;
   activity?:import("./activity").WalletActivityPage;
   messages?:{id:string;actor:string;text:string;pending:boolean}[];

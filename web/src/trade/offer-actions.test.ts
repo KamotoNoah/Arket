@@ -5,7 +5,7 @@ import {labFixture,LAB_TIME,type SceneID} from "../dev/trade-scenes";
 import type {Trade} from "../protocol";
 import {readTradeDetails} from "./lifecycle";
 import {listingDisplay} from "./listings";
-import {offerActions} from "./offer-actions";
+import {offerActions,savedOfferChange} from "./offer-actions";
 
 function fixture(scene:SceneID,retired=false){
   const {trade}=labFixture({scene,maker:"seller",viewer:"seller"});
@@ -92,6 +92,22 @@ test("a saved change takes precedence through expiry, retirement and a competing
     assert.equal(taken.renew,undefined);
     assert.equal(offerActions(trade,trade.taker,{availability}).change,undefined);
   }
+});
+
+test("only the saved change for this offer can be retried on a newer listing",()=>{
+  const {trade,end}=fixture("listed");
+  const changes=[
+    {id:"other",action:"discard",revision:"3"},
+    {id:trade.id,action:"resume",revision:"2"},
+  ] as const;
+  const availability=savedOfferChange(trade.id,changes);
+  assert.equal(availability?.retryRevision,"2");
+  assert.equal(availability?.unknown,true);
+  assert.equal(savedOfferChange("unrelated",changes),undefined);
+  const actions=offerActions(trade,trade.maker,{now:end-1,availability});
+  assert.equal(actions.change,"resume");
+  assert.equal(actions.withdraw?.disabled,true);
+  assert.equal(offerActions(trade,trade.maker,{now:end-1}).change,"pause");
 });
 
 test("draft expiry preserves reserved work and never offers a second publication or deletion",()=>{

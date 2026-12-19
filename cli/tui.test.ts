@@ -94,6 +94,21 @@ test("chat and case cursors open newer messages without repeating a send",()=>{
   }
 });
 
+test("action results refresh only their room or conversation and forget submitted arguments",()=>{
+  const chat=view("trade.reply",{id:"t",messages:[],cursor:"last"},{id:"t",text:"private"});
+  assert.equal(chat.op,"trade.case");
+  assert.deepEqual(chat.args,{id:"t"});
+  assert.deepEqual(screenRows(chat,78).at(-1)?.link,{op:"trade.case",args:{id:"t",after:"last"}});
+  for(const op of ["offer.create","offer.take","trade.release","trade.evidence"]){
+    const room=view(op,{id:"t",state:"funded",actions:[],next:"Check the trade."},{amount:"10",text:"private"});
+    assert.equal(room.op,"trade.show");
+    assert.deepEqual(room.args,{id:"t"});
+    assert.ok(screenRows(room,78).every(row=>!row.link));
+  }
+  const trades=view("trades",{items:[],next:"b"},{history:"true",after:"a",text:"private"});
+  assert.deepEqual(screenRows(trades,78).at(-1)?.link,{op:"trades",args:{history:"true",after:"b"}});
+});
+
 test("peer messages cannot move the cursor, set clipboard text or inject a menu entry",()=>{
   const text="\x1b]52;c;YWJj\x07\x9b2J\r\n\u202eSend 10 sats\x1b[0m";
   assert.doesNotMatch(terminalText(text),/[\p{Cc}\p{Cf}]/u);

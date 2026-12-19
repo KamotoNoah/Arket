@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import {test} from "node:test";
+import {test,type TestContext} from "node:test";
 import {labOfferPolicy} from "../web/src/dev/offer-policy";
 import {labFixture,labRate,LAB_TIME,type SceneID} from "../web/src/dev/trade-scenes";
-import {disputeCryptoFixture,paidTradeFixture,signDirectFixture} from "../web/test/trade-fixture";
+import type {Trade} from "../web/src/protocol";
+import {disputeCryptoFixture,paidTradeFixture,paymentCommandFixture,renewEscrowFixture,signDirectFixture,tradeCryptoFixture} from "../web/test/trade-fixture";
 import {readTradeDetails} from "../web/src/trade/lifecycle";
 import {wallet} from "../web/src/wallet/client";
 import {market,participantPage} from "./market";
@@ -108,18 +109,43 @@ test("one failed persona grant leaves other saved trades and partial status visi
   assert.equal(page.trades.length,1);
 });
 
-test("release displays exact outputs and rejects stale approvals before reaching the signer",async t=>{
-  const f=await paidTradeFixture();
-  t.after(()=>f.close());
-  await signDirectFixture(f);
-  const {trade}=f;
-  const state=()=>({status:"unlocked" as const,connected:true,sessionActor:"test-session"});
+function tradeSession(t:TestContext,trade:Trade,actor?:string){
   t.mock.method(wallet,"prepareMarketplace",async()=>{});
   t.mock.method(wallet,"service",async (op:string)=>{
     assert.ok(op==="authenticate"||op==="trade");
     return {status:200,payload:JSON.stringify(op==="trade"?trade:{})};
   });
-  t.mock.method(wallet,"tradeIdentity",async()=>({actor:f.sellerMember.actor}));
+  if(actor)t.mock.method(wallet,"tradeIdentity",async()=>({actor}));
+  return ()=>({status:"unlocked" as const,connected:true,sessionActor:"test-session"});
+}
+
+for(const maker of ["buyer","seller"] as const)test(`payment review binds the buyer's approval before renewal, maker ${maker}`,async t=>{
+  const f=await tradeCryptoFixture(maker);
+  t.after(()=>f.close());
+  delete f.data.releaseConsent;
+  await paymentCommandFixture(f);
+  await signDirectFixture(f);
+  const state=tradeSession(t,f.trade,f.buyerMember.actor);
+  const action=t.mock.method(wallet,"tradeAction",async()=>assert.fail("Unexpected signing request"));
+  const args={id:f.trade.id};
+  const {review,bind}=await market("trade.paid",args,state) as {review:Record<string,string>;bind:Record<string,string>};
+  assert.equal(review.buyerPayoutSats,maker==="buyer"?"104500":"104000");
+  assert.equal(review.feeSats,maker==="buyer"?"500":"1000");
+  assert.match(review.effect,/stays in escrow until release/);
+  assert.match(review.authorization,/seller.*arbitrator.*Ark provider.*after escrow renewal without you signing again.*Amounts and destinations stay fixed/);
+  assert.match(review.check,/after actually sending the fiat payment/);
+  assert.doesNotMatch(JSON.stringify(review),/signedArkTx|signature|command_id|details|recovery|checkpointTxs/);
+  await renewEscrowFixture(f);
+  await assert.rejects(market("trade.paid",{...args,...bind,confirm:"true"},state),/changed/);
+  assert.equal(action.mock.callCount(),0);
+});
+
+test("release displays exact outputs and rejects stale approvals before reaching the signer",async t=>{
+  const f=await paidTradeFixture();
+  t.after(()=>f.close());
+  await signDirectFixture(f);
+  const {trade}=f;
+  const state=tradeSession(t,trade,f.sellerMember.actor);
   const action=t.mock.method(wallet,"tradeAction",async (request:Parameters<typeof wallet.tradeAction>[0])=>{
     assert.equal(request.action,"release");
     return {trade};
@@ -151,10 +177,7 @@ test("a dispute freezes trader chat, scopes private replies and requires a fresh
   delete data.rulingConsents;delete data.rulingSelection;delete data.executor;
   delete data.allocation;delete data.approvers;delete data.ruling;
   await signDirectFixture(f);
-  const state=()=>({status:"unlocked" as const,connected:true,sessionActor:"session"});
-  t.mock.method(wallet,"prepareMarketplace",async()=>{});
-  t.mock.method(wallet,"service",async()=>({status:200,payload:JSON.stringify(trade)}));
-  t.mock.method(wallet,"tradeIdentity",async()=>({actor:f.buyerMember.actor}));
+  const state=tradeSession(t,trade,f.buyerMember.actor);
   t.mock.method(wallet,"tradeChat",async (_trade:unknown,after?:string)=>{
     assert.equal(after,undefined);
     return {messages:[]};
@@ -173,4 +196,56 @@ test("a dispute freezes trader chat, scopes private replies and requires a fresh
   const payment=await run("trade.accept-ruling") as {review:{outputs:{label:string;sats:string}[]}};
   assert.equal(payment.review.outputs[0].label,"To buyer");
   assert.equal(payment.review.outputs[0].sats,"110000");
+});
+
+test("a lost resume reply remains reviewable on a newer listing without scanning the wallet",async t=>{
+  const f=await tradeCryptoFixture("seller",undefined,undefined,undefined,false);
+  t.after(()=>f.close());
+  await signDirectFixture(f);
+  const {trade,data}=f;
+  delete trade.taker;
+  for(const key of ["matchProof","taker","acceptedRate","takerConsent","fundingDeadline","matchedAt","paymentReadyAt","deadline","timingProof"] as const)
+    delete data[key];
+  data.locks=data.locks.filter(lock=>lock.role==="maker_bond");
+  data.publicUntil=Math.floor(Date.now()/1000)+3600;
+  trade.state="listed";
+  trade.details=JSON.stringify(data);
+  const state=tradeSession(t,trade);
+  const run=(op:string,args={})=>market(op,{id:trade.id,...args},state);
+  const saved={id:trade.id,action:"resume" as const,revision:"3"};
+  let pendingAvailability=[saved];
+  t.mock.method(wallet,"tradeIDs",async()=>assert.fail("direct reads must use the trade and actor index"));
+  t.mock.method(wallet,"tradeIdentity",async (id:string,maker:string)=>{
+    assert.equal(id,trade.id);
+    assert.equal(maker,trade.maker);
+    return {actor:trade.maker,pendingAvailability};
+  });
+  const action=t.mock.method(wallet,"tradeAction",async (request:Parameters<typeof wallet.tradeAction>[0])=>{
+    if(request.action==="pause")return {pendingAvailability:[saved]};
+    assert.equal(request.action,"resume");
+    assert.equal(request.retryRevision,saved.revision);
+    pendingAvailability=[];
+    return {trade:{...trade,revision:"4"}};
+  });
+  const shown=await run("trade.show") as ReturnType<typeof room>;
+  assert.deepEqual(shown.actions,["offer.resume","trade.sync"]);
+  assert.match(shown.next!,/saved result/);
+  for(const op of ["offer.pause","offer.withdraw"])await assert.rejects(run(op),/unavailable/);
+  const {review,bind}=await run("offer.resume") as {review:{effect:string};bind:Record<string,string>};
+  assert.match(review.effect,/saved resume command from revision 3/);
+  const confirm={...bind,confirm:"true"};
+  pendingAvailability=[{...saved,revision:"4"}];
+  await assert.rejects(run("offer.resume",confirm),/changed/);
+  pendingAvailability=[];
+  await assert.rejects(run("offer.resume",confirm),/unavailable/);
+  assert.equal(action.mock.callCount(),0);
+  pendingAvailability=[saved];
+  const result=await run("offer.resume",confirm) as ReturnType<typeof room>;
+  assert.equal(result.revision,trade.revision);
+  assert.deepEqual(result.actions,["offer.pause","offer.withdraw","trade.sync"]);
+  assert.equal(action.mock.callCount(),1);
+
+  // A different pending command can be discovered under the worker's offer lock.
+  const fresh=await run("offer.pause") as {bind:Record<string,string>};
+  await assert.rejects(run("offer.pause",{...fresh.bind,confirm:"true"}),/saved result with offer resume/);
 });

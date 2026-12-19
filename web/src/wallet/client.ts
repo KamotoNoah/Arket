@@ -541,8 +541,9 @@ export const wallet = {
     download("arket-bitcoin-recovery.json.gz",new Blob([exitExport],{type:"application/gzip"}));
   },
   writer: (action:Extract<WalletCommand,{method:"writer"}>["action"]) => rpc({method:"writer",action}),
-  async tradeIdentity(tradeID: string) {
-    return (await rpc({ method: "tradeIdentity", tradeID })).identity!;
+  async tradeIdentity(tradeID: string, maker?:string) {
+    const {identity,pendingAvailability}=await rpc({method:"tradeIdentity",tradeID,maker});
+    return {...identity!,...(pendingAvailability?{pendingAvailability}:{})};
   },
   async authorizeTrade(tradeID: string, sessionActor: string) {
     return (await rpc({ method: "authorize", tradeID, sessionActor }))

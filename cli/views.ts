@@ -1,5 +1,6 @@
 import {commands,searchCommands} from "./commands.ts";
 import {fields,fiat,sats,tradeSide} from "./human.ts";
+import {resultReads} from "./read-links.ts";
 import {wrap} from "./terminal.ts";
 
 export type Args = Record<string,string>;
@@ -9,12 +10,14 @@ export type Row = {label:string;link?:Link;detail?:Data;hint?:string;search?:str
 export type View = {op:string;args:Args;value:unknown;pos:number;query?:string;loading?:boolean;updated?:number;error?:string};
 export const tabs = ["wallet.list","balance","history","book","trades"];
 export const names = ["Wallets","Balance","Activity","Market","Trades"];
-export const readable = new Set([...tabs,"wallet.status","payment","bitcoin.status","lightning.status","offer.show","trade.show","trade.chat","trade.case","market.policy"]);
 const rails=commands.map(c=>c.name).filter(name=>["receive","send","payment"].includes(name)||/^(lightning|bitcoin)\./.test(name));
 export const walletSelection = new Set(["wallet.list","wallet.create","wallet.import","wallet.switch","wallet.unlock","wallet.lock"]);
 export const data = (v:unknown):Data => typeof v==="object" && v!==null ? v as Data : {};
 const strings = (v:unknown):string[] => Array.isArray(v)?v.filter(s=>typeof s==="string"):[];
-export const view = (op:string,value:unknown,args:Args={}):View=>({op,args,value,pos:0});
+export function view(op:string,value:unknown,args:Args={}):View{
+  const {refresh}=resultReads(op,args,data(value));
+  return {op:refresh?.op??op,args:refresh?.args??{},value,pos:0};
+}
 export function walletScreen(profile:Data){
   const screen=view("wallet.list",profile);
   screen.pos=Math.max(0,strings(profile.wallets).findIndex(name=>name===profile.active));
@@ -67,12 +70,8 @@ function content({op,value,args,query}:View,width:number):Row[]{
     return [...amounts,...menu(options),...detailRows(more,width)];
   }
   if(op==="payment"&&result.pending)return [...menu(["wallet.check-payments"]),...detailRows(value,width)];
-  if(rails.includes(op)&&op!=="receive"&&!readable.has(op)){
-    const status=op==="send"?"payment":op.split(".")[0]+".status";
-    // Conversion IDs identify boarding batches, never withdrawal receipts.
-    const receipt=id&&["send","lightning.pay","lightning.receive","bitcoin.withdraw"].includes(op);
-    return [{label:"Check "+status,link:{op:status,args:receipt?{id}:{}}},...detailRows(value,width)];
-  }
+  const {page,check}=resultReads(op,args,result);
+  if(check)return [{label:"Check "+check.op,link:check},...detailRows(value,width)];
   if(["book","trades","history"].includes(op)){
     const items=Array.isArray(result.items)?result.items.map(data):[];
     const pending=new Set(strings(result.pendingTradeIDs));
@@ -102,10 +101,7 @@ function content({op,value,args,query}:View,width:number):Row[]{
     }
     if(!rows.length)rows.push({label:op==="book"?"No offers on this page":op==="trades"?"No trades on this page":"No activity on this page"});
     if(result.notice)rows.unshift(...wrap(result.notice,width).map(label=>({label})));
-    if(typeof result.next==="string"&&result.next){
-      const cursor=op==="history"?"before":"after";
-      rows.push({label:"Next page →",link:{op,args:{...args,[cursor]:result.next}}});
-    }
+    if(page)rows.push({label:"Next page →",link:page});
     return rows;
   }
   const {actions,...details}=result;
@@ -119,8 +115,7 @@ function content({op,value,args,query}:View,width:number):Row[]{
       rows.push({label:[author==="trader"?"you":author,pending?"pending":createdAt].filter(Boolean).join("  ")});
       rows.push(...wrap(text,width-2).map(line=>({label:"  "+line})));
     }
-    if(typeof result.cursor==="string"&&result.cursor&&result.cursor!==args.after)
-      rows.push({label:"Check newer messages →",link:{op,args:{id,after:result.cursor}}});
+    if(page)rows.push({label:"Check newer messages →",link:page});
     return rows;
   }
   if(op==="activity"){

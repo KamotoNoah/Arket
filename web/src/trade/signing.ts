@@ -56,6 +56,16 @@ function captureEarlyReturn(trade:Trade,actor:string,action:TraderReviewAction,d
  return {kind:"voluntary" as const,plan,ownReturn,compensation,platformFee,penalty:compensation+platformFee};
 }
 
+function paymentReportReview(trade:Trade,terms:TradeDetails,feeSats:string){
+ const buyer=payoutAmounts(trade,terms).find(output=>output.owner==="buyer");
+ if(!buyer)throw new Error("The buyer’s payout is missing.");
+ return {
+  buyerPayoutSats:String(buyer.amount),feeSats,
+  effect:"The Bitcoin stays in escrow until release.",
+  authorization:"You authorize the seller, Arket’s arbitrator and the Ark provider to release the same payout after escrow renewal without you signing again. Amounts and destinations stay fixed.",
+ };
+}
+
 function snapshot(trade:Trade){
  return {...trade,economics:trade.economics&&{...trade.economics}};
 }
@@ -64,13 +74,14 @@ export function captureTradeReview(current:Trade, actor:string, session:string|u
  const trade=snapshot(current);
  const terms=details(trade);
  const funding=isFundingAction(requested.action);
+ const feeSats=actor===trade.maker?trade.maker_fee_sats:trade.taker_fee_sats;
  return {
   ...requested,trade,actor,session,terms,funding,
   // The taker's priced selection differs from the original public offer.
   source:requested.action==="match"?snapshot(requested.offer):trade,
-  buyerPayout:requested.action==="paid"?payoutAmounts(trade,terms).find(output=>output.owner==="buyer")?.amount:undefined,
+  paymentReport:requested.action==="paid"?paymentReportReview(trade,terms,feeSats):undefined,
   amount:funding?contributionTotal(fundingContributions(trade,actor,terms,requested.action==="match")):0n,
-  fee:BigInt(actor===trade.maker?trade.maker_fee_sats:trade.taker_fee_sats),
+  feeSats,
   estimatedFee:requested.action!=="match"&&estimatedTrade(trade),
   earlyReturn:captureEarlyReturn(trade,actor,requested.action,terms,now),
   lockedDeposit:terms.locks.some(lock=>lock.role===(actor===trade.maker?"maker_bond":"taker_bond"))?BigInt(actor===trade.maker?trade.maker_bond_sats:trade.taker_bond_sats):0n,

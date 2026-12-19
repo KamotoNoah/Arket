@@ -3,6 +3,7 @@ import {details,roleOf,canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,ear
 import {chatReadable,chatWritable,closedTrade,estimatedTrade} from "../web/src/trade/view";
 import {currencyInfo,minorText,type ExchangeRate,type OfferTerms} from "../web/src/trade/catalog";
 import {availableOfferMethods,offerDraft} from "../web/src/trade/offer-draft";
+import type {AvailabilityState} from "../web/src/trade/offer-actions";
 import {chatDeadline} from "../web/src/trade/payment-timing";
 import {allowed,type OfferTimingPolicy} from "../web/src/trade/offer-limits";
 import {allocateContributions} from "../web/src/trade/terms";
@@ -47,9 +48,9 @@ export function summary(t:Trade,actor?:string,d=t.details?details(t):undefined) 
 
 // Hints for a human or agent. The worker still checks current state, exact
 // approvals, membership and all financial admission rules before it signs.
-function guidance(t:Trade,d:TradeDetails,actor:string,now:number) {
+function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:AvailabilityState) {
   const role=roleOf(t,actor),actions:string[]=[];
-  const {action,offer,fundingWindowClosed,offerAvailable}=fundingReviewState(t,actor,{terms:d,now});
+  const {action,offer,fundingWindowClosed,offerAvailable}=fundingReviewState(t,actor,{terms:d,now,availability});
   if(!role)return {actions:offerAvailable?["offer.take"]:[]};
   const isMaker=actor===t.maker,closed=closedTrade(t,actor,d);
   let next:string|undefined;
@@ -59,7 +60,10 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number) {
     next="Review and publish the draft to lock your deposit.";
   }
   if(offer.discard)actions.push("offer.discard");
-  if(offer.change)actions.push("offer."+offer.change);
+  if(offer.change){
+    actions.push("offer."+offer.change);
+    if(availability?.unknown)next=`Run offer ${offer.change} to check the saved result.`;
+  }
   if(offer.renew&&!offer.renew.disabled)actions.push("offer.renew");
   if(offer.withdraw&&!offer.withdraw.disabled)actions.push("offer.withdraw");
   if(t.state==="matched"){
@@ -132,9 +136,9 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number) {
   return {next,actions};
 }
 
-export function room(t:Trade,actor="",now=Date.now()) {
+export function room(t:Trade,actor="",now=Date.now(),availability?:AvailabilityState) {
   const d=details(t),award=d.allocation&&allocateContributions(t,d.allocation);
-  return {...summary(t,actor,d),...guidance(t,d,actor,now),description:d.contractDescription,
+  return {...summary(t,actor,d),...guidance(t,d,actor,now,availability),description:d.contractDescription,
     paymentOptions:d.paymentOptions.map(({method,seconds,chatSeconds})=>({method,seconds,chatSeconds})),
     swiftRoute:d.swift?.route,fundingWindow:d.directFunding.fundingWindow,autoSaleLimitSats:d.directFunding.autoPairSellerMaxSats,
     duration:d.publicDuration,draftExpiresAt:d.draftExpiresAt,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,
@@ -145,11 +149,12 @@ export function room(t:Trade,actor="",now=Date.now()) {
 }
 
 export function signing(review:TradeReview){
+  if(review.paymentReport)return review.paymentReport;
   const plan=tradeSigningDiagram(review);
   const early=review.earlyReturn;
   return {
-    effect:plan?.effect,note:plan?.note,buyerPayoutSats:review.buyerPayout?.toString(),
-    lockSats:review.funding?String(review.amount):undefined,feeSats:review.funding?String(review.fee):undefined,
+    effect:plan?.effect,note:plan?.note,
+    lockSats:review.funding?String(review.amount):undefined,feeSats:review.funding?review.feeSats:undefined,
     penaltySats:early?.kind==="voluntary"?String(early.penalty):undefined,
     compensationSats:early?.kind==="closure"?String(early.compensation):undefined,
     compensationUnlockAt:early?.kind==="closure"?early.unlockAt:undefined,

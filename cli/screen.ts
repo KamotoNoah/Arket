@@ -1,6 +1,7 @@
 import {accent,bold,brand,cells,clip,dim,negative,normal,positive,selected,terminalText,wrap} from "./terminal.ts";
 import {fiat,sats,tradeSide} from "./human.ts";
-import {data,type Data,type View,names,readable,screenRows,tabs} from "./views.ts";
+import {readable} from "./read-links.ts";
+import {data,type Data,type View,names,screenRows,tabs} from "./views.ts";
 
 const titles:Record<string,string>={
   setup:"Choose a wallet to continue",commands:"Find a command",activity:"Activity details",
@@ -83,7 +84,7 @@ export function layout(v:View,profile:Data,section:number,searching:boolean,colu
     market?narrow?"f Filter  n New  r Refresh  / Find":"f Filter   n New offer   r Refresh   / Search page":
     v.op==="wallet.list"||v.op==="setup"?row?.hint??"Enter Select   4 Browse offers":
     v.op==="history"?"Enter Details   / Search page   r Refresh":
-    row?.hint??(readable.has(v.op)?"r Refresh":"");
+    row?.hint??(readable(v.op)?"r Refresh":"");
   const foot=searching?"Ctrl+U Clear   PgUp / PgDn Page":narrow?"↵ Open  Esc Back  ? Find  q Quit":
     width<65?"↑↓ Move  Enter Open  Tab Switch  Esc Back  ? Find  q Quit":
     "↑↓ Move   Enter Open   Tab Switch   Esc Back   ? Commands   q Quit";

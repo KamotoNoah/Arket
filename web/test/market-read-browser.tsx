@@ -164,11 +164,13 @@ export async function offerAvailabilityProbe(){
  (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
  const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
  const fixture=labFixture({scene:"paused",maker:"seller",viewer:"seller"});
- const trade=fixture.trade,calls:OfferAction[]=[];
+ const trade=fixture.trade,calls:OfferAction[]=[],retries:(string|undefined)[]=[];
  const pendingAvailability=[{id:trade.id,action:"pause" as const,revision:String(BigInt(trade.revision)-1n)}];
- const actions={tradeAction:async({action}:{trade:Trade;action:OfferAction}):Promise<WalletReply>=>{
-   calls.push(action);
-   return action==="resume"?{pendingAvailability}:{trade};
+ const actions={tradeAction:async({action,retryRevision}:{trade:Trade;action:OfferAction;retryRevision?:string}):Promise<WalletReply>=>{
+   calls.push(action);retries.push(retryRevision);
+   if(calls.length===1)return {pendingAvailability};
+   if(calls.length===3)throw new Error("Lost resume reply");
+   return {trade};
  }};
  function Offer({retained}:{retained?:WalletReply["pendingAvailability"]}){
    const availability=useOfferAvailability(actions,()=>{},fixture.actor,retained);
@@ -183,7 +185,12 @@ export async function offerAvailabilityProbe(){
    const after={label:button().textContent,status:host.querySelector('[role="status"]')?.textContent};
    await act(async()=>root.render(<Offer retained={pendingAvailability}/>));
    await act(async()=>button().click());
-   return {before,after,reconciled:button().textContent,calls};
+   const reconciled=button().textContent;
+   await act(async()=>button().click());
+   const unknown=button().textContent;
+   await act(async()=>button().click());
+   return {before,after,reconciled,unknown,calls,retainedRetry:retries[1]===pendingAvailability[0].revision,
+     localRetry:retries[3]===trade.revision};
  }finally{await act(async()=>root.unmount());host.remove();}
 }
 

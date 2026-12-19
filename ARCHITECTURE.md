@@ -471,6 +471,10 @@ The coordinator still tracks the locks of both participants.
 Financial approval diagrams in `web/src/trade/signing.ts` and `web/src/ui/SigningFlow.tsx`
 show the individual contributions and payouts using `fundingContributions` and
 `payoutAmounts`. Drawing a review reads no provider and prepares no transaction.
+Reporting payment leaves Bitcoin in escrow, so it has no transfer diagram.
+The web dialog, CLI and MCP use the same captured payout, buyer fee and
+authorization for release after renewal. The wallet still checks and signs
+the payment report against the current escrow.
 
 ### Publish and accept latency
 
@@ -1004,7 +1008,10 @@ The [maker action projection](web/src/trade/offer-actions.ts) uses the recorded
 trade details, actor, current time and pending work to decide which actions to
 show. An expired offer with a retired provider key still permits withdrawal.
 Renewal requires a current key. While an availability command is uncertain,
-the maker can retry that saved command. The trade room checks the selected
+the maker can retry that saved command. The web and terminal clients use the
+same saved action and expected revision even when the offer has advanced.
+Under the offer lock the wallet checks that a reviewed retry still exists
+before sending it. The trade room checks the selected
 terms and eligibility again before requesting a renewal quote. The wallet
 independently verifies each command before signing.
 

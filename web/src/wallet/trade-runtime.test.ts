@@ -6,7 +6,7 @@ const fixtureChannel=serviceUnit((operation,options)=>serviceReply(operation,opt
 const access=async()=>fixtureChannel;
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
-import {needsTradeDetails,tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
+import {needsTradeDetails,pendingOfferChange,tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
 import {tradeFollowUp} from "./trade-follow-up";
 import {pendingTakeFor} from "./pending-takes";
 import {PairingObservationPending,type TradeProgress} from "./types";
@@ -737,10 +737,20 @@ test(`offer availability reuses its command without a wallet: ${maker}/${action}
    await assert.rejects(commands.availability(trade,action));
    // A reopened owner must use its retained command even after a newer hint.
    commands=tradeCommands(keys,"01".repeat(32),{guard,access});
+   const pending=await pendingOfferChange(trade.id,member.actor);
+   assert.deepEqual(pending?.hint,{id:trade.id,action,revision:trade.revision});
+   assert.equal(await pendingOfferChange(trade.id,"other actor"),undefined);
+   assert.equal(await pendingOfferChange("other trade",member.actor),undefined);
    const blocked=await commands.availability(changed,action==="pause"?"resume":"pause");
    assert.deepEqual(blocked.pendingAvailability,[{id:trade.id,action,revision:trade.revision}]);
+   assert.ok((await commands.availability(changed,action,changed.revision)).availabilityFailure);
    assert.equal(bodies.length,1);
-   await commands.availability(changed,action);assert.equal(bodies[0],bodies[1]);
+   await commands.availability(changed,action,pending!.hint.revision);
+   assert.equal(bodies[0],bodies[1]);
+   assert.equal(await pendingOfferChange(trade.id,member.actor),undefined);
+   // The result arrived while a second review was still open. No fresh command.
+   assert.ok((await commands.availability(changed,action,pending!.hint.revision)).availabilityFailure);
+   assert.equal(bodies.length,2);
   }else if(mode==="session changed")await assert.rejects(commands.availability(trade,action),/session changed/);
   else{
    const result=await commands.availability(trade,action);

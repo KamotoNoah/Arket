@@ -809,7 +809,7 @@ function ReadyTradeRoom({
     <dt>{financialReview.trade.state==="draft"&&financialReview.terms.minimumFiat!==financialReview.trade.maximum_fiat_minor
       ? `Platform fee at maximum · ${percentText(reviewedEconomics.makerFeeBps)}%`
       : financialReview.trade.economics?`Platform fee · ${percentText(financialReview.actor===financialReview.trade.maker?reviewedEconomics.makerFeeBps:reviewedEconomics.takerFeeBps)}%`:"Platform fee"}</dt>
-    <dd>{financialReview.estimatedFee?"≈ ":""}{sats(String(financialReview.fee))} sats</dd>
+    <dd>{financialReview.estimatedFee?"≈ ":""}{sats(financialReview.feeSats)} sats</dd>
   </div>;
   const bitcoinAmount = (
     <div>
@@ -1515,16 +1515,16 @@ function ReadyTradeRoom({
               <li>Trade chat closes. You can share the full saved chat or no chat. Private messages to the arbiter don’t count as your statement.</li>
               <li>Arket sets both payouts and its dispute fee from escrow. Neither trader is guaranteed a payout. No separate trade fee applies.</li>
             </ul>
-          :confirmation?.action==="paid"?<>
+          :confirmation?.paymentReport?<>
             <p>Confirm you sent {fiat(confirmation.trade.fiat_minor,confirmation.trade.fiat_currency)} {confirmation.trade.fiat_currency} to the seller via {paymentMethodLabel(confirmation.terms.paymentMethod)}.</p>
             <div className="help-label">
-              <span>The Bitcoin stays in escrow until release.</span>
-              <HelpTip label="payout approval">You authorize the seller and Arket’s arbitrator to release the same payout after escrow renewal without you signing again. Amounts and destinations stay fixed.</HelpTip>
+              <span>{confirmation.paymentReport.effect}</span>
+              <HelpTip label="payout approval">{confirmation.paymentReport.authorization}</HelpTip>
             </div>
-            {confirmation.buyerPayout!==undefined&&<dl className="value-list">
-              <div><dt>Total after fees (includes deposit)</dt><dd>{sats(String(confirmation.buyerPayout))} sats</dd></div>
-              <div><dt>Fee taken from your deposit</dt><dd>{sats(String(confirmation.fee))} sats</dd></div>
-            </dl>}
+            <dl className="value-list">
+              <div><dt>Total after fees (includes deposit)</dt><dd>{sats(confirmation.paymentReport.buyerPayoutSats)} sats</dd></div>
+              <div><dt>Fee taken from your deposit</dt><dd>{sats(confirmation.paymentReport.feeSats)} sats</dd></div>
+            </dl>
           </>:confirmation?.action==="withdraw"?<p>Close this offer and return your locked deposit. No fee.</p>
           :confirmation?.action==="cancel"?<p>If you both agree, each trader gets their locked funds back without a fee or penalty. {confirmation.trade.state==="payment_sent"&&"The buyer reported payment. Don’t cancel while a transfer is pending. "}{!chatReadOnly&&"You can keep using chat."}</p>
           :confirmation?.action==="release"?<>

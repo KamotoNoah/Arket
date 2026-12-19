@@ -98,6 +98,22 @@ import {recoveryDigest,decodeRecovery,recoveryBundle,type RecoveryBundle} from "
 
 type PayoutResult={prepared?:Trade;complete?:()=>Promise<Trade>};
 export type SavedCommand={transport?:SavedServiceAttempt;id:string;signed:SignedTradeCommand;status:"pending"|"done"|"rejected";receipt?:Receipt;inputsRefused?:true;takeRefresh?:DisputeRefresh};
+
+export function availabilityHint(saved:SavedCommand){
+  const command=saved.signed.command;
+  if(saved.status==="pending"&&offerAvailability(command.action))
+    return {id:command.trade_id,action:command.action,revision:command.expected_revision};
+}
+
+// A single trade read and a retry under the offer lock must find the same
+// command, even if the coordinator has advanced past its expected revision.
+export async function pendingOfferChange(trade:string,actor:string){
+  for await(const saved of pendingCommands<SavedCommand>({trade,actor})){
+    const hint=availabilityHint(saved);
+    if(hint)return {saved,hint};
+  }
+}
+
 // A finalization can carry both commands without a standalone transport.
 // A later exact completion retry can have its own transport as well.
 function payoutPhase(saved:SavedCommand){
@@ -595,10 +611,10 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
     }
   }
 
-  async function availability(trade:Trade,action:"pause"|"resume"|"discard"){
-    return exclusive(`arket.offer:${keys.accountID}:${trade.id}`,()=>changeAvailability(trade,action));
+  async function availability(trade:Trade,action:"pause"|"resume"|"discard",retryRevision?:string){
+    return exclusive(`arket.offer:${keys.accountID}:${trade.id}`,()=>changeAvailability(trade,action,retryRevision));
   }
-  async function changeAvailability(trade:Trade,action:"pause"|"resume"|"discard"){
+  async function changeAvailability(trade:Trade,action:"pause"|"resume"|"discard",retryRevision?:string){
     guard();
     const actor=tradeActor(keys,trade.id),member=await read<TradeMember>("members",trade.id);guard();
     if(!member||member.actor!==actor||actor!==trade.maker)
@@ -608,18 +624,14 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
       verifyTradeConsent(trade,d);
       await memberForTerms(keys,member,trade,d);guard();
     }
-    let pending:SavedCommand|undefined;
-    for await(const saved of pendingCommands<SavedCommand>({trade:trade.id,actor})){
-      guard();
-      const command=saved.signed.command;
-      if(!offerAvailability(command.action))continue;
-      if(command.action!==action)
-        return {pendingAvailability:[{id:trade.id,action:command.action,revision:command.expected_revision}]} satisfies WalletReply;
-      pending=saved;break;
-    }
+    const pending=await pendingOfferChange(trade.id,actor);
     guard();
+    if(pending&&pending.hint.action!==action)return {pendingAvailability:[pending.hint]} satisfies WalletReply;
+    // Never turn a review of a saved retry into a new command.
+    if(retryRevision!==undefined&&pending?.hint.revision!==retryRevision)
+      return {availabilityFailure:"The saved action changed. Check the offer again."};
     try {
-      if(pending){await grant(trade.id);guard();return {trade:await send(pending)};}
+      if(pending){await grant(trade.id);guard();return {trade:await send(pending.saved)};}
       return {trade:await post(trade,action,{generation:d.generation})};
     }catch(error){
       guard();

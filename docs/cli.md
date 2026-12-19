@@ -83,14 +83,18 @@ Offer amounts use decimal fiat units. Use the payment method IDs and limits retu
 
 Omit `--premium` to use the permitted percentage closest to zero. If the market fixes the premium at 2.5%, the CLI uses 2.5% automatically and rejects an explicit `--premium 0`.
 
+If a pause, resume or discard is interrupted, open `trade show ID`. Follow the suggested command to check the saved result, even if the listing has already changed. The review identifies the original revision.
+
 As a taker, use `offer take ID` with `--amount` for a range and `--method` to choose among methods. Review the terms and funding before accepting. Use `trades` for your active offers and trades, `trades --history true` for older ones and `--after CURSOR` to follow a returned `next` cursor.
 
 1. Open `trade show ID` after each step. It suggests commands for your role and the current state. Use `trade lock ID` when the seller must fund and `trade sync ID` to continue saved funding, authorization or settlement. Both participants may need to sync.
 2. Read `trade chat ID`. Use `trade message ID "text"` or the TUI to exchange payment details. Shell arguments can remain in shell history.
-3. Wait for payment readiness. The buyer transfers fiat outside Arket and only then uses `trade paid ID`. The seller checks their own account for the full payment before `trade release ID`.
+3. Wait for payment readiness. The buyer transfers fiat outside Arket and only then uses `trade paid ID`. Check the buyer’s payout and fee. Bitcoin stays in escrow. The report authorizes the seller, Arket’s arbitrator and the Ark provider to release the same amounts to the same destinations after renewal without another buyer signature. The seller checks their own account for the full payment before `trade release ID`.
 4. Check settlement with `trade show ID` and `history`.
 
 For cancellations use `trade cancel`, `decline`, `retract` or `refund` as offered. The seller may need to sync to finish a refund. Early cancellation may cost a deposit. For disputes use `trade dispute`, `evidence`, `case`, `reply` and `accept-ruling` as available. Evidence defaults to no chat disclosure. Passing `--disclosure all` shares the trade chat with the arbitrator. See `help trade` and `help offer` for timeouts, renewals and listing controls.
+
+After a private reply, follow the link to `trade case ID --after CURSOR` to read new messages. The shell and TUI leave the reply text out of the follow-up command.
 
 ## Agents and MCP
 

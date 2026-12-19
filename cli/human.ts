@@ -1,5 +1,6 @@
 import {shellCommands} from "./commands.ts";
 import {format} from "./prompt.ts";
+import {resultReads,type Read} from "./read-links.ts";
 import {heading,terminalText as text} from "./terminal.ts";
 
 type Row=Record<string,unknown>;
@@ -83,14 +84,15 @@ function entry(row:Row){
 function argument(value:unknown,placeholder:string){
   return typeof value==="string"&&/^[A-Za-z0-9][A-Za-z0-9_:./+=-]*$/.test(value)?value:placeholder;
 }
-function pageCommand(op:string,args:Args,cursor:unknown){
-  const page=op==="history"?"before":"after";
-  const cmd=shellCommands.find(c=>c.name===op)!;
-  const words=["arket-cli",...cmd.argv];
-  for(const key of Object.keys(cmd.params)){
-    if(args[key]&&key!==page)words.push("--"+key,argument(args[key],key.toUpperCase()));
+function readCommand(label:string,{op,args}:Read,walletFlag:string){
+  const lines:string[]=[],words=["arket-cli",...op.split(".")];
+  for(const [key,value] of Object.entries(args)){
+    const cursor=key==="before"||key==="after";
+    if(cursor&&!argument(value,""))lines.push("Cursor  "+format(value,true));
+    words.push("--"+key,argument(value,cursor?"CURSOR":key.toUpperCase()));
   }
-  return words.join(" ")+" --"+page+" "+argument(cursor,"CURSOR");
+  lines.push(label.padEnd(20)+words.join(" ")+walletFlag);
+  return lines;
 }
 function actions(names:unknown,id:unknown,walletFlag:string){
   const lines:string[]=[];
@@ -124,6 +126,7 @@ export function humanOutput(op:string,value:unknown,args:Args={},wallet?:string)
   if(op==="wallet.list")return wallets(value);
   const walletFlag=wallet?" --wallet "+argument(wallet,"NAME"):"";
   const {partial,notice,...row}=value;
+  const {refresh,page,check}=resultReads(op,args,row);
   const lines=[heading(headings[op]??label(op.replaceAll(/[.-]/g," ")))+(wallet?"  ·  "+text(wallet):"")];
   if(partial)lines.push("Partial result. Some information is unavailable.");
   if(row.unknown)lines.push("Outcome unknown. Check status and history before trying again.");
@@ -141,10 +144,7 @@ export function humanOutput(op:string,value:unknown,args:Args={},wallet?:string)
     if(op==="book")lines.push(items.length?"Inspect an offer    arket-cli offer show ID":"Check filters       arket-cli market policy");
     if(op==="trades")lines.push(items.length?"Open a trade        arket-cli trade show ID"+walletFlag:
       "Browse offers       arket-cli book");
-    if(next){
-      if(argument(next,"")==="")lines.push("Cursor  "+format(next,true));
-      lines.push("Next page           "+pageCommand(op,args,next)+walletFlag);
-    }
+    if(page)lines.push(...readCommand("Next page",page,walletFlag));
     for(const key of Object.keys(info))if(Array.isArray(info[key])&&!info[key].length)delete info[key];
     lines.push(...fields(info));
   }else if(row.state&&row.currency&&row.sats!==undefined){
@@ -155,12 +155,10 @@ export function humanOutput(op:string,value:unknown,args:Args={},wallet?:string)
   }else{
     const {actions:available,cursor,...details}=row;
     lines.push(...fields(details),...actions(available,row.id,walletFlag));
-    if(cursor){
-      if(argument(cursor,"")==="")lines.push("Cursor  "+format(cursor,true));
-      lines.push("New messages    "+pageCommand(op,args,cursor)+walletFlag);
-    }
+    if(page)lines.push(...readCommand("New messages",page,walletFlag));
     if(row.unlocked)lines.push("","The wallet locks on exit. Use arket-cli tui to keep working.");
-    if(op==="send"&&row.id)lines.push("","Check payment    arket-cli payment --id "+argument(row.id,"TXID")+walletFlag);
   }
+  if(check)lines.push("",...readCommand(check.op==="payment"?"Check payment":"Check status",check,walletFlag));
+  if(refresh&&refresh.op!==op&&!page)lines.push("",...readCommand("Refresh",refresh,walletFlag));
   return lines.join("\n").trimEnd();
 }

@@ -145,6 +145,31 @@ test("list and trade navigation use current IDs, filters and permitted actions",
   assert.doesNotMatch(trade,/bad|offer take/);
 });
 
+test("follow-up commands parse as reads and never carry submitted text or approval fields",()=>{
+  const trade={id:"trade-1",state:"funded",actions:["trade.paid"],next:"Check payment details.",currency:"USD",sats:"42000"};
+  const chat={id:"trade-1",messages:[{author:"trader",text:"receipt123"}],cursor:"msg-7",actions:["trade.reply"]};
+  for(const [op,result,args,target,expected] of [
+    ["trade.reply",chat,{id:"trade-1",text:"receipt123"},"trade.case",{id:"trade-1",after:"msg-7"}],
+    ["trade.chat",chat,{id:"trade-1",after:"old"},"trade.chat",{id:"trade-1",after:"msg-7"}],
+    ["trade.case",chat,{id:"trade-1",after:"old"},"trade.case",{id:"trade-1",after:"msg-7"}],
+    ["trade.evidence",trade,{id:"trade-1",text:"statement",disclosure:"all"},"trade.show",{id:"trade-1"}],
+    ["offer.create",trade,{amount:"42",method:"sepa"},"trade.show",{id:"trade-1"}],
+    ["trades",{items:[],next:"t2"},{history:"true",after:"t1"},"trades",{history:"true",after:"t2"}],
+    ["send",{id:"tx"},{address:"dest",amount:"450"},"payment",{id:"tx"}],
+    ["lightning.pay",{id:"payment"},{invoice:"inv"},"lightning.status",{id:"payment"}],
+    ["bitcoin.withdraw",{id:"withdrawal"},{address:"dest",amount:"5000"},"bitcoin.status",{id:"withdrawal"}],
+    ["bitcoin.convert",{id:"batch"},{},"bitcoin.status",{}],
+  ] as const){
+    const output=humanOutput(op,result,{...args,approval:"private"},"daily");
+    const next=output.match(/^(?:New messages|Refresh|Next page|Check payment|Check status) +arket-cli (.+) --wallet daily$/m);
+    assert.ok(next,output);
+    const command=parse(next[1].split(" "));
+    assert.equal(command.op,target);
+    assert.equal(shellCommands.find(c=>c.name===command.op)?.effect,false);
+    assert.deepEqual({...command.args},expected);
+  }
+});
+
 test("peer content cannot write terminal controls or shell commands and reviews round-trip",()=>{
   const attack="\x1b[31m\n\r\u202e\u009b\u2028$(touch BAD)";
   const value={id:attack,messages:[{text:attack,author:"peer",pending:true}],actions:["trade.message",attack],cursor:attack};

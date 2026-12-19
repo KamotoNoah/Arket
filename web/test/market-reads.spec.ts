@@ -37,7 +37,7 @@ test("offer controls retry the saved action even before pending membership arriv
   await page.goto(moduleURL);
   const result=await page.evaluate(async()=>{const {offerAvailabilityProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return offerAvailabilityProbe();});
   expect(result).toEqual({before:"Resume offer",after:{label:"Check saved result",status:"Checking whether your offer paused. Retry the saved action to check its result."},
-    reconciled:"Resume offer",calls:["resume","pause"]});
+    reconciled:"Resume offer",unknown:"Check saved result",calls:["resume","pause","resume","resume"],retainedRetry:true,localRetry:true});
 });
 
 test("marketplace read owner reuses complete replies and preserves newer hints and accounts",async({page,moduleURL})=>{

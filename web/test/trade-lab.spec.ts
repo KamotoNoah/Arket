@@ -469,7 +469,7 @@ for(const maker of ["buyer","seller"] as const)test(`lab actions keep real confi
     await expect(paymentReport).not.toContainText(/renewal/i,{useInnerText:true});
     const approval=paymentReport.getByRole("button",{name:"About payout approval"});
     await approval.click();
-    await expect(paymentReport.getByRole("tooltip")).toContainText("release the same payout after escrow renewal");
+    await expect(paymentReport.getByRole("tooltip")).toContainText("release the same payout after escrow renewal without you signing again. Amounts and destinations stay fixed.");
     await approval.press("Escape");
     await expect(paymentReport.getByRole("definition")).toHaveText(maker==="buyer"?["104,500 sats","500 sats"]:["104,000 sats","1,000 sats"]);
     await expect(paymentReport).not.toContainText(/return each trader|refund|no payment is owed/i);

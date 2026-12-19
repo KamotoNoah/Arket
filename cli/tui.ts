@@ -2,9 +2,10 @@ import process from "node:process";
 import {parameters} from "./forms.ts";
 import {navigationInput} from "./input.ts";
 import {publicReads,walletTabs} from "./commands.ts";
+import {readable} from "./read-links.ts";
 import {layout} from "./screen.ts";
 import {bold,clear,clip,cursor,normal,paint,terminalText,wrap} from "./terminal.ts";
-import {data,readable,refreshedPosition,screenRows,tabs,task,view,walletScreen,walletSelection,
+import {data,refreshedPosition,screenRows,tabs,task,view,walletScreen,walletSelection,
   type Args,type Data,type Link,type View} from "./views.ts";
 
 type Run=(op:string,args:Args,background?:boolean)=>Promise<unknown>;
@@ -37,15 +38,6 @@ export async function reviewPages(formatted:string){
       if(!last&&["return","right","down","space"].includes(name))page++;
     }
   }finally{input.pause();}
-}
-
-function resultView(op:string,args:Args,value:unknown){
-  // A receipt links to a read. Refresh may never repeat the effect.
-  const result=data(value);
-  if(!readable.has(op)&&typeof result.state==="string"&&Array.isArray(result.actions))
-    return view("trade.show",value,{id:String(result.id)});
-  if(op==="trade.reply"&&Array.isArray(result.messages))return view("trade.case",value,{id:args.id});
-  return view(op,value,readable.has(op)?args:args.id?{id:args.id}:{});
 }
 
 function repaint(v:View,value:unknown){
@@ -147,7 +139,7 @@ export async function tui(run:Run):Promise<void>{
     // until the request has finished and clear any type-ahead first.
     prompt();
     stdout.write(bold+clip(op.replaceAll("."," ")+"…",size().columns-1)+normal+"\n\n");
-    if(!readable.has(op))for(const root of roots.values())root.updated=undefined;
+    if(!readable(op))for(const root of roots.values())root.updated=undefined;
     const value=await run(op,args);
     pollAt=Date.now()+refreshMs;
     if(walletSelection.has(op)){
@@ -156,7 +148,7 @@ export async function tui(run:Run):Promise<void>{
     }
     if(profile.active&&setProfile(data(await run("wallet.list",{}))))return;
     if(refresh){repaint(current,value);return;}
-    const updated=resultView(op,args,value);
+    const updated=view(op,value,args);
     if(op==="balance")updated.pos=Math.max(0,screenRows(updated,size().columns-4).findIndex(r=>r.link));
     if(tab>=0){
       updated.updated=Date.now();
@@ -212,7 +204,7 @@ export async function tui(run:Run):Promise<void>{
       if(char==="?"||char==="/"||key==="ctrl+p"){push(view("commands",null));continue;}
       const open=key==="return"||key==="right";
       if(open&&row?.detail){push(view("activity",row.detail));continue;}
-      const refresh=key==="r"&&readable.has(current.op);
+      const refresh=key==="r"&&readable(current.op);
       const filter=key==="f"&&["book","trades"].includes(current.op);
       const tab=key==="tab"?(section+1)%tabs.length:key==="backtab"?(section+tabs.length-1)%tabs.length:
         /^[1-5]$/.test(key)?Number(key)-1:-1;

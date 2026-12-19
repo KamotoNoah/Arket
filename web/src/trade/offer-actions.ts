@@ -8,8 +8,17 @@ export type AvailabilityState={
   action:"pause"|"resume"|"discard";
   pending:boolean;
   unknown?:boolean;
+  retryRevision?:string;
   error?:string;
 };
+
+export type SavedAvailability={id:string;action:AvailabilityState["action"];revision:string};
+
+// The revision belongs to the saved command. A newer trade can still need its receipt.
+export function savedOfferChange(id:string,changes?:readonly SavedAvailability[]):AvailabilityState|undefined{
+  const saved=changes?.find(change=>change.id===id);
+  if(saved)return {action:saved.action,pending:false,unknown:true,retryRevision:saved.revision};
+}
 
 type Context={
   terms?:TradeDetails;

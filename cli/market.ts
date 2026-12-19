@@ -4,6 +4,7 @@ import {currencyMinor,minorText,satsForFiat,type ExchangeRate} from "../web/src/
 import {fetchRate,request} from "../web/src/trade/client";
 import {details,roleOf,selectTradeAmount,verifyTradeConsent} from "../web/src/trade/model";
 import {personaGrants} from "../web/src/trade/persona-grants";
+import {savedOfferChange,type AvailabilityState} from "../web/src/trade/offer-actions";
 import {freshRate,takeRateUsable,verifyRate} from "../web/src/trade/rates";
 import {captureTradeReview,tradeReviewIsCurrent} from "../web/src/trade/signing";
 import {depositSats,makerFeeSats} from "../web/src/trade/terms";
@@ -97,12 +98,18 @@ async function take(trade:Trade,actor:string,session:string,args:Args){
     acceptedDescription:d.contractDescription?d.makerConsent.signature:undefined},actor);
 }
 
-async function act(command:TradeActionRequest,actor:string){
+async function act(command:TradeActionRequest,actor:string,availability?:AvailabilityState){
   const reply=await wallet.tradeAction(command);
   if(reply.availabilityFailure)throw new Error(reply.availabilityFailure);
-  if(reply.trade)return room(reply.trade,actor);
+  const saved=savedOfferChange(command.trade.id,reply.pendingAvailability);
+  if(saved)throw new Error(`Check the saved result with offer ${saved.action} before changing the offer.`);
+  // A saved receipt may predate the current trade, including a later match.
+  if(reply.trade){
+    const latest=command.retryRevision!==undefined&&BigInt(reply.trade.revision)<BigInt(command.trade.revision)?command.trade:reply.trade;
+    return room(latest,actor,Date.now(),command.action===availability?.action?undefined:availability);
+  }
   // An unchanged sync intentionally omits the trade in the worker reply.
-  if(command.action==="sync")return room(command.trade,actor);
+  if(command.action==="sync")return room(command.trade,actor,Date.now(),availability);
   throw new Error("Result is pending. Check trades before retrying.");
 }
 
@@ -145,7 +152,7 @@ const operations={
   "trade.close-funding":"cancel_early",
 } as const satisfies Record<string,TradeActionRequest["action"]>;
 
-async function execute(op:string,args:Args,session:string,trade:Trade,actor:string){
+async function execute(op:string,args:Args,session:string,trade:Trade,actor:string,availability?:AvailabilityState){
   const action=operations[op as keyof typeof operations];
   const d=details(trade),base={...summary(trade,actor,d),description:d.contractDescription};
   if(action==="renew_offer"){
@@ -162,10 +169,12 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
     return act({action,trade,rate},actor);
   }
   if(action==="sync"||action==="pause"||action==="resume"||action==="discard"||action==="decline"||action==="retract"){
-    const effect=action==="sync"?"Resume saved work, including authorized funding, buyer payout approval and settlement.":undefined;
-    const review=approval(op,args,session,{...base,effect},trade);
+    const retryRevision=availability?.action===action?availability.retryRevision:undefined;
+    const effect=retryRevision!==undefined?`Check the saved ${action} command from revision ${retryRevision}.`:
+      action==="sync"?"Resume saved work, including authorized funding, buyer payout approval and settlement.":undefined;
+    const review=approval(op,args,session,{...base,effect,retryRevision},trade);
     if(review)return review;
-    return act({trade,action},actor);
+    return act({trade,action,retryRevision},actor,availability);
   }
   const captured=captureTradeReview(trade,actor,session,{action});
   if(!tradeReviewIsCurrent(captured,trade,actor,session))throw new Error("Trade changed. Review it again.");
@@ -177,7 +186,7 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
       action==="refund"?"Only agree if no payment is owed.":undefined,
   },trade);
   if(review)return review;
-  return act({trade,action,fundingClosure:captured.earlyReturn?.kind==="closure"},actor);
+  return act({trade,action,fundingClosure:captured.earlyReturn?.kind==="closure"},actor,availability);
 }
 
 export async function market(op:string,args:Args,state:()=>WalletState):Promise<unknown>{
@@ -194,10 +203,11 @@ export async function market(op:string,args:Args,state:()=>WalletState):Promise<
   const trade=await request<Trade>(op==="offer.take"?"listing":"trade",{id});
   if(trade.id!==id)throw new Error("Trade identifier mismatch.");
   verifyTradeConsent(trade);
-  const {actor}=await wallet.tradeIdentity(id);
+  const {actor,pendingAvailability}=await wallet.tradeIdentity(id,trade.maker);
   if(op==="offer.take")return take(trade,actor,session,args);
   if(!roleOf(trade,actor))throw new Error("This wallet is not a participant.");
-  const view=room(trade,actor);
+  const availability=savedOfferChange(id,pendingAvailability);
+  const view=room(trade,actor,Date.now(),availability);
   if(op==="trade.show"){
     // A recipient may first reconnect after settlement. Hand the verified
     // record to the existing recovery and reputation owners.
@@ -227,7 +237,7 @@ export async function market(op:string,args:Args,state:()=>WalletState):Promise<
     if(op==="trade.reply")return caseChat(trade,undefined,text);
     const result=await wallet.tradeEvidence(trade,text,disclosure);
     if(!result.trade)throw new Error("Check your statement in trade show before trying again.");
-    return room(result.trade,actor);
+    return room(result.trade,actor,Date.now(),availability);
   }
   if(op==="trade.renew-escrow"){
     const review=approval(op,args,session,{id,effect:"Check and apply a free escrow renewal. Any wallet fee requires further approval."},trade);
@@ -239,7 +249,7 @@ export async function market(op:string,args:Args,state:()=>WalletState):Promise<
         effect:trade.state==="adjudicating"?"Renew escrow and replace the accepted payout.":"Renew escrow using the quoted wallet fee."},
         bind:{marketCheck:args.marketCheck,renewalID}};
     }
-    return result.trade?room(result.trade,actor):{...view,renewal:"No renewal needed."};
+    return result.trade?room(result.trade,actor,Date.now(),availability):{...view,renewal:"No renewal needed."};
   }
-  return execute(op,args,session,trade,actor);
+  return execute(op,args,session,trade,actor,availability);
 }

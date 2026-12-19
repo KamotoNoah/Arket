@@ -61,7 +61,7 @@ import type {BoardingInput} from "./boarding-recovery";
 import { ExitCollector } from "./exit-collector";
 import type {EscrowBinding} from "./contracts";
 import {tradeFollowUp,tradeRetention,failedTradeProgress,retainTradeFeedback,retainTradeContext as saveTradeContext} from "./trade-follow-up";
-import {tradeSession,tradeCommands,needsTradeDetails,type SavedCommand} from "./trade-runtime";
+import {tradeSession,tradeCommands,needsTradeDetails,availabilityHint,pendingOfferChange,type SavedCommand} from "./trade-runtime";
 import {discoverMatch} from "./pending-takes";
 import {recipientRecoveryRequired,installTradeMember} from "./trade";
 import {closedTrade} from "../trade/view";
@@ -1058,7 +1058,8 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       pendingTradeIDs.push(id);
       if(command.action==="chat"&&connection&&financialJournal&&recoveryReaders?.active&&outbox)
         trades().resumeChat(saved);
-      if(offerAvailability(command.action))pendingAvailability.push({id,action:command.action,revision:command.expected_revision});
+      const hint=availabilityHint(saved);
+      if(hint)pendingAvailability.push(hint);
     }
     if(keys===owner&&connection&&financialJournal&&recoveryReaders?.active&&outbox&&!state.marketRecoveryRequired)
       trades().recoverTakes(pendingTakes);
@@ -1755,8 +1756,14 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     await observation?.refresh(true);
     return { state };
   }
-  if (command.method === "tradeIdentity")
-    return { identity: tradeIdentity(keys, command.tradeID) };
+  if (command.method === "tradeIdentity") {
+    const owner=keys,session=state.sessionActor;
+    const identity=tradeIdentity(owner,command.tradeID);
+    if(command.maker!==identity.actor)return {identity};
+    const pending=await pendingOfferChange(command.tradeID,identity.actor);
+    requireUnlockedSession(owner,session);
+    return {identity,pendingAvailability:pending?[pending.hint]:[]};
+  }
   if (command.method === "authorize") {
     const owner=keys,session=state.sessionActor;
     if(command.sessionActor!==session)throw new Error("Invalid session request.");
@@ -1865,7 +1872,7 @@ self.onmessage = (
   if(command.method==="tradeAction"&&offerAvailability(command.action)){
     const owner=keys,session=state.sessionActor,action=command.action;
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession("Financial wallet session changed."),
-      guard=>tradeCommands(owner!,session!,{guard,access:coordinator}).availability(command.trade,action),
+      guard=>tradeCommands(owner!,session!,{guard,access:coordinator}).availability(command.trade,action,command.retryRevision),
       error=>error instanceof Error&&error.message.startsWith("Financial ")?error.message:
         action==="discard"?"Financial the draft deletion result is unknown. Retry to check the exact saved result.":`Financial checking whether your offer ${action==="pause"?"paused":"resumed"}. Retry to check the exact saved result.`);
     return;

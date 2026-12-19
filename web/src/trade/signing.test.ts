@@ -42,9 +42,10 @@ for(const maker of ["buyer","seller"] as const){
    assert.deepEqual(view.inputs.map(node=>node.outpoint),details(f.trade).locks.map(lock=>`${lock.txid}:${lock.vout}`));
    assert.equal(view.signers.length,2);
    const paid=captureTradeReview({...f.trade,state:"funded"},f.buyerMember.actor,"session",{action:"paid"});
-   assert.equal(paid.buyerPayout,tx.getOutput(0).amount);
+   assert.ok(paid.paymentReport);
+   assert.equal(paid.paymentReport.buyerPayoutSats,String(tx.getOutput(0).amount));
    assert.equal(tradeSigningDiagram(paid),undefined);
-   assert.equal(paid.fee,BigInt(maker==="buyer"?f.trade.maker_fee_sats:f.trade.taker_fee_sats));
+   assert.equal(paid.paymentReport.feeSats,maker==="buyer"?f.trade.maker_fee_sats:f.trade.taker_fee_sats);
    assert.equal(view.inputs.reduce((n,i)=>n+BigInt(i.amount!),0n),view.outputs.reduce((n,i)=>n+BigInt(i.amount!),0n));
    assert.equal(JSON.stringify(f.trade),original);
   }finally{f.close();}
