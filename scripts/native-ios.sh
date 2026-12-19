@@ -23,11 +23,22 @@ ipa="$stage/Arket-unsigned.ipa"
 unzip -q "$ipa" -d "$stage/check"
 packed="$stage/check/Payload/Arket.app"
 diff -qr WebApp "$packed/WebApp"
+case "$(node -p 'require("./WebApp/service.json").network')" in
+  mainnet) id=org.arket.mainnet; label="Arket Mainnet" ;;
+  mutinynet) id=org.arket.wallet; label=Arket ;;
+  *) echo "Unknown package network." >&2; exit 1 ;;
+esac
+share="$packed/PlugIns/ArketShare.appex"
+test "$(plutil -extract CFBundleIdentifier raw "$packed/Info.plist")" = "$id"
+test "$(plutil -extract CFBundleIdentifier raw "$share/Info.plist")" = "$id.share"
+for plist in "$packed/Info.plist" "$share/Info.plist"; do
+  test "$(plutil -extract CFBundleDisplayName raw "$plist")" = "$label"
+done
 lipo -verify_arch arm64 "$packed/Arket"
-lipo -verify_arch arm64 "$packed/PlugIns/ArketShare.appex/ArketShare"
+lipo -verify_arch arm64 "$share/ArketShare"
 cmp ../notice-content.json "$packed/notice-content.json"
 test -n "$(plutil -extract NSFaceIDUsageDescription raw "$packed/Info.plist")"
-test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$packed/PlugIns/ArketShare.appex/Info.plist")" = com.apple.share-services
+test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$share/Info.plist")" = com.apple.share-services
 test ! -e "$packed/embedded.mobileprovision"
 test ! -d "$packed/_CodeSignature"
 mv "$ipa" build/Arket-unsigned.ipa

@@ -29,6 +29,8 @@ if [[ -n "$arti" ]] && ! verify_native_paths "$arti" "$artifacts/android-arti-so
   exit 1
 fi
 prepare_native_web "$bootstrap" "$source_dir"
+network=$(node -p 'require("./.local/native-service.json").network')
+node scripts/native-edition.mjs "$network" android
 if [[ -z "$arti" ]] && node -e 'process.exit(require("./.local/native-service.json").torRelays?.length ? 0 : 1)'; then
   echo 'Installed Tor routes require the bundled Arti executable.' >&2; exit 1
 fi
@@ -56,7 +58,7 @@ app=gen/android/app
 # edition. Keep the Kotlin namespace stable across package IDs.
 app_id=org.arket.wallet
 app_label=Arket
-if [[ $(node -p 'require("../.local/native-service.json").network') == mainnet ]]; then
+if [[ $network == mainnet ]]; then
   app_id=org.arket.mainnet
   app_label="Arket Mainnet"
 fi

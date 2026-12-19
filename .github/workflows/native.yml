@@ -4,7 +4,16 @@ on:
     paths: &packaging
       - 'native/**'
       - '!native/tests/**'
+      - '.gitignore'
+      - 'patches/*.tgz'
       - 'scripts/native-*'
+      - 'scripts/artifact-root.mjs'
+      - 'scripts/package-js-notices.mjs'
+      - 'server/cmd/exitverify/**'
+      - 'server/internal/bitcoin/**'
+      - 'server/internal/deployment/**'
+      - 'server/go.mod'
+      - 'server/go.sum'
       - 'scripts/build-exit.sh'
       - 'scripts/build-android-arti.sh'
       - 'package*.json'
@@ -107,7 +116,11 @@ jobs:
           name: native-assets-${{ matrix.network }}
       - shell: bash
         run: tar xzf assets.tgz
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.22.1'
       - name: Configure native edition
+        if: matrix.platform != 'android'
         shell: bash
         env:
           TARGET_NETWORK: ${{ matrix.network }}
@@ -126,16 +139,18 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev librsvg2-bin patchelf
+          if [[ "$TARGET_PLATFORM" == linux ]]; then
+            sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          else
+            sudo apt-get install -y librsvg2-bin
+          fi
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
       - if: matrix.platform == 'linux'
         run: |
           source scripts/native-web.sh
           build_linux_desktop
           tar --owner=0 --group=0 --numeric-owner -czf arket-linux.tar.gz -C native/target/release arket-desktop arket-icon.png install-links.sh
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        if: matrix.platform == 'android'
-        with:
-          node-version: '24.22.1'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         if: matrix.platform == 'android'
         with:
@@ -201,6 +216,8 @@ jobs:
           trap 'hdiutil detach "$mount"' EXIT
           appname=$(node -p "require('./native/tauri.conf.json').productName")
           contents="$mount/$appname.app/Contents"
+          id=$(node -p "require('./native/tauri.conf.json').identifier")
+          test "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" = "$id"
           cmp "native/target/release/bundle/macos/$appname.app/Contents/Resources/arti" "$contents/Resources/arti"
           "$contents/Resources/arti" --version
           for scheme in bitcoin lightning ark; do
