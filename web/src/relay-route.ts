@@ -1,8 +1,8 @@
 import { nativeOnionWebSocket, nativeTor } from "./tor-capability";
+import { onionHost } from "./relay-url";
 import { SimplePool } from "nostr-tools/pool";
 import { normalizeURL } from "nostr-tools/utils";
 
-export const onionHost = (host: string) => /\.onion\.?$/.test(host);
 export const onionWebSocket = (url: URL) => url.protocol === "ws:" && /^[a-z2-7]{56}\.onion$/.test(url.hostname);
 export const onionRelayRoundTrip = 15000;
 

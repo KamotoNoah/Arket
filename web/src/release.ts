@@ -1,4 +1,4 @@
-import { parseRelayURL, relayKey } from "./relay-url.ts";
+import { loopbackHost, parseRelayURL, webRelayURLs } from "./relay-url.ts";
 import { validateTreasuryPin } from "./treasury-pin";
 import type {components} from "./api.gen.ts";
 type Network=components["schemas"]["DeploymentNetwork"];
@@ -25,7 +25,7 @@ export const releaseIdentity=webRelease ?? (typeof __ARKET_NATIVE_IDENTITY__==="
 // Local development uses ephemeral ports. A pinned build must opt in to the
 // exact loopback route instead of guessing the deployment from its port.
 export function verifyRelayDeployment(url:URL, release:typeof releaseIdentity=releaseIdentity){
-  if(!release||!/(?:^|\.)localhost\.?$|^127\.(?:\d+\.){2}\d+$|^\[::(?:1|ffff:7f[0-9a-f]{2}:[0-9a-f]+)\]$/.test(url.hostname))return;
+  if(!release||!loopbackHost(url.hostname))return;
   if("origin" in release){
     const secure=release.origin.replace(/^https:/,"wss:");
     if(url.href===secure+"/relay"||url.href===secure+"/recovery-relay")return;
@@ -102,20 +102,7 @@ export async function releaseDescriptor(base: string, release: WebRelease) {
   const descriptor = await readServiceMetadata(new URL("/service.json", release.origin)) as components["schemas"]["ServiceConnection"];
   if (!descriptor) throw new Error("The coordinator returned invalid configuration data.");
   requireReleaseIdentity(descriptor, release);
-  const {relays, expirationRelays} = descriptor;
-  const invalid = "The coordinator has invalid relay routes.";
-  if (!Array.isArray(relays) || !relays.length || relays.length > 3) throw new Error(invalid);
-  const routes = new Set<string>();
-  for (const raw of relays) {
-    const url = raw === "/relay" ? new URL(raw, release.origin.replace(/^https:/, "wss:")) : parseRelayURL(raw);
-    const key = relayKey(url);
-    if (url.protocol !== "wss:" || routes.has(key)) throw new Error(invalid);
-    verifyRelayDeployment(url, release);
-    routes.add(key);
-  }
-  if (expirationRelays !== undefined && (!Array.isArray(expirationRelays) ||
-      expirationRelays.length > relays.length || new Set(expirationRelays).size !== expirationRelays.length ||
-      expirationRelays.some(url => !relays.includes(url)))) throw new Error(invalid);
+  for (const url of webRelayURLs(descriptor, {origin: release.origin})) verifyRelayDeployment(url, release);
   return descriptor;
 }
 

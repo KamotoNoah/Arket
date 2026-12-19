@@ -1,5 +1,6 @@
 import type { SimplePool } from "nostr-tools/pool";
-import { onionHost, onionRelayRoundTrip, onionWebSocket, WalletRelayPool } from "../relay-route";
+import { onionHost } from "../relay-url";
+import { onionRelayRoundTrip, onionWebSocket, WalletRelayPool } from "../relay-route";
 import {recordRecoveryCheck,timings} from "./timings";
 import {RecoveryFailure} from "./types";
 import { normalizeURL } from "nostr-tools/utils";

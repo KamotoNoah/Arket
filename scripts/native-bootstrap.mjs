@@ -1,9 +1,8 @@
-import { parseRelayURL, relayKey } from "../web/src/relay-url.ts";
+import { loopbackHost, onionHost, parseRelayURL, relayKey, webRelayURLs } from "../web/src/relay-url.ts";
 import { validateTreasuryPin } from "../web/src/treasury-pin.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const onion = host => /^[a-z2-7]{56}\.onion$/.test(host);
-const loopback = host => /(?:^|\.)localhost\.?$|^127\.(?:\d+\.){2}\d+$|^\[::(?:1|ffff:7f[0-9a-f]{2}:[0-9a-f]+)\]$/.test(host);
 const readDescriptor = path => JSON.parse(readFileSync(path, "utf8"));
 const supported = ({ network, service, coordinator }) => ["mutinynet","mainnet"].includes(network) && typeof coordinator === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(coordinator) && typeof service === "string" && /^[0-9a-f]{64}$/.test(service);
 
@@ -27,7 +26,7 @@ function nativeDescriptor(descriptor, torOverride) {
   validateTreasuryPin(network, treasuryDescriptor);
   const routes = relays.map(value => {
     const route = nativeRoute(value);
-    if (/\.onion\.?$/.test(route.hostname))
+    if (onionHost(route.hostname))
       throw new Error("The installed app requires Direct relay routes outside Tor. Put onion addresses in torRelays.");
     return route.href;
   });
@@ -36,6 +35,7 @@ function nativeDescriptor(descriptor, torOverride) {
   if (!Array.isArray(torRoutes)) throw new Error("Expected an array of Tor relays.");
   const torRelays = torRoutes.map(value => {
     const route = nativeRoute(value, true);
+    if (loopbackHost(route.hostname)) throw new Error("A Tor relay cannot use a loopback address.");
     if (route.protocol !== "wss:" && !onion(route.hostname)) {
       throw new Error("Tor routes must use WSS or a v3 onion WebSocket.");
     }
@@ -57,9 +57,10 @@ function nativeDescriptor(descriptor, torOverride) {
     ...(auth.size ? {backupAuthRelays:Object.fromEntries(auth)} : {}) };
 }
 
-function checkAlignment(web, platforms) {
-  if (!supported(web) || !Array.isArray(web.relays) || !web.relays.length)
+function checkAlignment(web, platforms, options) {
+  if (!supported(web))
     throw new Error("Web service.json must advertise a Mainnet or Mutinynet coordinator and relay routes.");
+  webRelayURLs(web, options);
   for (const [platform, descriptor] of platforms) {
     const { network, coordinator, service, treasuryDescriptor, relays, torRelays } = nativeDescriptor(descriptor);
     if (network !== web.network || service !== web.service || coordinator !== web.coordinator)
@@ -69,7 +70,7 @@ function checkAlignment(web, platforms) {
     const direct = relays.map(value => new URL(value));
     if (!direct.length)
       throw new Error(`${platform} requires Direct relay routes for a coordinated build.`);
-    if (platform !== "Linux" && direct.some(route => route.protocol !== "wss:" || loopback(route.hostname)))
+    if (platform !== "Linux" && direct.some(route => route.protocol !== "wss:" || loopbackHost(route.hostname)))
       throw new Error(`${platform} Direct routes must use non-loopback WSS addresses.`);
     if (!torRelays?.length)
       throw new Error(`${platform} requires Tor relay routes for a coordinated build.`);
@@ -84,10 +85,10 @@ if (args[0] === "--check-alignment" && args.length === 4) {
   const web = readDescriptor(args[1]);
   if (web.network !== "mutinynet" || web.coordinator !== "arket-local-v1")
     throw new Error("Coordinated local builds require Mutinynet and coordinator arket-local-v1.");
-  checkAlignment(web, [["Linux", readDescriptor(args[2])], ["Android", readDescriptor(args[3])]]);
+  checkAlignment(web, [["Linux", readDescriptor(args[2])], ["Android", readDescriptor(args[3])]], { local: true });
 } else if (args[0] === "--check-installed" && args.length === 3) {
   checkAlignment(readDescriptor(args[1]), [["Installed app", readDescriptor(args[2])]]);
-} else if (args.length === 2 && args[0] !== "--check-alignment") {
+} else if (args.length === 2 && !args[0].startsWith("--")) {
   // Only public, build-trusted routing data enters the installed app.
   const [source, destination] = args;
   const override = process.env.ARKET_NATIVE_TOR_RELAY?.split(",").filter(Boolean);

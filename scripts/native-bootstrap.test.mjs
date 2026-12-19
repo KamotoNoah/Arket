@@ -90,6 +90,7 @@ test("coordinated builds require aligned Mutinynet identity and usable route opt
     [{ ...android, relays: ["wss://127.1/relay"] }, /non-loopback WSS/],
     [{ ...android, relays: ["ws://127.0.0.1:8196/relay"] }, /non-loopback WSS/],
     [{ ...android, torRelays: [] }, /requires Tor/],
+    [{ ...android, torRelays: ["wss://127.0.0.1/"] }, /loopback/],
   ]) {
     for (const result of checks(descriptor)) {
       assert.equal(result.status, 1);
@@ -290,4 +291,25 @@ test("installed routes must use different, usable WebSocket addresses", t => {
       assert.notEqual(run(input, join(dir, "output")).status, 0, JSON.stringify({field, relays}));
     }
   }
+});
+
+test("installed builds reject unusable companion web descriptors before packaging", t => {
+  const dir = mkdtempSync(join(tmpdir(), "arket-web-routes-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const check = config => run("--check-installed", write(join(dir, "web"), {...web, ...config}), write(join(dir, "app"), android));
+  const relay = "wss://relay.example/path";
+  assert.equal(check({relays: ["/relay", relay], expirationRelays: [relay]}).status, 0);
+  for (const config of [
+    {relays: [false]}, {relays: ["/relay", "/relay"]}, {relays: ["/other"]},
+    {relays: ["ws://relay.example"]}, {relays: ["ws://localhost:8196"]},
+    {relays: [relay, relay + "/"]}, {relays: [relay, "/relay", tor, android.relays[0]]},
+    {expirationRelays: [relay]}, {expirationRelays: ["/relay", "/relay"]},
+  ]) {
+    const result = check(config);
+    assert.notEqual(result.status, 0, JSON.stringify(config));
+    assert.match(result.stderr, /relay/i);
+  }
+  const loopback = write(join(dir, "web"), {...web, relays:["ws://127.0.0.1:8196"]});
+  const local = run("--check-alignment",loopback,write(join(dir, "linux"),linux),write(join(dir, "app"),android));
+  assert.equal(local.status, 0, local.stderr);
 });

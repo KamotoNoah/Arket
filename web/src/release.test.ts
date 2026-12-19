@@ -45,7 +45,8 @@ test("pinned startup checks usable, distinct relay routes before opening a walle
     [], ["/relay", "wss://wallet.example/relay"], [relay, relay + ":443/"],
     [relay + "/pub/", relay + "/pub"], ["ws://localhost:8196"], ["wss://"],
     ["wss://127.0.0.1:8196"], ["wss://reader@relay.example"], ["wss://relay.example:0"],
-    [relay + "/#"], [relay + "/?auth"], [relay + "/#route"], [relay + "/ "],
+    ["wss://relay.example:"], ["wss://@relay.example"], [relay + "/%"], [relay + "/\0"],
+    [relay, "wss://relay.example."], [relay + "/#"], [relay + "/?auth"], [relay + "/#route"], [relay + "/ "],
   ]) {
     data = {...pin, relays};
     await assert.rejects(releaseDescriptor(pin.origin, pin), /relay/i, JSON.stringify(relays));
@@ -70,4 +71,19 @@ test("coordinator reads distinguish timeout, offline and unreadable data", async
   await assert.rejects(releaseDescriptor(pin.origin, pin), /connection/i);
   failure = undefined;
   await assert.rejects(releaseDescriptor(pin.origin, pin), /invalid|unreadable/i);
+});
+
+test("verified startup needs a relay usable on the browser's current route", async t => {
+  const identity = {network: "mutinynet" as const, coordinator: "test", service: "ab".repeat(32)};
+  const onion = "a".repeat(56) + ".onion";
+  const clearnet = "wss://relay.example/", hidden = "wss://" + onion + "/relay";
+  let relays: string[] = [];
+  t.mock.method(globalThis, "fetch", async () => Response.json({...identity,relays}));
+  for (const [origin, other] of [["https://wallet.example", hidden], ["https://" + onion, clearnet]]) {
+    const pin = {...identity, origin};
+    relays = [other];
+    await assert.rejects(releaseDescriptor(origin, pin), /relay/i);
+    relays = [other, "/relay"];
+    assert.deepEqual((await releaseDescriptor(origin, pin)).relays, relays);
+  }
 });
