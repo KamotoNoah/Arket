@@ -13,6 +13,12 @@ build_tags=()
 link_flags="-w"
 suffix=""
 if [[ -n ${ARKET_WEB_RELEASE:-} ]]; then
+  # Only the browser's validated public fields belong in the binary.
+  # Go otherwise matches JSON keys case-insensitively and stores the entire input.
+  ARKET_WEB_RELEASE=$(node --input-type=module -e '
+    import { parseWebRelease } from "./web/src/release.ts";
+    process.stdout.write(JSON.stringify(parseWebRelease(process.env.ARKET_WEB_RELEASE)));
+  ')
   network=$(node -p 'JSON.parse(process.env.ARKET_WEB_RELEASE).network')
   case "$network" in
     mainnet) build_tags=(-tags arket_mainnet) ;;
@@ -39,8 +45,8 @@ else
   cp -R web/dist "$staging/$name/web"
 fi
 (cd server && go build "${build_tags[@]}" -trimpath -ldflags="$link_flags" -o "../$staging/$name/bin/arket" ./cmd/arket)
-if [[ -n ${ARKET_WEB_RELEASE:-} ]]; then
-  expected=$(node -p 'const p=JSON.parse(process.env.ARKET_WEB_RELEASE); p.network+" "+p.coordinator')
+if [[ -n "$suffix" ]]; then
+  expected=$(node -p 'const p=JSON.parse(process.env.ARKET_WEB_RELEASE||process.env.ARKET_WEB_PROXY_PREVIEW); p.network+" "+p.coordinator')
   [[ $("$staging/$name/bin/arket" -release-profile) == "$expected" ]] || { echo "Coordinator identity differs from browser release" >&2; exit 1; }
 fi
 cp web/admin-case.cjs "$staging/$name/admin-case.cjs"

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseWebRelease, releaseDescriptor, verifyRelayDeployment } from "./release.ts";
+import { parseWebProxyPreview, parseWebRelease, releaseDescriptor, verifyRelayDeployment } from "./release.ts";
 
 for (const [network, coin, prefix, other] of [
   ["mainnet", 0, "xpub", "tpub"],
@@ -85,5 +85,17 @@ test("verified startup needs a relay usable on the browser's current route", asy
     await assert.rejects(releaseDescriptor(origin, pin), /relay/i);
     relays = [other, "/relay"];
     assert.deepEqual((await releaseDescriptor(origin, pin)).relays, relays);
+  }
+});
+
+test("packaged identity retains only the validated public fields", () => {
+  const pin = {origin: "https://wallet.example", network: "mutinynet", coordinator: "test", service: "ab".repeat(32)};
+  const raw = JSON.stringify({...pin, Origin: "https://other.example", unused: "not part of the release"});
+  assert.deepEqual(JSON.parse(JSON.stringify(parseWebRelease(raw))), pin);
+  for (const origin of [pin.origin+":0", "invalid", pin.origin+"/", null])
+    assert.throws(() => parseWebRelease(JSON.stringify({...pin, origin})), /Invalid ARKET_WEB_RELEASE/);
+  for (const parse of [parseWebRelease, parseWebProxyPreview]) {
+    assert.throws(() => parse("invalid configuration"), error =>
+      error instanceof Error && error.message.includes("ARKET_") && !error.message.includes("invalid configuration"));
   }
 });

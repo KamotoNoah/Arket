@@ -1,5 +1,5 @@
 import { loopbackHost, parseRelayURL, webRelayURLs } from "./relay-url.ts";
-import { validateTreasuryPin } from "./treasury-pin";
+import { validateTreasuryPin } from "./treasury-pin.ts";
 import type {components} from "./api.gen.ts";
 type Network=components["schemas"]["DeploymentNetwork"];
 type ReleaseIdentity={network:Network;coordinator:string;service:string;treasuryDescriptor?:string};
@@ -41,18 +41,22 @@ function validReleaseIdentity(value:ReleaseIdentity){
 }
 
 export function parseWebRelease(raw:string):WebRelease{
-  const value=JSON.parse(raw) as WebRelease;
+  const invalid="Invalid ARKET_WEB_RELEASE origin, network, coordinator or service key.";
+  let value:WebRelease;
+  try{value=JSON.parse(raw);}catch{throw new Error(invalid);}
+  if(!value||!validReleaseIdentity(value)||typeof value.origin!=="string"||!URL.canParse(value.origin))
+    throw new Error(invalid);
   const url=new URL(value.origin);
-  if(url.protocol!=="https:"||url.origin!==value.origin||!validReleaseIdentity(value))
-    throw new Error("Invalid ARKET_WEB_RELEASE origin, network, coordinator or service key.");
+  if(url.protocol!=="https:"||url.origin!==value.origin||url.port==="0")throw new Error(invalid);
   validateTreasuryPin(value.network, value.treasuryDescriptor);
   return {origin:value.origin,treasuryDescriptor:value.treasuryDescriptor,network:value.network,coordinator:value.coordinator,service:value.service};
 }
 
 export function parseWebProxyPreview(raw:string):WebProxyPreview{
-  const value=JSON.parse(raw) as WebProxyPreview;
-  if(!value||value.network!=="mutinynet"||!validReleaseIdentity(value))
-    throw new Error("ARKET_WEB_PROXY_PREVIEW requires a Mutinynet coordinator and service key.");
+  const invalid="ARKET_WEB_PROXY_PREVIEW requires a Mutinynet coordinator and service key.";
+  let value:WebProxyPreview;
+  try{value=JSON.parse(raw);}catch{throw new Error(invalid);}
+  if(!value||value.network!=="mutinynet"||!validReleaseIdentity(value))throw new Error(invalid);
   const {backupAuthRelay}=value;
   if(backupAuthRelay!==undefined){
     const relay=parseRelayURL(backupAuthRelay);
