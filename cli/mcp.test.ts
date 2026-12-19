@@ -13,9 +13,16 @@ const request = (id: string | number | undefined, method: string, params = {}) =
   ({ jsonrpc: "2.0", id, method, params: { _meta, ...params } });
 const call = (id: number | undefined, name: string, args?: unknown) =>
   request(id, "tools/call", { name, arguments: args });
+const cancel = (requestId: number) => ({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId } });
 
 const privateAccess = {wallet:"test",passwordFd:3};
 const actions = {...privateAccess,allowActions:true};
+function barrier() {
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  return { blocked, release };
+}
+
 async function exchange(messages: unknown[], run?: Parameters<typeof mcp>[0], access: Parameters<typeof mcp>[1] = actions) {
   const bytes = Buffer.concat(messages.map(message => Buffer.isBuffer(message) ? message :
     Buffer.from(typeof message === "string" ? message : JSON.stringify(message) + "\n")));
@@ -125,7 +132,6 @@ test("review, approval and execution errors run serially", async () => {
 });
 
 test("cancellation skips queued calls and suppresses replies for in-flight calls", async () => {
-  const cancel = (requestId: number) => ({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId } });
   const input = new PassThrough(), output = new PassThrough();
   const calls: string[] = [];
   input.write(JSON.stringify(call(1, "arket_balance")) + "\n");
@@ -168,8 +174,7 @@ test("public, locked, preview and action sessions only advertise usable tools an
 test("a blocked wallet or market read cannot stall discovery or other public reads", async () => {
   const input = new PassThrough(), output = new PassThrough();
   const received: number[] = [], called: string[] = [];
-  let release!: () => void;
-  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const { blocked, release } = barrier();
   output.on("data", line => received.push(JSON.parse(line.toString()).id));
   const server = mcp(async op => {
     called.push(op);
@@ -192,9 +197,68 @@ test("a blocked wallet or market read cannot stall discovery or other public rea
   assert.ok(received.indexOf(1)<received.indexOf(3));
 });
 
+test("a full queue still handles cancellation and discovery and rejects excess tools", async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const { blocked, release } = barrier();
+  const called: string[] = [];
+  const replies = new Map();
+  output.on("data", line => {
+    const reply = JSON.parse(line.toString());
+    replies.set(reply.id, reply);
+  });
+  const server = mcp(async op => {
+    called.push(op);
+    await blocked;
+    return {};
+  }, actions, input, output);
+  const tradeRelease = (id: number) => call(id, "arket_trade_release", { id: "t", approval: "token" });
+  input.end([
+    ...Array.from({ length: 14 }, (_, id) => call(id, "arket_book")),
+    call(14, "arket_balance"), tradeRelease(15), cancel(15),
+    request(16, "server/discover"), request(17, "tools/list"), tradeRelease(18),
+  ].map(frame => JSON.stringify(frame) + "\n").join(""));
+  try {
+    await setImmediate();
+    assert.deepEqual(replies.get(16)?.result.supportedVersions, ["2026-07-28"]);
+    assert.ok(replies.get(17)?.result.tools.length);
+    assert.equal(replies.get(18)?.error.code, -32000);
+  } finally {
+    release();
+    await server;
+  }
+  assert.deepEqual(called, [...Array(14).fill("book"), "balance"]);
+  assert.equal(replies.has(15), false);
+});
+
+test("a slow discovery reply cannot let a queued action overtake a buffered cancellation", async () => {
+  const input = new PassThrough();
+  const { blocked, release } = barrier(), drain = barrier();
+  const called: string[] = [];
+  const output = new Writable({ write(_line, _, done) { drain.blocked.then(() => done()); } });
+  const server = mcp(async op => {
+    called.push(op);
+    await blocked;
+    return {};
+  }, actions, input, output);
+  input.write(JSON.stringify(call(0, "arket_balance")) + "\n");
+  await setImmediate();
+  input.write([
+    ...Array.from({ length: 14 }, (_, id) => call(id + 1, "arket_book")),
+    call(15, "arket_trade_release", { id: "t", approval: "token" }),
+    request(16, "server/discover"),
+  ].map(frame => JSON.stringify(frame) + "\n").join(""));
+  await setImmediate();
+  input.end(JSON.stringify(cancel(15)) + "\n");
+  await setImmediate();
+  release();
+  await setImmediate();
+  drain.release();
+  await server;
+  assert.deepEqual(called, ["balance", ...Array(14).fill("book")]);
+});
+
 test("a cancelled public read cannot claim a reused request ID", async () => {
-  let release!: () => void;
-  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const { blocked, release } = barrier();
   const input = new PassThrough(), output = new PassThrough();
   const server = mcp(async op => {
     if (op === "book") await blocked;
@@ -202,7 +266,7 @@ test("a cancelled public read cannot claim a reused request ID", async () => {
   }, {}, input, output);
   input.write(JSON.stringify(call(4,"arket_book"))+"\n");
   await setImmediate();
-  input.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/cancelled",params:{requestId:4}})+"\n");
+  input.write(JSON.stringify(cancel(4))+"\n");
   input.end(JSON.stringify(call(4,"arket_market_policy"))+"\n");
   await setImmediate();
   release();
@@ -215,8 +279,7 @@ test("a cancelled public read cannot claim a reused request ID", async () => {
 test("a closed output drops queued actions even when a wallet call is still pending", async () => {
   const input = new PassThrough(), output = new PassThrough();
   const calls: string[] = [];
-  let release!: () => void;
-  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const { blocked, release } = barrier();
   const server = mcp(async op => {
     calls.push(op);
     await blocked;
