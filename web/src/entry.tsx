@@ -1,5 +1,5 @@
 import { verifyWalletStartup, webRelease } from "./release";
-import { type ComponentType, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { type ReactElement, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { followHelpLink, helpRoute, watchHelp, useHelpDialog, returnToArket } from "./help/navigation";
 import { StartupError } from "./ui/StartupError";
@@ -17,20 +17,23 @@ function HelpUnavailable() {
   </dialog>;
 }
 
-const Arket = lazy<ComponentType>(() => import("./start").catch(() => ({
-  default: () => <StartupError message="Could not load the wallet. Check your connection and retry." />,
-})));
 const HelpCenter = lazy(() => import("./help/HelpCenter").catch(() => ({default: HelpUnavailable})));
 
 function Entry() {
   const guide = useSyncExternalStore(watchHelp, helpRoute);
-  const [visitedWallet, setVisitedWallet] = useState(guide === undefined);
+  // Show setup as soon as the module arrives, without waiting for a Suspense retry.
+  // Direct Help links skip the wallet. Later visits to Help keep its drafts mounted.
+  const [wallet, setWallet] = useState<ReactElement>();
   useEffect(() => {
-    if (guide === undefined) setVisitedWallet(true);
-  }, [guide]);
+    if (guide !== undefined || wallet) return;
+    void import("./start").then(
+      ({default: Wallet}) => setWallet(<Wallet />),
+      () => setWallet(<StartupError message="Could not load the wallet. Check your connection and retry." />),
+    );
+  }, [guide, wallet]);
 
   return <div onClick={followHelpLink}>
-    {(visitedWallet || guide === undefined) && <Suspense fallback={<p className="startup loading-status" role="status">Opening your wallet…</p>}><Arket /></Suspense>}
+    {wallet ?? (guide === undefined && <p className="startup loading-status" role="status">Opening your wallet…</p>)}
     {guide !== undefined && <Suspense fallback={<p className="loading-status" role="status">Opening Help Center…</p>}>
       <HelpCenter route={guide} />
     </Suspense>}

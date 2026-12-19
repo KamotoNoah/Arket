@@ -44,6 +44,30 @@ test("Help preserves a setup draft through search, article links and browser his
   await expect(help).toBeFocused();
 });
 
+test("Help stays open and keeps the search while the wallet finishes loading", async ({ page }) => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/assets/start-*.js", async route => {
+    await pending;
+    await route.continue();
+  });
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  const search = reader.getByRole("searchbox", { name: "Search the Help Center" });
+  try {
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("status")).toHaveText("Opening your wallet…");
+    await page.evaluate(() => { location.hash = "help"; });
+    await search.fill("archive check");
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("button", { name: "Create wallet", includeHidden: true })).toBeAttached();
+  await expect(search).toHaveValue("archive check");
+  await expect(search).toBeFocused();
+  await reader.getByRole("button", { name: "Return to Arket" }).click();
+  await expect(page.getByRole("button", { name: "Create wallet", exact: true })).toBeVisible();
+});
+
 test("Return to Arket works after earlier history entries have been dropped", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Help", exact: true }).click();
