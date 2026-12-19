@@ -17,6 +17,7 @@ export function notificationKind({action,state,source,viewer_role}:TradeUpdate){
     case "refund":return peer&&state==="refunding"?"cancelled":undefined;
     case "dispute":return peer&&state==="disputed"?"dispute":undefined;
     case "case_reply":return source==="platform"&&state==="disputed"?"case_reply":undefined;
+    case "open_bitcoin":return source==="platform"&&state==="disputed"?"exit_available":undefined;
     case "ruling":return source==="platform"&&state==="disputed"?"ruling":undefined;
     case "escrow_follow_up":return source==="platform"?"follow_up":undefined;
     case "complete":
@@ -28,7 +29,7 @@ export function notificationKind({action,state,source,viewer_role}:TradeUpdate){
 type Kind=NonNullable<ReturnType<typeof notificationKind>>|TradeReminder["kind"];
 const priority={
   message:1,case_reply:2,statement_due:4,accepted:2,completed:2,cancelled:2,resolved:2,declined:2,cancel:2,
-  ready:3,reported:3,funding_due:4,payment_due:4,recover:4,dispute:4,ruling:4,follow_up:4,offer_due:2,escrow_due:4,
+  ready:3,reported:3,funding_due:4,payment_due:4,recover:4,dispute:4,ruling:4,exit_available:4,follow_up:4,offer_due:2,escrow_due:4,
 } satisfies Record<Kind,number>;
 type Single={kind:Kind;event:TradeUpdate|TradeReminder};
 export type TradeNotice=Single|{kind:"multiple";event?:undefined};

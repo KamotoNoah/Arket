@@ -19,7 +19,6 @@ export function updateSound({action,state,source}:Update):UpdateSound|undefined{
     case "match":return "matched";
     case "pair_bond":
     case "funding":return source==="peer"?"selection":undefined;
-    case "lock":return "secured";
     case "payout":return "ready";
     case "chat":return source==="peer"?"message":undefined;
     case "paid":return "reported";
@@ -30,6 +29,7 @@ export function updateSound({action,state,source}:Update):UpdateSound|undefined{
       if(state==="refunding"||state==="refunded"||state==="withdrawn"||state==="resolved")return "closed";
       return;
     case "dispute":
+    case "open_bitcoin":
     case "ruling":
     case "escrow_follow_up":
     case "cancel":

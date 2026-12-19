@@ -11,7 +11,7 @@ test("each payment step has its own cue and only a completed release celebrates"
     assert.equal(cue("publish","paused"),"attention");
     assert.equal(cue("match","matched"),"matched");
     assert.equal(cue("complete","matched"),"secured");
-    assert.equal(cue("lock","matched"),"secured");
+    assert.equal(cue("open_bitcoin","disputed"),"attention");
     assert.equal(cue("payout","funded"),"ready");
     assert.equal(cue("paid","payment_sent"),"reported");
     assert.equal(cue("release","releasing"),"releasing");
@@ -36,7 +36,7 @@ test("bursts play one cue, preserve important milestones and never queue chat",(
   const play=tradeSoundPlayer(sound=>heard.push(sound));
   const message=event("chat","funded");
   play([event("match","matched"),event("complete","matched"),message],0);
-  play([event("lock","matched")],80);
+  play([event("complete","matched")],80);
   play([event("payout","funded"),message],220);
   play([message,message],900);
   play([message],1000);

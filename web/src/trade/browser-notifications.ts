@@ -1,30 +1,6 @@
 import workerURL from "./notification-worker.js?url&no-inline";
 import type {TradeNotice} from "./notifications";
-
-// No remote strings or amounts on the lock screen. Only a local portrait
-// and an opaque tag accompany this fixed copy.
-const copy={
-  accepted:["Offer accepted","Your trading partner is ready. Review the next step."],
-  ready:["Ready for payment","Open your trade to review the payment details."],
-  reported:["Payment reported","Check your account before releasing funds."],
-  funding_due:["Funding deadline soon","Open Arket to check your trade funding."],
-  payment_due:["Payment window ending","Review your trade before the deadline."],
-  recover:["Funds ready to return","Open Arket to review your return."],
-  offer_due:["Offer ending soon","Review the listing time in Arket."],
-  escrow_due:["Check your escrow","Open the trade before escrow expires."],
-  case_reply:["Arbiter reply","Open Arket to read your private message."],
-  statement_due:["Statement deadline soon","Submit your dispute statement before time runs out."],
-  message:["New trade message","Your trading partner sent you a message."],
-  cancel:["Cancellation requested","Your trading partner is waiting for your reply."],
-  declined:["Cancellation declined","Your trade is still open. Review the next step."],
-  cancelled:["Trade cancelled","Open your trade to check the return of funds."],
-  dispute:["Dispute opened","Each trader has 24 hours to submit a statement."],
-  ruling:["Ruling available","Review the decision in your trade."],
-  follow_up:["Your trade needs attention","Open Arket to review your options."],
-  completed:["Trade complete","Your receipt is ready in Arket."],
-  resolved:["Dispute settled","Your settlement details are ready in Arket."],
-  multiple:["New trade updates","Open your inbox to catch up on your trades."],
-} satisfies Record<TradeNotice["kind"],[string,string]>;
+import copy from "../../../native/notice-content.json" with {type:"json"};
 
 const openInbox=()=>window.dispatchEvent(new Event("arket-open-updates"));
 

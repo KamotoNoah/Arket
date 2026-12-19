@@ -38,7 +38,7 @@ const titles = {
   review:"Trade reviewed",
   ruling:"The platform signed a ruling",
   standing:"Trade updated",
-  admin:"Trade updated",
+  admin:"Bitcoin settlement progress updated",
 } satisfies Record<components["schemas"]["TradeCommand"]["action"],string>;
 
 const confirmed:Record<string,string> = {
@@ -85,8 +85,23 @@ export function presentTradeUpdate(event:TradeCue){
       if(other)title="The other trader asked to cancel";
       attention=other;
       break;
-    case "lock":
-      title=other?"The other trader’s contribution is locked":"Your contribution is locked";
+    case "open_bitcoin":
+      title="A unilateral exit is available for review";
+      attention=true;
+      break;
+    case "accept_ruling":
+      if(state==="disputed")title="Unilateral exit selected for this ruling";
+      break;
+    case "withdraw":
+      if(state==="withdrawn")title=confirmed.withdrawn;
+      if(state==="paused"){title="Offer paused. Check your deposit return.";attention=true;}
+      break;
+    case "maker_penalty":
+      title=state==="refunded"?confirmed.refunded:"Cancellation payment updated";
+      break;
+    case "review":
+      if(state==="disputed"){title="Escrow renewed. Review your dispute.";attention=true;}
+      else if(Object.hasOwn(confirmed,state))title=confirmed[state];
       break;
     case "complete":
       title=Object.hasOwn(confirmed,state)?confirmed[state]:title;

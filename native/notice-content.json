@@ -12,6 +12,7 @@
   "declined": ["Cancellation declined", "Your trade is still open. Review the next step."],
   "cancelled": ["Trade cancelled", "Open your trade to check the return of funds."],
   "dispute": ["Dispute opened", "Each trader has 24 hours to submit a statement."],
+  "exit_available": ["Unilateral exit available", "Open your trade to review your options."],
   "ruling": ["Ruling available", "Review the decision in your trade."],
   "follow_up": ["Your trade needs attention", "Open Arket to review your options."],
   "completed": ["Trade complete", "Your receipt is ready in Arket."],

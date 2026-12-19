@@ -16,6 +16,21 @@ test("dispute updates identify the unilateral exit while ordinary releases keep 
   assert.equal(presentTradeUpdate(event("13","release","releasing")).title,"Bitcoin release started");
 });
 
+test("platform updates distinguish an invitation or selection from a confirmed return",()=>{
+  const update=(action:string,state:string)=>event("12",action,state,{source:"platform"});
+  const invitation=update("open_bitcoin","disputed");
+  assert.equal(notificationKind(invitation),"exit_available");
+  assert.equal(notificationKind({...invitation,source:"peer"}),undefined);
+  assert.equal(notificationKind({...invitation,state:"resolved"}),undefined);
+  assert.deepEqual(presentTradeUpdate(invitation),{title:"A unilateral exit is available for review",attention:true});
+  assert.equal(presentTradeUpdate(event("13","accept_ruling","disputed")).title,"Unilateral exit selected for this ruling");
+  for (const action of ["withdraw","review"])
+    assert.equal(presentTradeUpdate(update(action,"withdrawn")).title,"Offer deposit returned");
+  assert.equal(presentTradeUpdate(update("withdraw","paused")).attention,true);
+  assert.equal(presentTradeUpdate(update("maker_penalty","refunded")).title,"Cancellation payments confirmed");
+  assert.equal(presentTradeUpdate(update("review","disputed")).attention,true);
+});
+
 test("only useful transitions for this participant are eligible",()=>{
   const kind=(action:string,state:string,changes:Partial<TradeUpdate>={})=>notificationKind(event("11",action,state,changes));
   assert.equal(kind("match","matched"),"accepted");

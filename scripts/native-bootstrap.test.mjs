@@ -269,9 +269,11 @@ test("native tray controls and biometric credentials are isolated by platform", 
   assert.ok(app.security.capabilities.every(c => !c.remote));
 });
 
-test("every scheduled alert uses a packaged title and body", () => {
+test("scheduled and live alerts use a packaged title and body", () => {
   const catalog = JSON.parse(readFileSync(new URL("../native/notice-content.json", import.meta.url), "utf8"));
-  for (const name of ["funding_due", "payment_due", "statement_due", "recover_due", "offer_due", "escrow_due", "private"]) {
+  for (const name of ["funding_due", "payment_due", "statement_due", "recover_due", "offer_due", "escrow_due", "exit_available", "private"])
+    assert.ok(Object.hasOwn(catalog,name));
+  for (const name of Object.keys(catalog)) {
     assert.equal(catalog[name].length, 2);
     for (const text of catalog[name]) assert.ok(typeof text === "string" && text.length && text.length < 130);
   }
