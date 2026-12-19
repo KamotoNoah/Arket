@@ -78,7 +78,7 @@ Each service listens on loopback. The relay launcher defaults to 8196. Use a sep
 | Vite build preview (`npm run preview`) | <http://127.0.0.1:8199> | — |
 
 Leave the coordinator running on 8195 and start either Vite command in another terminal.
-Both proxy `/service.json` to 8195. Each browser origin has its own wallet storage.
+Both proxy `/service.json` and the optional `/relay` WebSocket to 8195. Leave `-origin` unset on the development coordinator so it can accept each local origin. Each browser origin has its own wallet storage.
 
 **Trade Lab** runs independently with simulated trades. From the checkout, run
 `npm run lab` after an unpinned `npm run build`. From an extracted

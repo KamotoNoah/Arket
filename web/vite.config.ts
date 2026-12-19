@@ -30,7 +30,12 @@ export default defineConfig(({mode}) => {
   const nativeBackupAuthRelays=mode==="native"?JSON.parse(process.env.ARKET_NATIVE_BACKUP_AUTH_RELAYS??"{}"):{};
   if(release&&proxyPreview)throw new Error("Choose either a fixed browser release or a proxied preview.");
   if(mode==="native"&&(release||proxyPreview))throw new Error("Web release pins apply to browser builds only.");
-  const proxy = { "/service.json": "http://127.0.0.1:8195" };
+  // Keep Host and Origin paired when the development coordinator advertises /relay.
+  const coordinator = "http://127.0.0.1:8195";
+  const proxy = {
+    "^/service[.]json(?:[?]|$)": coordinator,
+    "^/relay(?:[?]|$)": {target: coordinator, ws: true},
+  };
   return {
     define:{__ARKET_NATIVE_IDENTITY__:mode==="native"?process.env.ARKET_NATIVE_IDENTITY??"null":"null",__ARKET_WEB_RELEASE__:JSON.stringify(release),__ARKET_WEB_PROXY_PREVIEW__:JSON.stringify(proxyPreview),
       __ARKET_NATIVE_BACKUP_AUTH_RELAYS__:JSON.stringify(nativeBackupAuthRelays)},
