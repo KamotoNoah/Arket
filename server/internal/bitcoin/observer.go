@@ -3,10 +3,12 @@
 package bitcoin
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -20,50 +22,85 @@ type TransactionObservation struct {
 	BlockHash string `json:"block_hash"`
 }
 
-// The pinned public Go explorer uses http.Get without context or timeout and
-// exposes no client option. This narrow read adapter bounds exactly /tx/:id/hex
-// and /tx/:id/status; it has no scans, subscriptions or financial methods.
+// All exact chain reads and broadcasts use the configured provider, bounded
+// responses and the caller's deadline. Never follow redirects to another service.
 type Observer struct{ URL string }
 
+var ErrAbsent = errors.New("Bitcoin transaction is absent")
+
+func (o *Observer) chainRequest(ctx context.Context, method, path, content string, body []byte, limit int64) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(o.URL, "/")+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if content != "" {
+		req.Header.Set("Content-Type", content)
+	}
+	cl := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 404 && method == "GET" {
+		return nil, ErrAbsent
+	}
+	if resp.StatusCode/100 != 2 || method == http.MethodGet && resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Bitcoin provider returned %d", resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if int64(len(b)) > limit {
+		return nil, errors.New("oversized chain reply")
+	}
+	return b, err
+}
+
+func validChainID(id string) bool {
+	if len(id) != 64 || strings.ToLower(id) != id {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func (o *Observer) Status(ctx context.Context, id string) (TransactionObservation, error) {
+	if !validChainID(id) {
+		return TransactionObservation{}, errors.New("invalid Bitcoin transaction ID")
+	}
+	data, err := o.chainRequest(ctx, http.MethodGet, "/tx/"+id+"/status", "", nil, 16<<10)
+	if err != nil {
+		return TransactionObservation{}, err
+	}
+	var status struct {
+		Confirmed *bool  `json:"confirmed"`
+		Height    uint32 `json:"block_height"`
+		BlockHash string `json:"block_hash"`
+	}
+	if json.Unmarshal(data, &status) != nil || status.Confirmed == nil {
+		return TransactionObservation{}, errors.New("invalid Bitcoin status")
+	}
+	if *status.Confirmed && (status.Height == 0 || !validChainID(status.BlockHash)) {
+		return TransactionObservation{}, errors.New("Bitcoin confirmation lacks its block")
+	}
+	return TransactionObservation{Confirmed: *status.Confirmed, Height: status.Height, BlockHash: status.BlockHash}, nil
+}
+
 func (o *Observer) Transaction(ctx context.Context, id string) (TransactionObservation, error) {
-	var result TransactionObservation
-	decoded, err := hex.DecodeString(id)
-	if err != nil || len(decoded) != 32 || strings.ToLower(id) != id {
-		return result, errors.New("invalid Bitcoin transaction ID")
+	if !validChainID(id) {
+		return TransactionObservation{}, errors.New("invalid Bitcoin transaction ID")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	read := func(suffix string, limit int64) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(o.URL, "/")+"/tx/"+id+suffix, nil)
-		if err != nil {
-			return nil, err
-		}
-		response, err := client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			return nil, errors.New("Bitcoin transaction provider is unavailable")
-		}
-		value, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-		if err != nil || int64(len(value)) > limit {
-			return nil, errors.New("Bitcoin transaction response exceeds its bound")
-		}
-		return value, nil
-	}
-	raw, err := read("/hex", 8*1024*1024)
+	raw, err := o.chainRequest(ctx, http.MethodGet, "/tx/"+id+"/hex", "", nil, 8<<20)
 	if err != nil {
-		return result, err
+		return TransactionObservation{}, err
 	}
-	status, err := read("/status", 16*1024)
+	status, err := o.Status(ctx, id)
 	if err != nil {
-		return result, err
+		return TransactionObservation{}, err
 	}
-	if err = json.Unmarshal(status, &result); err != nil {
-		return result, err
-	}
-	result.Raw = strings.TrimSpace(string(raw))
-	return result, nil
+	status.Raw = strings.TrimSpace(string(raw))
+	return status, nil
 }
