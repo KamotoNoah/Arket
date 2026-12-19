@@ -13,6 +13,7 @@ import (
 	"fiatjaf.com/nostr/nip44"
 	"fmt"
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -606,9 +607,10 @@ func testServiceStalledWrites(t *testing.T, healthy string) {
 		}
 	}
 	until(func() bool {
+		channel.mu.Lock()
+		defer channel.mu.Unlock()
 		for _, route := range channel.routes {
-			relay, ok := channel.pool.Relays.Load(route.url)
-			if !ok || !relay.IsConnected() {
+			if route.relay == nil || !route.relay.IsConnected() {
 				return false
 			}
 		}
@@ -781,5 +783,59 @@ func TestServiceRelayExpirationAdvertisement(t *testing.T) {
 		if got != test.want {
 			t.Errorf("expiration for %q = %t", test.body, got)
 		}
+	}
+}
+
+func TestServiceReadinessWaitsForFirstSubscription(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	// Echo the normal encrypted readiness event only after receiving REQ.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connection, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer connection.CloseNow()
+		var id json.RawMessage
+		for {
+			var frame []json.RawMessage
+			if wsjson.Read(ctx, connection, &frame) != nil {
+				return
+			}
+			if len(frame) < 2 {
+				t.Error("invalid relay frame")
+				return
+			}
+			switch string(frame[0]) {
+			case `"REQ"`:
+				id = frame[1]
+			case `"EVENT"`:
+				if id == nil {
+					t.Error("sent readiness event before subscribing")
+					return
+				}
+				if err := wsjson.Write(ctx, connection, []json.RawMessage{frame[0], id, frame[1]}); err != nil {
+					return
+				}
+			}
+		}
+	}))
+	defer server.Close()
+	defer cancel()
+	key := nostr.Generate()
+	channel := &ServiceChannel{
+		secret: key, Connection: wire.ServiceConnection{Service: key.Public().Hex()},
+		routes: []*serviceRoute{{url: "ws" + strings.TrimPrefix(server.URL, "http")}},
+	}
+	go channel.MonitorReadiness(ctx)
+	limit := time.Now().Add(2 * time.Second)
+	for channel.readiness.expected.Load() == nil && time.Now().Before(limit) {
+		time.Sleep(time.Millisecond)
+	}
+	go channel.run(ctx)
+	for channel.readiness.lastEcho.Load() == 0 && time.Now().Before(limit) {
+		time.Sleep(time.Millisecond)
+	}
+	if channel.readiness.lastEcho.Load() == 0 {
+		t.Fatal("first usable relay did not trigger a readiness check")
 	}
 }

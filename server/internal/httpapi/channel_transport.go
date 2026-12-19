@@ -221,7 +221,6 @@ type ServiceChannel struct {
 	Connection      wire.ServiceConnection
 	secret          nostr.SecretKey
 	api             *API
-	pool            *nostr.Pool
 	mu              sync.Mutex
 	assembly        serviceAssembly
 	active          chan struct{}
@@ -237,6 +236,7 @@ type ServiceChannel struct {
 }
 
 type serviceRoute struct {
+	relay               *nostr.Relay // Set only while subscribed, protected by ServiceChannel.mu.
 	expiration          bool
 	url                 string
 	publications, bytes int
@@ -281,7 +281,7 @@ func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []
 	return a.startServiceChannel(ctx, secret, relays), nil
 }
 func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, relays []string) *ServiceChannel {
-	channel := &ServiceChannel{secret: secret, api: a, pool: nostr.NewPool(), active: make(chan struct{}, 4), reads: make(chan struct{}, 4), requests: make(map[serviceRequestKey]*serviceRequestResult), publicationWake: make(chan struct{}), observationWake: make(chan struct{}, 1)}
+	channel := &ServiceChannel{secret: secret, api: a, active: make(chan struct{}, 4), reads: make(chan struct{}, 4), requests: make(map[serviceRequestKey]*serviceRequestResult), observationWake: make(chan struct{}, 1)}
 	channel.Connection = wire.ServiceConnection{Coordinator: market.Coordinator, Network: market.Network, Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
 	// Read relay metadata in parallel once at startup. Unavailable metadata
 	// leaves expiry disabled on that route; service traffic can still proceed.
@@ -405,11 +405,10 @@ func (s *ServiceChannel) admit(request wire.ServiceRequestHeader, author nostr.P
 }
 
 func (s *ServiceChannel) run(ctx context.Context) {
-	defer s.pool.Close("service stopped")
 	service := s.secret.Public()
 	events := make(chan nostr.Event, 16)
 	for _, route := range s.routes {
-		go s.watch(ctx, route.url, events)
+		go s.watch(ctx, route, events)
 	}
 	for {
 		select {
@@ -518,57 +517,72 @@ func (s *ServiceChannel) run(ctx context.Context) {
 	}
 }
 
-// NIP-59 outer timestamps are randomized. The pool's automatic reconnect sets
-// Since=Now(), which skips stored requests from the disconnect. Reuse its relay
-// connection with the original bounded filter on every reconnect instead.
-// Let the context and relay govern history. The client's synthetic EOSE
-// timer can discard pending deliveries when consumers are busy.
-func (s *ServiceChannel) watch(ctx context.Context, url string, events chan<- nostr.Event) {
+// A single watcher owns each route. Pool.EnsureRelay holds a shared lock
+// throughout a handshake and can block a different URL behind a stalled one.
+func (s *ServiceChannel) watch(ctx context.Context, route *serviceRoute, events chan<- nostr.Event) {
 	delay := time.Second
 	connected := false
 	for ctx.Err() == nil {
-		relay, err := s.pool.EnsureRelay(url)
-		if err == nil {
-			var subscription *nostr.Subscription
-			subscription, err = relay.Subscribe(ctx, nostr.Filter{Kinds: []nostr.Kind{nostr.KindGiftWrap}, Tags: nostr.TagMap{"p": {s.Connection.Service}}, Limit: 512}, nostr.SubscriptionOptions{MaxWaitForEOSE: math.MaxInt64})
-			if err == nil {
-				delay = time.Second
-				s.wakePublications()
-				if connected {
-					s.api.Hub.wake()
-				}
-				connected = true
-			consume:
-				for {
-					select {
-					case <-ctx.Done():
-						subscription.Unsub()
-						return
-					case <-subscription.Context.Done():
-						break consume
-					case event, ok := <-subscription.Events:
-						if !ok {
-							break consume
-						}
-						select {
-						case events <- event:
-						case <-ctx.Done():
-							subscription.Unsub()
-							return
-						}
-					}
-				}
-				subscription.Unsub()
-			}
+		if s.subscribe(ctx, route, events, connected) {
+			connected = true
+			delay = time.Second
 		}
-		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return
-		case <-timer.C:
+		case <-time.After(delay):
+			delay = min(delay*2, 60*time.Second)
 		}
-		delay = min(delay*2, 60*time.Second)
+	}
+}
+
+// A subscription and its goroutines live for one socket. Reapply the bounded
+// history filter on reconnect. A Since cursor loses randomized NIP-59 times,
+// and synthetic EOSE can discard historical messages under load.
+func (s *ServiceChannel) subscribe(ctx context.Context, route *serviceRoute, events chan<- nostr.Event, reconnect bool) bool {
+	relay := nostr.NewRelay(context.Background(), route.url, nostr.RelayOptions{})
+	defer relay.Close() // Release the relay's context even when the handshake fails.
+	dial, cancel := context.WithTimeout(ctx, 7*time.Second)
+	err := relay.Connect(dial)
+	cancel()
+	if err != nil {
+		return false
+	}
+	sub, err := relay.Subscribe(relay.Context(), nostr.Filter{
+		Kinds: []nostr.Kind{nostr.KindGiftWrap}, Tags: nostr.TagMap{"p": {s.Connection.Service}}, Limit: 512,
+	}, nostr.SubscriptionOptions{MaxWaitForEOSE: math.MaxInt64})
+	if err != nil {
+		return false
+	}
+	defer sub.Unsub()
+	s.mu.Lock()
+	route.relay = relay
+	s.wakePublications()
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		route.relay = nil
+		s.mu.Unlock()
+	}()
+	if reconnect {
+		s.api.Hub.wake()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return true
+		case <-sub.Context.Done():
+			return true
+		case event, ok := <-sub.Events:
+			if !ok {
+				return true
+			}
+			select {
+			case events <- event:
+			case <-ctx.Done():
+				return true
+			}
+		}
 	}
 }
 
@@ -587,11 +601,12 @@ func (s *ServiceChannel) refuse(ctx context.Context, request wire.ServiceRequest
 	}
 }
 
+// Caller holds s.mu. Allocate a wake channel only when a publisher must wait.
 func (s *ServiceChannel) wakePublications() {
-	s.mu.Lock()
-	close(s.publicationWake)
-	s.publicationWake = make(chan struct{})
-	s.mu.Unlock()
+	if s.publicationWake != nil {
+		close(s.publicationWake)
+		s.publicationWake = nil
+	}
 }
 
 // Only watch dials. A route owns at most eight writes, each retaining a reference
@@ -604,11 +619,10 @@ func (s *ServiceChannel) publish(ctx context.Context, message *serviceMessage, r
 	}
 	targets := make([]target, 0, len(s.routes))
 	s.mu.Lock()
-	wake := s.publicationWake
 	if ctx.Err() == nil && time.Now().Before(deadline) && message.expires >= time.Now().Unix() {
 		for _, route := range s.routes {
-			relay, ok := s.pool.Relays.Load(route.url)
-			if !ok || relay == nil || !relay.IsConnected() || route.publications >= 8 || route.bytes+len(message.text) > serviceResultBytes {
+			relay := route.relay
+			if relay == nil || !relay.IsConnected() || route.publications >= 8 || route.bytes+len(message.text) > serviceResultBytes {
 				continue
 			}
 			route.publications++
@@ -616,10 +630,15 @@ func (s *ServiceChannel) publish(ctx context.Context, message *serviceMessage, r
 			targets = append(targets, target{route, relay})
 		}
 	}
-	s.mu.Unlock()
 	if len(targets) == 0 {
+		if s.publicationWake == nil {
+			s.publicationWake = make(chan struct{})
+		}
+		wake := s.publicationWake
+		s.mu.Unlock()
 		return wake, false
 	}
+	s.mu.Unlock()
 	if expires := time.Unix(message.expires+1, 0); expires.Before(deadline) {
 		deadline = expires
 	}
@@ -636,8 +655,7 @@ func (s *ServiceChannel) publish(ctx context.Context, message *serviceMessage, r
 				s.mu.Lock()
 				target.route.publications--
 				target.route.bytes -= len(message.text)
-				close(s.publicationWake)
-				s.publicationWake = make(chan struct{})
+				s.wakePublications()
 				s.mu.Unlock()
 				if success {
 					complete.Do(func() { close(done) })

@@ -21,10 +21,14 @@ func (s *ServiceChannel) MonitorReadiness(ctx context.Context) {
 		now := time.Now()
 		message := serviceFrames([]byte(randomToken()), "request", "", now.Unix()+40)
 		s.readiness.expected.Store(&message.group)
-		s.publish(ctx, message, s.secret.Public(), now.Add(5*time.Second))
+		wake, queued := s.publish(ctx, message, s.secret.Public(), now.Add(5*time.Second))
+		if queued {
+			wake = nil
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake: // Probe as soon as the first route can accept a write.
 		case <-ticker.C:
 		}
 	}
