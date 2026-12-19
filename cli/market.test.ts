@@ -7,33 +7,41 @@ import {wallet} from "../web/src/wallet/client";
 import {market,participantPage} from "./market";
 import {draftTerms,policyView,room} from "./market-view";
 
-test("draft pricing uses the currency precision, live policy and signed payment timers",()=>{
-  const args={role:"seller",currency:"EUR",amount:"102.50",minimum:"51.25",premium:"2.50",method:"sepa-instant,sepa"};
+test("an omitted premium uses the fixed market price adjustment for both ends of a range",()=>{
+  const policy={...labOfferPolicy,offerLimits:{...labOfferPolicy.offerLimits,minPremiumBps:250,maxPremiumBps:250}};
+  const args={role:"seller",currency:"eur",amount:"102.50",minimum:"51.25",method:"sepa-instant,sepa"};
   const rate=labRate("EUR");
-  const prepare=(change:Record<string,string>={})=>draftTerms({...args,...change},labOfferPolicy,rate,"sample");
+  const prepare=(change:Record<string,string>={})=>draftTerms({...args,...change},policy,rate,"sample");
   const terms=prepare();
+  assert.deepEqual(terms,prepare({premium:"2.50"}));
   assert.equal(terms.principal,"100000");
   assert.equal(terms.minimum,"50000");
   assert.equal(terms.premiumBps,250);
-  assert.equal(terms.fundingWindow,labOfferPolicy.fundingWindows.instant.default);
+  assert.equal(terms.publicDuration,policy.offerLimits.defaultListing);
+  assert.equal(terms.fundingWindow,policy.fundingWindows.instant.default);
   assert.deepEqual(terms.paymentOptions.map(p=>p.seconds),[21600,172800]);
+  for(const premium of ["0","2.49","2.51",""])assert.throws(()=>prepare({premium}),/premium/);
   assert.throws(()=>prepare({currency:"USD"}),/payment method/);
   assert.throws(()=>prepare({minimum:"200"}),/range/);
   assert.throws(()=>prepare({method:"sepa,sepa"}),/payment method/);
   assert.throws(()=>prepare({funding:"60"}),/windows/);
+  assert.throws(()=>prepare({duration:"60"}),/duration/);
   assert.throws(()=>prepare({amount:"120.555"}),/decimal/);
 });
 
 test("custom options preserve the signed name and use the current category window",()=>{
   const policy={...labOfferPolicy,offerLimits:{...labOfferPolicy.offerLimits,methods:["custom","sepa","ach"]},
-    paymentWindows:labOfferPolicy.paymentWindows.filter(rule=>rule.method!=="ach")};
+    paymentWindows:labOfferPolicy.paymentWindows.filter(rule=>rule.method!=="ach")
+      .map(rule=>rule.method==="custom"?{...rule,default:108000,chatSeconds:43200}:rule)};
   assert.deepEqual(policyView(policy,"USD").methods,["custom"]);
   const draft=(method:string)=>draftTerms({role:"buyer",amount:"100",currency:"EUR",description:"  Verify reference  ",method},
     policy,labRate("EUR"),"sample");
   const named=draft("custom:First\\, Last,sepa");
-  assert.deepEqual(named.paymentOptions.map(o=>o.method),["custom:First, Last","sepa"]);
+  assert.deepEqual(named.paymentOptions,[
+    {method:"custom:First, Last",class:"regular",seconds:108000,chatSeconds:43200},
+    {method:"sepa",class:"regular",seconds:172800,chatSeconds:undefined},
+  ]);
   assert.equal(named.contractDescription,"Verify reference");
-  assert.equal(named.paymentOptions[0].seconds,policy.paymentWindows.find(o=>o.method==="custom")?.default);
   for(const method of ["custom","custom:Bad|name","custom:Bank,custom:bank","ach","wise"])
     assert.throws(()=>draft(method));
 });

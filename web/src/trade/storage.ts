@@ -38,6 +38,20 @@ export async function rememberTrades(views:TradeView[]):Promise<void>{
     tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(tx.error);
   });
 }
+// A finalization can bundle both commands without an individual transport.
+// Check just their keys here. Follow-up rereads the current rows under admission.
+export async function hasPendingPayoutCommand(trade:string,actor:string):Promise<boolean>{
+  const database=await db();
+  return new Promise((resolve,reject)=>{
+    const tx=database.transaction("commands"),index=tx.objectStore("commands").index("pendingAction");
+    const keys=["prepared","complete"].map(action=>{
+      const prefix=["pending",action,trade,actor];
+      return index.getKey(IDBKeyRange.bound(prefix,[...prefix,"\uffff"]));
+    });
+    tx.oncomplete=()=>resolve(keys.some(key=>key.result!==undefined));
+    tx.onabort=()=>reject(tx.error);
+  });
+}
 // Filter before the bounded page, never after an origin-wide limit. The signed
 // actor scopes this trade to its account; retries may remove rows behind the cursor.
 export async function* pendingCommands<T>(scope:{trade?:string;actor?:string;action?:string;limit?:number}):AsyncGenerator<T>{

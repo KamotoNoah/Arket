@@ -54,9 +54,10 @@ export function minorText(minor:string,code:string) {
 }
 export type ExchangeRate=import("../api.gen").components["schemas"]["ExchangeRate"];
 export const CONTRACT_DESCRIPTION_LIMIT = 1000;
+export const trimContractDescription=(text:string)=>text.replace(/^[ \t\n]+|[ \t\n]+$/g,"");
 export function validContractDescription(text: unknown): text is string {
   return typeof text === "string" && !/[\u0000\r\uD800-\uDFFF]/u.test(text) &&
-    text === text.replace(/^[ \t\n]+|[ \t\n]+$/g, "") &&
+    text === trimContractDescription(text) &&
     Array.from(text).length <= CONTRACT_DESCRIPTION_LIMIT;
 }
 

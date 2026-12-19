@@ -1,3 +1,4 @@
+import {writeFile} from "node:fs/promises";
 import {test,expect} from "@playwright/test";
 import {createWallet,unlockWallet,setAutomaticSaleFunding} from "./helpers";
 import {navigate,confirmOffer,prepareOfferReview,openSettingsSection,chooseOfferCurrency,replaceOfferMethod} from "../../scripts/live-browser";
@@ -57,6 +58,42 @@ test("explicit settings retries repair invalid policy and a refused draft withou
   await confirmOffer(page);
   await expect(page.getByRole("complementary",{name:"Trade room"})).toBeVisible();
   expect(f.serviceCalls.filter(call=>call.action==="draft")).toHaveLength(2);
+  expect(f.calls.submitArk).toBe(0);
+ }finally{await f.close();}
+});
+
+test("the fixed premium prices both ends of the reviewed range and signs the mixed payment windows",async({page},info)=>{
+ test.setTimeout(60000);
+ const marketConfigFile=info.outputPath("market.json");
+ await writeFile(marketConfigFile,JSON.stringify({min_premium_bps:250,max_premium_bps:250}));
+ const f=await boardingFixture({marketConfigFile});
+ try{
+  await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
+  await page.getByRole("button",{name:"Create offer",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"Create an offer"});
+  const next=dialog.getByRole("button",{name:"Continue",exact:true});
+  await dialog.getByRole("radio",{name:/Sell Bitcoin/}).check();
+  await next.click();
+  const premium=dialog.getByLabel("Premium (%)",{exact:true});
+  await expect(premium).toHaveValue("2.5");
+  await expect(premium).not.toBeEditable();
+  await chooseOfferCurrency(dialog,"EUR");
+  await replaceOfferMethod(dialog,"SEPA Instant");
+  await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
+  await dialog.getByRole("option",{name:"SEPA transfer",exact:true}).click();
+  await dialog.getByRole("button",{name:"Amount range",exact:true}).click();
+  await dialog.getByLabel("Minimum amount (EUR)",{exact:true}).fill("51.25");
+  await dialog.getByLabel("Maximum amount (EUR)",{exact:true}).fill("102.50");
+  await expect(dialog).toContainText("50,000–100,000 sats");
+  await next.click();await next.click();await next.click();
+  await expect(dialog.locator(".offer-review-pricing")).toContainText("Premium+2.5%");
+  const draft=f.waitCommand("draft");
+  await confirmOffer(page);
+  const trade=await f.trade(JSON.parse((await draft).payload).command.trade_id);
+  const signed=JSON.parse(JSON.parse(trade.details!).makerConsent.command.payload);
+  expect(signed).toMatchObject({currency:"EUR",minimumFiat:"5125",fiat:"10250",minimum:"50000",principal:"100000",premiumBps:250,
+    directFunding:{fundingWindow:9000},paymentOptions:[{method:"sepa-instant",seconds:21600},{method:"sepa",seconds:172800}]});
+  expect(signed.directFunding).not.toHaveProperty("autoPairSellerMaxSats");
   expect(f.calls.submitArk).toBe(0);
  }finally{await f.close();}
 });

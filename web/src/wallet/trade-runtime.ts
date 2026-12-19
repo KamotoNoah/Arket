@@ -104,12 +104,11 @@ function payoutPhase(saved:SavedCommand){
   const {action}=saved.signed.command;
   if(action==="prepared"||action==="complete")return action;
 }
-export function pendingTradeCheck(saved:SavedCommand){
-  if(payoutPhase(saved))return "receipt";
+export function needsTradeDetails(saved:SavedCommand){
   // A restored reservation or standing claim can wait for its own retry
   // owner. Local attempts still need authenticated trade details.
-  if(saved.transport||!saved.signed.recovery||
-    !["pair_bond","renew_escrow","standing"].includes(saved.signed.command.action))return "details";
+  return !!saved.transport||!saved.signed.recovery||
+    !["pair_bond","renew_escrow","standing"].includes(saved.signed.command.action);
 }
 class SavedChatRefusal extends Error {}
 // Only a coordinator response whose disposition has committed locally can

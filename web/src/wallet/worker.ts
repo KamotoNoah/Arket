@@ -61,7 +61,7 @@ import type {BoardingInput} from "./boarding-recovery";
 import { ExitCollector } from "./exit-collector";
 import type {EscrowBinding} from "./contracts";
 import {tradeFollowUp,tradeRetention,failedTradeProgress,retainTradeFeedback,retainTradeContext as saveTradeContext} from "./trade-follow-up";
-import {tradeSession,tradeCommands,pendingTradeCheck,type SavedCommand} from "./trade-runtime";
+import {tradeSession,tradeCommands,needsTradeDetails,type SavedCommand} from "./trade-runtime";
 import {discoverMatch} from "./pending-takes";
 import {recipientRecoveryRequired,installTradeMember} from "./trade";
 import {closedTrade} from "../trade/view";
@@ -1053,11 +1053,9 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       const command=saved.signed.command,id=command.trade_id;
       if(ownActors.get(id)!==command.actor)continue;
       const {takeID,review}=discoverMatch(saved);
-      const check=pendingTradeCheck(saved);
-      if(review||!check)continue;
+      if(review||!needsTradeDetails(saved))continue;
       if(takeID)pendingTakes.push(takeID);
       pendingTradeIDs.push(id);
-      if(check==="receipt")tradeFollowUpFor(owner,session).expectReceipts(id);
       if(command.action==="chat"&&connection&&financialJournal&&recoveryReaders?.active&&outbox)
         trades().resumeChat(saved);
       if(offerAvailability(command.action))pendingAvailability.push({id,action:command.action,revision:command.expected_revision});
@@ -1889,7 +1887,8 @@ self.onmessage = (
       const trade=command.trade;
       if(trade.state==="matched")trading?.observeMatch(trade);
       observeTrade(trade);
-      tradeFollowUpFor(owner,session).observe(trade);
+      await tradeFollowUpFor(owner,session).observe(trade);
+      current();
       self.postMessage({id,result:{}});
     })().catch(()=>self.postMessage({id,error:"Could not retain this trade observation. Retry its saved record."}));
     return;

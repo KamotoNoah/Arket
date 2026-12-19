@@ -6,7 +6,7 @@ const fixtureChannel=serviceUnit((operation,options)=>serviceReply(operation,opt
 const access=async()=>fixtureChannel;
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
-import {pendingTradeCheck,tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
+import {needsTradeDetails,tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
 import {tradeFollowUp} from "./trade-follow-up";
 import {pendingTakeFor} from "./pending-takes";
 import {PairingObservationPending,type TradeProgress} from "./types";
@@ -1753,24 +1753,25 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
   let trade=currentTrade;
   if(reopen){
    await assert.rejects(session.action({trade,action:"sync"}),/Lost bundled finalization reply/);
-   session.close();
-   const reopened=new FinancialJournal(f.seller.accountID,f.seller.recovery);
-   session=openSession(reopened);
    const commands:SavedCommand[]=[];
    for await(const row of pendingCommands<SavedCommand>({trade:trade.id,actor:member.actor}))commands.push(row);
    assert.equal(commands.length,2);
+   assert.ok(commands.every(needsTradeDetails));
    const complete=commands.find(row=>row.signed.command.action==="complete")!;
+   session.close();
+   const reopened=new FinancialJournal(f.seller.accountID,f.seller.recovery);
+   session=openSession(reopened);
    const observation=t.mock.method(reopened,"observe",async(id:string)=>{assert.equal(id,prepared.id);return false;});
    const latest={...currentTrade,revision:"18"};
-   const queue:(()=>Promise<void>)[]=[],failures:unknown[]=[],completed:Trade[]=[];
-   const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>queue.push(work),sync:session.followTrade,
+   const failures:unknown[]=[],completed:Trade[]=[];
+   let work:Promise<void>|undefined;
+   const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:run=>{work=run();},sync:session.followTrade,
     failed:(_,error)=>failures.push(error),completed:result=>completed.push(result)});
    t.after(()=>worker.close());
    if(mode==="cold terminal receipts"){
     t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
-    for(const saved of commands)if(pendingTradeCheck(saved)==="receipt")worker.expectReceipts(trade.id);
-    worker.observe(latest);
-    await queue.shift()!();
+    // A one-shot trade show can be the only observation after reopening.
+    await worker.observe(latest);
     assert.match(String(failures[0]),/Waiting to verify the saved payout outputs/);
     assert.deepEqual(completed,[]);
    }else{
@@ -1783,8 +1784,10 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
    await journal.prepare(prepared.id,{stage:"observed",arkTxid:prepared.id});
    if(mode==="cold terminal receipts"){
     t.mock.timers.tick(500);
-    await queue.shift()!();
+    await work;
     assert.deepEqual(completed,[latest],"a recovered receipt cannot replace newer details");
+    await worker.observe(latest);
+    assert.deepEqual(completed,[latest],"saved receipts require no further checks");
    }else assert.deepEqual(await session.action({trade,action:"sync"}),currentTrade);
    for(const saved of commands){
     const done=await read<SavedCommand>("commands",saved.id);

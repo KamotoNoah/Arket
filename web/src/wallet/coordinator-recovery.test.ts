@@ -12,7 +12,7 @@ import {
   ArkAddress,collectContracts,contractSigner,
 } from "@arkade-os/sdk";
 import { serviceUnit } from "../../test/service-unit";
-import { pendingTradeCheck,tradeCommands,type SavedCommand } from "./trade-runtime";
+import { needsTradeDetails,tradeCommands,type SavedCommand } from "./trade-runtime";
 import { read,writeCommand } from "../trade/storage";
 import {
   receivingAddress,tradeCommandSlot,tradeCommandBytes,type TradeCommand,type TradeMember,
@@ -75,7 +75,7 @@ test("fresh standing restore retains the exact closure and its private blind",as
   assert.equal(checkpoints,1);
   const claim=await read<SavedCommand>("commands",tradeCommandSlot(command));
   assert.ok(claim);
-  assert.equal(pendingTradeCheck(claim),undefined);
+  assert.equal(needsTradeDetails(claim),false);
   assert.ok(!record.recovery.payload.includes(payload.blinded+payload.standing.box));
 });
 
@@ -391,8 +391,8 @@ for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of 
     assert.deepEqual((await EscrowReservations.open(restored.accountID,restored.recovery)).inputs,points);
     const saved=await read<SavedCommand>("commands",tradeCommandSlot(command));
     assert.ok(saved);
-    assert.equal(pendingTradeCheck(saved),undefined);
-    assert.equal(pendingTradeCheck({...saved,transport:{} as NonNullable<SavedCommand["transport"]>}),"details");
+    assert.equal(needsTradeDetails(saved),false);
+    assert.equal(needsTradeDetails({...saved,transport:{} as NonNullable<SavedCommand["transport"]>}),true);
     const calls:string[]=[];
     let refused=false;
     const channel=serviceUnit(async operation=>{

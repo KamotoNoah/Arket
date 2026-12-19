@@ -1,6 +1,7 @@
 import type {Trade} from "../protocol";
 import {checkpointTrade,details,type TradeDetails} from "../trade/model";
 import {followUpFor,retentionFor,syncOwner} from "../trade/follow-up";
+import {hasPendingPayoutCommand} from "../trade/storage";
 import type {BackupStatus} from "./backup-status";
 import {RecoveryOutbox} from "./recovery-outbox";
 import type {RecoveryReplicas} from "./recovery";
@@ -51,9 +52,29 @@ export function tradeFollowUp(options:{
   syncReady?:(id:string)=>void;
 }){
   const pending=new Map<string,{trade:Trade;failures:number;retryAt:number}>();
-  // An offline executor may first see the terminal revision on unlock.
-  // Only trades with local, unresolved commands need a receipt check then.
-  const receipts=new Set<string>();
+  // A direct trade read can be the first and only observation in a session.
+  // Share the local lookup and first passive attempt across duplicate reads.
+  type ReceiptCheck={trade:Trade;work:Promise<void>;finish?:()=>void};
+  const checks=new Map<string,ReceiptCheck>();
+  function checkReceipts(trade:Trade,actor:string){
+    const id=trade.id;
+    const check:ReceiptCheck={trade,work:hasPendingPayoutCommand(id,actor).then(found=>{
+      if(!found||checks.get(id)!==check)return;
+      pending.set(id,{trade:check.trade,failures:0,retryAt:0});
+      // A one-shot client closes the worker after the reply. Give the first
+      // attempt time to finish, without waiting for backoff or a busy wallet.
+      if(options.busy())return;
+      return new Promise<void>(resolve=>{
+        const timeout=setTimeout(resolve,10_000);
+        check.finish=()=>{clearTimeout(timeout);resolve();};
+        wake();
+      });
+    }).finally(()=>{
+      if(checks.get(id)===check)checks.delete(id);
+    })};
+    checks.set(id,check);
+    return check.work;
+  }
   // Live events normally rearm each replacement immediately. Keep only a
   // deadline and identity for the case where a batch completes without a hint.
   // Authenticated active snapshots rebuild this list on unlock and reconnect.
@@ -79,14 +100,14 @@ export function tradeFollowUp(options:{
       // A long outage can consume the queue authorization without any
       // change to the trade revision. Recheck on this existing timer.
       if(BigInt(latest.revision)===watch.revision&&followUpFor(latest,options.role(latest)).action!=="renew_escrow")return;
-      observe(latest);
+      schedule(latest);
       return;
     }
   }
   let deferred:string|undefined;
   let queued=false,closed=false;
   let timer:ReturnType<typeof setTimeout>|undefined;
-  let active:{id:string;progress?:TradeProgress}|undefined;
+  let active:{trade:Trade;progress?:TradeProgress}|undefined;
 
   // A payout or pairing can report its final stage inside sync. Publish that
   // stage with the checked result, once the latest observation is known.
@@ -96,7 +117,7 @@ export function tradeFollowUp(options:{
     const latest=pending.get(progress.id)?.trade;
     const revision=progress.trade?.revision??progress.revision;
     if(latest&&revision&&BigInt(revision)<BigInt(latest.revision))return false;
-    if(!active||active.id!==progress.id)return true;
+    if(!active||active.trade.id!==progress.id)return true;
     active.progress=progress;
     return progress.pending||!!progress.takeRecovery;
   }
@@ -126,7 +147,7 @@ export function tradeFollowUp(options:{
         const item=[...pending.values()].find(entry=>entry.retryAt<=Date.now());
         if(!item){await checkDue();return;}
         const trade=item.trade,started=Date.now();
-        active={id:trade.id};
+        active={trade};
         let result:Trade;
         try{
           result=await options.sync(trade);
@@ -137,6 +158,7 @@ export function tradeFollowUp(options:{
             if(item.trade===trade)item.retryAt=nextRetry(item.failures++);
             return;
           }
+          active.trade=result;
           const follow=followUpFor(result,options.role(result));
           trackRenewal(result,follow.watch);
           if(follow.action&&BigInt(result.revision)>BigInt(trade.revision)){
@@ -164,6 +186,10 @@ export function tradeFollowUp(options:{
         if(!completion?.takeRecovery)
           options.completed?.(result,!completion?.pending&&completion?.trade?.revision===result.revision?completion.stage:undefined);
       }finally{
+        // A newer observation during sync still needs its own attempt unless
+        // the result already covered it.
+        const check=active&&checks.get(active.trade.id);
+        if(active&&check&&covers(active.trade,check.trade))check.finish?.();
         active=undefined;
         queued=false;
         wake();
@@ -171,16 +197,17 @@ export function tradeFollowUp(options:{
     });
   }
 
-  function observe(trade:Trade,existingOnly=false){
+  function schedule(trade:Trade,source:"details"|"start"|"existing"="start"){
     if(closed)return;
-    const old=pending.get(trade.id),watch=watches.get(trade.id);
+    const old=pending.get(trade.id),watch=watches.get(trade.id),check=checks.get(trade.id);
     // An earlier match reply can outlive the work queue and reach a renewed escrow.
-    if(old&&BigInt(trade.revision)<=BigInt(old.trade.revision)||watch&&BigInt(trade.revision)<watch.revision)return;
+    if(old&&BigInt(trade.revision)<=BigInt(old.trade.revision)||watch&&BigInt(trade.revision)<watch.revision||
+       check&&BigInt(trade.revision)<=BigInt(check.trade.revision))return check?.work;
     const role=options.role(trade);
     if(!role)return;
     const follow=followUpFor(trade,role);
-    const checkReceipts=!existingOnly&&receipts.delete(trade.id);
     trackRenewal(trade,follow.watch);
+    if(check)check.trade=trade;
     if(old){
       // Both sides still say "matched" when the paired output arrives.
       // Backoff for an absent output must not delay the buyer's next approval.
@@ -192,32 +219,42 @@ export function tradeFollowUp(options:{
       }
       old.trade=trade;
     }else{
-      if(existingOnly||!follow.start&&!checkReceipts){
+      if(source==="existing"||!follow.start){
         if(options.checkRenewal)wake();
+        if(check)return check.work;
+        const actor=role===trade.maker_role?trade.maker:trade.taker;
+        if(source==="details"&&trade.details&&actor)return checkReceipts(trade,actor);
         return;
       }
+      // Active work already reconciles receipts under wallet admission.
+      checks.delete(trade.id);
       pending.set(trade.id,{trade,failures:0,retryAt:follow.retryAt});
     }
     wake();
+    return check?.work;
   }
 
   function defer(trade:Trade):never{
     const role=options.role(trade);
-    if(role&&syncOwner(trade,role)==="worker")observe(trade);
+    if(role&&syncOwner(trade,role)==="worker")schedule(trade);
     else if(!closed)deferred=trade.id;
     throw new FinancialBusy("Waiting for the current wallet operation before verifying this trade. Saved work is unchanged.");
   }
 
   return {
-    observe,
+    observe:(trade:Trade)=>schedule(trade,"details"),
     pendingTrade:(id:string)=>pending.get(id)?.trade,
     acceptProgress,
-    expectReceipts:(id:string)=>{if(!closed)receipts.add(id);},
     // Act on an approval receipt without waiting for a projection round trip.
-    update:(trade:Trade,action?:TradeActionRequest["action"])=>observe(trade,action!=="release"&&action!=="refund"),
+    update:(trade:Trade,action?:TradeActionRequest["action"])=>schedule(trade,action==="release"||action==="refund"?"start":"existing"),
     defer,
     wake,
-    close(){closed=true;active=undefined;deferred=undefined;clearTimeout(timer);pending.clear();watches.clear();receipts.clear();},
+    close(){
+      closed=true;active=undefined;deferred=undefined;clearTimeout(timer);
+      pending.clear();watches.clear();
+      for(const check of checks.values())check.finish?.();
+      checks.clear();
+    },
   };
 }
 

@@ -69,6 +69,8 @@ Offer amounts use decimal fiat units. Use the payment method IDs and limits retu
 ./arket-cli offer publish ID
 ```
 
+Omit `--premium` to use the permitted percentage closest to zero. If the market fixes the premium at 2.5%, the CLI uses 2.5% automatically and rejects an explicit `--premium 0`.
+
 As a taker, use `offer take ID` with `--amount` for a range and `--method` to choose among methods. Review the terms and funding before accepting. Use `trades` for your active offers and trades, `trades --history true` for older ones and `--after CURSOR` to follow a returned `next` cursor.
 
 1. Open `trade show ID` after each step. Its `next` and `actions` depend on your role and the current state. Use `trade lock ID` when the seller must fund and `trade sync ID` to continue saved funding, authorization or settlement. Both participants may need to sync.

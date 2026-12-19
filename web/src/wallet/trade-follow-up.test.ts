@@ -1,8 +1,10 @@
 import {setImmediate} from "node:timers/promises";
 import test from "node:test";
 import assert from "node:assert/strict";
+import "fake-indexeddb/auto";
 import {escrowRenewalPolicy,type TradeDetails} from "../trade/model";
-import type {Trade} from "../protocol";
+import {COORDINATOR,NETWORK,type Trade} from "../protocol";
+import {writeCommand} from "../trade/storage";
 import {LAB_TIME,labFixture,labRate,type SceneID} from "../dev/trade-scenes";
 import {ownedTrades} from "../trade/owned-trades";
 import {participantRole} from "../trade/lifecycle";
@@ -94,24 +96,121 @@ test("only authenticated details wake the buyer for an uncovered payout without 
   }
 });
 
-test("only unresolved finalizations need a receipt check on a cold terminal projection",async()=>{
-  const queue:(()=>Promise<void>)[]=[],calls:string[]=[];
-  const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>queue.push(work),
-    failed:(_,error)=>{throw error;},sync:async value=>{calls.push(value.id);return value;}});
-  const projection=ownedTrades({publish:()=>{},notifyWorker:async value=>worker.observe(value)});
+function terminal(){
+  return {...trade(crypto.randomUUID(),"8"),state:"completed" as const,maker_role:"seller" as const,maker:"seller-actor",taker:"buyer-actor",details:"{}"};
+}
+function saveCommand(row:Trade,action:string,actor=row.maker,status:"pending"|"done"="pending"){
+  return writeCommand({id:[row.id,actor,action].join(":"),status,
+    signed:{command:{network:NETWORK,coordinator:COORDINATOR,trade_id:row.id,actor,action}}},()=>{});
+}
+
+for(const action of ["prepared","complete"])test(`cold trade details find only the actor's pending ${action} command`,async()=>{
+  const interrupted=terminal(),other=terminal(),calls:string[]=[];
+  await saveCommand(other,action,other.taker);
+  await saveCommand(other,action,other.maker,"done");
+  await saveCommand(other,"chat");
+  await saveCommand(interrupted,action);
+  const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>{void work();},
+    failed:(_,error)=>{throw error;},sync:async value=>{
+      calls.push(value.id);await saveCommand(value,action,value.maker,"done");return value;
+    }});
+  const notices:Promise<void>[]=[];
+  const projection=ownedTrades({publish:()=>{},notifyWorker:async value=>{
+    const notice=Promise.resolve(worker.observe(value));
+    notices.push(notice);await notice;
+  }});
   try{
-    worker.expectReceipts("interrupted");
-    for(const id of ["other","interrupted"]){
-      const done={...trade(id,"8"),state:"completed" as const,details:"{}"};
-      projection.apply("cache",[done]);
-      assert.equal(queue.length,0);
-      projection.apply("detail",[done]);
-      while(queue.length)await queue.shift()!();
-      worker.observe(done);
-      assert.equal(queue.length,0);
-    }
-    assert.deepEqual(calls,["interrupted"]);
+    projection.apply("cache",[other,interrupted]);
+    projection.apply("page",[{...interrupted,details:undefined}]);
+    assert.equal(notices.length,0);
+    projection.apply("detail",[other,interrupted]);
+    await Promise.all([...notices,worker.observe(interrupted)]);
+    await worker.observe(interrupted);
+    assert.deepEqual(calls,[interrupted.id]);
+    assert.equal(worker.pendingTrade(interrupted.id),undefined);
   }finally{worker.close();}
+});
+
+test("a newer observation shares a pending receipt lookup and a busy wallet defers its check",async()=>{
+  const done=terminal(),newer={...done,revision:"9"},queue:(()=>Promise<void>)[]=[],calls:Trade[]=[];
+  await saveCommand(done,"prepared");
+  await saveCommand(done,"complete");
+  let busy=true;
+  const worker=tradeFollowUp({role:()=>"seller",busy:()=>busy,enqueue:work=>queue.push(work),
+    failed:(_,error)=>{throw error;},sync:async value=>{calls.push(value);return value;}});
+  try{
+    await Promise.all([worker.observe(done),worker.observe(newer),worker.observe(done)]);
+    assert.equal(queue.length,0);
+    assert.equal(worker.pendingTrade(done.id),newer);
+    busy=false;worker.wake();
+    await queue.shift()!();
+    assert.deepEqual(calls,[newer]);
+    assert.equal(queue.length,0);
+  }finally{worker.close();}
+});
+
+test("direct readers wait for the newest receipt check when an older attempt falls behind",async()=>{
+  const done=terminal(),newer={...done,revision:"9"},calls:Trade[]=[];
+  await saveCommand(done,"complete");
+  const queue:(()=>Promise<void>)[]=[];
+  let ready!:()=>void;
+  const admitted=new Promise<void>(resolve=>{ready=resolve;});
+  const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>{queue.push(work);ready();},
+    failed:(_,error)=>{throw error;},sync:async value=>{calls.push(value);return value;}});
+  try{
+    const first=worker.observe(done);
+    await admitted;
+    const attempt=queue.shift()!();
+    const second=worker.observe(newer);
+    assert.equal(second,first);
+    let settled=false;
+    void first!.then(()=>{settled=true;});
+    await attempt;
+    await setImmediate();
+    assert.equal(settled,false);
+    await queue.shift()!();
+    await first;
+    assert.deepEqual(calls,[done,newer]);
+    assert.equal(queue.length,0);
+  }finally{worker.close();}
+});
+
+test("a slow receipt check stays queued after the direct read times out",async t=>{
+  const done=terminal();
+  await saveCommand(done,"prepared");
+  t.mock.timers.enable({apis:["setTimeout"]});
+  let ready!:()=>void;
+  const admitted=new Promise<void>(resolve=>{ready=resolve;});
+  const queue:(()=>Promise<void>)[]=[];
+  const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>{queue.push(work);ready();},
+    failed:(_,error)=>{throw error;},sync:async value=>value});
+  try{
+    const read=worker.observe(done);
+    await admitted;
+    t.mock.timers.tick(10_000);
+    await read;
+    assert.equal(worker.pendingTrade(done.id),done);
+    await queue.shift()!();
+    assert.equal(worker.pendingTrade(done.id),undefined);
+  }finally{worker.close();}
+});
+
+test("a closed session cannot admit a late receipt lookup or hold a one-shot reader",async()=>{
+  const done=terminal();
+  await saveCommand(done,"complete");
+  for(const queued of [false,true]){
+    let ready!:()=>void;
+    const admitted=new Promise<void>(resolve=>{ready=resolve;});
+    const queue:(()=>Promise<void>)[]=[];
+    const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>{queue.push(work);ready();},
+      failed:()=>assert.fail(),sync:()=>assert.fail("closed worker checked receipts")});
+    const read=worker.observe(done);
+    if(queued)await admitted;
+    worker.close();
+    await read;
+    assert.equal(queue.length,Number(queued));
+    if(queued)await queue.shift()!();
+  }
 });
 
 test("a summary between details preserves the worker's last outstanding receipt check",async()=>{

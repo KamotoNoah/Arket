@@ -1,50 +1,32 @@
 import type {Trade} from "../web/src/protocol";
 import {details,roleOf,canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,earlyReturnSummary,escrowRenewalPolicy,rulingSigner,rulingUsesBitcoin,type TradeDetails} from "../web/src/trade/model";
 import {chatReadable,chatWritable,closedTrade,estimatedTrade} from "../web/src/trade/view";
-import {currencyInfo,currencyMinor,minorText,parsePremium,paymentMethods,satsForFiat,validContractDescription,validPaymentMethods,type ExchangeRate,type OfferTerms} from "../web/src/trade/catalog";
-import {makerFundingPolicy,methodAvailable,offerPaymentSchedule,chatDeadline} from "../web/src/trade/payment-timing";
-import {allowed,listingPolicyIssue,type OfferTimingPolicy} from "../web/src/trade/offer-limits";
-import {allocateContributions,DEFAULT_ECONOMICS,tradeRange} from "../web/src/trade/terms";
+import {currencyInfo,minorText,type ExchangeRate,type OfferTerms} from "../web/src/trade/catalog";
+import {availableOfferMethods,offerDraft} from "../web/src/trade/offer-draft";
+import {chatDeadline} from "../web/src/trade/payment-timing";
+import {allowed,type OfferTimingPolicy} from "../web/src/trade/offer-limits";
+import {allocateContributions} from "../web/src/trade/terms";
 import {rotationTarget,sellerFunded} from "../web/src/trade/lifecycle";
 import {fundingReviewState,tradeSigningDiagram,type TradeReview} from "../web/src/trade/signing";
 
 export function policyView(policy:OfferTimingPolicy,currency?:string){
-  const {offerLimits:limits,economics,fundingWindows,swiftProfiles}=policy;
+  const {offerLimits:limits,economics,fundingWindows}=policy;
   if(currency&&(!currencyInfo(currency)||!allowed(limits.currencies,currency)))
     throw new Error("Choose a currency available for new offers.");
-  const windows=new Set(policy.paymentWindows.map(rule=>rule.method));
-  const methods=paymentMethods.map(m=>m.id).filter(id=>windows.has(id)&&allowed(limits.methods,id)&&
-    (!currency||methodAvailable(id,currency,swiftProfiles)));
+  const methods=[...availableOfferMethods(policy,currency)];
   return {limits,economics,methods,fundingWindows,
     customMethod:methods.includes("custom")?"Use custom:Name and escape literal commas as \\, when creating an offer.":undefined};
 }
 
-// Keep currency precision, timing and admissible amounts identical to the web wizard.
 export function draftTerms(args:Record<string,string>, policy:OfferTimingPolicy, rate:ExchangeRate, appearance:string):OfferTerms{
-  const {role}=args,contractDescription=args.description?.replace(/^[ \t\n]+|[ \t\n]+$/g,"")||undefined;
+  const {role,description,amount,minimum,premium}=args;
   if(role!=="buyer"&&role!=="seller")throw new Error("Choose buyer or seller.");
   const currency=args.currency.toUpperCase(),methods=args.method.split(/(?<!\\),/).map(id=>id.trim().replaceAll("\\,",","));
-  const {offerLimits:limits,swiftProfiles}=policy;
-  const premiumBps=parsePremium(args.premium??"0"),publicDuration=Number(args.duration??limits.defaultListing);
-  const issue=listingPolicyIssue(limits,currency,methods,premiumBps,publicDuration);
-  if(issue)throw new Error(issue);
-  if(!validPaymentMethods(methods)||methods.some(m=>!methodAvailable(m,currency,swiftProfiles)))
-    throw new Error("Choose available payment method IDs from market policy.");
-  const swift=methods.includes("swift")?swiftProfiles?.find(p=>p.currency===currency):undefined;
-  const {paymentOptions}=offerPaymentSchedule(methods,{},policy.paymentWindows,swift);
-  const windows=makerFundingPolicy(methods,policy),fundingWindow=Number(args.funding??windows?.default);
-  if(paymentOptions.length!==methods.length||!windows?.choices.includes(fundingWindow))
-    throw new Error("Choose supported payment and funding windows.");
-  if(!validContractDescription(contractDescription??""))throw new Error("Use up to 1,000 characters of plain text for the description.");
-  const fiat=currencyMinor(args.amount,currency),minimumFiat=currencyMinor(args.minimum??args.amount,currency);
-  if(BigInt(minimumFiat)>BigInt(fiat)||BigInt(fiat)>BigInt(limits.maxFiatMinor))throw new Error("Check the fiat range against market policy.");
-  if(rate.currency!==currency)throw new Error("The currency changed. Review the offer again.");
-  const minimum=satsForFiat(minimumFiat,rate,premiumBps),principal=satsForFiat(fiat,rate,premiumBps);
-  const economics=policy.economics??DEFAULT_ECONOMICS;
-  if(BigInt(minimum)<BigInt(economics.minSats)||BigInt(principal)>BigInt(economics.maxSats))
-    throw new Error("Choose an amount worth "+tradeRange(economics)+" at the offer price.");
-  return {role,contractDescription,currency,paymentOptions,swift,premiumBps,publicDuration,fundingWindow,appearance,rate,
-    fiat,minimumFiat,minimum,principal,reserve:policy.escrowReserve,economics:policy.economics};
+  return offerDraft(policy,{currency,methods,description}).terms({
+    role,appearance,rate,amount,minimum,premium,
+    publicDuration:args.duration===undefined?undefined:Number(args.duration),
+    fundingWindow:args.funding===undefined?undefined:Number(args.funding),
+  });
 }
 
 // Only these display fields leave the browser. A full trade includes signed

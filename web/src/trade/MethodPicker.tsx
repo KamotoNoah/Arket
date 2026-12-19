@@ -3,10 +3,10 @@ import {Check,ChevronDown,Search} from "lucide-react";
 import {Button,Field} from "../ui/controls";
 import {feedbackCue} from "../ui/feedback";
 import {paymentMethod,paymentMethodLabel} from "./catalog";
-import {allowed,type OfferTimingPolicy} from "./offer-limits";
+import type {OfferTimingPolicy} from "./offer-limits";
 import {CUSTOM_NAME_LIMIT,customPaymentID,customPaymentName} from "./payment-id";
 import {paymentMethodsForCurrency} from "./payment-order";
-import {methodAvailable} from "./payment-timing";
+import {availableOfferMethods} from "./offer-draft";
 import {MethodAsset} from "./PaymentMethod";
 
 type Props = {
@@ -23,14 +23,12 @@ export function MethodPicker({value,currency,policy,onChange}:Props) {
   const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null);
   const input=useRef<HTMLInputElement>(null),listID=useId();
   const open=mode!=="closed";
-  const {offerLimits:limits,swiftProfiles,paymentWindows}=policy;
-  const enabled=new Set(paymentWindows.map(rule=>rule.method));
-  const available=(id:string)=>enabled.has(id)&&allowed(limits.methods,id)&&methodAvailable(id,currency,swiftProfiles);
-  const customAllowed=available("custom");
-  const full=value.length>=limits.maxMethods;
+  const available=availableOfferMethods(policy,currency);
+  const customAllowed=available.has("custom");
+  const full=value.length>=policy.offerLimits.maxMethods;
   const q=query.trim().toLowerCase();
   const named=value.filter(id=>customPaymentName(id)).map(id=>paymentMethod(id)!);
-  const catalog=paymentMethodsForCurrency(currency).filter(item=>item.id!=="custom"&&available(item.id));
+  const catalog=paymentMethodsForCurrency(currency).filter(item=>item.id!=="custom"&&available.has(item.id));
   const filtered=[...named,...catalog].filter(item=>!q||item.name.toLowerCase().includes(q)||item.id.includes(q));
 
   useEffect(()=>{
@@ -99,7 +97,7 @@ export function MethodPicker({value,currency,policy,onChange}:Props) {
       <span className="method-trigger-assets" aria-hidden="true">{value.slice(0,2).map(id=><MethodAsset key={id} id={id}/>)}</span>
       <span className="method-trigger-text">
         <strong>{value.map(paymentMethodLabel).join(", ")||"Select payment methods"}</strong>
-        <small>{value.length?`${value.length} of ${limits.maxMethods} selected`:limits.maxMethods===1?"Choose one":`Choose up to ${limits.maxMethods}`}</small>
+        <small>{value.length?`${value.length} of ${policy.offerLimits.maxMethods} selected`:policy.offerLimits.maxMethods===1?"Choose one":`Choose up to ${policy.offerLimits.maxMethods}`}</small>
       </span>
       <ChevronDown className="method-chev" aria-hidden="true"/>
     </button>

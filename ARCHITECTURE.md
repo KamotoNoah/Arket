@@ -190,6 +190,7 @@ observations before Activity reports broadcast or confirmation.
 | Coordinator input reservations for writer dispatch, seller pairing, Bitcoin disputes, ruling retirement and renewal sponsors | `server/internal/store/trade_inputs.go` |
 | Interrupted escrow renewal and registration checkpoints | `server/internal/httpapi/renewal_recovery.go`, `server/internal/store/trade.go` |
 | Listing reads, availability and the public offline cache | `web/src/trade/listings.ts` |
+| Offer defaults, pricing and payment windows for the wizard and CLI | `web/src/trade/offer-draft.ts` |
 | Private trade projection and worker notifications | `web/src/trade/owned-trades.ts` |
 | Observer read coalescing, retries and warnings | `web/src/trade/market-reads.ts` |
 | Trade room progress, chat hints and action controls | `web/src/trade/room-view.ts` |
@@ -293,6 +294,12 @@ preset, backup and activity components with non-payable fixtures and injected in
 actions. It never imports the wallet client at runtime or opens storage; its CSP blocks
 workers and API/provider/relay connections while allowing local artwork, and only the lab
 entry can be framed by its own origin.
+
+[Offer drafting](web/src/trade/offer-draft.ts) applies the current market policy to
+the maker's selections and prices both ends of the range at the same rate. The
+wizard and CLI use the permitted premium closest to zero when the maker omits
+it. An explicit zero must pass the same checks as any other premium. The callers
+parse their inputs and collect funding consent separately.
 
 `OfferPresets` owns collection editing and retry feedback. `OfferWizard` applies presets
 to the current offer draft. Presets use account-scoped encrypted settings (`offerPresets`
@@ -526,8 +533,11 @@ remains usable when they leave:
   before accepting the completion receipt.
 - `tradeCommands` in `web/src/wallet/trade-runtime.ts` handles the individual
   receipts for `prepared` and `complete`, including commands sent together
-  without their own transport record. Unlock flags these trades for checking
-  even after a terminal update. Passive follow-up and active sync use the same
+  without their own transport record. The unlock scan finds older trades that
+  need details. When authenticated details arrive directly, wallet follow-up
+  checks the pending command index for that trade and actor even after a
+  terminal update. A one-shot reader waits up to ten seconds for the first
+  passive attempt if the wallet is free. Passive follow-up and active sync use the same
   receipt checks. A missing receipt retires a command only after an authenticated
   trade in the same generation advances past its signed revision. Passive
   follow-up never dispatches a command.

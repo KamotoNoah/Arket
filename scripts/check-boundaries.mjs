@@ -151,6 +151,7 @@ export function checkBoundaries(sources, options = compilerOptions) {
     "web/src/trade/update-view.ts",
     "web/src/trade/terms.ts",
     "web/src/trade/catalog.ts",
+    "web/src/trade/offer-draft.ts",
     "web/src/trade/rates.ts",
     "web/src/trade/signatures.ts",
     "web/src/trade/standing.ts",
