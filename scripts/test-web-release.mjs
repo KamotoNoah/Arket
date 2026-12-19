@@ -3,8 +3,34 @@ import {mkdtemp,readFile,rm,readdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
+import {brotliDecompressSync,gunzipSync} from "node:zlib";
 import {chromium} from "@playwright/test";
 
+async function localEntry(){
+  try{return await readFile("web/dist/index.html");}
+  catch(error){if(error.code!=="ENOENT")throw error;}
+}
+
+async function checkAssets(root){
+  const files=await readdir(root,{recursive:true});
+  for(const name of ["index.html","admin.html","exit-verify.wasm","wasm_exec.js"])
+    assert.ok(files.includes(name),`Missing release asset ${name}`);
+  assert.ok(!files.includes("trade-lab.html"));
+  for(const extension of [".br",".gz"]){
+    const decode=extension===".br"?brotliDecompressSync:gunzipSync;
+    const compressed=files.filter(name=>name.endsWith(extension));
+    for(const kind of [".js",".css",".wasm",".svg"])
+      assert.ok(compressed.some(name=>name.endsWith(kind+extension)),`No ${kind} assets with ${extension} compression`);
+    for(const name of compressed){
+      const bytes=await readFile(join(root,name));
+      const original=await readFile(join(root,name.slice(0,-extension.length)));
+      assert.ok(bytes.length<original.length,`Unnecessary compressed asset: ${name}`);
+      assert.ok(decode(bytes).equals(original),`Stale compressed asset: ${name}`);
+    }
+  }
+}
+
+const initialEntry=await localEntry();
 const profiles=process.env.ARKET_RELEASE_PROFILES?JSON.parse(process.env.ARKET_RELEASE_PROFILES):{
   mutinynet:{origin:"https://mutinynet.market.example",network:"mutinynet",coordinator:"arket-local-v1",service:"34".repeat(32)},
   mainnet:{origin:"https://market.example",network:"mainnet",coordinator:"arket-mainnet-v1",service:"12".repeat(32)},
@@ -30,14 +56,13 @@ try{
       assert.throws(()=>execFileSync(join(dir,archive,"arket"),["-release-profile",...mismatch],{stdio:"pipe"}));
     }
     webDirs[name]=join(dir,archive,"web");
-    const files=await readdir(webDirs[name]);
-    assert.ok(files.includes("admin.html"));
-    assert.ok(!files.includes("trade-lab.html"));
+    await checkAssets(webDirs[name]);
+    assert.deepEqual(await localEntry(),initialEntry,"Release package overwrote the local preview");
     assert.throws(()=>execFileSync(join(dir,archive,"arket"),["-trade-lab"],{stdio:"pipe",timeout:3000}),/Trade Lab runs separately/);
   }
   const previewDir=join(dir,"proxy-preview");
   execFileSync("node_modules/.bin/vite",["build","--config","web/vite.config.ts","--outDir",previewDir],{
-    env:{...process.env,ARKET_WEB_PROXY_PREVIEW:JSON.stringify(proxyPreview)},stdio:"pipe",
+    env:{...process.env,ARKET_WEB_RELEASE:undefined,ARKET_WEB_PROXY_PREVIEW:JSON.stringify(proxyPreview)},stdio:"pipe",
   });
   browser=await chromium.launch({executablePath:process.env.ARKET_CHROMIUM});
   for(const [name,release] of Object.entries(profiles)){

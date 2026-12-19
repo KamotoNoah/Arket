@@ -172,7 +172,7 @@ Run `unset ARKET_WEB_RELEASE` before returning to local development.
 `coordinator`, `service` and `relays`. A missing response or identity mismatch blocks
 startup, including offline unlock. Installed apps carry their own descriptors.
 
-For a Mutinynet preview behind an [HTTPS reverse proxy](#dashboard-and-https), set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and `service` and run `npm run build`. The build pins the service identity and uses the browser's HTTPS origin to fetch `/service.json` and connect to `/relay`. If the backup relay uses a separate canonical address for owner authentication, set `backupAuthRelay` in the same JSON to its configured NIP-42 service URL. This build also supports local loopback over HTTP.
+For a Mutinynet preview behind an [HTTPS reverse proxy](#dashboard-and-https), set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and `service` and run `npm run build`. The build pins the service identity and uses the browser's HTTPS origin to fetch `/service.json` and connect to `/relay`. If the backup relay uses a separate canonical address for owner authentication, set `backupAuthRelay` in the same JSON to its configured NIP-42 service URL. This build also supports local loopback over HTTP. With that setting, `npm run package` produces a separate archive ending in `-mutinynet-preview.tar.gz`.
 
 ## Build and run the app bundle
 
@@ -202,7 +202,7 @@ The coordinator checks both values on startup.
 1. With [the release JSON](#build-a-pinned-browser-release) exported, run `npm run package`.
    The packager builds the web app and coordinator for the same network and writes the
    archive and checksum under `.local/`. Use the file ending in `-mainnet.tar.gz` for
-   real trades. The test archive ends in `-mutinynet.tar.gz`.
+   real trades. The test archive ends in `-mutinynet.tar.gz`. Packaging a pinned release or a proxy preview leaves the local `web/dist` frontend unchanged.
 2. Verify the matching checksum with `sha256sum --check "$archive.sha256"` in the
    archive directory, with `archive` set to the downloaded filename. Extract it and run `./arket -release-profile` inside the bundle.
    Expect `mainnet arket-mainnet-v1` or `mutinynet arket-local-v1`.

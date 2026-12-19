@@ -23,15 +23,23 @@ if [[ -n ${ARKET_WEB_RELEASE:-} ]]; then
   pin=$(node -p 'Buffer.from(process.env.ARKET_WEB_RELEASE).toString("base64")')
   link_flags+=" -X main.packagedDescriptor=$pin"
   suffix="-$network"
+elif [[ -n ${ARKET_WEB_PROXY_PREVIEW:-} ]]; then
+  suffix="-mutinynet-preview"
 fi
-npm run build
 mkdir -p .local
 staging=$(mktemp -d .local/package.XXXXXX)
 trap 'rm -rf "$staging"' EXIT
 name="arket-$(node -p 'JSON.parse(require("fs").readFileSync("package.json", "utf8")).version')-$(go env GOOS)-$(go env GOARCH)$suffix"
 mkdir -p "$staging/$name/bin"
-(cd server && go build "${build_tags[@]}" -trimpath -ldflags="$link_flags" -o "../$staging/$name/bin/arket" ./cmd/arket)
 if [[ -n "$suffix" ]]; then
+  # Never replace the local preview or another network's assets while packaging.
+  npm run build -- --outDir "$PWD/$staging/$name/web"
+else
+  npm run build
+  cp -R web/dist "$staging/$name/web"
+fi
+(cd server && go build "${build_tags[@]}" -trimpath -ldflags="$link_flags" -o "../$staging/$name/bin/arket" ./cmd/arket)
+if [[ -n ${ARKET_WEB_RELEASE:-} ]]; then
   expected=$(node -p 'const p=JSON.parse(process.env.ARKET_WEB_RELEASE); p.network+" "+p.coordinator')
   [[ $("$staging/$name/bin/arket" -release-profile) == "$expected" ]] || { echo "Coordinator identity differs from browser release" >&2; exit 1; }
 fi
@@ -39,7 +47,6 @@ cp web/admin-case.cjs "$staging/$name/admin-case.cjs"
 cp market.example.jsonc "$staging/$name/"
 mkdir -p "$staging/$name/docs"
 cp docs/market-prices.md "$staging/$name/docs/"
-cp -R web/dist "$staging/$name/web"
 node scripts/package-js-notices.mjs "$staging/$name/JS-NOTICES.txt"
 node scripts/package-go-notices.mjs "$staging/$name/GO-NOTICES.txt" "${build_tags[@]}"
 cp LICENSE "$staging/$name/LICENSE"

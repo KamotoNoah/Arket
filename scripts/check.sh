@@ -3,12 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/test-services.sh
 start_test_services
-node --test scripts/qualify.test.mjs scripts/native-bootstrap.test.mjs
+node --test scripts/qualify.test.mjs scripts/native-*.test.mjs
 node scripts/check-chain-profiles.mjs
 npm run generate
 build_boarding_fixture
 npm test
 npm run package
+npm run build:cli
 npm run test:cli
 # Go's cache does not track the TypeScript fixtures launched by Go tests.
 (cd server && go test -race -count=1 ./...)

@@ -9,8 +9,15 @@ done
 source scripts/test-services.sh
 if [[ -z ${ARKET_TEST_DATABASE_URL:-} || -z ${ARKET_SERVICE_RELAYS:-} ]]; then
   start_test_services
-  if [[ ! -s web/dist/index.html || ! -s web/public/exit-verify.wasm || ! -s web/public/wasm_exec.js || -n "$(find web/src -newer web/dist/index.html -print -quit 2>/dev/null)" ]]; then
-    npm run build
+  # A pinned or proxied dist has no Trade Lab. Local fixtures need all entries
+  # from the current source, including shared data and copied public files.
+  inputs=(web/src web/public web/*.ts web/*.html package{,-lock}.json native/notice-content.json
+    server/internal/market/catalog.json server/internal/httpapi/admin-actions.json
+    server/cmd/exitverify scripts/build-exit.sh)
+  if [[ ! -s web/dist/index.html || ! -s web/dist/admin.html || ! -s web/dist/trade-lab.html ||
+        ! -s web/public/exit-verify.wasm || ! -s web/public/wasm_exec.js ||
+        -n "$(find "${inputs[@]}" -newer web/dist/index.html -print -quit)" ]]; then
+    (unset ARKET_WEB_RELEASE ARKET_WEB_PROXY_PREVIEW; npm run build)
   fi
 fi
 
