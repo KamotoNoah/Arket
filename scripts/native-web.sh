@@ -54,9 +54,11 @@ native_path_flags() {
 
 build_linux_desktop() {
   local flags
-  flags=$(native_path_flags)
-  build_native_release cargo --config "target.'cfg(target_os = \"linux\")'.rustflags=$flags" \
-    build --locked --release --manifest-path native/Cargo.toml || return
+  flags=$(native_path_flags) || return
+  local cargo=(cargo --config "target.'cfg(target_os = \"linux\")'.rustflags=$flags")
+  local profile=(--locked --release --manifest-path native/Cargo.toml)
+  build_native_release "${cargo[@]}" build "${profile[@]}" || return
+  build_native_release "${cargo[@]}" test "${profile[@]}" --bins || return
   local dest="${CARGO_TARGET_DIR:-native/target}/release"
   install -m 755 native/install-links.sh "$dest/install-links.sh"
   install -m 644 native/icons/icon.png "$dest/arket-icon.png"

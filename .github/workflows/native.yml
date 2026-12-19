@@ -6,6 +6,18 @@ on:
       - '!native/tests/**'
       - 'scripts/native-*'
       - 'scripts/build-exit.sh'
+      - 'scripts/build-android-arti.sh'
+      - 'package*.json'
+      - 'web/vite.config.ts'
+      - 'web/module-workers.ts'
+      - 'web/src/connection.tsx'
+      - 'web/src/ConnectionChoice.tsx'
+      - 'web/src/deployment.ts'
+      - 'web/src/installed*.ts'
+      - 'web/src/relay-*.ts'
+      - 'web/src/release.ts'
+      - 'web/src/tor-capability.ts'
+      - 'web/src/treasury-pin.ts'
       - '.github/workflows/native.yml'
   push:
     branches: [main]
@@ -63,6 +75,7 @@ jobs:
           node scripts/native-bootstrap.mjs --check-installed "$RUNNER_TEMP/web.json" "$RUNNER_TEMP/service.json"
           export ARKET_ARTIFACTS="$RUNNER_TEMP/arket"
           mkdir -p "$ARKET_ARTIFACTS/tmp"
+          sudo apt-get update
           sudo apt-get install -y librsvg2-bin
           npm ci
           ln -s "$PWD/node_modules" "$ARKET_ARTIFACTS/node_modules"
