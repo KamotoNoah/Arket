@@ -34,6 +34,7 @@
   // Use IDs from server/internal/market/catalog.json. Each selection needs a compatible
   // counterpart. SEPA/SWIFT-only markets automatically limit an empty currency list.
   "currencies": [],
+  // Use "custom" to allow trader-supplied names. An empty list includes them.
   "payment_methods": [],
 
   // Use whole minutes expressed in seconds. Listings allow 60–604800 and drafts 60–86400.

@@ -148,6 +148,7 @@ func ConfigureOfferWindows(config WindowConfig, limits wire.OfferLimits) error {
 }
 
 func (cfg WindowConfig) speedClass(method string) SpeedClass {
+	method = CatalogMethodID(method)
 	if class := cfg.Methods[method]; class != "" {
 		return class
 	}

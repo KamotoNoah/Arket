@@ -14,6 +14,12 @@ The amount in sats follows the exchange rate until someone accepts. The premium 
 
 With **Amount range**, you still get one trade. If you offer $50 to $100 and someone takes $60, the remaining $40 won’t stay listed. [Your deposit covers the $100 maximum](deposits-fees.md#why-can-the-deposits-differ).
 
+## What if my payment method is missing?
+
+Open **Payment methods**, type the name in search, then choose **Add custom method**. Review the name and select **Add method**. Open the list again and select a checked name to remove it.
+
+The name is public. Use up to 40 characters on one line and keep account numbers, addresses and contact details in the private trade chat. Each custom name counts toward the offer’s method limit. Choose **Custom** in Market or Telegram filters to match any custom name.
+
 ## Can I pay with USDT, USDC or Monero?
 
 Yes. Choose the currency you want to price the offer in, then select **USDT**, **USDC** or **Monero (XMR)** as a payment method. You’ll use a separate wallet for that payment. Arket holds no USDT, USDC or XMR and cannot check the transfer.

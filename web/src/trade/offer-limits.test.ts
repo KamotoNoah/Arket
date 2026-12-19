@@ -42,6 +42,16 @@ test("listing controls apply only to new offers and use inclusive boundaries", (
     assert.equal(validOfferLimits({...limits,...invalid}), false);
 });
 
+test("an allowed custom category admits named options and counts each one",()=>{
+  const choices=["custom:Local Pay","custom:送金"];
+  const custom={...limits,methods:["custom"],maxMethods:2};
+  assert.equal(listingPolicyIssue(custom,"EUR",choices,0,900),undefined);
+  assert.ok(listingPolicyIssue({...custom,maxMethods:1},"EUR",choices,0,900));
+  assert.ok(listingPolicyIssue(limits,"EUR",[choices[0]],0,900));
+  for(const invalid of ["custom","custom:","custom:bad|name","wise"])
+    assert.ok(listingPolicyIssue(custom,"EUR",[invalid],0,900));
+});
+
 test("saved listings stay readable across changed timing policies", () => {
   for(const seconds of [60,900,172800,604800]) {
     assert.ok(validListingDuration(seconds));

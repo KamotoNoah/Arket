@@ -171,10 +171,10 @@
   .market-amount { font-size: var(--type-size-reading); }
   .market-method { font-size: var(--type-size-label); }
 }
-.payment-method-label { display: inline-flex; align-items: center; gap: var(--s2); }
+.payment-method-label { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .method-choices { border: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s2); }
 .method-choices legend { margin-bottom: var(--s3); }
-.method-choices label { display: flex; gap: var(--s2); align-items: center; border: 1px solid var(--border); border-radius: var(--r1); padding: var(--s3); cursor: pointer; }
+.method-choices label { min-width: 0; overflow-wrap: anywhere; display: flex; gap: var(--s2); align-items: center; border: 1px solid var(--border); border-radius: var(--r1); padding: var(--s3); cursor: pointer; }
 .method-choices input { width: auto; }
 .duration-picker { border: 0; border-bottom: 1px solid var(--border); padding: 0 0 var(--s2); margin: 0; min-width: 0; }
 .duration-picker:last-of-type { border-bottom: 0; }
@@ -961,15 +961,28 @@
 .method-search input{flex:1;min-width:0;border:0;background:transparent;color:var(--text);font-size: var(--type-size-body);outline:none;padding:5px 0}
 .method-search input::placeholder{color:var(--muted)}
 .method-clear{padding:2px 8px;min-height:28px;font-size: var(--type-size-meta)}
+.method-add-custom {
+  display: flex; align-items: center; gap: var(--s3); min-height: 46px; padding: var(--s2) 18px;
+  color: var(--accent); background: transparent; border: 0; border-bottom: 1px solid var(--border);
+  cursor: pointer; font-size: var(--type-size-body);
+}
+.method-add-custom:enabled:is(:hover,:focus-visible) { background: var(--hover); }
+.method-add-custom:disabled { color: var(--muted); cursor: default; }
+.method-custom-editor { gap: var(--s3); padding: var(--s3); }
+.method-custom-editor [role="alert"] { color: var(--caution); margin: 0; }
+.method-custom-actions { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; justify-content: end; }
+.method-custom-actions small { color: var(--muted); margin-inline-end: auto; }
+.method-empty, .method-trigger-text strong, .offer-review-method { overflow-wrap: anywhere; }
 .method-options{margin:0;padding:6px;list-style:none;display:grid;gap:2px;max-height:288px;overflow-y:auto;overscroll-behavior:contain}
 .method-option{display:flex;gap:12px;align-items:center;border:0;background:transparent;border-radius:var(--r1);padding:10px 12px;width:100%;font-size: var(--type-size-body);color:var(--text);cursor:pointer;text-align:left;min-height:46px;transition:background .12s}
 .method-option:hover,.method-option:focus-visible{background:var(--hover);outline:none}
 .method-option.is-active{background:var(--accent-soft);color:var(--text)}
 .method-option.is-active::before{content:"";width:3px;height:22px;border-radius:2px;background:var(--accent);flex-shrink:0}
 .method-option .method-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.method-option.is-active .method-name{white-space:normal;overflow-wrap:anywhere}
 .method-option .method-check{width:18px;height:18px;color:var(--positive);flex-shrink:0}
 .method-empty{padding:14px 12px;color:var(--muted);font-size: var(--type-size-label)}
-.method-asset{width:24px;height:24px;object-fit:contain}
+.method-asset{width:24px;height:24px;object-fit:contain;flex-shrink:0}
 /* Preserve each brand's original colors on a neutral background. */
 img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
 .method-filter-control { position: relative; display: block; min-width: 0; }

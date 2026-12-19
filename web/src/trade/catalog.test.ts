@@ -12,7 +12,7 @@ import {
 } from "./catalog";
 import {freshRate,rateBytes,takeRateUsable,verifyRate} from "./rates";
 import {hex} from "../protocol";
-import {makerPenalty,selectTradeAmount,details,checkpointTrade,validateTradePolicy,verifyTradeConsent,matchProofBytes} from "./model";
+import {makerPenalty,selectTradeAmount,details,checkpointTrade,validateTradePolicy,verifyTradeConsent,matchProofBytes,tradeCommandPayload} from "./model";
 import {reportPaymentFixture,signDirectFixture,stampPaymentReady,tradeCryptoFixture} from "../../test/trade-fixture";
 
 test("fiat remains exact above Number.MAX_SAFE_INTEGER", () =>
@@ -132,8 +132,8 @@ test("acceptance refuses a repriced seller payout below dust before funding",asy
 
 test("every catalog payment method has a class and a real packaged asset",async()=>{
  const {fileURLToPath}=await import("node:url");
- assert.equal(paymentMethods.length,65);
- assert.equal(new Set(paymentMethods.map(method=>method.id)).size,65);
+ assert.equal(paymentMethods.length,66);
+ assert.equal(new Set(paymentMethods.map(method=>method.id)).size,66);
  for(const method of paymentMethods){
   assert.ok(method.class.trim(),"payment method class is required for stable styling");
   const src=paymentMethodAsset(method);
@@ -283,4 +283,29 @@ test("public summaries and full offers expire at the same instant",()=>{
    assert.equal(expiredOffer({state:"listed"},at,summary),at>=120000);
    assert.equal(expiredOffer({state:"listed",details:JSON.stringify(summary)},at),at>=120000);
  }
+});
+
+test("Unicode custom methods survive both consents and restore with exact spelling",async()=>{
+ const f=await tradeCryptoFixture();try{
+  const methods=["custom:Banco São Paulo","custom:銀行 💶 & Co."];
+  const d=f.data;
+  d.paymentOptions=methods.map(method=>({method,class:"regular" as const,seconds:86400}));
+  d.paymentMethod=methods[1];
+  d.matchProof!.signature=hex(await f.arbiter.signMessage(sha256(matchProofBytes(f.trade.id,d))));
+  await stampPaymentReady(f.arbiter,f.trade.id,d,d.paymentReadyAt!);
+  await signDirectFixture(f);
+  await reportPaymentFixture(f);
+  const restored=checkpointTrade(f.trade);
+  verifyTradeConsent(restored);
+  const saved=details(restored);
+  for(const consent of [saved.makerConsent,saved.takerConsent!]){
+   assert.match(consent.command.payload,/^[ -~]+$/);
+   assert.deepEqual(JSON.parse(consent.command.payload).paymentOptions,d.paymentOptions);
+  }
+  assert.equal(saved.paymentMethod,methods[1]);
+  saved.paymentOptions[1].method=saved.paymentMethod="custom:Another bank";
+  assert.throws(()=>verifyTradeConsent({...restored,details:JSON.stringify(saved)}));
+  const original={method:"ach",name:"literal \\u00e9"};
+  assert.equal(tradeCommandPayload(original),JSON.stringify(original));
+ }finally{f.close();}
 });

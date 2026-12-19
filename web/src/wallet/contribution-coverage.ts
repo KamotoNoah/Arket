@@ -1,6 +1,6 @@
 import type {TradeDetails} from "../trade/model";
 import {makerBondMaturity} from "../trade/lifecycle";
-import {coverageWindow,selectedPayment} from "../trade/payment-timing";
+import {coverageWindow,paymentWindowPolicy,selectedPayment} from "../trade/payment-timing";
 import type {OfferTimingPolicy} from "../trade/offer-limits";
 import {escrowCoverage} from "../trade/terms";
 import {MAX_ARK_INPUTS} from "./psbt";
@@ -95,7 +95,7 @@ export function contributionCoverage(
           if(adjusted.some((o,i)=>{
             if((o.chatSeconds??0)>seconds)return true;
             if(o.seconds===options[i].seconds)return false;
-            const policy=paymentWindows.find(p=>p.method===o.method);
+            const policy=paymentWindowPolicy(o.method,paymentWindows);
             return !policy||o.method==="swift"||o.seconds<policy.min||o.seconds>policy.ceil||policy.class!==o.class;
           }))continue;
           if(adjusted.some((o,i)=>o.seconds<options[i].seconds))

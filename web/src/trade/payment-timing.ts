@@ -1,11 +1,21 @@
+import {paymentPolicyID} from "./payment-id";
+
 export type PaymentOption={method:string;class:"instant"|"regular"|"slow";seconds:number;chatSeconds?:number};
 
 export type SWIFTProfile = import("../api.gen").components["schemas"]["SWIFTProfile"];
 
 type NetworkPolicy = import("../api.gen").components["schemas"]["WalletNetwork"];
+// The coordinator advertises one window for all custom names. Only lookups
+// use this category. The signed option and its timer preference keep the name.
+export function paymentWindowPolicy(method:string, policies:NetworkPolicy["paymentWindows"]) {
+  if(method==="custom")return;
+  const id=paymentPolicyID(method);
+  return policies.find(rule=>rule.method===id);
+}
+
 export function makerFundingPolicy(methods:readonly string[], policy?:Pick<NetworkPolicy,"paymentWindows"|"fundingWindows">) {
   if (!policy || !methods.length) return;
-  const classes=methods.map(id=>policy.paymentWindows.find(method=>method.method===id)?.class);
+  const classes=methods.map(id=>paymentWindowPolicy(id,policy.paymentWindows)?.class);
   if (classes.includes(undefined)) return;
   // One shared clock starts at match. The fastest category governs mixed offers.
   if(classes.includes("instant"))return policy.fundingWindows.instant;
@@ -17,7 +27,7 @@ export function makerFundingPolicy(methods:readonly string[], policy?:Pick<Netwo
 export function offerPaymentSchedule(methods:readonly string[], preferences:Record<string,number>, policies:NetworkPolicy["paymentWindows"]=[], swift?:SWIFTProfile) {
   const groups=new Map<string,{methods:string[];min:number;max:number;default:number;seconds:number;chatSeconds?:number}>();
   const selected=methods.flatMap(method=>{
-    const rule=policies.find(option=>option.method===method);
+    const rule=paymentWindowPolicy(method,policies);
     if(!rule||method==="swift"&&!swift)return [];
     const fixed=method==="swift"&&swift?swift.hours*3600:undefined;
     const min=fixed??rule.min,max=fixed??rule.ceil,normal=fixed??rule.default;

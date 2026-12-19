@@ -28,6 +28,15 @@ test("lab filters match an inclusive intersection and preserve the full advertis
   for(const miss of misses)assert.equal(telegramOffer(offer,[{...match,...miss}],LAB_TIME),undefined);
 });
 
+test("custom alerts match named options without including free-form text",()=>{
+  const offer:Trade={...trade,listing_display:{methods:["wise","custom:Local Pay","usdc","custom:送金"]}};
+  const message=telegramOffer(offer,[{...any,method:"custom"}],LAB_TIME);
+  assert.match(message!,/\nWise, Custom, USDC\n/);
+  assert.equal(telegramOffer(offer,[any],LAB_TIME),message);
+  assert.equal(telegramOffer(offer,[{...any,method:"paypal"}],LAB_TIME),undefined);
+  assert.equal(telegramOffer({...offer,listing_display:{methods:["custom"]}},[any],LAB_TIME),undefined);
+});
+
 test("fixed amounts keep currency precision and invalid listings stay silent",()=>{
   const offer:Trade={...trade,maker_role:"buyer",fiat_currency:"JPY",fiat_minor:"5000",
     maximum_fiat_minor:undefined,listing_display:{methods:["wise"],premiumBps:250}};

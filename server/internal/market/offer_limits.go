@@ -148,7 +148,7 @@ func withinOfferLimits(p TradePayload, fiat int64) bool {
 		return false
 	}
 	for _, m := range methods {
-		if !allowedBy(l.Methods, m) {
+		if !allowedBy(l.Methods, CatalogMethodID(m)) {
 			return false
 		}
 	}

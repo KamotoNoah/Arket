@@ -1,10 +1,16 @@
 package market
 
 import (
-	"arket/server/internal/wire"
 	_ "embed"
 	"encoding/json"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"arket/server/internal/wire"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
 )
 
 // Shared factual catalog; UI imports the same JSON. Values are signed terms,
@@ -38,11 +44,47 @@ func CurrencyDecimals(code string) (int, bool) {
 	}
 	return 0, false
 }
+
+// ValidPaymentMethod accepts catalog keys for operator settings and filters.
+// Signed offers must instead pass ValidPaymentMethods with the actual names.
 func ValidPaymentMethod(method string) bool {
 	return MethodClass(method) != ""
 }
 
+const customMethod = "custom"
+
+// Labels are public, single-line signed text. A pipe separates match proof
+// fields. Keep the original bytes, including letter case and internal spaces.
+func customPaymentLabel(method string) (string, bool) {
+	label, ok := strings.CutPrefix(method, customMethod+":")
+	if !ok || label == "" || utf8.RuneCountInString(label) > 40 || strings.TrimSpace(label) != label {
+		return "", false
+	}
+	visible := false
+	for _, r := range label {
+		if r == '|' || r == utf8.RuneError || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Cs, unicode.Zl, unicode.Zp) {
+			return "", false
+		}
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsSymbol(r) || unicode.IsPunct(r) {
+			visible = true
+		}
+	}
+	return label, visible
+}
+
+// CatalogMethodID is for policy and filter comparisons only. Payment options,
+// listing summaries, and the taker's selection retain the full signed value.
+func CatalogMethodID(method string) string {
+	if _, ok := customPaymentLabel(method); ok {
+		return customMethod
+	}
+	return method
+}
+
 func PaymentMethodName(id string) string {
+	if label, ok := customPaymentLabel(id); ok {
+		return "Custom · " + label
+	}
 	for _, method := range catalog.Methods {
 		if method.ID == id {
 			return method.Name
@@ -75,10 +117,20 @@ func ValidPaymentMethods(methods []string) bool {
 	if len(methods) < 1 || len(methods) > 4 {
 		return false
 	}
+	var seen [4]string
 	for i, method := range methods {
-		if !ValidPaymentMethod(method) || slices.Contains(methods[:i], method) {
+		id := CatalogMethodID(method)
+		if method == customMethod || !ValidPaymentMethod(id) {
 			return false
 		}
+		if id == customMethod {
+			// Unicode lowercase matches the browser's duplicate check.
+			method = cases.Lower(language.Und).String(method)
+		}
+		if slices.Contains(seen[:i], method) {
+			return false
+		}
+		seen[i] = method
 	}
 	return true
 }

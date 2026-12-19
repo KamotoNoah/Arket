@@ -1,8 +1,9 @@
-import {paymentMethodsForCurrency} from "./payment-order";
-import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId,type KeyboardEvent} from "react";
-import {makerFundingPolicy,offerPaymentSchedule,methodAvailable,type SWIFTProfile} from "./payment-timing";
+import {MethodPicker} from "./MethodPicker";
+import {paymentPolicyID} from "./payment-id";
+import {useEffect,useLayoutEffect,useRef,useState,useId,type KeyboardEvent} from "react";
+import {makerFundingPolicy,offerPaymentSchedule,methodAvailable} from "./payment-timing";
 import {formatWindow,useProgressDelay} from "../ui/time";
-import {ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
+import {ArrowLeft, ArrowRight, Coins, ChevronDown, Pencil} from "lucide-react";
 import {MarketArrow,marketArrowPress} from "../ui/MarketArrow";
 import {Button,Dialog,Field,HelpTip,Notice} from "../ui/controls";
 import {PersonaChoice} from "./PersonaChoice";
@@ -74,55 +75,6 @@ function CurrencyPicker({value,onChange,limits}:{limits:OfferLimits;value:string
    </div>}
  </div>;
 }
-function MethodPicker({value,onChange,currency,swiftProfiles,limits}:{limits:OfferLimits;value:string[];currency:string;swiftProfiles?:SWIFTProfile[];onChange:(next:string[])=>void}) {
- const [open,setOpen]=useState(false),[query,setQuery]=useState("");
- const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null),searchBox=useRef<HTMLInputElement>(null),listID=useId();
- const filtered=useMemo(()=>{const q=query.trim().toLowerCase();return paymentMethodsForCurrency(currency).filter(item=>(!q||item.name.toLowerCase().includes(q)||item.id.includes(q))&&allowed(limits.methods,item.id)&&methodAvailable(item.id,currency,swiftProfiles));},[query,currency,swiftProfiles,limits]);
- useEffect(()=>{
-   if(!open)return;
-   // Close on the completed click. Closing while the pointer is still down
-   // reshapes the dialog under the trader's hand and swallows that same click.
-   const close=(event:MouseEvent)=>{if(!root.current?.contains(event.target as Node))setOpen(false);};
-   document.addEventListener("click",close);
-   return()=>document.removeEventListener("click",close);
- },[open]);
- useEffect(()=>{if(open){requestAnimationFrame(()=>searchBox.current?.focus());}},[open]);
- const selected=value.map(id=>paymentMethod(id)?.name).join(", ");
- function close(){setOpen(false);setQuery("");trigger.current?.focus({preventScroll:true});}
- function keyDown(event:KeyboardEvent<HTMLDivElement>){
-   if(event.key==="Escape"&&open){event.preventDefault();event.stopPropagation();close();return;}
-   if(event.key!=="ArrowDown"&&event.key!=="ArrowUp")return;
-   event.preventDefault();
-   if(!open){setOpen(true);return;}
-   const items=root.current?.querySelectorAll<HTMLButtonElement>(".method-option")??[];
-   if(!items.length)return;
-   const current=Array.from(items).indexOf(document.activeElement as HTMLButtonElement);
-   const next=current<0?(event.key==="ArrowDown"?0:items.length-1):(current+(event.key==="ArrowDown"?1:-1)+items.length)%items.length;
-   items[next]?.focus();
- }
- return <div className={`method-select${open?" method-select-open":""}`} onKeyDown={keyDown} ref={root}>
-   <button type="button" className="method-trigger" ref={trigger} aria-haspopup="listbox" aria-expanded={open} aria-controls={listID} aria-label="Payment methods" onClick={()=>open?close():setOpen(true)}>
-     <span className="method-trigger-assets" aria-hidden="true">{value.slice(0,2).map(id=><MethodAsset key={id} id={id}/>)}</span>
-     <span className="method-trigger-text"><strong>{selected||"Select payment methods"}</strong><small>{value.length?`${value.length} of ${limits.maxMethods} selected`:limits.maxMethods===1?"Choose one":`Choose up to ${limits.maxMethods}`}</small></span>
-     <ChevronDown className="method-chev" aria-hidden="true"/>
-   </button>
-   {open&&<div className="method-menu">
-     <div className="method-search"><Search aria-hidden="true"/><input ref={searchBox} type="text" value={query} placeholder="Search methods…" aria-label="Search payment methods"
-       onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{
-         if(event.key==="ArrowDown"){event.preventDefault();root.current?.querySelector<HTMLButtonElement>(".method-option")?.focus();}
-       }}/>{query&&<Button variant="quiet" className="method-clear" aria-label="Clear payment method search" onClick={()=>setQuery("")}>Clear</Button>}</div>
-     <ul className="method-options" role="listbox" id={listID} aria-label="Payment methods" aria-multiselectable="true">
-       {filtered.map(item=>{const active=value.includes(item.id);return <li key={item.id}>
-         <button type="button" role="option" aria-selected={active} disabled={!active&&value.length>=limits.maxMethods} className={active?"method-option is-active":"method-option"}
-           onClick={()=>{onChange(active?value.filter(id=>id!==item.id):[...value,item.id]);close();feedbackCue("selection");}}>
-           <MethodAsset id={item.id} option/><span className="method-name">{item.name}</span>{active&&<Check className="method-check" aria-hidden="true"/>}
-         </button>
-       </li>})}
-       {!filtered.length&&<li className="method-empty">No payment method matches “{query}”.</li>}
-     </ul>
-   </div>}
- </div>;
-}
 const SIDE=0,AMOUNT=1,TIMING=2,PAYMENT=3,REVIEW=4;
 const headings=["What would you like to do?","Amount & methods","Offer timing","Time to pay and confirm","Review your offer"];
 function MarketRead({currency}:{currency?:string}){
@@ -189,7 +141,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
      if(!initial&&!methodOptions&&current.currencies.length)
        setCurrency(code=>allowed(current.currencies,code)?code:current.currencies[0]);
      if(!initial&&methodOptions)
-       setMethods(values=>values.filter(id=>allowed(current.methods,id)&&methodAvailable(id,currency,policy.swiftProfiles)));
+       setMethods(values=>values.filter(id=>allowed(current.methods,paymentPolicyID(id))&&methodAvailable(id,currency,policy.swiftProfiles)));
    }).catch(()=>{if(request===policyRead.current)setPolicyState("failed");});
  }
  useEffect(()=>{
@@ -374,7 +326,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
               </Field>}
             </div>
             {methodOptions?.economics&&<p className="caption">Trade range · {tradeRange(economics)} at your offer price</p>}
-            <MethodPicker limits={limits} value={methods} currency={currency} swiftProfiles={methodOptions?.swiftProfiles} onChange={next=>{setMethods(next);setValidation("");}}/>
+            <MethodPicker policy={methodOptions} value={methods} currency={currency} onChange={next=>{setMethods(next);setValidation("");}}/>
             {methods.some(isCryptoPayment)&&<p className="caption">Use a separate wallet for crypto payments. In your offer instructions, specify the network, how to convert {currency} to the payment amount, and how many confirmations you expect.</p>}
             <div className="offer-price-fields">
               <Field label="Premium (%)" help={premiumExplanation}>

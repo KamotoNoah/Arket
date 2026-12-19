@@ -1,3 +1,4 @@
+import {customPaymentName} from "./payment-id";
 import {takeAmountIssue,validEconomics,type TradeEconomics} from "./terms";
 import catalog from "../../../server/internal/market/catalog.json" with {type:"json"};
 export const currencies=catalog.currencies;
@@ -6,7 +7,10 @@ const currenciesByCode=new Map(currencies.map(currency=>[currency.code,currency]
 export const currencyInfo=(code:string)=>currenciesByCode.get(code);
 type PaymentMethodEntry=(typeof paymentMethods)[number];
 const methodsByID=new Map(paymentMethods.map(method=>[method.id,method]));
-export const paymentMethod=(id:string)=>methodsByID.get(id);
+export function paymentMethod(id:string){
+ const named=customPaymentName(id);
+ return named?{...methodsByID.get("custom")!,id,name:`Custom · ${named}`}:methodsByID.get(id);
+}
 export const isCryptoPayment=(id:string)=>paymentMethod(id)?.kind==="crypto";
 // Retired IDs are read only when displaying or verifying previously saved terms.
 export const paymentMethodLabel=(id:string)=>id==="cash"?"In-person payment (retired)":paymentMethod(id)?.name??id;
@@ -117,8 +121,10 @@ export function quotedOfferRange(low:string,high:string,rate:ExchangeRate,premiu
 }
 
 function checkMethods(values:unknown,stored:boolean):values is string[]{
- return Array.isArray(values)&&values.length>0&&values.length<=4&&new Set(values).size===values.length&&
-  values.every(id=>typeof id==="string"&&(methodsByID.has(id)||(stored&&id==="cash")));
+ if(!Array.isArray(values)||values.length<1||values.length>4)return false;
+ // A bare category is a filter, never a selectable payment option.
+ if(!values.every(id=>typeof id==="string"&&id!=="custom"&&(paymentMethod(id)||(stored&&id==="cash"))))return false;
+ return new Set(values.map(id=>id.toLowerCase())).size===values.length;
 }
 export const validPaymentMethods=(values:unknown):values is string[]=>checkMethods(values,false);
 export const validStoredPaymentMethods=(values:unknown):values is string[]=>checkMethods(values,true);

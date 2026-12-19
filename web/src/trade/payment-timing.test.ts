@@ -31,6 +31,28 @@ test("grouped timers keep the review order and the longest applicable preference
   assert.deepEqual(paymentOptions.map(o=>[o.method,o.seconds]),[["a",28800],["b",32400],["c",28800]]);
 });
 
+test("custom names share a policy, preserving their order and exact selection",()=>{
+  const regular={choices:[10800],default:10800},instant={choices:[9000],default:9000};
+  const rules=[
+    {method:"custom",class:"regular" as const,min:86400,default:86400,ceil:172800},
+    {method:"wise",class:"instant" as const,min:14400,default:21600,ceil:86400},
+  ];
+  const policy={paymentWindows:rules,fundingWindows:{regular,instant,slow:regular}};
+  const first="custom:Local Pay",second="custom:送金";
+  const methods=[first,"wise",second];
+  const {groups,paymentOptions}=offerPaymentSchedule(methods,{[second]:108000},rules);
+  assert.deepEqual([...groups.values()].map(group=>group.methods),[[first,second],["wise"]]);
+  assert.deepEqual(paymentOptions.map(o=>[o.method,o.seconds]),[[first,108000],["wise",21600],[second,108000]]);
+  assert.equal(selectedPayment({paymentOptions,paymentMethod:second}),paymentOptions[2]);
+  assert.equal(makerFundingPolicy([first,second],policy),regular);
+  assert.equal(makerFundingPolicy(methods,policy),instant);
+  for(const invalid of ["custom","custom:","custom:bad|name"]){
+    assert.equal(makerFundingPolicy([invalid],policy),undefined);
+    assert.deepEqual(offerPaymentSchedule([invalid],{},rules).paymentOptions,[]);
+  }
+  assert.deepEqual(offerPaymentSchedule([first],{},rules.slice(1)).paymentOptions,[]);
+});
+
 test("SEPA spans exactly 48 elapsed hours across a weekend",()=>{
   const start=seconds("2026-03-06T17:00:00Z");
   const duration=seconds("2026-03-08T17:00:00Z")-start;

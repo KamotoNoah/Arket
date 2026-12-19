@@ -692,6 +692,13 @@ export function payouts(value:TradeInput,parsed?:TradeDetails) {
   return payoutOutputs(trade,d);
 }
 
+// ValidateTradeCommand accepts only printable ASCII. Escape UTF-16 code units
+// before signing a new payload so names round-trip, including surrogate pairs.
+// Never reserialize the payload of an existing signed command.
+export function tradeCommandPayload(payload:unknown):string {
+  return JSON.stringify(payload).replace(/[^ -~]/g,unit=>"\\u"+unit.charCodeAt(0).toString(16).padStart(4,"0"));
+}
+
 // Match Go encoding/json's escaping on the signed outer array only.
 export const tradeCommandBytes=(c:TradeCommand)=>new TextEncoder().encode(JSON.stringify([
   "arket.trade-command.v1",c.network,c.coordinator,c.action,c.command_id,c.actor,c.trade_id,c.expected_revision,c.payload,

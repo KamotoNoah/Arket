@@ -802,6 +802,12 @@
       "name": "Paxum",
       "class": "standard",
       "asset": "paxum.jpg"
+    },
+    {
+      "id": "custom",
+      "name": "Custom",
+      "class": "standard",
+      "asset": "pen-line.svg"
     }
   ]
 }

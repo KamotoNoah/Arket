@@ -18,7 +18,7 @@ import {
   takeReturnTemplate,
   rulingBundle,
   releaseApproval,
-  tradeCommandBytes,
+  tradeCommandBytes,tradeCommandPayload,
   matchProofBytes,
   timingProofBytes,
   rulingDigest,
@@ -249,7 +249,7 @@ export async function preparedPayoutFixture(f:Awaited<ReturnType<typeof tradeCry
 type RenewalFixture=Awaited<ReturnType<typeof tradeCryptoFixture>>;
 export function renewalConsent(f:RenewalFixture,role:"buyer"|"seller",action:TradeCommand["action"],payload:unknown):SignedTradeCommand{
   const command:TradeCommand={command_id:crypto.randomUUID(),action,actor:f[`${role}Member`].actor,
-    trade_id:f.trade.id,expected_revision:f.trade.revision,network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify(payload)};
+    trade_id:f.trade.id,expected_revision:f.trade.revision,network:NETWORK,coordinator:COORDINATOR,payload:tradeCommandPayload(payload)};
   return {command,signature:signTrade(tradeCommandBytes(command),f[role],f.trade.id)};
 }
 

@@ -1,5 +1,6 @@
 import type {Trade} from "../protocol";
 import {currencyInfo,expiredOffer,minorText,paymentMethod,validPaymentMethods} from "../trade/catalog";
+import {matchesPaymentFilter,paymentPolicyID} from "../trade/payment-id";
 import {readTradeDetails} from "../trade/lifecycle";
 import type {TelegramRule} from "../wallet/telegram";
 import copy from "./telegram-messages.json" with {type:"json"};
@@ -29,7 +30,7 @@ export function telegramOffer(trade:Trade,rules:TelegramRule[],now:number):strin
   const matches=rules.some(rule=>{
     const min=rule.minMinor||"1",max=rule.maxMinor||"1000000000";
     return (rule.side==="either"||rule.side===side)&&(!rule.currency||rule.currency===currency)&&
-      (!rule.method||view.methods.includes(rule.method))&&
+      (!rule.method||view.methods.some(id=>matchesPaymentFilter(id,rule.method)))&&
       (rule.minBps===undefined||validBps(rule.minBps)&&rule.minBps<=bps)&&
       (rule.maxBps===undefined||validBps(rule.maxBps)&&rule.maxBps>=bps)&&
       (rule.currency||!rule.minMinor&&!rule.maxMinor)&&validMinor(min)&&validMinor(max)&&
@@ -38,7 +39,9 @@ export function telegramOffer(trade:Trade,rules:TelegramRule[],now:number):strin
   if(!matches)return;
   const amount=minorText(low,currency)+(low===high?"":"–"+minorText(high,currency));
   const premium=bps===0?copy.market:copy.premium.replace("{percent}",(bps>0?"+":"")+(bps/100).toFixed(2));
+  // Keep free-form labels inside Arket. Several custom options share one alert label.
+  const methods=[...new Set(view.methods.map(paymentPolicyID))].map(id=>paymentMethod(id)!.name);
   return copy.offer.replace("{side}",side==="buy"?"Buy":"Sell").replace("{amount}",amount)
     .replace("{currency}",currency).replace("{premium}",premium)
-    .replace("{methods}",view.methods.map(id=>paymentMethod(id)!.name).join(", ")).replace("{id}",trade.id.slice(-6));
+    .replace("{methods}",methods.join(", ")).replace("{id}",trade.id.slice(-6));
 }

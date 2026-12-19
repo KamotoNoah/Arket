@@ -14,6 +14,7 @@ import {listingDisplay} from "./listings";
 import {ListingClock} from "./TradeNavigation";
 import {participantRole} from "./lifecycle";
 import {MethodAsset,PaymentMethodFilter,premiumExplanation} from "./PaymentMethod";
+import {matchesPaymentFilter} from "./payment-id";
 import {useNow} from "../ui/time";
 import {activityAction,closedTrade,estimatedTrade,historyOrder,statusTone,tradeEventTime,tradePeople,tradeStatus,tradeTitle} from "./view";
 import type {Attention} from "./attention";
@@ -280,13 +281,14 @@ export function MarketOffers({
   const filtered = direction !== "all" || !!currency || !!method || premium !== "";
   const offers = trades.flatMap(trade => {
     const view = offerDisplay(trade);
+    const preferredMethod = method ? view.methods.find(id => matchesPaymentFilter(id,method)) : undefined;
     if ((currency && trade.fiat_currency !== currency) || expiredOffer(trade, now, view) ||
-        (method && !view.methods.includes(method)) || (view.premiumBps ?? 0) > ceiling) return [];
+        (method && !preferredMethod) || (view.premiumBps ?? 0) > ceiling) return [];
     const actor = actorFor(trade);
     const title = tradeTitle(trade, actor);
     const side: "buy" | "sell" | "manage" = title.startsWith("Buy ") ? "buy" : title.startsWith("Sell ") ? "sell" : "manage";
     if (direction !== "all" && side !== direction) return [];
-    return [{trade, view, side, own:actor === trade.maker}];
+    return [{trade, view, side, preferredMethod, own:actor === trade.maker}];
   });
   const currencySet=[...new Set(offers.map(({trade})=>trade.fiat_currency))].sort().join(",");
   const [rates,setRates]=useState<Record<string,ExchangeRate>>({});
@@ -327,15 +329,15 @@ export function MarketOffers({
           <span>Payment method</span>
           <span className="market-number">Listing time</span>
         </div>
-        {shown.map(({trade,view,side,range,own}) => {
+        {shown.map(({trade,view,side,range,own,preferredMethod}) => {
           const amount = range ? (range.minimum===range.maximum ? fiat(range.maximum,trade.fiat_currency) :
             fiat(range.minimum,trade.fiat_currency)+"–"+fiat(range.maximum,trade.fiat_currency)) : offerFiat(trade);
           const remaining = view.publicUntil ? view.publicUntil*1000-now : 0;
           const endingSoon = trade.state==="listed" && remaining>0 && remaining<=15*60_000;
-          const methods = method && view.methods.includes(method) ? [method, ...view.methods.filter(id => id !== method)] : view.methods;
+          const methods = preferredMethod ? [preferredMethod, ...view.methods.filter(id => id !== preferredMethod)] : view.methods;
           return <article key={trade.id} data-offer-id={trade.id}>
             <button type="button" className="market-row" data-side={side} data-own={own||undefined} {...(side !== "manage" && marketArrowPress)}
-              onClick={() => onOpen(trade,method && methods.includes(method)?method:undefined)}>
+              onClick={() => onOpen(trade,preferredMethod)}>
               <span className="market-direction">
                 <span className="market-side">
                   {side === "manage" ? <Settings2 aria-hidden="true" /> : <MarketArrow side={side} />}

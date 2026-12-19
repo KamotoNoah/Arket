@@ -44,7 +44,7 @@ hashes. The catalog includes 42 RoboSats bitmaps, four individually
 sourced marks and the app icons published for Monese, Paxum, Satispay,
 Tikkie and Uphold. The listed publishers retain their marks.
 
-The six generic SVGs come from Lucide 1.61.0. See licenses/lucide.txt.
+The seven generic SVGs come from Lucide 1.61.0. See licenses/lucide.txt.
 The currency flags used for local transfers are covered by
 licenses/flags.txt. The file hashes identify the artwork and establish
 no licensing terms.

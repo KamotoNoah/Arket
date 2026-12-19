@@ -37,7 +37,7 @@ import {
   selectTradeAmount,
   settlementPlan,
   takeAccountBinding,
-  tradeCommandBytes,verifiedTraderCommandBytes,
+  tradeCommandBytes,tradeCommandPayload,verifiedTraderCommandBytes,
   tradeCommandSlot,
   validatePayoutBundle,
   verifyDispute,
@@ -253,7 +253,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
   // the trade-shaped wrapper every financial caller keeps using.
   async function command(trade:Trade,action:Exclude<TradeCommand["action"],"prepared">,payload:unknown,retryRevision=true):Promise<Receipt>{
     await grant(trade.id);
-    const packed=JSON.stringify(payload),slot=tradeCommandSlot({trade_id:trade.id,action,expected_revision:trade.revision,payload:packed});
+    const packed=tradeCommandPayload(payload),slot=tradeCommandSlot({trade_id:trade.id,action,expected_revision:trade.revision,payload:packed});
     if(action==="standing"){
       const actor=tradeActor(keys,trade.id);
       // The peer's independent return can change the display revision after
@@ -508,7 +508,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
   function saveChat(trade:Trade,payload:unknown){
     // A local save needs no connection. resumeChat grants access before
     // every delivery attempt, including the first one after an unlock.
-    return saveCommand(trade,"chat",payload,JSON.stringify(payload),`${trade.id}:chat:${crypto.randomUUID()}`);
+    return saveCommand(trade,"chat",payload,tradeCommandPayload(payload),`${trade.id}:chat:${crypto.randomUUID()}`);
   }
   async function send(saved:SavedCommand){return (await sendReceipt(saved)).trade;}
   // A command accepted before going offline can later receive a definitive
@@ -553,7 +553,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
   }
   async function completeArk(trade:Trade,operation:string,observed?:(id:string)=>Trade|undefined){
     await grant(trade.id);
-    const payload={generation:details(trade).generation,operation},packed=JSON.stringify(payload);
+    const payload={generation:details(trade).generation,operation},packed=tradeCommandPayload(payload);
     let pending:SavedCommand|undefined;
     for await(const value of pendingCommands<SavedCommand>({trade:trade.id,actor:tradeActor(keys,trade.id),action:"complete"}))
       if(value.signed.command.payload===packed){pending=value;break;}
@@ -1215,7 +1215,7 @@ export function tradeSession(s:Session){
       let created=false;
       if(!exact){
         const payload=prepared.payload!;
-        const packed=JSON.stringify(payload);
+        const packed=tradeCommandPayload(payload);
         const command=await saveCommand(candidate,"match",payload,packed,tradeCommandSlot({trade_id:candidate.id,action:"match",expected_revision:candidate.revision,payload:packed}),()=>{created=true;});
         exact=savedTake(command);
         if(!exact||exact.operation!==id)throw new Error("Recover the exact take submission before continuing.");
@@ -1606,7 +1606,7 @@ export function tradeSession(s:Session){
     const plan=await ready(id,snapshot,approved),current=plan.trade,d=plan.details;
     const actor=tradeActor(keys,current.id),generation=d.generation;
     const stage=(action:"prepared"|"complete",payload:unknown,revision=current.revision)=>{
-      const packed=JSON.stringify(payload);
+      const packed=tradeCommandPayload(payload);
       return saveCommand({...current,revision},action,payload,packed,tradeCommandSlot({trade_id:current.id,action,expected_revision:revision,payload:packed}));
     };
     let pending:Promise<SavedCommand>|undefined;

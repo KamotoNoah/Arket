@@ -75,6 +75,12 @@
       "recipe": "64px"
     },
     {
+      "id": "custom",
+      "asset": "pen-line.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.61.0/icons/pen-line.svg",
+      "sha256": "43c431457784ab409341b549119257111385e5af0a36dee08f37c91259c08799"
+    },
+    {
       "id": "domestic-wire",
       "asset": "landmark.svg",
       "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.61.0/icons/landmark.svg",

@@ -42,3 +42,23 @@ test("retired in-person cash is recognized only in stored terms", () => {
   assert.equal(validStoredPaymentMethods(["cash","cash"]), false);
   assert.equal(validStoredPaymentMethods(["unknown"]), false);
 });
+
+test("custom names remain distinct signed methods, separate from the filter category",()=>{
+  const names=["My local transfer", "もう一つの銀行", "São Paulo: A + B", "💶".repeat(40)];
+  const methods=names.map(name=>"custom:"+name);
+  assert.ok(validPaymentMethods(methods));
+  assert.ok(validStoredPaymentMethods(methods));
+  for (const [i,method] of methods.entries()) {
+    assert.equal(paymentMethod(method)?.name, "Custom · "+names[i]);
+    assert.equal(paymentMethod(method)?.id,method);
+    assert.equal(paymentMethod(method)?.asset,paymentMethod("custom")?.asset);
+  }
+  for (const method of ["custom","custom:","custom: ","custom: name","custom:name ","custom:A|B",
+    "custom:a\nb","custom:a\tb","custom:a\u200bb","custom:\u202e","custom:\ud800","custom:\u0300",
+    "custom:"+"x".repeat(41),"unknown:My local transfer"]) {
+    assert.equal(validPaymentMethods([method]),false,method);
+    assert.equal(validStoredPaymentMethods([method]),false,method);
+  }
+  assert.equal(validPaymentMethods(["custom:Local Pay","custom:LOCAL PAY"]),false);
+  assert.equal(validPaymentMethods(["custom:Zelle","zelle"]),true);
+});

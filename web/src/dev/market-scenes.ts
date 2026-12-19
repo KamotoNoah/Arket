@@ -3,7 +3,7 @@ import {sha256} from "@noble/hashes/sha2.js";
 import type {Trade} from "../protocol";
 import {hex,unhex} from "../protocol";
 import {details,lockValue,binding,payouts,type Participant} from "../trade/model";
-import {fiatForSats,currencyMinor,type OfferTerms} from "../trade/catalog";
+import {paymentMethod,fiatForSats,currencyMinor,type OfferTerms} from "../trade/catalog";
 import {closedTrade} from "../trade/view";
 import {labCommand,labFixture,labRate,LAB_TIME,type LabSelection,type SceneID} from "./trade-scenes";
 import type {WalletActivity} from "../wallet/activity";
@@ -46,10 +46,11 @@ export function marketDataset(selection:LabSelection){
       const id=`lab-${hex(bytes(`${selection.seed}:${group}:${index}`)).slice(0,24)}`;
       const own=person(`${selection.seed}:${id}:own`,d.maker.key),peer=person(`${selection.seed}:${id}:peer`,d.taker?.key??d.maker.key);
       d.maker=group==="public"?peer:own;if(d.taker)d.taker=peer;
-      d.paymentMethod=paymentMethods[index%paymentMethods.length].id;
+      const entry=paymentMethods[index%paymentMethods.length];
+      d.paymentMethod=entry.id==="custom"?"custom:Local transfer":entry.id;
       const methods=scene==="listed"&&index===0?[d.paymentMethod,"wise","revolut","paypal"]:[d.paymentMethod];
       d.paymentOptions=methods.map(method=>{
-        const speed=paymentMethods.find(entry=>entry.id===method)?.class;
+        const speed=paymentMethod(method)?.class;
         const kind=speed==="instant"?"instant":speed==="slow"?"slow":"regular";
         return {method,class:kind,seconds:method==="sepa"?172800:kind==="instant"?21600:kind==="slow"?259200:86400};
       });

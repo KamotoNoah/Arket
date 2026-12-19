@@ -268,6 +268,28 @@ test("publication keeps the full reserve after a late maker timeout",async()=>{
     {points:new Set(["maker:0"]),threshold:end-now/1000});
 });
 
+test("a shorter payment suggestion preserves the full custom name",async()=>{
+  const {contributionCoverage}=await import("./contribution-coverage");
+  const now=1_800_000_000_000,{trade}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},now);
+  const terms=details(trade),method="custom:Local Pay",hour=3600;
+  terms.paymentMethod=method;
+  terms.paymentOptions=[{method,class:"regular",seconds:48*hour}];
+  terms.publicDuration=labOfferPolicy.offerLimits.minListing;
+  terms.latestMatchAt=now/1000+terms.publicDuration+1800;
+  const policy={...labOfferPolicy,paymentWindows:[
+    {method:"custom",class:"regular" as const,min:24*hour,default:24*hour,ceil:48*hour},
+  ]};
+  const assess=contributionCoverage(terms,48*hour,"publish",5000,policy);
+  const lifetime=terms.publicDuration+terms.directFunding.fundingWindow+terms.reserve+36*hour;
+  const coin={txid:"maker",vout:0,value:5000,expiresAt:new Date(now+lifetime*1000)};
+  assert.throws(()=>assess([coin],now,false),error=>{
+    assert.ok(error instanceof PublishRefusal);
+    assert.deepEqual(error.issue,{kind:"timing",suggestion:{publicDuration:terms.publicDuration,
+      paymentOptions:[{method,class:"regular",seconds:36*hour}]}});
+    return true;
+  });
+});
+
 test("trade funding requires exact or returnable change from eligible inputs",async()=>{
   const {contributionCoverage}=await import("./contribution-coverage");
   const now=Date.now(),{trade}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},now);

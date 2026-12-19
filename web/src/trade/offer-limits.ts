@@ -1,4 +1,5 @@
 import type {components} from "../api.gen";
+import {paymentPolicyID} from "./payment-id";
 import {validEconomics,validFundingWindow} from "./terms";
 import {validEscrowReserve} from "./payment-timing";
 
@@ -37,7 +38,8 @@ export function validOfferLimits(l: OfferLimits) {
 
 export function listingPolicyIssue(l: OfferLimits, currency: string, methods: readonly string[], premiumBps: number, seconds: number) {
   if (!allowed(l.currencies, currency)) return "Choose a currency available for new offers.";
-  if (methods.length > l.maxMethods || methods.some(m => !allowed(l.methods, m))) return "Choose payment methods available for new offers.";
+  if (methods.length > l.maxMethods || methods.some(m => m==="custom" || !allowed(l.methods, paymentPolicyID(m))))
+    return "Choose payment methods available for new offers.";
   if (premiumBps < l.minPremiumBps || premiumBps > l.maxPremiumBps) return `Enter a premium from ${premiumRange(l)}.`;
   if (!validListingDuration(seconds) || seconds < l.minListing || seconds > l.maxListing)
     return "Choose a listing duration within the current limits.";

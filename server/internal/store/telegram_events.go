@@ -90,7 +90,15 @@ func readTelegramOffer(t wire.Trade, now int64) (telegramOffer, bool) {
 		d.PublicUntil != nil && *d.PublicUntil != 0 && *d.PublicUntil <= now {
 		return telegramOffer{}, false
 	}
-	o := telegramOffer{currency: t.FiatCurrency, decimals: decimals, methods: d.Methods}
+	o := telegramOffer{currency: t.FiatCurrency, decimals: decimals}
+	// Both filtering and outgoing messages use catalog keys. Never forward
+	// user-supplied method names or links to Telegram.
+	for _, method := range d.Methods {
+		id := market.CatalogMethodID(method)
+		if !slices.Contains(o.methods, id) {
+			o.methods = append(o.methods, id)
+		}
+	}
 	switch t.MakerRole {
 	case "buyer":
 		o.side = "sell"

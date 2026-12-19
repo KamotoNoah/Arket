@@ -416,3 +416,52 @@ test("external crypto payments keep their selected order and the offer currency"
   expect(f.calls.submitArk).toBe(0);
  }finally{await f.close();}
 });
+
+test("a maker can add, remove and sign multiple public custom payment names",async({page})=>{
+ test.setTimeout(60000);
+ const f=await boardingFixture();
+ try{
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
+  await page.getByRole("button",{name:"Create offer",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
+  const next=dialog.getByRole("button",{name:"Continue",exact:true});
+  const trigger=dialog.getByRole("button",{name:"Payment methods",exact:true});
+  const search=dialog.getByLabel("Search payment methods");
+  const custom=dialog.getByRole("button",{name:"Add custom method",exact:true});
+  const name=dialog.getByLabel("Custom payment method",{exact:true});
+  const add=dialog.getByRole("button",{name:"Add method",exact:true});
+  await next.click();
+  await trigger.click();await search.fill("Local transfer");await custom.click();
+  await expect(name).toHaveValue("Local transfer");
+  await expect(dialog).toContainText("This name is public");
+  await name.fill(" ");await expect(add).toBeDisabled();
+  await name.fill("A|B");await expect(add).toBeDisabled();
+  await name.fill("x".repeat(41));await expect(add).toBeDisabled();
+  await name.fill(" Local transfer ");await name.press("Enter");
+  await expect(trigger).toContainText("Custom · Local transfer");
+  await trigger.click();await custom.click();await name.fill("LOCAL TRANSFER");
+  await expect(add).toBeDisabled();
+  await name.fill("銀行振込");await add.click();
+  await trigger.click();await dialog.getByRole("option",{name:"Custom · Local transfer",exact:true}).click();
+  await expect(trigger).not.toContainText("Local transfer");
+  for (const method of ["USDT","Wise"]){
+   await trigger.click();await search.fill(method);
+   await dialog.getByRole("option",{name:method,exact:true}).click();
+  }
+  await trigger.click();await search.fill("São Paulo");await search.press("Enter");
+  await expect(name).toHaveValue("São Paulo");await add.click();
+  await trigger.click();await expect(custom).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await dialog.getByLabel("Amount (USD)",{exact:true}).fill("100");
+  await next.click();await next.click();await next.click();
+  await expect(dialog).toContainText("Custom · 銀行振込");
+  await expect(dialog).toContainText("Custom · São Paulo");
+  const draft=f.waitCommand("draft");
+  await confirmOffer(page);
+  const trade=await f.trade(JSON.parse((await draft).payload).command.trade_id);
+  const signed=JSON.parse(JSON.parse(trade.details!).makerConsent.command.payload);
+  expect(signed.paymentOptions.map((o:{method:string})=>o.method)).toEqual(["custom:銀行振込","usdt","wise","custom:São Paulo"]);
+  expect(f.calls.submitArk).toBe(0);
+ }finally{await f.close();}
+});
