@@ -3,7 +3,7 @@ import {paymentMethod, paymentMethods} from "./catalog";
 // Suggested picker order only. Never reorder the options a trader selected or signed.
 // Prefer commonly offered local and instant methods. See ARCHITECTURE.md for sources.
 export const preferredMethods = {
-  USD: ["zelle", "strike", "cashapp", "venmo", "paypal", "wise", "ach", "domestic-wire"],
+  USD: ["zelle", "strike", "cashapp", "venmo", "paypal", "wise", "usdt", "usdc", "ach", "domestic-wire"],
   EUR: ["sepa-instant", "revolut", "wise", "bizum", "paypal", "sepa", "n26", "tikkie", "satispay", "mbway"],
   JPY: ["zengin"],
   GBP: ["faster", "revolut", "wise", "paypal", "monese"],

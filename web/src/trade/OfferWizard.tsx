@@ -12,7 +12,7 @@ import {sats} from "../protocol";
 import {depositSats,DEFAULT_ECONOMICS,percentText,tradeRange} from "./terms";
 import {allowed,type OfferTimingPolicy,listingPolicyIssue,premiumRange,type OfferLimits} from "./offer-limits";
 import {freshRate} from "./rates";
-import {fiat,currencies,currencyInfo,currencyFlagAsset,minorText,currencyName,currencyMinor,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,exchangeRateLabel,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,currencies,currencyInfo,currencyFlagAsset,minorText,currencyName,currencyMinor,paymentMethod,isCryptoPayment,satsForFiat,parsePremium,premiumLabel,premiumPercent,exchangeRateLabel,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
 
 import {MethodAsset,PaymentImage,premiumExplanation} from "./PaymentMethod";
 
@@ -375,6 +375,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
             </div>
             {methodOptions?.economics&&<p className="caption">Trade range · {tradeRange(economics)} at your offer price</p>}
             <MethodPicker limits={limits} value={methods} currency={currency} swiftProfiles={methodOptions?.swiftProfiles} onChange={next=>{setMethods(next);setValidation("");}}/>
+            {methods.some(isCryptoPayment)&&<p className="caption">Use a separate wallet for crypto payments. In your offer instructions, specify the network, how to convert {currency} to the payment amount, and how many confirmations you expect.</p>}
             <div className="offer-price-fields">
               <Field label="Premium (%)" help={premiumExplanation}>
                 <input inputMode="decimal" value={premium} readOnly={fixedPremium} onChange={event=>{setPremium(event.target.value);setValidation("");}} autoComplete="off" aria-describedby={`${formID}-premium`}/>

@@ -4,7 +4,7 @@ import {CHAIN} from "../deployment";
 import {diagnosticStage} from "../diagnostics/tap";
 import {captureTradeReview,fundingReviewState,isFundingAction,reviewAfterRenewalApproval,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft,useNow,useProgressDelay} from "../ui/time";
-import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethodLabel,expiredOffer,premiumLabel,premiumPercent,exchangeRateLabel,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethodLabel,isCryptoPayment,expiredOffer,premiumLabel,premiumPercent,exchangeRateLabel,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {marketRates} from "./client";
 import {takeRateUsable,verifyRate} from "./rates";
 import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,type ComponentProps,type ReactNode} from "react";
@@ -1076,6 +1076,7 @@ function ReadyTradeRoom({
           <>
           {!fixedMethod && <MethodChoices receiving={ownRole==="seller"} methods={methods} selected={selectedMethod}
             onSelect={setSelectedMethod} disabled={busy} timing={paymentWindow}/>}
+          {isCryptoPayment(selectedMethod)&&<p className="caption">{paymentMethodLabel(selectedMethod)} is paid outside Arket. Check the network, amount and required confirmations before accepting.</p>}
           {rangeOffer&&<Field label={`Trade amount (${trade.fiat_currency})`}
             hint={`Choose ${fiat(liveRange?.minimum??d.minimumFiat,trade.fiat_currency)}–${fiat(liveRange?.maximum??trade.maximum_fiat_minor!,trade.fiat_currency)} ${trade.fiat_currency}.`}>
             <input inputMode="decimal" enterKeyHint="done" autoComplete="off" value={enteredAmount}

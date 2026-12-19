@@ -14,6 +14,12 @@ The amount in sats follows the exchange rate until someone accepts. The premium 
 
 With **Amount range**, you still get one trade. If you offer $50 to $100 and someone takes $60, the remaining $40 won’t stay listed. [Your deposit covers the $100 maximum](deposits-fees.md#why-can-the-deposits-differ).
 
+## Can I pay with USDT, USDC or Monero?
+
+Yes. Choose the currency you want to price the offer in, then select **USDT**, **USDC** or **Monero (XMR)** as a payment method. You’ll use a separate wallet for that payment. Arket holds no USDT, USDC or XMR and cannot check the transfer.
+
+Use **Instructions for the taker** to specify the network, how to calculate the amount and how many confirmations count as payment. If you use a conversion rate, include its source and when to read it. Share the receiving address in the private trade chat.
+
 ## Can my wallet fund a sale automatically?
 
 By default, you [fund the sale yourself](../start/first-trade.md#secure-the-trade) after a buyer accepts. To automate this step, turn on **Settings → Wallet settings → Fund sales automatically**. It applies to new fixed-amount sell offers from this wallet on this device. Existing offers keep their original terms.

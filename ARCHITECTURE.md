@@ -725,7 +725,7 @@ The wallet and coordinator use integer sats and fiat minor units with canonical 
 wire values. Both parties sign `arket-market-v5`, which binds the two-output escrow
 and its payment and renewal rules. Currency ranges are inclusive. Both the publication
 estimate and the accepted trade must fit the signed sat limits (default 22,000–5,000,000). The shared catalog
-(`server/internal/market/catalog.json`) contains RoboSats' 80 currency codes and 62 named
+(`server/internal/market/catalog.json`) contains RoboSats' 80 currency codes and 65 named
 payment methods with speed classes and local assets. The coordinator averages fresh
 [public BTC prices](docs/market-prices.md) in the background and signs each requested
 currency quote (`arket.rate.v1`, source `market`). A retained quote remains verifiable after the acceptance deadline.
@@ -739,6 +739,11 @@ These are static suggestions. No Arket trade history is collected to rank method
 Other methods retain catalog order. The picker still applies the coordinator's limits,
 the EUR restriction on SEPA and the configured SWIFT routes. A trader's selections
 keep their original order through signing, display and recovery.
+
+USDT, USDC and Monero (XMR) use the signed payment method IDs `usdt`, `usdc`
+and `xmr`. Traders handle these payments in external wallets. The selected
+currency still prices the offer. Arket does not convert or verify the external
+transfer. The three methods use the regular payment window by default.
 
 Currency amounts stay fixed while an offer is open. The maker chooses a signed
 `premiumBps` price adjustment, default zero, from `-9999` to `99900` basis points

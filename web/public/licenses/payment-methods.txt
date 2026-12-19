@@ -34,8 +34,9 @@ Brand marks identify payment labels only; no payment integration or endorsement.
 
 ## Scope of this notice
 
-The CC0 text above accompanies the Simple Icons reference. None of the
-packaged payment SVGs is a byte-for-byte match for a file in that revision.
+The CC0 text above accompanies the Simple Icons reference and the USDT,
+USDC and XMR SVGs from Spot's Cryptocurrency Icons collection.
+Source: https://github.com/spothq/cryptocurrency-icons/blob/1a63530be6e374711a8554f31b17e4cb92c25fa5/LICENSE.md
 Do not assume that the CC0 notice covers every payment mark.
 
 See assets/payment-methods/sources.json for source URLs and SHA-256

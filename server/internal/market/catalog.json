@@ -463,6 +463,27 @@
       "class": "instant"
     },
     {
+      "id": "usdt",
+      "name": "USDT",
+      "asset": "usdt.svg",
+      "class": "fast",
+      "kind": "crypto"
+    },
+    {
+      "id": "usdc",
+      "name": "USDC",
+      "asset": "usdc.svg",
+      "class": "fast",
+      "kind": "crypto"
+    },
+    {
+      "id": "xmr",
+      "name": "Monero (XMR)",
+      "asset": "xmr.svg",
+      "class": "fast",
+      "kind": "crypto"
+    },
+    {
       "id": "faster",
       "name": "Faster Payments",
       "asset": "faster.png",

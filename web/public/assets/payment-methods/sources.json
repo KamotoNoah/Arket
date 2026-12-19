@@ -389,6 +389,18 @@
       "recipe": "96px"
     },
     {
+      "id": "usdc",
+      "asset": "usdc.svg",
+      "source": "https://raw.githubusercontent.com/spothq/cryptocurrency-icons/1a63530be6e374711a8554f31b17e4cb92c25fa5/svg/color/usdc.svg",
+      "sha256": "7281e8cadfe9abc14e98b15b05cdc24cc24d68533a51e746141d4d98f2ca2bc8"
+    },
+    {
+      "id": "usdt",
+      "asset": "usdt.svg",
+      "source": "https://raw.githubusercontent.com/spothq/cryptocurrency-icons/1a63530be6e374711a8554f31b17e4cb92c25fa5/svg/color/usdt.svg",
+      "sha256": "cddba428a029844888b59bae59c6400ee684b0d51dfc490a4374eef6bb63ea16"
+    },
+    {
       "id": "venmo",
       "asset": "venmo.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/venmo.png",
@@ -433,6 +445,12 @@
       "sha256": "91d974ebe2ccd7e2fcfe4d5697f8d90425710f638288829cc659fb4ceb216f73",
       "processedSha256": "01813949f1698582b5952ef12d08d2fc0cf09b2c78ea0a4c925c635c047a78d7",
       "recipe": "96px"
+    },
+    {
+      "id": "xmr",
+      "asset": "xmr.svg",
+      "source": "https://raw.githubusercontent.com/spothq/cryptocurrency-icons/1a63530be6e374711a8554f31b17e4cb92c25fa5/svg/color/xmr.svg",
+      "sha256": "0ba4288b46abfe05366f1aa1c76c6b8a265af5c621dcee34eba2d2b9beeeff87"
     },
     {
       "id": "zelle",

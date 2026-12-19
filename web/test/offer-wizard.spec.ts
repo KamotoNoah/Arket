@@ -374,7 +374,7 @@ test("the currency picker reorders available methods and every payment icon deco
    await expect(menu.getByRole("option").first()).toHaveAccessibleName(first);
    if(currency==="EUR"){
     const icons=menu.locator("img.method-asset");
-    await expect(icons).toHaveCount(62);
+    await expect(icons).toHaveCount(65);
     // The menu only requests images after the option enters the viewport.
     for(const icon of await icons.all()){
      await icon.scrollIntoViewIfNeeded();
@@ -388,4 +388,31 @@ test("the currency picker reorders available methods and every payment icon deco
    await page.keyboard.press("Escape");
   }
  }finally{await fixture.close();}
+});
+
+test("external crypto payments keep their selected order and the offer currency",async({page})=>{
+ test.setTimeout(60000);
+ const f=await boardingFixture();
+ try{
+  await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
+  await page.getByRole("button",{name:"Create offer",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
+  const next=dialog.getByRole("button",{name:"Continue",exact:true});
+  await next.click();
+  for(const [search,name] of [["xmr","Monero (XMR)"],["usdc","USDC"],["usdt","USDT"]]){
+   await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
+   await dialog.getByLabel("Search payment methods").fill(search);
+   await dialog.getByRole("option",{name,exact:true}).click();
+  }
+  await expect(dialog).toContainText("Use a separate wallet");
+  await dialog.getByLabel("Amount (USD)",{exact:true}).fill("100");
+  await next.click();await next.click();await next.click();
+  const draft=f.waitCommand("draft");
+  await confirmOffer(page);
+  const trade=await f.trade(JSON.parse((await draft).payload).command.trade_id);
+  expect(trade.fiat_currency).toBe("USD");
+  const signed=JSON.parse(JSON.parse(trade.details!).makerConsent.command.payload);
+  expect(signed.paymentOptions).toMatchObject(["xmr","usdc","usdt"].map(method=>({method,class:"regular",seconds:86400})));
+  expect(f.calls.submitArk).toBe(0);
+ }finally{await f.close();}
 });

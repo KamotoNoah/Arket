@@ -132,8 +132,8 @@ test("acceptance refuses a repriced seller payout below dust before funding",asy
 
 test("every catalog payment method has a class and a real packaged asset",async()=>{
  const {fileURLToPath}=await import("node:url");
- assert.equal(paymentMethods.length,62);
- assert.equal(new Set(paymentMethods.map(method=>method.id)).size,62);
+ assert.equal(paymentMethods.length,65);
+ assert.equal(new Set(paymentMethods.map(method=>method.id)).size,65);
  for(const method of paymentMethods){
   assert.ok(method.class.trim(),"payment method class is required for stable styling");
   const src=paymentMethodAsset(method);
@@ -172,7 +172,7 @@ test("every dedicated payment icon has a single source, a file and a matching ch
   const url=new URL(original.source);
   assert.equal(url.protocol,"https:");
   if(url.hostname==="raw.githubusercontent.com"){
-   assert.match(url.pathname,/^\/(?:RoboSats\/robosats\/[0-9a-f]{40}\/frontend\/src\/components\/PaymentMethods\/Icons|lucide-icons\/lucide\/1\.61\.0\/icons)\//);
+   assert.match(url.pathname,/^\/(?:RoboSats\/robosats\/[0-9a-f]{40}\/frontend\/src\/components\/PaymentMethods\/Icons|lucide-icons\/lucide\/1\.61\.0\/icons|spothq\/cryptocurrency-icons\/[0-9a-f]{40}\/svg\/color)\//);
    assert.equal(url.pathname.split("/").at(-1),original.asset);
   }
   assert.match(original.sha256,/^[0-9a-f]{64}$/);

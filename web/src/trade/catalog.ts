@@ -7,6 +7,7 @@ export const currencyInfo=(code:string)=>currenciesByCode.get(code);
 type PaymentMethodEntry=(typeof paymentMethods)[number];
 const methodsByID=new Map(paymentMethods.map(method=>[method.id,method]));
 export const paymentMethod=(id:string)=>methodsByID.get(id);
+export const isCryptoPayment=(id:string)=>paymentMethod(id)?.kind==="crypto";
 // Retired IDs are read only when displaying or verifying previously saved terms.
 export const paymentMethodLabel=(id:string)=>id==="cash"?"In-person payment (retired)":paymentMethod(id)?.name??id;
 export function currencyFlagAsset(code:string){
