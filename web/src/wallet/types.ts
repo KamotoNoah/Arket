@@ -91,9 +91,20 @@ export type TradeProgress={
   takeRecovery?:"checking"|"returning"|"returned"|"refused";blocked?:"funds"|"wallet-payment"|"wallet-read";
 };
 
+export type WalletStorageIssue = "full" | "blocked" | "unavailable";
+export const walletStorageMessage: Record<WalletStorageIssue,string> = {
+  full: "Wallet storage is full. Free up space on this device and retry.",
+  blocked: "Wallet storage is in use. Close other Arket windows and retry.",
+  unavailable: "Wallet storage is unavailable. Check storage permissions and free space, then retry.",
+};
+export class WalletStorageError extends Error {
+  constructor(readonly issue: WalletStorageIssue) { super(walletStorageMessage[issue]); }
+}
+
 export type WalletState = {
   torRoute?: TorRoute;
-  status: "loading" | "empty" | "locked" | "backup" | "unlocked";
+  status: "loading" | "empty" | "locked" | "backup" | "unlocked" | "unavailable";
+  openingIssue?: WalletStorageIssue | "worker";
   loggingOut?:boolean;
   logoutError?:string;
   accountID?: string;

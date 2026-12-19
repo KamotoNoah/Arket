@@ -3,7 +3,7 @@
 import {TxType} from "@arkade-os/sdk";
 import {wallet} from "../web/src/wallet/client";
 import {payer,recipientInvoice} from "../web/src/wallet/lnurl-payer";
-import {FinancialPending} from "../web/src/wallet/types";
+import {FinancialPending,WalletStorageError} from "../web/src/wallet/types";
 import {market} from "./market";
 import {history} from "./history";
 
@@ -197,11 +197,18 @@ declare global{
 window.arketReady=()=>state().status!=="loading";
 window.arketTerminal=async(op,args)=>{
   try{
+    const issue=state().openingIssue;
+    if(issue&&op!=="lock"){
+      if(issue==="worker")return {code:"BROWSER_UNAVAILABLE",error:"Could not start the wallet worker. Restart the command."};
+      throw new WalletStorageError(issue);
+    }
     const value=await operation(op,args);
     return {value:value??{status:"Check wallet status and history for the outcome."}};
   }catch(error){
     // Keep browser call stacks, request bodies and Playwright metadata local.
     const message=error instanceof Error?error.message:"Could not complete the operation.";
+    if(error instanceof WalletStorageError)
+      return {code:error.issue==="full"?"STORAGE_FULL":"WALLET_STORAGE_UNAVAILABLE",error:message};
     if(message==="Failed to fetch")return {code:"SERVICE_UNAVAILABLE",error:"Could not reach the service. Check the coordinator at "+location.origin+" and your connection."};
     if(error instanceof FinancialPending)return {code:"OPERATION_PENDING",error:"Pending. Check the saved operation before retrying. "+message};
     return {error:message};

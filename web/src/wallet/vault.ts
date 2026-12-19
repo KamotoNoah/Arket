@@ -1,3 +1,4 @@
+import { WalletStorageError } from "./types";
 import {APP_STORAGE,DEPLOYMENT,NETWORK} from "../deployment";
 import {bytesToHex} from "@noble/hashes/utils.js";
 export type VaultEnvelope = {
@@ -112,12 +113,22 @@ export async function openDeviceVault(vault:VaultEnvelope,binding:string,raw:Uin
 // Credential storage is also available after the wallet worker is stopped.
 export const walletLockName=(account:string)=>`arket.v2.wallet.${DEPLOYMENT}:${account}`;
 export const walletLockWaitMs=5000;
+function storageError(error: unknown) {
+  return new WalletStorageError(error instanceof DOMException && error.name === "QuotaExceededError" ? "full" : "unavailable");
+}
 export function vaultDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(`${APP_STORAGE}.vault`, 1);
+    let req: IDBOpenDBRequest;
+    try { req = indexedDB.open(`${APP_STORAGE}.vault`, 1); }
+    catch (error) { reject(storageError(error)); return; }
     req.onupgradeneeded = () => req.result.createObjectStore("vault");
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(new Error("Browser storage is unavailable."));
+    req.onerror = () => reject(storageError(req.error));
+    req.onblocked = () => {
+      // Open requests cannot be cancelled. Release a late connection immediately.
+      req.onsuccess = () => req.result.close();
+      reject(new WalletStorageError("blocked"));
+    };
   });
 }
 
@@ -135,12 +146,9 @@ export async function installVault(envelope: VaultEnvelope, mode: "new" | "resto
       store.put(progress.discoveryRequired, "discoveryPending");
       store.put(progress.marketRecoveryRequired, "reservationRestorePending");
       tx.oncomplete = () => resolve();
-      tx.onabort = tx.onerror = () =>
-        reject(
-          new Error(
-            "A vault already exists here, or storage could not save it.",
-          ),
-        );
+      tx.onabort = () => reject(tx.error?.name === "ConstraintError"
+        ? new Error("A vault already exists here. Unlock the saved wallet first.")
+        : storageError(tx.error));
     });
     return progress;
   } finally {
@@ -154,8 +162,10 @@ export async function loadVault(): Promise<VaultEnvelope | undefined> {
     return await new Promise((resolve, reject) => {
       const req = db.transaction("vault").objectStore("vault").get("current");
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(new Error("Could not read the vault."));
+      req.onerror = () => reject(req.error);
     });
+  } catch (error) {
+    throw storageError(error);
   } finally {
     db.close();
   }

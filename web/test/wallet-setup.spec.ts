@@ -264,3 +264,39 @@ test("adding a third backup copies exact history and retains all three locations
     expect(f.calls.register+f.calls.submitArk+f.calls.bitcoinBroadcast).toBe(0);
   }finally{key?.fill(0);await context.close();await f.close();await Promise.all(relays.map(relay=>relay.close()));}
 });
+
+test("a storage failure offers retry without guessing whether the browser has a wallet", async ({page})=>{
+  let workers=0;
+  page.on("worker",()=>{workers++;});
+  await page.addInitScript(()=>{
+    if(sessionStorage.getItem("retry-storage"))return;
+    IDBFactory.prototype.open=()=>{throw new DOMException("Storage disabled","SecurityError");};
+  });
+  await page.goto("/");
+  await expect(page.getByRole("heading",{name:"Wallet storage unavailable"})).toBeVisible({timeout:4000});
+  await expect(page.getByText(/allow.*site.*data/i)).toBeVisible();
+  await expect(page.getByRole("button",{name:/Unlock wallet|Create wallet|Restore wallet/})).toHaveCount(0);
+  expect(workers).toBe(0);
+  await page.evaluate(()=>sessionStorage.setItem("retry-storage","yes"));
+  await page.getByRole("button",{name:"Retry",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"A Market on the Ark"})).toBeVisible();
+  expect(workers).toBe(0);
+});
+
+test("retrying storage returns to the original locked wallet",async({page})=>{
+  await page.goto("/");
+  await createWallet(page);
+  await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
+  await page.addInitScript(()=>{
+    if(sessionStorage.getItem("retry-existing"))return;
+    IDBFactory.prototype.open=()=>{throw new DOMException("fixture","QuotaExceededError");};
+  });
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("Free up space");
+  await expect(page.getByRole("button",{name:"Unlock wallet",exact:true})).toHaveCount(0);
+  await page.evaluate(()=>sessionStorage.setItem("retry-existing","yes"));
+  await page.getByRole("button",{name:"Retry",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Welcome back."})).toBeVisible();
+  await unlockWallet(page);
+  await expect(page.getByRole("button",{name:"Lock wallet",exact:true})).toBeVisible();
+});

@@ -30,7 +30,7 @@ export default function Wallet(){
       window.history.replaceState(rest,"");
     }
   },[identity.loggingOut,identity.status]);
-  if(import.meta.env.MODE==="native"&&torRoute&&!ready)
+  if(import.meta.env.MODE==="native"&&torRoute&&!ready&&identity.status!=="unavailable")
     return <TorSplash route={torRoute} report={bootstrap.report} online={online}/>;
   if(setup)return <div className="app-shell is-onboarding" data-application data-diagnostic-page="Home" data-coordinator-connected={false}>
     {import.meta.env.MODE==="native"&&desktopShell&&<DesktopActions unlocked={false} attention={false} navigate={()=>{}}/>}

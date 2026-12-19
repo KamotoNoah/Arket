@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 import {handoverAdmission} from "./command-admission";
 import {loadVault,removeVault,walletLockName,walletLockWaitMs,vaultDeviceBinding} from "./vault";
 import {readLockMinutes,reloadTicket,savedSession,writeLockMinutes,type LockMinutes} from "./reload-session";
-import { FinancialBusy,WalletPaymentPending,FinancialPending,PublishRefusal,RecoveryFailure,recoveryMessage,type RecoveryIssue,type WalletCommand,type WalletReply,type WalletState,type TorRoute } from "./types";
+import { WalletStorageError, FinancialBusy,WalletPaymentPending,FinancialPending,PublishRefusal,RecoveryFailure,recoveryMessage,type RecoveryIssue,type WalletCommand,type WalletReply,type WalletState,type TorRoute } from "./types";
 export const reconciling=(error:unknown)=>error instanceof FinancialPending;
 function download(name:string,blob:Blob){
   const url=URL.createObjectURL(blob);
@@ -306,7 +306,7 @@ function start(): Worker {
     if (!call) return;
     if(event.data.display){call.display?.(event.data.display);return;}
     calls.delete(event.data.id);
-    if (event.data.error) call.reject(event.data.publishIssue?new PublishRefusal(event.data.publishIssue,event.data.error):event.data.recoveryIssue
+    if (event.data.error) call.reject(event.data.storageIssue?new WalletStorageError(event.data.storageIssue):event.data.publishIssue?new PublishRefusal(event.data.publishIssue,event.data.error):event.data.recoveryIssue
       ?new RecoveryFailure(event.data.recoveryIssue.kind,undefined,event.data.recoveryIssue.service?`wss://${event.data.recoveryIssue.service}`:undefined)
       :event.data.pending==="wallet"?new WalletPaymentPending(event.data.error)
       :event.data.pending==="busy"?new FinancialBusy(event.data.error):event.data.pending==="effect"?new FinancialPending(event.data.error):new Error(event.data.error));
@@ -356,7 +356,7 @@ const deviceShell=mobileShell?shell:undefined;
 export type DeviceVaultAccess={available:boolean;enabled:boolean;noneEnrolled:boolean};
 let deviceVaultBusy:Promise<void>|undefined;
 if(shell)globalThis.addEventListener("arket-lock",()=>{
-  if(loggingOut||restarting)return;
+  if(loggingOut||restarting||state.status==="unavailable")return;
   if(state.status==="empty"&&!calls.size)return;
   const starting=state.status==="loading";
   // Also invalidate a pending inspect, biometric prompt or unlock response.
@@ -612,6 +612,8 @@ async function openBrowserWallet(){
   if(!worker&&state.status==="loading")update({status:vault?"locked":"empty",connected:false});
 }
 if (typeof window !== "undefined")
-  void openBrowserWallet().catch(() => {
-    if(state.status==="loading")update({status:"locked",connected:false});
+  void openBrowserWallet().catch(error => {
+    // A failed read says nothing about whether this device has a vault.
+    if(state.status==="loading")update({status:"unavailable",connected:false,
+      openingIssue:error instanceof WalletStorageError?error.issue:"worker"});
   });

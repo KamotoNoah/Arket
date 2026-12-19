@@ -109,7 +109,7 @@ export class BrowserWallet{
     const response=await this.page.evaluate(({op,args})=>window.arketTerminal(op,args),{op,args}).catch(()=>{
       throw new CommandError("SESSION_INTERRUPTED","Wallet session interrupted. Check saved status before repeating an action.");
     });
-    if(response.error==="Browser storage is unavailable.")throw profileStorageError(this.profile);
+    if(response.code==="WALLET_STORAGE_UNAVAILABLE")throw profileStorageError(this.profile);
     if(response.error)throw new CommandError(response.code??"COMMAND_FAILED",response.error);
     return response.value as T;
   }

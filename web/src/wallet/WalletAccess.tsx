@@ -5,7 +5,7 @@ import {appVisible,installed,mobileShell} from "../installed";
 import {Button,Dialog,Notice} from "../ui/controls";
 import {PhraseGrid} from "../ui/PhraseGrid";
 import {wallet} from "./client";
-import type {WalletState} from "./types";
+import {walletStorageMessage,type WalletState} from "./types";
 import {SetupHeader, SetupPassword, RestoreChoice} from "./SetupSteps";
 import {useDeviceAccess,usePrivatePhrase,useWalletActions} from "./wallet-actions";
 
@@ -132,6 +132,19 @@ export function useWalletAccess(state:WalletState,ready:boolean) {
       </Dialog>
       ),
     };
+  }
+  if(state.status==="unavailable"){
+    const issue=state.openingIssue;
+    return {setup:<div className="onboarding-grid">
+      <section className="onboarding-form">
+        <h1>{issue==="worker"?"Wallet unavailable":"Wallet storage unavailable"}</h1>
+        <p role="alert">{issue==="worker"?"Arket couldn’t start the wallet. Check your connection and retry."
+          :issue==="unavailable"&&!installed?"Allow this site to store data and check free space on this device."
+          :walletStorageMessage[issue??"unavailable"]}</p>
+        <p>Keep your existing {installed?"app":"site"} data. Clearing it could remove your saved wallet.</p>
+        <Button variant="primary" onClick={()=>location.reload()}>Retry</Button>
+      </section>
+    </div>};
   }
   const locked = state.status === "locked";
   const loading = state.status === "loading";

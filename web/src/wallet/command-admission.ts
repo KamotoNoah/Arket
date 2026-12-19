@@ -1,4 +1,4 @@
-import { FinancialBusy, FinancialPending, RecoveryFailure, WalletPaymentPending, PublishRefusal, WalletRefusal, type WalletCommand, type WalletReply, type WalletState } from "./types";
+import { WalletStorageError, FinancialBusy, FinancialPending, RecoveryFailure, WalletPaymentPending, PublishRefusal, WalletRefusal, type WalletCommand, type WalletReply, type WalletState } from "./types";
 import {PaymentAmountError,type Trade} from "../protocol";
 import {timings} from "./timings";
 
@@ -68,7 +68,7 @@ export function walletErrorMessage(error:unknown){
   const message=error instanceof Error?error.message:"";
   if((error as {code?:string})?.code==="standing_admission"||/\b(?:standings?|reputation)\b/i.test(message))
     return "Your wallet couldn’t verify this trade. If this continues, check Backup & recovery.";
-  const safe=error instanceof RecoveryFailure||error instanceof PaymentAmountError||error instanceof FinancialPending||error instanceof WalletRefusal||
+  const safe=error instanceof WalletStorageError||error instanceof RecoveryFailure||error instanceof PaymentAmountError||error instanceof FinancialPending||error instanceof WalletRefusal||
     (error as {code?:string})?.code==="standing_pending"||safeErrorPattern.test(message);
   return safe ? message : undefined;
 }
@@ -79,6 +79,7 @@ export function classifyCommandError(id:string,error:unknown,state:WalletState){
     state,
     pending:error instanceof WalletPaymentPending?"wallet":error instanceof FinancialBusy?"busy":error instanceof FinancialPending?"effect":undefined,
     publishIssue:error instanceof PublishRefusal?error.issue:undefined,
+    storageIssue:error instanceof WalletStorageError?error.issue:undefined,
     recoveryIssue:error instanceof RecoveryFailure?error.issue:undefined,
     error:walletErrorMessage(error)??"Arket could not complete this request.",
   };

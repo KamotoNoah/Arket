@@ -254,3 +254,33 @@ test("the session capsule persists under a non-extractable key that only its own
     await clearSessionCapsule(ticket);assert.equal(await takeSessionCapsule(ticket),undefined);
   }finally{globalThis.indexedDB=previous;}
 });
+
+test("storage opening errors explain blocked access and a full disk without exposing platform details",async t=>{
+  const database=new IDBFactory(),saved=globalThis.indexedDB;
+  globalThis.indexedDB=database;
+  t.after(()=>{globalThis.indexedDB=saved;});
+  for(const [name,issue] of [["SecurityError","unavailable"],["QuotaExceededError","full"]]){
+    t.mock.method(database,"open",()=>{throw new DOMException("private system message",name);},{times:1});
+    await assert.rejects(loadVault(),(error:Error)=>{
+      assert.equal((error as Error&{issue:string}).issue,issue);
+      assert.match(error.message,/storage|space/i);
+      assert.doesNotMatch(error.message,/private/);
+      return true;
+    });
+  }
+});
+
+test("a blocked vault open refuses promptly and closes a late connection",async t=>{
+  const database=new IDBFactory(),saved=globalThis.indexedDB;
+  globalThis.indexedDB=database;
+  t.after(()=>{globalThis.indexedDB=saved;});
+  let closed=false;
+  const request={result:{close(){closed=true;}}} as unknown as IDBOpenDBRequest;
+  t.mock.method(database,"open",()=>request);
+  const opened=vaultDatabase();
+  assert.equal(typeof request.onblocked,"function");
+  request.onblocked!(new Event("blocked") as IDBVersionChangeEvent);
+  await assert.rejects(opened,{issue:"blocked",message:/other Arket windows/});
+  request.onsuccess!(new Event("success"));
+  assert.equal(closed,true);
+});
