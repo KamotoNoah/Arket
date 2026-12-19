@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { commands } from "./commands.ts";
 import { mcp } from "./mcp.ts";
+import { CommandError } from "./errors.ts";
 
 const versionKey = "io.modelcontextprotocol/protocolVersion";
 const capabilitiesKey = "io.modelcontextprotocol/clientCapabilities";
@@ -13,14 +14,16 @@ const request = (id: string | number | undefined, method: string, params = {}) =
 const call = (id: number | undefined, name: string, args?: unknown) =>
   request(id, "tools/call", { name, arguments: args });
 
-async function exchange(messages: unknown[], run?: Parameters<typeof mcp>[0]) {
+const privateAccess = {wallet:"test",passwordFd:3};
+const actions = {...privateAccess,allowActions:true};
+async function exchange(messages: unknown[], run?: Parameters<typeof mcp>[0], access: Parameters<typeof mcp>[1] = actions) {
   const bytes = Buffer.concat(messages.map(message => Buffer.isBuffer(message) ? message :
     Buffer.from(typeof message === "string" ? message : JSON.stringify(message) + "\n")));
   // Split multi-byte characters and allow several requests in a single chunk.
   const split = Math.max(1, bytes.indexOf("円") + 1);
   let output = "";
   const unexpected: string[] = [];
-  await mcp(run ?? (async op => unexpected.push(op)), Readable.from([bytes.subarray(0, split), bytes.subarray(split)], { objectMode: false }),
+  await mcp(run ?? (async op => unexpected.push(op)), access, Readable.from([bytes.subarray(0, split), bytes.subarray(split)], { objectMode: false }),
     new Writable({ write(data, _, done) { output += data.toString(); done(); } }));
   assert.deepEqual(unexpected, []);
   return output ? output.trimEnd().split("\n").map(line => JSON.parse(line)) : [];
@@ -108,16 +111,17 @@ test("review, approval and execution errors run serially", async () => {
     calls.push([op, args]);
     await setImmediate();
     pending = false;
-    if (op === "balance") throw new Error("Wallet locked.");
+    if (op === "balance") throw new CommandError("WALLET_LOCKED", "Wallet locked.");
     return args.approval ? { done: true } : { review: data, approval: "example" };
   });
   assert.deepEqual(calls, [["trade.release", data], ["trade.release", { ...data, approval: "example" }], ["balance", {}]]);
   assert.deepEqual(review.result.structuredContent, { review: data, approval: "example" });
-  assert.deepEqual(JSON.parse(review.result.content[0].text), review.result.structuredContent);
+  assert.deepEqual(review.result.content, []);
   assert.equal(executed.result.structuredContent.done, true);
   assert.equal(failed.result.resultType, "complete");
   assert.equal(failed.result.isError, true);
   assert.equal(failed.result.content[0].text, "Wallet locked.");
+  assert.equal(failed.result.structuredContent.code, "WALLET_LOCKED");
 });
 
 test("cancellation skips queued calls and suppresses replies for in-flight calls", async () => {
@@ -134,9 +138,117 @@ test("cancellation skips queued calls and suppresses replies for in-flight calls
       await setImmediate();
     }
     return [];
-  }, input, output);
+  }, actions, input, output);
   assert.deepEqual(calls, ["balance", "history"]);
   const response = JSON.parse(output.read().toString());
   assert.equal(response.id, 2);
   assert.deepEqual(response.result.structuredContent, []);
+});
+
+test("public, locked, preview and action sessions only advertise usable tools and parameters", async () => {
+  const list = async (access: Parameters<typeof mcp>[1]) =>
+    (await exchange([request(1, "tools/list")], undefined, access))[0].result.tools;
+  const publicTools = ["arket_wallet_list", "arket_book", "arket_market_policy", "arket_offer_show"];
+  assert.deepEqual((await list({})).map((t: {name: string}) => t.name), publicTools);
+  assert.deepEqual((await list({wallet:"test"})).map((t: {name: string}) => t.name),
+    ["arket_wallet_list", "arket_wallet_status", ...publicTools.slice(1)]);
+  const [denied] = await exchange([call(1, "arket_balance")], undefined, {});
+  assert.equal(denied.error.code,-32602);
+  // Building an action-enabled catalog must not change the next session.
+  await list(actions);
+  const preview = await list(privateAccess);
+  const send = preview.find((t: {name: string}) => t.name === "arket_send");
+  assert.match(send.description, /Preview only/);
+  assert.equal(send.annotations.destructiveHint,false);
+  assert.equal("approval" in send.inputSchema.properties,false);
+  const [bad] = await exchange([call(2,"arket_trade_release",{id:"t",approval:"invented"})],undefined,privateAccess);
+  assert.equal(bad.result.structuredContent.code,"INVALID_ARGUMENT");
+});
+
+test("a blocked wallet or market read cannot stall discovery or other public reads", async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const received: number[] = [], called: string[] = [];
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  output.on("data", line => received.push(JSON.parse(line.toString()).id));
+  const server = mcp(async op => {
+    called.push(op);
+    if (op === "balance" || op === "book") await blocked;
+    return {ok:true};
+  }, privateAccess, input, output);
+  for (const msg of [call(1,"arket_balance"),call(2,"arket_book"),call(3,"arket_history"),
+                     request(4,"server/discover"),request(5,"tools/list"),call(6,"arket_market_policy")])
+    input.write(JSON.stringify(msg)+"\n");
+  try {
+    await setImmediate();
+    assert.deepEqual(received.slice().sort(),[4,5,6]);
+    assert.ok(!called.includes("history"));
+  } finally {
+    release();
+    input.end();
+    await server;
+  }
+  assert.deepEqual(received.slice().sort(),[1,2,3,4,5,6]);
+  assert.ok(received.indexOf(1)<received.indexOf(3));
+});
+
+test("a cancelled public read cannot claim a reused request ID", async () => {
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const input = new PassThrough(), output = new PassThrough();
+  const server = mcp(async op => {
+    if (op === "book") await blocked;
+    return {op};
+  }, {}, input, output);
+  input.write(JSON.stringify(call(4,"arket_book"))+"\n");
+  await setImmediate();
+  input.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/cancelled",params:{requestId:4}})+"\n");
+  input.end(JSON.stringify(call(4,"arket_market_policy"))+"\n");
+  await setImmediate();
+  release();
+  await server;
+  const response=JSON.parse(output.read().toString());
+  assert.equal(response.id,4);
+  assert.deepEqual(response.result.structuredContent,{op:"market.policy"});
+});
+
+test("a closed output drops queued actions even when a wallet call is still pending", async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const calls: string[] = [];
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const server = mcp(async op => {
+    calls.push(op);
+    await blocked;
+    return {};
+  }, actions, input, output);
+  const stopped = assert.rejects(server,/MCP output closed/);
+  input.write([call(1,"arket_balance"),call(2,"arket_trade_release",{id:"t",approval:"token"})]
+    .map(m=>JSON.stringify(m)+"\n").join(""));
+  await setImmediate();
+  output.destroy();
+  await setImmediate();
+  release();
+  await stopped;
+  await setImmediate();
+  assert.deepEqual(calls,["balance"]);
+});
+
+test("backpressure bounds outstanding reads and flushes every complete response", async () => {
+  const ids: number[] = [];
+  const output = new Writable({highWaterMark:1,write(line,_,done){
+    ids.push(JSON.parse(line.toString()).id);
+    setImmediate().then(() => done());
+  }});
+  const count=60;
+  const bytes=Array.from({length:count},(_,id)=>JSON.stringify(call(id,"arket_book"))+"\n").join("");
+  let outstanding=0,peak=0;
+  await mcp(async()=>{
+    peak=Math.max(peak,++outstanding);
+    await setImmediate();
+    outstanding--;
+    return {items:[]};
+  },{},Readable.from([bytes]),output);
+  assert.ok(peak>1&&peak<=16);
+  assert.deepEqual(ids.sort((a,b)=>a-b),Array.from({length:count},(_,i)=>i));
 });

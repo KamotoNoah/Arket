@@ -3,7 +3,7 @@ import {test} from "node:test";
 import {mkdtempSync,readdirSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {commands,parse} from "./commands.ts";
+import {commands,parse,shellCommands} from "./commands.ts";
 import {Approval,session} from "./session.ts";
 import {format} from "./prompt.ts";
 import {deployment} from "./browser.ts";
@@ -11,7 +11,8 @@ import {deployment} from "./browser.ts";
 test("one catalog validates positional arguments, known options and private fields",()=>{
   assert.equal(new Set(commands.map(c=>c.name)).size,commands.length);
   assert.deepEqual({...parse(["offer","take","trade1","--amount","530.25"]).args},{id:"trade1",amount:"530.25"});
-  for(const c of commands)assert.equal(parse([...c.argv,...c.required.map(()=>"value")]).op,c.name);
+  const examples:Record<string,string>={amount:"42",role:"seller",currency:"EUR"};
+  for(const c of shellCommands)assert.equal(parse([...c.argv,...c.required.map(key=>examples[key]??"value")]).op,c.name);
   assert.equal(parse(["offer","create","buyer","EUR","100","sepa","--premium","-2"]).args.premium,"-2");
   for(const argv of [
     ["offer.take","x"],["offer","take","x","--confirm","true"],["offer","take","x","--id","y"],["wallet","import","foo","--phrase","words"],
@@ -95,7 +96,7 @@ test("real wallet worker saves independent encrypted profiles and closes unlocke
   const pinned=session(config,{mcp:true,wallet:"first"},io);
   assert.deepEqual((await pinned.run("wallet.list",{}) as {wallets:string[]}).wallets,["first"]);
   await assert.rejects(server.run("wallet.switch",{name:"first"}));
-  await assert.rejects(server.run("balance",{}),/Select a wallet/);
+  await assert.rejects(server.run("balance",{}),{code:"WALLET_REQUIRED"});
   await assert.rejects(server.run("trade.paid",{id:"a",approval:"x"}),/disabled/);
   await server.close();
   const root=join(home,readdirSync(home)[0]);

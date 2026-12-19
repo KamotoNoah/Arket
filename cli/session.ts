@@ -4,16 +4,16 @@ import {homedir} from "node:os";
 import {join,resolve} from "node:path";
 import {isDeepStrictEqual} from "node:util";
 import {browserFactory,type BrowserWallet,type Deployment} from "./browser.ts";
-import {validate,walletTabs} from "./commands.ts";
+import {publicReads,validate,walletName,walletTabs} from "./commands.ts";
+import {CommandError} from "./errors.ts";
 import {prompts} from "./prompt.ts";
 
 type Args=Record<string,string>;
 type Mode={wallet?:string;mcp?:boolean;tui?:boolean;allowActions?:boolean;preview?:boolean;passwordFd?:number;phraseFd?:number};
 type Review={review:unknown;bind:Args};
 const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
-const walletName=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 function valid(name:string){
-  if(!walletName.test(name))throw Error("Use 1–48 letters, digits, - or _ for the wallet name. Start with a letter or digit.");
+  if(!walletName.test(name))throw new CommandError("INVALID_ARGUMENT","Use 1–48 letters, digits, - or _ for the wallet name. Start with a letter or digit.");
   return name;
 }
 function isReview(result:unknown):result is Review{
@@ -33,7 +33,7 @@ export class Approval{
   consume(id:string,wallet:string,op:string,args:Args){
     const p=this.pending;this.clear();
     if(!p||p.id!==id||Date.now()>=p.expires||wallet!==p.wallet||op!==p.op||!isDeepStrictEqual(p.args,{...args}))
-      throw Error("Approval expired, was used, or does not match this request. Review again.");
+      throw new CommandError("APPROVAL_INVALID","Approval expired, was used, or does not match this request. Review again.");
     return {...p.args,...p.bind,confirm:"true"};
   }
 }
@@ -61,7 +61,7 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
       .map(e=>e.name).sort();
   }
   function known(name:string){
-    if(!list().includes(valid(name)))throw Error("Wallet not found. See wallet list.");
+    if(!list().includes(valid(name)))throw new CommandError("WALLET_NOT_FOUND","Wallet not found. See wallet list.");
     return name;
   }
   function selected(){
@@ -98,9 +98,9 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
   async function install(name:string,create:boolean){
     const directory=path(name);
     mkdirSync(profiles,{recursive:true,mode:0o700});
-    if(existsSync(directory))throw Error("Wallet name already in use. Choose another name.");
+    if(existsSync(directory))throw new CommandError("WALLET_EXISTS","Wallet name already in use. Choose another name.");
     const password=await io.password(name,true);
-    if(password.length<12)throw Error("Use a password with at least 12 characters.");
+    if(password.length<12)throw new CommandError("INVALID_ARGUMENT","Use a password with at least 12 characters.");
     const phrase=create?undefined:await io.phrase();
     await close();
     mkdirSync(directory,{mode:0o700});
@@ -113,7 +113,7 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
       if(!/^[a-f0-9]{64}$/.test(account))throw Error("Could not verify the wallet.");
       const identity=digest(account);
       if(list().some(other=>readFileSync(join(path(other),"ready"),"utf8")===identity))
-        throw Error("That wallet is already saved. Switch to the existing profile.");
+        throw new CommandError("WALLET_EXISTS","That wallet is already saved. Switch to the existing profile.");
       writeFileSync(join(directory,"ready"),identity,{flag:"wx",mode:0o600});
       ready=true;
       select(name);
@@ -133,12 +133,12 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
     // These three views also check the live wallet state in the browser.
     if(background){
       if(!mode.tui||!walletTabs.has(op)||cmd.effect||approval!==undefined)
-        throw Error("This command requires the foreground.");
-      if(!active||!browser||profile!==active)throw Error("Unlock the selected wallet first.");
+        throw new CommandError("ACCESS_DENIED","This command requires the foreground.");
+      if(!active||!browser||profile!==active)throw new CommandError("WALLET_LOCKED","Unlock the selected wallet first.");
       return browser.call(op,args);
     }
-    if(mode.mcp&&cmd.local)throw Error("Use the local terminal for this command.");
-    if(approval!==undefined&&(!cmd.effect||!mode.mcp||!mode.allowActions))throw Error("Action approvals are disabled.");
+    if(mode.mcp&&cmd.local)throw new CommandError("ACCESS_DENIED","Use the local terminal for this command.");
+    if(approval!==undefined&&(!cmd.effect||!mode.mcp||!mode.allowActions))throw new CommandError("ACCESS_DENIED","Action approvals are disabled.");
     if(op==="wallet.list"){
       const wallets=mode.mcp?(active?[active]:[]):list();
       return {...info,wallets,active,unlocked:await unlocked()};
@@ -150,9 +150,9 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode)){
       return {...info,active,unlocked:false};
     }
     if(op==="wallet.lock"){await close();return {...info,active,unlocked:false};}
-    if(op==="book"||op==="offer.show"||op==="market.policy")
+    if(publicReads.has(op))
       return (await (market??=openMarket())).read(op,args);
-    if(!active)throw Error("Select a wallet first. Use wallet create, wallet import or --wallet NAME.");
+    if(!active)throw new CommandError("WALLET_REQUIRED","Select a wallet first. Use wallet create, wallet import or --wallet NAME.");
     const current=await use(active);
     const inspectLocked=op==="wallet.status"&&mode.passwordFd===undefined;
     if(!inspectLocked&&!await unlocked()){

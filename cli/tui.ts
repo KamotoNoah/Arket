@@ -1,7 +1,7 @@
 import process from "node:process";
 import {parameters} from "./forms.ts";
 import {navigationInput} from "./input.ts";
-import {walletTabs} from "./commands.ts";
+import {publicReads,walletTabs} from "./commands.ts";
 import {layout} from "./screen.ts";
 import {bold,clear,clip,cursor,normal,paint,terminalText,wrap} from "./terminal.ts";
 import {data,readable,refreshedPosition,screenRows,tabs,task,view,walletScreen,walletSelection,
@@ -9,7 +9,6 @@ import {data,readable,refreshedPosition,screenRows,tabs,task,view,walletScreen,w
 
 type Run=(op:string,args:Args,background?:boolean)=>Promise<unknown>;
 const idleMs=30*60_000,refreshMs=15_000;
-const anonymous=new Set(["book","market.policy","offer.show"]);
 const lists=new Set(["history","trades","book","wallet.list","commands"]);
 const size=()=>({columns:process.stdout.columns||80,lines:process.stdout.rows||24});
 const message=(error:unknown)=>terminalText(error instanceof Error?error.message:"The command could not be completed.");
@@ -93,7 +92,7 @@ export async function tui(run:Run):Promise<void>{
   function refreshPage(target:View){
     if(target.loading)return;
     target.loading=true;target.error=undefined;
-    const privateTab=!anonymous.has(target.op);
+    const privateTab=!publicReads.has(target.op);
     void run(target.op,target.args,privateTab).then(value=>repaint(target,value)).catch(error=>{
       target.loading=false;target.error=message(error);
     }).finally(()=>{
@@ -116,7 +115,7 @@ export async function tui(run:Run):Promise<void>{
   async function perform(next:Link,tab:number,refresh:boolean,filter:boolean){
     const {op}=next;
     if(op==="commands"){push(view(op,null));return;}
-    if(!profile.active&&!walletSelection.has(op)&&!anonymous.has(op)){
+    if(!profile.active&&!walletSelection.has(op)&&!publicReads.has(op)){
       if(tab>=0)selectTab(tab,view("setup",null));
       else if(current.op!=="setup")push(view("setup",null));
       return;
@@ -129,7 +128,7 @@ export async function tui(run:Run):Promise<void>{
       args=filled;
     }
     if(op==="book"&&!refresh&&!filter&&!next.form&&!next.args)tab=tabs.indexOf(op);
-    if(anonymous.has(op)||profile.unlocked&&walletTabs.has(op)){
+    if(publicReads.has(op)||profile.unlocked&&walletTabs.has(op)){
       if(tab>=0){
         const root=roots.get(tab)??view(op,undefined,args);
         selectTab(tab,root);

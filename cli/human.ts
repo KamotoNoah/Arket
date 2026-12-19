@@ -1,4 +1,4 @@
-import {commands} from "./commands.ts";
+import {shellCommands} from "./commands.ts";
 import {format} from "./prompt.ts";
 import {heading,terminalText as text} from "./terminal.ts";
 
@@ -85,7 +85,7 @@ function argument(value:unknown,placeholder:string){
 }
 function pageCommand(op:string,args:Args,cursor:unknown){
   const page=op==="history"?"before":"after";
-  const cmd=commands.find(c=>c.name===op)!;
+  const cmd=shellCommands.find(c=>c.name===op)!;
   const words=["arket-cli",...cmd.argv];
   for(const key of Object.keys(cmd.params)){
     if(args[key]&&key!==page)words.push("--"+key,argument(args[key],key.toUpperCase()));
@@ -95,7 +95,7 @@ function pageCommand(op:string,args:Args,cursor:unknown){
 function actions(names:unknown,id:unknown,walletFlag:string){
   const lines:string[]=[];
   if(Array.isArray(names))for(const name of names){
-    const c=commands.find(cmd=>cmd.name===name&&cmd.required.includes("id"));
+    const c=shellCommands.find(cmd=>cmd.name===name&&cmd.required.includes("id"));
     if(c)lines.push("  arket-cli "+c.argv.join(" ")+" "+argument(id,"ID")+
       (c.required.includes("text")?" TEXT":"")+walletFlag+(c.effect?" --preview":""));
   }
@@ -114,7 +114,6 @@ function wallets(row:Row){
 }
 const headings:Record<string,string>={
   "wallet.create":"Wallet created","wallet.import":"Wallet imported","wallet.switch":"Wallet selected",
-  "wallet.lock":"Wallet locked","wallet.unlock":"Wallet unlocked for this command",
   balance:"Ark balance",history:"Activity",receive:"Ark address",send:"Ark payment",payment:"Ark payment",
   book:"Market",trades:"Trades","offer.show":"Public offer","trade.show":"Trade",
   "trade.chat":"Trader chat","trade.case":"Arbitrator messages","market.policy":"Market policy",

@@ -1,13 +1,19 @@
 import type {BrowserContext,Page} from "@playwright/test";
 import {existsSync} from "node:fs";
+import {enableCompileCache} from "node:module";
 import {fileURLToPath} from "node:url";
 import {parseWebRelease} from "../web/src/release.ts";
+import {CommandError} from "./errors.ts";
 
 export function deployment(){
-  const release=process.env.ARKET_WEB_RELEASE===undefined?null:parseWebRelease(process.env.ARKET_WEB_RELEASE);
+  let release:ReturnType<typeof parseWebRelease>|null=null;
+  if(process.env.ARKET_WEB_RELEASE!==undefined){
+    try{release=parseWebRelease(process.env.ARKET_WEB_RELEASE);}
+    catch{throw new CommandError("INVALID_ARGUMENT","Invalid ARKET_WEB_RELEASE. Check the origin, network, coordinator, service key and treasury descriptor.");}
+  }
   const origin=release?.origin??process.env.ARKET_CLI_ORIGIN??"http://127.0.0.1:8195";
-  if(!release&&(!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin)||new URL(origin).origin!==origin))
-    throw Error("Use a loopback development origin or supply ARKET_WEB_RELEASE.");
+  if(!release&&(!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin)||URL.parse(origin)?.origin!==origin))
+    throw new CommandError("INVALID_ARGUMENT","Use a loopback development origin or supply ARKET_WEB_RELEASE.");
   return {release,origin,network:release?.network??"mutinynet",coordinator:release?.coordinator??"arket-local-v1"};
 }
 export type Deployment=ReturnType<typeof deployment>;
@@ -15,19 +21,27 @@ const base="/__arket_cli__/";
 export function browserFactory(config:Deployment){
   let scripts:Promise<Map<string,string>>|undefined;
   return async function open(profile:string){
-    scripts??=import("./browser-assets.ts").then(({walletScripts})=>walletScripts(config.release));
-    const [assets,{chromium}]=await Promise.all([scripts,import("@playwright/test")]);
+    // Let Node reuse Playwright bytecode across CLI processes when the
+    // installation is writable. Wallet scripts are still checked on load.
+    enableCompileCache(fileURLToPath(new URL("../.local/node-compile-cache",import.meta.url)));
+    const {chromium}=await import("@playwright/test");
     const executablePath=process.env.ARKET_CHROMIUM||
       (!existsSync(chromium.executablePath())&&existsSync("/usr/bin/chromium")?"/usr/bin/chromium":undefined);
-    let context:BrowserContext;
-    try{
-      context=await chromium.launchPersistentContext(profile,{
+    // A cold build and browser launch can overlap. Always collect the
+    // context so a failed build never leaves the profile locked.
+    const [launch,bundle]=await Promise.allSettled([
+      chromium.launchPersistentContext(profile,{
         executablePath,chromiumSandbox:true,headless:true,serviceWorkers:"block",acceptDownloads:false,
-      });
-    }catch{
-      throw Error("Cannot open the isolated Chromium profile. Close other sessions for this wallet or install Chromium with npx playwright install chromium.");
-    }
+      }),
+      scripts??=import("./browser-assets.ts").then(({walletScripts})=>walletScripts(config.release)),
+    ]);
+    if(bundle.status==="rejected")scripts=undefined;
+    if(launch.status==="rejected")
+      throw new CommandError("BROWSER_UNAVAILABLE","Cannot open the isolated Chromium profile. Close other sessions for this wallet or install Chromium with npx playwright install chromium.");
+    const context=launch.value;
     try{
+      if(bundle.status==="rejected")throw bundle.reason;
+      const assets=bundle.value;
       // Serve only the locally bundled entry, its worker and the existing verifier.
       // Block any other executable content, navigations and service workers.
       await context.route("**/*",route=>{
@@ -67,9 +81,9 @@ export class BrowserWallet{
   constructor(readonly context:BrowserContext,private page:Page){}
   async call<T=unknown>(op:string,args:Record<string,string>={}):Promise<T>{
     const response=await this.page.evaluate(({op,args})=>window.arketTerminal(op,args),{op,args}).catch(()=>{
-      throw Error("Wallet session interrupted. Check saved status before repeating an action.");
+      throw new CommandError("SESSION_INTERRUPTED","Wallet session interrupted. Check saved status before repeating an action.");
     });
-    if(response.error)throw Error(response.error);
+    if(response.error)throw new CommandError(response.code??"COMMAND_FAILED",response.error);
     return response.value as T;
   }
   async close(){

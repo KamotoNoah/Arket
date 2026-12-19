@@ -191,7 +191,7 @@ async function operation(op:string,a:Args):Promise<unknown>{
 declare global{
   interface Window{
     arketReady:()=>boolean;
-    arketTerminal:(op:string,args:Args)=>Promise<{value?:unknown;error?:string}>;
+    arketTerminal:(op:string,args:Args)=>Promise<{value?:unknown;error?:string;code?:string}>;
   }
 }
 window.arketReady=()=>state().status!=="loading";
@@ -202,7 +202,8 @@ window.arketTerminal=async(op,args)=>{
   }catch(error){
     // Keep browser call stacks, request bodies and Playwright metadata local.
     const message=error instanceof Error?error.message:"Could not complete the operation.";
-    if(message==="Failed to fetch")return {error:"Could not reach the service. Check the coordinator at "+location.origin+" and your connection."};
-    return {error:error instanceof FinancialPending?"Pending. Check the saved operation before retrying. "+message:message};
+    if(message==="Failed to fetch")return {code:"SERVICE_UNAVAILABLE",error:"Could not reach the service. Check the coordinator at "+location.origin+" and your connection."};
+    if(error instanceof FinancialPending)return {code:"OPERATION_PENDING",error:"Pending. Check the saved operation before retrying. "+message};
+    return {error:message};
   }
 };

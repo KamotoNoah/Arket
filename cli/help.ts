@@ -1,4 +1,5 @@
-import {commands,searchCommands,type Command} from "./commands.ts";
+import {publicReads,shellCommands,searchCommands,type Command} from "./commands.ts";
+import {CommandError} from "./errors.ts";
 import {format} from "./prompt.ts";
 import {heading} from "./terminal.ts";
 
@@ -17,7 +18,7 @@ const modes={
     description:"Use 1–5 for tabs, ? for commands, Enter to open, Esc to go back and q to quit.",
   },
   mcp:{
-    command:"arket-cli mcp [--wallet NAME --password-fd N [--allow-actions]]",
+    command:"arket-cli mcp [--wallet NAME [--password-fd N [--allow-actions]]]",
     description:"Serve MCP over stdio. --allow-actions gives the client permission to approve actions and spend funds.",
   },
 };
@@ -33,7 +34,6 @@ const examples:Record<string,string>={
 const notes:Record<string,string>={
   "wallet.create":"Write down the recovery words offline and press Enter when saved.",
   "wallet.import":"Use the hidden prompt or a separate private --phrase-fd N for recovery words.",
-  "wallet.unlock":"The process locks on exit. Use arket-cli tui to keep a wallet open.",
   "offer.create":"Check arket-cli market policy --currency EUR for allowed methods and limits.",
   "offer.take":"Inspect the listing first with arket-cli offer show ID.",
   "trade.evidence":"--disclosure all shares the trade chat with the arbitrator.",
@@ -55,7 +55,7 @@ function details(c:Command){
   if(notes[c.name])lines.push("",notes[c.name]);
   if(c.required.includes("text"))lines.push("Shell history may save message text. Use arket-cli tui for private text.");
   if(c.effect)lines.push("","--preview stops at the review. Approve the exact action in a private terminal.");
-  const profile=!(c.local&&c.required.includes("name"))&&!["market.policy","book","offer.show"].includes(c.name);
+  const profile=!(c.local&&c.required.includes("name"))&&!publicReads.has(c.name);
   lines.push("","Use --json for scripts."+(profile?" Use --wallet NAME for one invocation.":""));
   return lines.join("\n");
 }
@@ -104,15 +104,17 @@ export function help(topic:string[],json:boolean){
       "Tab switches sections. Press ? and type to find a command.",
       "Use / to search a page, f to filter and r to refresh. Esc goes back.",
     ]:[
-      "Run arket-cli mcp for public access. Actions stop at review by default.",
-      "Pin a profile with --wallet NAME and provide a private --password-fd N (3 or higher).",
+      "Use arket-cli mcp for market reads. Add --wallet NAME to inspect a profile.",
+      "Add --password-fd N for private reads and previews. Use a private pipe, N >= 3.",
+      "Use tools/list for this session. Read successful results from structuredContent.",
       "See docs/cli.md for the client configuration and approval flow.",
     ])].join("\n");
   }
   const search=topic[0]==="--search";
-  if(search&&!topic.slice(1).join(" ").trim())throw Error("Add a keyword. Try arket-cli help --search deposit.");
-  const matches=search?searchCommands(topic.slice(1).join(" ")):commands.filter(c=>topic.every((word,i)=>word===c.argv[i]));
-  if(!matches.length)throw Error("No matching commands. Run arket-cli help or try arket-cli help --search payment.");
+  if(search&&!topic.slice(1).join(" ").trim())throw new CommandError("INVALID_ARGUMENT","Add a keyword. Try arket-cli help --search deposit.");
+  const matches=search?searchCommands(topic.slice(1).join(" "),shellCommands):
+    shellCommands.filter(c=>topic.every((word,i)=>word===c.argv[i]));
+  if(!matches.length)throw new CommandError("UNKNOWN_COMMAND","No matching commands. Run arket-cli help or try arket-cli help --search payment.");
   if(json)return format({commands:matches},true);
   return !search&&matches.length===1&&topic.length===matches[0].argv.length?details(matches[0]):catalog(matches);
 }

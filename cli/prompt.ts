@@ -1,5 +1,6 @@
-import {closeSync,fstatSync,readSync} from "node:fs";
+import {closeSync,fstatSync,read} from "node:fs";
 import {stdin,stderr} from "node:process";
+import {CommandError} from "./errors.ts";
 import {createInterface} from "node:readline/promises";
 
 export function format(value:unknown,compact=false){
@@ -8,7 +9,7 @@ export function format(value:unknown,compact=false){
     .replace(/[\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/gu,c=>c.split("").map(x=>"\\u"+x.charCodeAt(0).toString(16).padStart(4,"0")).join(""));
 }
 function terminal(){
-  if(!stdin.isTTY||!stderr.isTTY)throw Error("This operation needs a private interactive terminal.");
+  if(!stdin.isTTY||!stderr.isTTY)throw new CommandError("TERMINAL_REQUIRED","This operation needs a private interactive terminal.");
 }
 async function ask(label:string,secret=false){
   terminal();
@@ -21,30 +22,33 @@ async function ask(label:string,secret=false){
     const answer=await reader.question("",{signal:controller.signal});
     if(secret&&!answer)throw Error("No input.");
     return answer;
-  }catch{throw Error("Cancelled.");}
+  }catch{throw new CommandError("CANCELLED","Cancelled.");}
   finally{reader.close();stderr.write("\n");}
 }
-export function readCredential(fd:number){
-  if(!Number.isSafeInteger(fd)||fd<3)throw Error("Pass credentials on a separate file descriptor (3 or higher).");
+async function readCredential(fd:number){
+  if(!Number.isSafeInteger(fd)||fd<3)throw new CommandError("INVALID_ARGUMENT","Pass credentials on a separate file descriptor (3 or higher).");
   // An omitted shell redirection can leave this number owned by Node.
   // Do not read or close an internal event descriptor.
   try{
     const file=fstatSync(fd);
     if(!file.isFile()&&!file.isFIFO()&&!file.isSocket())throw Error();
-  }catch{throw Error("Provide a private file or pipe on the credential descriptor.");}
+  }catch{throw new CommandError("CREDENTIAL_REQUIRED","Provide a private file or pipe on the credential descriptor.");}
   const data=Buffer.alloc(4096);
   try{
     let n=0;
     while(n<data.length){
-      const read=readSync(fd,data,n,data.length-n,null);
-      if(!read)break;
-      n+=read;
+      // A launcher may supply the password later. Keep stdio responsive
+      // to discovery, public reads and cancellations while the pipe waits.
+      const count=await new Promise<number>((resolve,reject)=>
+        read(fd,data,n,data.length-n,null,(error,size)=>error?reject(error):resolve(size)));
+      if(!count)break;
+      n+=count;
       if(data.subarray(0,n).includes(10))break;
     }
     const value=data.toString("utf8",0,n).replace(/\r?\n$/,"");
     if(!value||n===data.length||/[\r\n\0]/.test(value))throw Error();
     return value;
-  }catch{throw Error("Expected one line on the credential descriptor.");}
+  }catch{throw new CommandError("CREDENTIAL_REQUIRED","Expected one line on the credential descriptor.");}
   finally{data.fill(0);try{closeSync(fd);}catch{/* Already closed. */}}
 }
 export function prompts(opts:{passwordFd?:number;phraseFd?:number;mcp?:boolean;tui?:boolean}){
@@ -55,7 +59,7 @@ export function prompts(opts:{passwordFd?:number;phraseFd?:number;mcp?:boolean;t
         const fd=passwordFd;passwordFd=undefined;
         return readCredential(fd);
       }
-      if(opts.mcp)throw Error("Wallet is locked. Restart MCP with --wallet NAME --password-fd 3 and a private credential pipe.");
+      if(opts.mcp)throw new CommandError("WALLET_LOCKED","Wallet is locked. Restart MCP with --wallet NAME --password-fd 3 and a private credential pipe.");
       return ask((fresh?"New password (12+ characters)":"Password")+" for "+name+" (hidden)  ",true);
     },
     async phrase(){
@@ -71,7 +75,7 @@ export function prompts(opts:{passwordFd?:number;phraseFd?:number;mcp?:boolean;t
       terminal();
       if(opts.tui)await (await import("./tui.ts")).reviewPages(format(review));
       else stderr.write(format(review)+"\n");
-      if((await ask("Type yes to approve this exact action (hidden)  ")).trim()!=="yes")throw Error("Cancelled.");
+      if((await ask("Type yes to approve this exact action (hidden)  ")).trim()!=="yes")throw new CommandError("CANCELLED","Cancelled.");
     },
   };
 }

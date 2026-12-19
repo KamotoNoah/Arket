@@ -1,5 +1,6 @@
 import {Worker} from "node:worker_threads";
 import type {Deployment} from "./browser.ts";
+import {CommandError} from "./errors.ts";
 import {publicBundle} from "./browser-assets.ts";
 
 type Pending={resolve:(value:unknown)=>void;reject:(error:Error)=>void};
@@ -23,7 +24,7 @@ export async function publicReader(config:Deployment,onClose:()=>void){
     const request=pending.get(id);
     if(!request)return;
     pending.delete(id);
-    if(error!==undefined)request.reject(new Error(error));
+    if(error!==undefined)request.reject(new CommandError("MARKET_READ_FAILED",error));
     else request.resolve(value);
   });
   worker.on("error",stop);

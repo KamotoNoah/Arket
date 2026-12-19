@@ -3,20 +3,24 @@ import {spawnSync} from "node:child_process";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {test} from "node:test";
+import {test,type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
-import {commands,parse,searchCommands} from "./commands.ts";
+import {commands,parse,searchCommands,shellCommands} from "./commands.ts";
 import {help} from "./help.ts";
 import {fields,humanOutput} from "./human.ts";
 import {format} from "./prompt.ts";
 
 const executable=fileURLToPath(new URL("../arket-cli",import.meta.url));
-test("shell help, piped results and errors keep human text separate from the JSON protocol",t=>{
+function shell(t:TestContext,origin="invalid"){
   const home=mkdtempSync(join(tmpdir(),"arket-one-shot-"));
   t.after(()=>rmSync(home,{recursive:true,force:true}));
-  const env:NodeJS.ProcessEnv={...process.env,ARKET_CLI_HOME:home,ARKET_CLI_ORIGIN:"invalid"};
+  const env:NodeJS.ProcessEnv={...process.env,ARKET_CLI_HOME:home,ARKET_CLI_ORIGIN:origin};
   delete env.ARKET_WEB_RELEASE;
-  const cli=(...args:string[])=>spawnSync(executable,args,{encoding:"utf8",env,input:"",timeout:15_000});
+  return (...args:string[])=>spawnSync(executable,args,{encoding:"utf8",env,input:"",timeout:15_000});
+}
+
+test("shell help and group discovery expose runnable one-shot commands without loading a deployment",t=>{
+  const cli=shell(t);
   const homePage=cli();
   assert.equal(homePage.status,0,homePage.stderr);
   assert.match(homePage.stdout,/help --search/);
@@ -24,17 +28,64 @@ test("shell help, piped results and errors keep human text separate from the JSO
   assert.ok(lines.length<=22&&lines.every(line=>line.length<80));
   assert.equal(cli("trade").stdout,help(["trade"],false)+"\n");
   assert.equal(cli("send","ADDRESS","15000","--help").stdout,help(["send"],false)+"\n");
-  assert.equal(cli("help","--json").stdout,format({commands},true)+"\n");
+  assert.equal(cli("help","--json").stdout,format({commands:shellCommands},true)+"\n");
+  const groups=new Set(shellCommands.filter(c=>c.argv.length>1).map(c=>c.argv[0]));
+  for(const group of groups){
+    const result=cli(group,"--json");
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(result.stdout,format({commands:shellCommands.filter(c=>c.argv[0]===group)},true)+"\n");
+  }
+});
+
+test("session controls stay in the interactive catalog and give actionable shell errors",t=>{
+  const cli=shell(t,"http://127.0.0.1:1");
+  assert.deepEqual(commands.filter(c=>!shellCommands.includes(c)).map(c=>c.name).sort(),["wallet.lock","wallet.unlock"]);
+  assert.doesNotMatch(help(["wallet"],false),/wallet (un)?lock/);
+  const search=help(["--search","lock"],true);
+  assert.doesNotMatch(search,/wallet\.(un)?lock/);
+  assert.match(search,/trade\.lock/);
+  for(const action of ["lock","unlock"]){
+    const result=cli("wallet",action);
+    assert.equal(result.status,1);
+    assert.equal(result.stdout,"");
+    assert.match(result.stderr,action==="lock"?/Ctrl\+L.*active arket-cli tui/:/unlock on demand.*arket-cli tui/);
+    for(const args of [["wallet",action],["wallet",action,"--help"],["help","wallet",action]]){
+      const json=cli(...args,"--json");
+      assert.equal(json.status,1);
+      assert.equal(json.stdout,"");
+      assert.deepEqual(JSON.parse(json.stderr),{error:result.stderr.trim().replace(/^arket-cli  /,""),code:"INVALID_ARGUMENT"});
+    }
+  }
+});
+
+test("argument errors report a stable JSON code on stderr and never echo credentials",t=>{
+  const cli=shell(t);
   const bad=cli("wallet","import","daily","--phrase","never-echo-me","--json");
   assert.equal(bad.status,1);
   assert.equal(bad.stdout,"");
   assert.doesNotMatch(bad.stderr,/never-echo-me/);
   assert.match(JSON.parse(bad.stderr).error,/help wallet import/);
+  assert.equal(JSON.parse(bad.stderr).code,"INVALID_ARGUMENT");
+  for(const args of [["help","--search"],["wallet","list","--password-fd","2"],["wallet","import","--wallet"],["send","ADDRESS","0"]]){
+    const result=cli(...args,"--json");
+    assert.equal(result.status,1);
+    assert.equal(result.stdout,"");
+    assert.equal(JSON.parse(result.stderr).code,"INVALID_ARGUMENT");
+  }
+  for(const args of [["unknown"],["help","unknown"]]){
+    const result=cli(...args,"--json");
+    assert.equal(result.status,1);
+    assert.equal(result.stdout,"");
+    assert.equal(JSON.parse(result.stderr).code,"UNKNOWN_COMMAND");
+  }
   const missing=cli("trade","show");
   assert.equal(missing.status,1);
   assert.equal(missing.stdout,"");
   assert.match(missing.stderr,/--id.*help trade show/);
-  env.ARKET_CLI_ORIGIN="http://127.0.0.1:8195";
+});
+
+test("piped results keep human text separate from the JSON protocol",t=>{
+  const cli=shell(t,"http://127.0.0.1:1");
   const list=cli("wallet","list");
   assert.equal(list.status,0,list.stderr);
   assert.match(list.stdout,/No saved wallets[\s\S]*wallet create NAME/);
@@ -50,7 +101,7 @@ test("discovery searches across flags and descriptions and all examples parse",(
   assert.match(help(["--search","ARBITRATOR","private"],false),/trade reply/);
   assert.match(help(["mcp"],false),/permission to approve actions and spend funds/);
   assert.match(help(["tui"],false),/1 Wallets.*5 Trades/);
-  for(const c of commands){
+  for(const c of shellCommands){
     const page=help(c.argv,false);
     for(const key of Object.keys(c.params))assert.ok(page.includes("--"+key));
     const example=page.match(/Example\n  arket-cli (.+)/)?.[1];

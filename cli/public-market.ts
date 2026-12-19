@@ -21,7 +21,6 @@ async function connect(){
 }
 let connection:ReturnType<typeof connect>|undefined;
 async function browse({op,args}:Request){
-  if(args.role&&args.role!=="buyer"&&args.role!=="seller")throw new Error("Choose buyer or seller.");
   const {channel}=await (connection??=connect().catch(error=>{connection=undefined;throw error;}));
   if(op==="market.policy"){
     const config=await channel.call<components["schemas"]["WalletNetwork"]>("configuration");

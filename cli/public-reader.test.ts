@@ -37,7 +37,7 @@ test("public reads fail independently, retry discovery and enforce the release o
   const release=parseWebRelease(JSON.stringify({...config,origin:"https://127.0.0.1:"+address.port,service:"a".repeat(64)}));
   const dev=session(config,{}),pinned=session({...config,release},{});
   try{
-    // Hold discovery open while an unrelated read fails in the same worker.
+    // Invalid arguments must fail without waiting for discovery.
     const discovery=once(server,"request");
     await Promise.all([
       assert.rejects(dev.run("book",{}),/service connection is unavailable/),
@@ -75,8 +75,8 @@ test("public browsing reuses anonymous access with a selected wallet and no Chro
       const {items}=await app.run("book",{role}) as {items:unknown[]};
       assert.ok(Array.isArray(items));
     }
-    await book("buyer");
-    await assert.rejects(app.run("market.policy",{currency:"unknown"}),/Choose a currency/);
+    await Promise.all([book("buyer"),book("seller")]);
+    await assert.rejects(app.run("market.policy",{currency:"ZZZ"}),/Choose a currency/);
     await book("seller");
     assert.equal(authentications(),1);
 
@@ -86,7 +86,7 @@ test("public browsing reuses anonymous access with a selected wallet and no Chro
       await fixture.fulfillService(request,401,{code:"session_required",message:"Session expired."});
       return false;
     });
-    await book("buyer");
+    await Promise.all([book("buyer"),book("seller")]);
     assert.equal(authentications(),2);
     assert.ok(fixture.serviceCalls.every(call=>["configuration","challenge","authenticate","snapshot"].includes(call.operation)));
     assert.deepEqual(readdirSync(profile),["ready"]);

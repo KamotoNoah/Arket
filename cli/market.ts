@@ -16,7 +16,6 @@ import {draftTerms,room,signing,summary} from "./market-view";
 type Args=Record<string,string>;
 
 export async function participantPage(args:Args,session:string){
-  if(args.history!==undefined&&!["true","false"].includes(args.history))throw new Error("Use true or false for history.");
   const {tradeIDs=[],pendingTradeIDs=[],pendingAvailability}=await wallet.tradeIDs();
   const history=args.history==="true";
   const ids=tradeIDs.filter(id=>!args.after||id>args.after).sort();
