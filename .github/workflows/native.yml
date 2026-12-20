@@ -28,6 +28,7 @@ on:
       - 'web/src/tor-capability.ts'
       - 'web/src/treasury-pin.ts'
       - '.github/workflows/native.yml'
+      - '.github/actions/signed-artifact/**'
   push:
     branches: [main]
     paths: *packaging
@@ -93,19 +94,21 @@ jobs:
           source scripts/native-web.sh
           prepare_native_web "$RUNNER_TEMP/service.json" "$artifacts/source"
           node scripts/native-icons.mjs ios native/icons
-          tar --owner=0 --group=0 --numeric-owner -czf "$RUNNER_TEMP/assets.tgz" .local/native-web native/icons
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          mkdir "$RUNNER_TEMP/assets"
+          tar --owner=0 --group=0 --numeric-owner -czf "$RUNNER_TEMP/assets/assets.tgz" .local/native-web native/icons
+      - uses: ./.github/actions/signed-artifact
         with:
+          mode: ci
           name: native-assets-${{ matrix.network }}
           retention-days: 1
-          path: ${{ runner.temp }}/assets.tgz
+          directory: ${{ runner.temp }}/assets
   packages:
     needs: assets
     strategy:
       fail-fast: false
       matrix:
         network: [mainnet, mutinynet]
-        platform: ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.platform == 'all') && '["windows","macos","ios","android","linux"]' || format('["{0}"]', inputs.platform)) }}
+        platform: &platforms ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.platform == 'all') && '["windows","macos","ios","android","linux"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || (matrix.platform == 'android' || matrix.platform == 'linux') && 'ubuntu-24.04' || 'macos-15' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -114,8 +117,21 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: native-assets-${{ matrix.network }}
-      - shell: bash
-        run: tar xzf assets.tgz
+          path: ${{ runner.temp }}/assets
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Verify the build inputs before extraction
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]] && ! command -v gpg; then brew install gnupg; fi
+          if [[ "$RUNNER_OS" == Windows ]] && ! (command -v gpg && command -v gpgconf); then
+            choco install gnupg --yes --no-progress
+            echo 'C:\Program Files (x86)\GnuPG\bin' >> "$GITHUB_PATH"
+            export PATH="/c/Program Files (x86)/GnuPG/bin:$PATH"
+          fi
+          python .github/actions/signed-artifact/signatures.py verify-ci "$RUNNER_TEMP/assets"
+          tar xzf - < "$RUNNER_TEMP/assets/assets.tgz"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24.22.1'
@@ -169,6 +185,8 @@ jobs:
           export ARKET_ANDROID_ARTI="$ARKET_ARTIFACTS/native-android/arti"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             bash scripts/native-android.sh --unsigned .local/native-web/service.json
+            mkdir "$RUNNER_TEMP/unsigned"
+            mv "$ARKET_ARTIFACTS/native-android/arket-arm64-unsigned.apk" "$RUNNER_TEMP/unsigned/"
           else
             # Exercise signing with a disposable key on pull requests and pushes.
             key="$RUNNER_TEMP/test-signing.p12"
@@ -179,12 +197,12 @@ jobs:
             bash scripts/native-android.sh .local/native-web/service.json "$key" <<< "$PASSWORD"
           fi
       - if: github.event_name == 'workflow_dispatch' && matrix.platform == 'android'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: ./.github/actions/signed-artifact
         with:
+          mode: ci
           name: unsigned-android-${{ matrix.network }}
           retention-days: 1
-          if-no-files-found: error
-          path: ${{ runner.temp }}/android-build/native-android/arket-arm64-unsigned.apk
+          directory: ${{ runner.temp }}/unsigned
       - name: Verify installed Windows package
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -247,19 +265,19 @@ jobs:
           out = Path("packages")
           out.mkdir()
           package = package.rename(out / (os.environ["TARGET_NETWORK"] + "-" + package.name))
-          (package.parent / "COMMIT").write_text(os.environ["GITHUB_SHA"] + "\n")
-          (package.parent / "SHA256SUMS").write_text(f"{digest}  {package.name}\n")
+          (package.parent / "COMMIT").write_bytes((os.environ["GITHUB_SHA"] + "\n").encode())
+          (package.parent / "SHA256SUMS").write_bytes(f"{digest}  {package.name}\n".encode())
           PYTHON
       - if: github.event_name == 'workflow_dispatch' && matrix.platform != 'android'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        uses: ./.github/actions/signed-artifact
         with:
-          name: arket-${{ matrix.network }}-${{ matrix.platform }}
-          if-no-files-found: error
-          path: packages/
+          mode: ci
+          name: candidate-${{ matrix.network }}-${{ matrix.platform }}
+          retention-days: 1
+          directory: packages
   sign-android:
     needs: packages
     if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android')
-    permissions: {}
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -269,6 +287,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: unsigned-android-${{ matrix.network }}
+          path: ${{ runner.temp }}/unsigned
+      - name: Verify the unsigned APK before opening the keystore
+        run: |
+          cd "$RUNNER_TEMP/unsigned"
+          gpgv --keyring ./CI-KEY.gpg arket-arm64-unsigned.apk.asc arket-arm64-unsigned.apk
       - run: sdkmanager 'build-tools;36.0.0'
       - name: Sign release APK
         env:
@@ -282,21 +305,62 @@ jobs:
           trap 'rm -f -- "$key"' EXIT
           printf %s "$KEYSTORE" | base64 -d > "$key"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" --ks-key-alias arket --ks-pass stdin \
-            --out arket-arm64.apk arket-arm64-unsigned.apk <<< "$PASSWORD"
+            --out arket-arm64.apk "$RUNNER_TEMP/unsigned/arket-arm64-unsigned.apk" <<< "$PASSWORD"
       - name: Verify signed package and record its digest
         env:
           TARGET_NETWORK: ${{ matrix.network }}
         run: |
-          mkdir packages
+          mkdir "$RUNNER_TEMP/packages"
           apk="arket-$TARGET_NETWORK-arm64.apk"
-          mv arket-arm64.apk "packages/$apk"
-          cd packages
+          mv arket-arm64.apk "$RUNNER_TEMP/packages/$apk"
+          cd "$RUNNER_TEMP/packages"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
           printf '%s\n' "$GITHUB_SHA" > COMMIT
           sha256sum "$apk" > SHA256SUMS
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      # The keystore has been deleted. Only fetch the artifact helper.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: &helper
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/actions/signed-artifact
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/signed-artifact
         with:
-          name: arket-${{ matrix.network }}-android
-          if-no-files-found: error
-          path: packages/
+          mode: ci
+          name: candidate-${{ matrix.network }}-android
+          retention-days: 1
+          directory: ${{ runner.temp }}/packages
+  sign-packages:
+    needs: [packages, sign-android]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && needs.packages.result == 'success' &&
+      (needs.sign-android.result == 'success' ||
+       (inputs.platform != 'all' && inputs.platform != 'android' && needs.sign-android.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    environment: release-signing
+    strategy:
+      fail-fast: false
+      matrix:
+        network: [mainnet, mutinynet]
+        platform: *platforms
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: *helper
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: candidate-${{ matrix.network }}-${{ matrix.platform }}
+          path: ${{ runner.temp }}/candidate
+      - name: Verify transfer signatures, source revision and package digest
+        env:
+          TARGET_NETWORK: ${{ matrix.network }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
+        run: python3 .github/actions/signed-artifact/signatures.py promote "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/packages"
+      - uses: ./.github/actions/signed-artifact
+        with:
+          mode: release
+          name: arket-${{ matrix.network }}-${{ matrix.platform }}
+          directory: ${{ runner.temp }}/packages
+          private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+          fingerprint: ${{ vars.GPG_FINGERPRINT }}

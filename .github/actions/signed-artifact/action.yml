@@ -1,0 +1,43 @@
+name: Sign, verify and upload files
+description: Publish each file with its own ASCII-armored detached signature
+inputs:
+  name:
+    description: Actions download name
+    required: true
+  directory:
+    description: Directory containing only the files to publish
+    required: true
+  mode:
+    description: Use ci for temporary transfers and release for installable packages
+    required: true
+  retention-days:
+    description: Use repository retention by default
+    default: '0'
+  private-key:
+    description: Armored release signing key
+  passphrase:
+    description: Release key passphrase
+  fingerprint:
+    description: Expected release primary key fingerprint
+runs:
+  using: composite
+  steps:
+    - name: Sign and verify every file
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        DIRECTORY: ${{ inputs.directory }}
+        GPG_PRIVATE_KEY: ${{ inputs.private-key }}
+        GPG_PASSPHRASE: ${{ inputs.passphrase }}
+        GPG_FINGERPRINT: ${{ inputs.fingerprint }}
+      run: |
+        case "$MODE" in ci|release) ;; *) exit 1 ;; esac
+        interpreter=python3
+        if [[ "$RUNNER_OS" == Windows ]]; then interpreter=python; fi
+        "$interpreter" "$GITHUB_ACTION_PATH/signatures.py" "$MODE" "$DIRECTORY"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.directory }}/
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: error

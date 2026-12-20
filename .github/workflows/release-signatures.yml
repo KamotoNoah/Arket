@@ -1,0 +1,41 @@
+name: Verify and sign release assets
+on:
+  release:
+    types: [published, edited, released]
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Numeric GitHub release ID (can be a draft)
+        type: string
+        required: true
+  workflow_call:
+    inputs:
+      release_id:
+        type: string
+        required: true
+  # Catch late uploads and releases created using GITHUB_TOKEN.
+  schedule:
+    - cron: '27 3 * * *'
+permissions:
+  contents: write
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    environment: release-signing
+    concurrency: release-signatures-${{ inputs.release_id || github.event.release.id || 'missing' }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          # Never run packaging code from the release tag or downloaded files.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/actions/signed-artifact
+          sparse-checkout-cone-mode: false
+      - name: Verify existing signatures and publish missing ones
+        env:
+          RELEASE_ID: ${{ inputs.release_id || github.event.release.id || 'missing' }}
+          GH_TOKEN: ${{ github.token }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GPG_FINGERPRINT: ${{ vars.GPG_FINGERPRINT }}
+        run: python3 .github/actions/signed-artifact/releases.py "$RELEASE_ID"
