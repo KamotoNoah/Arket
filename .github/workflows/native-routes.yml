@@ -33,6 +33,9 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
+      - name: Check route verifier failures and idle-client shutdown
+        if: runner.os == 'Linux'
+        run: python -B native/tests/route/test_server.py
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: matrix.platform != 'ios'
         with:
@@ -133,7 +136,9 @@ jobs:
                 openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64 -A)
               [[ ${#spki} == 44 ]]
               export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--host-resolver-rules=\"MAP route.arket.test 127.0.0.1\" --ignore-certificate-errors-spki-list=$spki"
-              native/target/debug/arket-desktop.exe &
+              # The app restarts itself. Its descendants must not keep
+              # the Actions step's output pipes open after the server exits.
+              native/target/debug/arket-desktop.exe </dev/null >"$RUNNER_TEMP/route-app.log" 2>&1 &
               ;;
             macos) open native/target/debug/bundle/macos/Arket.app ;;
             ios) xcrun simctl launch "$SIMULATOR" org.arket.wallet ;;
@@ -152,6 +157,15 @@ jobs:
               ;;
           esac
           wait "$server"
+      - name: Close the Windows route test app
+        if: always() && matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'native\target\debug\arket-desktop.exe'
+          Get-Process -Name arket-desktop -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -eq $exe } | Stop-Process -Force
+          $log = Join-Path $env:RUNNER_TEMP 'route-app.log'
+          if (Test-Path $log) { Get-Content $log -Tail 100 }
       - name: Report Android startup errors
         if: failure() && matrix.platform == 'android'
         timeout-minutes: 1
