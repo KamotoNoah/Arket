@@ -83,6 +83,9 @@ jobs:
             cli/node_modules/.bin/tauri build --debug --bundles app
             test -x target/debug/bundle/macos/Arket.app/Contents/Resources/arti
           fi
+      - name: Add Android tools for the build and emulator steps
+        if: matrix.platform == 'android'
+        run: printf '%s\n' "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - name: Build Android emulator wallet shell
         if: matrix.platform == 'android'
         working-directory: native

@@ -175,6 +175,7 @@ jobs:
         if: matrix.platform == 'android'
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64" ARKET_ARTIFACTS="$RUNNER_TEMP/android-build" NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           mkdir -p "$ARKET_ARTIFACTS/tmp"
           # The Tauri library compiles against API 36 and its generated app against API 37.
           sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
@@ -292,7 +293,8 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/unsigned"
           gpgv --keyring ./CI-KEY.gpg arket-arm64-unsigned.apk.asc arket-arm64-unsigned.apk
-      - run: sdkmanager 'build-tools;36.0.0'
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
       - name: Sign release APK
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
