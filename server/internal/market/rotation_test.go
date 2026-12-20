@@ -13,6 +13,7 @@ import (
 
 // Verify both SDK payout scripts and the distinct key of a derived fee address.
 func TestSignerRotationPreservesReceivers(t *testing.T) {
+	walletfixture.RequireNode(t)
 	cmd := walletfixture.Command(t.Context(), `
 import {SingleKey} from "@arkade-os/sdk";
 import {tradeCryptoFixture} from "./web/test/trade-fixture.ts";

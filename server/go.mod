@@ -2,7 +2,7 @@ module arket/server
 
 go 1.26.12
 
-replace fiatjaf.com/nostr => ../.local/nostr
+replace fiatjaf.com/nostr => ./third_party/nostr
 
 require (
 	fiatjaf.com/nostr v0.0.0-20261215190139-4872f4e99036

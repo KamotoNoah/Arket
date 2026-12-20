@@ -13,6 +13,7 @@ import (
 )
 
 func TestRenewedRelease(t *testing.T) {
+	walletfixture.RequireNode(t)
 	a, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)

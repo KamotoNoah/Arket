@@ -29,7 +29,7 @@ npm ci
 npm run build
 ```
 
-Installation checks both patched packages against `package-lock.json` and prepares the Nostr dependency. Run `npm run sdk:build` to rebuild the SDK and Swap archives from the pinned upstream source and compare them byte for byte. The build checks the generated escrow code. After editing [contract sources](../contracts/), run `npm run generate:contracts` and review both the Go and TypeScript changes. Use `npm run generate` for contracts and API bindings together.
+Installation checks both patched packages against `package-lock.json` and verifies the checked-in Nostr client. Run `npm run sdk:build` to rebuild the SDK and Swap archives from the pinned upstream source and compare them byte for byte. The build checks the generated escrow code. After editing [contract sources](../contracts/), run `npm run generate:contracts` and review both the Go and TypeScript changes. Use `npm run generate` for contracts and API bindings together.
 
 The coordinator uses PostgreSQL and a separately provisioned Nostr relay. Copy [`.env.example`](../.env.example) to `.env` if you have not already done so. Uncomment the local `ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` entries. If you change the Compose port, update both the port and the database URL before starting PostgreSQL.
 
@@ -88,6 +88,21 @@ Both proxy `/service.json` and the optional `/relay` WebSocket to 8195. Leave `-
 Open the lab at the root of its own HTTP listener. Use `-addr` to choose another loopback address.
 
 ### Tests
+
+The patched Nostr client lives in `server/third_party/nostr`. From `server/`, run `go mod download` once with access to a module proxy to cache the other dependencies. With that cache and the required Go toolchain, these checks run offline. The race detector also needs a C compiler.
+
+```sh
+(
+  cd server
+  export GOPROXY=off
+  go vet ./...
+  go build ./...
+  go test -race ./...
+  go test -race -run '^TestSubscriptionCloseDuringDispatch$' fiatjaf.com/nostr
+)
+```
+
+Run with `-v` to see skipped integrations. The TypeScript fixtures require `npm ci` and the native relay also needs `node scripts/prepare-strfry.mjs`. Run both from the repository root. [Full acceptance](../CONTRIBUTING.md#qualifying-a-release) requires those fixtures and starts the database and relay.
 
 Run `npm run typecheck`, `npm test`, or `./scripts/check.sh` from the checkout. For a standalone browser run on Linux, prepare the archive and the Bitcoin Core regtest fixture. Without `ARKET_BITCOIND`, tests that need Bitcoin Core can be skipped.
 

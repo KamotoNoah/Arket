@@ -22,6 +22,9 @@ import (
 
 func startNative(t *testing.T, path string, options ...string) (string, func()) {
 	t.Helper()
+	if _, err := os.Lstat("../../../.local/strfry"); os.IsNotExist(err) && os.Getenv("ARKET_REQUIRE_INTEGRATION") != "1" {
+		t.Skip("native relay integration requires npm ci and node scripts/prepare-strfry.mjs")
+	}
 	dir := t.TempDir()
 	ready, logPath := filepath.Join(dir, "ready"), filepath.Join(dir, "relay.log")
 	log, err := os.Create(logPath)

@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -61,6 +62,7 @@ func serviceTestHeader(service, author nostr.PubKey, op wire.ServiceRequestHeade
 }
 
 func TestServiceEnvelopeInteropWithPinnedNostrTools(t *testing.T) {
+	walletfixture.RequireNode(t)
 	sender, recipient := nostr.Generate(), nostr.Generate()
 	script := `import {sealServiceRequest,serviceAttemptEvents,openService,ServiceAssembly} from './web/src/service.ts';
 const sk=Uint8Array.from(Buffer.from(process.argv[1],'hex'));
@@ -492,6 +494,12 @@ try{
 }
 
 func TestServiceStablePartialFramesAndMaximumMessage(t *testing.T) {
+	// Race instrumentation can take longer than the message lifetime on a busy
+	// runner. Keep the clock fixed while encoding and checking the same frames.
+	synctest.Test(t, checkMaximumMessageFrames)
+}
+
+func checkMaximumMessageFrames(t *testing.T) {
 	secret, recipient := nostr.Generate(), nostr.Generate()
 	response := wire.ServiceResponse{Id: "00000001-0000-4000-8000-000000000001", Payload: strings.Repeat("x", 8<<20)}
 	message, err := newServiceMessage(response, time.Now().Unix()+60)
@@ -541,6 +549,7 @@ func TestServiceStablePartialFramesAndMaximumMessage(t *testing.T) {
 
 func TestServiceStalledWritesRetainBoundedWorkWithoutBlockingHealthyAdmission(t *testing.T) {
 	t.Run("deterministic relay", func(t *testing.T) {
+		walletfixture.RequireNode(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		// Reuse the existing relay fixture in its own process; the native relay's

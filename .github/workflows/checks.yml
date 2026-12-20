@@ -35,6 +35,15 @@ jobs:
           npm ci
       - name: Verify ordinary trade consent and wallet funding
         run: npm run check:trade-consent
+      - name: Check dependency monitor and reproduce the patched Nostr source
+        run: |
+          node --test scripts/dependency-watch.test.mjs scripts/nostr-upstream.test.mjs
+          node scripts/nostr-upstream.mjs
+      - name: Verify the Go module graph and downloaded dependencies
+        working-directory: server
+        run: |
+          go mod tidy -diff
+          go mod verify
       - name: Install browser for acceptance
         run: npx playwright install --with-deps chromium
       - name: Check production Node dependencies

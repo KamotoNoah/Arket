@@ -6,6 +6,10 @@ updates:
       - /native/cli
     schedule:
       interval: weekly
+    ignore:
+      # dependency-watch checks new compiler majors against the generator's peer range.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
@@ -14,6 +18,9 @@ updates:
     directory: /server
     schedule:
       interval: weekly
+    ignore:
+      # dependency-watch checks our patched replacement and reports advisories.
+      - dependency-name: fiatjaf.com/nostr
     groups:
       go-minor-and-patch:
         update-types: [minor, patch]

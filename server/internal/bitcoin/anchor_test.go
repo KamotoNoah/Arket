@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"arket/server/test/walletfixture"
 	oldscript "github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/txscript/v2"
 	oldwire "github.com/btcsuite/btcd/wire"
@@ -109,6 +110,7 @@ type anchorProof struct {
 
 func anchorFixture(t *testing.T, core bool) anchorProof {
 	t.Helper()
+	walletfixture.RequireNode(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, "node", "--import", "tsx", "web/test/anchor-policy-fixture.ts")

@@ -1,49 +1,44 @@
-// Reproducibly patched Go Nostr client; never edit the module cache.
-import {readFileSync,readdirSync,existsSync,mkdirSync,mkdtempSync,cpSync,chmodSync,renameSync,rmSync,symlinkSync,lstatSync,readlinkSync} from 'node:fs';
+// Installation is offline. Only nostr-upstream.mjs fetches the original module.
 import {createHash} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
+import {lstatSync, readFileSync, readdirSync} from 'node:fs';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {join,dirname} from 'node:path';
 
-import {artifactRoot} from './artifact-root.mjs';
-const repo=dirname(dirname(fileURLToPath(import.meta.url)));
-const artifacts=artifactRoot();
-const pin=JSON.parse(readFileSync(join(repo,'patches/nostr-subscription.json'),'utf8'));
-const sha=data=>createHash('sha256').update(data).digest('hex');
-function treeHash(dir){
- const hash=createHash('sha256');
- const visit=(dir,prefix='')=>{for(const name of readdirSync(dir).sort()){
-  const path=join(dir,name),relative=prefix+name,stat=lstatSync(path);
-  if(stat.isDirectory())visit(path,relative+'/');
-  else if(stat.isFile())hash.update(relative+'\0').update(readFileSync(path)).update('\0');
-  else throw Error('Unexpected file in pinned Nostr client source.');
- }};
- visit(dir);return hash.digest('hex');
+const repo = fileURLToPath(new URL('../', import.meta.url));
+const source = join(repo, 'server/third_party/nostr');
+
+function* sourceFiles(root, prefix = '') {
+  for (const name of readdirSync(join(root, prefix)).sort()) {
+    const relative = prefix + name;
+    const stat = lstatSync(join(root, relative));
+    if (stat.isDirectory()) yield* sourceFiles(root, relative + '/');
+    else if (stat.isFile()) yield relative;
+    else throw Error('Unexpected Nostr source entry: ' + relative);
+  }
 }
-const cache=join(artifacts,'native-relay-deps');mkdirSync(cache,{recursive:true});
-const patch=join(repo,'patches','nostr-subscription.patch');
-if(sha(readFileSync(patch))!==pin.patch)throw Error('Nostr client patch checksum mismatch.');
-if(!readFileSync(join(repo,'server/go.mod'),'utf8').includes(`fiatjaf.com/nostr ${pin.version}`))throw Error('Nostr client module pin mismatch.');
-const target=join(cache,`nostr-${pin.version}-${pin.patch}`);
-if(!existsSync(target)){
- const temp=mkdtempSync(join(cache,'prepare-'));
- try{
-  const env={...process.env,GOWORK:'off',TMPDIR:join(artifacts,'tmp'),GOTMPDIR:join(artifacts,'tmp'),GOCACHE:join(artifacts,'go-build-cache'),GOMODCACHE:join(artifacts,'go-mod-cache')};
-  const source=JSON.parse(execFileSync('go',['mod','download','-json',`fiatjaf.com/nostr@${pin.version}`],{cwd:temp,env,encoding:'utf8'}));
-  if(source.Sum!==pin.source)throw Error('Nostr client upstream checksum mismatch.');
-  cpSync(source.Dir,temp,{recursive:true});
-  const writable=dir=>{chmodSync(dir,0o755);for(const entry of readdirSync(dir)){const path=join(dir,entry);if(lstatSync(path).isDirectory())writable(path);else chmodSync(path,0o644);}};
-  writable(temp);
-  execFileSync('git',['apply','--whitespace=error-all',patch],{cwd:temp});
-  if(treeHash(temp)!==pin.tree)throw Error('Patched Nostr client source checksum mismatch.');
-  try{renameSync(temp,target);}catch(error){if(!['EEXIST','ENOTEMPTY'].includes(error.code))throw error;}
- }finally{rmSync(temp,{recursive:true,force:true});}
+
+export function treeHash(root, files = sourceFiles(root)) {
+  const hash = createHash('sha256');
+  for (const file of files)
+    hash.update(file + '\0').update(readFileSync(join(root, file))).update('\0');
+  return hash.digest('hex');
 }
-if(treeHash(target)!==pin.tree)throw Error('Installed Nostr client source checksum mismatch.');
-const local=join(repo,'.local');mkdirSync(local,{recursive:true});
-const link=join(local,'nostr');
-if(existsSync(link)&&!lstatSync(link).isSymbolicLink())throw Error('Refusing to replace Nostr client source directory.');
-if(!existsSync(link)||readlinkSync(link)!==target){
- const next=join(local,`nostr-${process.pid}`);symlinkSync(target,next);renameSync(next,link);
+
+export function verifyNostr() {
+  const pin = JSON.parse(readFileSync(join(repo, 'patches/nostr-subscription.json')));
+  const patch = readFileSync(join(repo, 'patches/nostr-subscription.patch'));
+  if (createHash('sha256').update(patch).digest('hex') !== pin.patch)
+    throw Error('Nostr client patch checksum mismatch.');
+  const manifest = readFileSync(join(repo, 'server/go.mod'), 'utf8').split('\n').map(line => line.trim());
+  if (!manifest.includes('fiatjaf.com/nostr ' + pin.version) ||
+      !manifest.includes('replace fiatjaf.com/nostr => ./third_party/nostr'))
+    throw Error('Nostr client module pin mismatch.');
+  const files = [...sourceFiles(source)];
+  if (treeHash(source, files) !== pin.subset) throw Error('Patched Nostr client source checksum mismatch.');
+  return {pin, patch, files};
 }
-console.log('Pinned Nostr client and subscription fix verified.');
+
+if (import.meta.main) {
+  verifyNostr();
+  console.log('Pinned Nostr client and subscription fix verified.');
+}

@@ -9,6 +9,7 @@ import (
 )
 
 func TestInspectTradeProjectsExactSDKRecordsWithoutPrivatePayloads(t *testing.T) {
+	walletfixture.RequireNode(t)
 	cmd := walletfixture.Command(t.Context(), `import {paidTradeFixture} from './web/test/trade-fixture.ts';const f=await paidTradeFixture('seller');try{f.data.maker.appearance='ab'.repeat(32);f.trade.details=JSON.stringify(f.data);process.stdout.write(JSON.stringify(f.trade));}finally{f.close();}`)
 	raw, err := cmd.Output()
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 )
 
 func TestWalletCoordinatorFundingBoundaries(t *testing.T) {
+	walletfixture.RequireNode(t)
 	cmd := walletfixture.Command(t.Context(), `import {fundingBoundaries} from './web/test/funding-boundaries.ts'; console.log(JSON.stringify(await fundingBoundaries()));`)
 	raw, err := cmd.CombinedOutput()
 	if err != nil {

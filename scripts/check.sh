@@ -11,6 +11,8 @@ npm test
 npm run package
 npm run build:cli
 npm run test:cli
+# Acceptance requires every TypeScript and native relay fixture.
+export ARKET_REQUIRE_INTEGRATION=1
 # Go's cache does not track the TypeScript fixtures launched by Go tests.
 (cd server && go test -race -count=1 ./...)
 # Exercise the mainnet funding, recovery and signer rules with local fixtures.

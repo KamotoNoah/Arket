@@ -2,6 +2,7 @@ package ark
 
 import (
 	"arket/server/internal/deployment"
+	"arket/server/test/walletfixture"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -431,6 +432,7 @@ func (m *mockBatchClient) SubmitSignedForfeitTxs(_ context.Context, signedForfei
 }
 
 func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
+	walletfixture.RequireNode(t)
 	cosigner, err := btcec.NewPrivateKey()
 	if err != nil {
 		t.Fatal(err)

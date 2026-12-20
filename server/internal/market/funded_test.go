@@ -15,6 +15,7 @@ import (
 )
 
 func TestSDKMakerBondCompletionPreservesBothRolesAndExactPayout(t *testing.T) {
+	walletfixture.RequireNode(t)
 	authority, e := NewAuthority("")
 	if e != nil {
 		t.Fatal(e)
@@ -131,6 +132,7 @@ try {
 }
 
 func TestPairBondRejectsValidMakerSignatureForDifferentDestination(t *testing.T) {
+	walletfixture.RequireNode(t)
 	authority, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)
@@ -219,6 +221,7 @@ try {
 }
 
 func TestFinalCheckpointsMatchByIdentityAndRetainEverySignature(t *testing.T) {
+	walletfixture.RequireNode(t)
 	cmd := walletfixture.Command(t.Context(), `import {paidTradeFixture} from './web/test/trade-fixture.ts';import {signPayout} from './web/src/wallet/trade.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {financialPSBT} from './web/src/wallet/psbt.ts';const f=await paidTradeFixture();try{const s=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,f.early);const signed=await Promise.all(s.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(await f.arbiter.sign(financialPSBT(cp))))));process.stdout.write(JSON.stringify({expected:f.early.checkpointTxs,signed:[signed[1],signed[0]]}));}finally{f.close();}`)
 	raw, err := cmd.Output()
 	if err != nil {
@@ -267,6 +270,7 @@ func TestFinalCheckpointsMatchByIdentityAndRetainEverySignature(t *testing.T) {
 }
 
 func TestEarlyCancellationReturnsSellerPrincipalWithOnlyBondAtRisk(t *testing.T) {
+	walletfixture.RequireNode(t)
 	a, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)
@@ -458,6 +462,7 @@ func checkIntentProofBinding(t *testing.T, encoded string, pending bool, validat
 }
 
 func TestUnmatchedWithdrawalReturnsOnlyFullMakerBond(t *testing.T) {
+	walletfixture.RequireNode(t)
 	authority, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)
@@ -548,6 +553,7 @@ func TestUnmatchedWithdrawalReturnsOnlyFullMakerBond(t *testing.T) {
 }
 
 func TestPrePairingRefundUsesBothObservedLocksAndBothConsents(t *testing.T) {
+	walletfixture.RequireNode(t)
 	authority, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)
@@ -604,6 +610,7 @@ func TestPrePairingRefundUsesBothObservedLocksAndBothConsents(t *testing.T) {
 }
 
 func TestSDKPairedDisputeNeedsOnlyOneParticipantAndArbiter(t *testing.T) {
+	walletfixture.RequireNode(t)
 	for _, maker := range []string{"buyer", "seller"} {
 		for _, winner := range []string{"buyer", "seller"} {
 			t.Run(maker+"/"+winner, func(t *testing.T) {
@@ -684,6 +691,7 @@ func TestRenewalQueueAdmission(t *testing.T) {
 }
 
 func TestSponsoredDisputeRefreshBindsTheWalletInput(t *testing.T) {
+	walletfixture.RequireNode(t)
 	authority, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)

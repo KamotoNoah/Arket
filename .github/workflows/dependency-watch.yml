@@ -1,0 +1,68 @@
+name: Dependency watch
+
+on:
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+concurrency: dependency-watch
+
+jobs:
+  scan:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      report: ${{ steps.watch.outputs.report }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - id: watch
+        run: node scripts/dependency-watch.mjs
+
+  issue:
+    needs: scan
+    if: needs.scan.outputs.report != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      # No checkout or package execution in the job with write access.
+      - name: Maintain one open dependency review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT: ${{ needs.scan.outputs.report }}
+        shell: bash
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/issues"
+          current=$(gh api "$endpoint" --method GET --paginate --slurp -f state=open -F per_page=100 \
+            -f 'creator=github-actions[bot]' | jq -c '
+            first(.[][] | select(.pull_request == null and .user.type == "Bot" and
+              .user.login == "github-actions[bot]" and
+              ((.body // "") | startswith("<!-- arket-dependency-watch -->"))) |
+            {number, body}) // {}')
+          number=$(jq -r '.number // empty' <<< "$current")
+          body=$(jq -er 'if . == "" then "" else "<!-- arket-dependency-watch -->\n" + . end' <<< "$REPORT")
+          if [[ -z $body ]]; then
+            if [[ -n $number ]]; then
+              gh api "$endpoint/$number" --method PATCH -f state=closed --silent
+            fi
+          elif [[ -z $number ]]; then
+            gh api "$endpoint" --method POST -f title='Review pinned dependencies' -f body="$body" --silent
+          elif [[ $(jq -r .body <<< "$current") != "$body" ]]; then
+            gh api "$endpoint/$number" --method PATCH -f body="$body" --silent
+          fi

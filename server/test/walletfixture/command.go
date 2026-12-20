@@ -6,11 +6,22 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"os"
 	"os/exec"
+	"testing"
 
 	"arket/server/internal/deployment"
 	"arket/server/internal/wire"
 )
+
+// RequireNode lets a Go-only checkout run without the frontend installation.
+// A partial installation or a failed fixture must still fail the test.
+func RequireNode(t testing.TB) {
+	t.Helper()
+	if _, err := os.Lstat("../../../node_modules"); os.IsNotExist(err) && os.Getenv("ARKET_REQUIRE_INTEGRATION") != "1" {
+		t.Skip("TypeScript integration requires npm ci at the repository root")
+	}
+}
 
 // Command installs the profile before Node evaluates any static imports.
 func Command(ctx context.Context, script string, args ...string) *exec.Cmd {

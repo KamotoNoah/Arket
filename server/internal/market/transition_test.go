@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 )
 
 func TestSellerFundingLimit(t *testing.T) {
@@ -133,6 +134,7 @@ func TestTradeLifecycleVectors(t *testing.T) {
 // Details stays an exact JSON string in the signed/recovery formats. Check the
 // recorded field names without changing that format or counting transient plans.
 func TestRecordedTradeDetailsShape(t *testing.T) {
+	walletfixture.RequireNode(t)
 	var fields []string
 	details := reflect.TypeFor[TradeDetails]()
 	for i := 0; i < details.NumField(); i++ {
