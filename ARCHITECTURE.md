@@ -710,9 +710,11 @@ flight may still arrive.
 
 ### Relay runtime and replaceable service wrappers
 
-The production relay is stock `strfry`, pinned with its source/submodule commits,
-compiler/library packages and static-library sources in `relay/strfry.json` and verified
-or built on the artifact disk by `scripts/prepare-strfry.mjs`. `server/cmd/relay-policy`
+The relay runs stock `strfry`. `relay/strfry.json` pins its Git commit, submodules
+and executable checksum. `relay/strfry.Dockerfile` pins the builder image and
+signed Debian snapshot for the compiler and libraries. `scripts/prepare-strfry.mjs`
+builds without network access once those inputs are ready and verifies the
+executable before use. `server/cmd/relay-policy`
 accepts signed kind-`78` backups with owner-authenticated reads under the supplied configuration and accepts kind-`1059` envelopes; SQL owns market receipts.
 
 The service retry contract separates three identities:

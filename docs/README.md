@@ -64,10 +64,12 @@ Run the relay separately from the Arket app bundle. Follow the [development
 setup](setup.md#local-development) for the local Mutinynet relay. The preparation
 script builds or verifies the pinned stock executable and the Arket write-policy
 plugin under `.local/`. Keep the LMDB directory across restarts.
-[The relay manifest](../relay/strfry.json)
-pins the source, dependencies, alternate download URLs and checksums. Pass
-`--rebuild` to the preparation script to rebuild the executable from those
-inputs.
+[The relay manifest](../relay/strfry.json) pins the source, submodules and
+executable checksum. The [Linux amd64 builder](../relay/strfry.Dockerfile)
+installs its compiler and libraries from a dated Debian snapshot. The first
+build needs access to Git, Docker Hub and the Debian archive. Compilation
+runs offline. Use `node scripts/prepare-strfry.mjs --rebuild` to reproduce
+the binary and verify its checksum.
 
 For a separate mainnet relay, use its own persistent LMDB directory, the installed
 policy plugin's absolute path and your externally reachable WSS URL.
