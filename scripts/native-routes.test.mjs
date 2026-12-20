@@ -8,8 +8,14 @@ const page = readFileSync(new URL("../native/tests/route/page.js", import.meta.u
 
 // Each launch gets a new JS context. Model a WebView killed before it flushes
 // localStorage, leaving the old Tor selection visible in the Direct process.
-function fixture() {
-  const indexedDB = new IDBFactory();
+function fixture({ios = false} = {}) {
+  const indexedDB = ios ? undefined : new IDBFactory();
+  const storage = new Map();
+  const localStorage = ios ? {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key),
+  } : {getItem: () => "tor", setItem() {}};
   return async (route, {status = "running", fail, marker = route === "tor"} = {}) => {
     const calls = [];
     const invoke = async (command, args) => {
@@ -19,10 +25,10 @@ function fixture() {
       calls.push("switch " + args.choice);
     };
     await runInNewContext(page, {
-      indexedDB, document: {}, location: {pathname: status === "running" ? "/" : "/connection.html"},
-      window: {__TAURI__: {core: {invoke}}, arketTorRoute: marker,
+      indexedDB, localStorage, setTimeout, clearTimeout, document: {},
+      location: {pathname: status === "running" ? (ios ? "/index.html" : "/") : "/connection.html"},
+      window: {__TAURI__: {core: {invoke}}, arketTorRoute: marker, arketMobileShell: ios,
         reportRouteError: (error, stage) => calls.push("failed " + stage + " " + error.message)},
-      localStorage: {getItem: () => "tor", setItem() {}},
       console: {error() {}},
       Worker: class {
         postMessage(phase) {
@@ -44,6 +50,19 @@ test("the native route drives probes and only the post-interruption Direct launc
   assert.deepEqual(await launch("direct"), ["direct", "switch tor"]);
   // iOS shows the startup screen again with Tor already selected.
   assert.deepEqual(await launch("tor", {status: "starting"}), ["switch tor"]);
+  assert.deepEqual(await launch("tor"), ["proxied", "interrupted", "switch direct"]);
+  assert.deepEqual(await launch("direct"), ["recovered", "/finished"]);
+  assert.deepEqual(await launch("direct"), ["direct", "switch tor"]);
+});
+
+test("iOS replaces WebViews without IndexedDB and consumes only a completed interruption once", async () => {
+  const launch = fixture({ios: true});
+  assert.deepEqual(await launch(null, {status: "first"}), ["switch direct"]);
+  assert.deepEqual(await launch("direct"), ["direct", "switch tor"]);
+  assert.deepEqual(await launch("tor", {status: "starting"}), ["switch tor"]);
+  assert.deepEqual(await launch("tor", {fail: "interrupted"}),
+    ["proxied", "interrupted", "failed interrupted probe failed"]);
+  assert.deepEqual(await launch("direct"), ["direct", "switch tor"]);
   assert.deepEqual(await launch("tor"), ["proxied", "interrupted", "switch direct"]);
   assert.deepEqual(await launch("direct"), ["recovered", "/finished"]);
   assert.deepEqual(await launch("direct"), ["direct", "switch tor"]);

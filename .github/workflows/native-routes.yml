@@ -171,6 +171,12 @@ jobs:
               ;;
           esac
           wait "$server"
+      - name: Report iOS startup errors
+        if: failure() && matrix.platform == 'ios' && env.SIMULATOR != ''
+        timeout-minutes: 1
+        run: |
+          xcrun simctl spawn "$SIMULATOR" log show --last 4m --style compact \
+            --predicate 'process == "Arket" OR eventMessage CONTAINS "org.arket.wallet"' | tail -100
       - name: Close the Windows route test app
         if: always() && matrix.platform == 'windows'
         shell: pwsh

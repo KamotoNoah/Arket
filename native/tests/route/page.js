@@ -2,6 +2,19 @@
 // of both negative probes before switching, and consume it on the next Direct
 // launch. The server seeing /cut alone cannot prove the probes finished.
 function interruptionResult(action) {
+  // iOS replaces WKWebViews in the same app and website data store. Use
+  // their shared synchronous storage so even the first Direct probe can
+  // start without waiting for an IndexedDB open on arket://localhost.
+  if (window.arketMobileShell === true) {
+    const key = "arket-route-interrupted";
+    if (action === "record") {
+      localStorage.setItem(key, "true");
+      return;
+    }
+    const interrupted = localStorage.getItem(key) === "true";
+    localStorage.removeItem(key);
+    return interrupted;
+  }
   return new Promise((resolve, reject) => {
     const open = indexedDB.open("arket-route-test", 1);
     open.onupgradeneeded = () => open.result.createObjectStore("checks");
@@ -25,6 +38,11 @@ function interruptionResult(action) {
 }
 
 let stage = "connection";
+// The worker's own deadline starts only after the page, bridge, storage
+// and worker script are all ready. Surface stalls before then as well.
+const deadline = setTimeout(() => {
+  window.reportRouteError(new Error("Page deadline exceeded"), stage);
+}, 35000);
 (async () => {
   const invoke = window.__TAURI__.core.invoke;
   const select = choice => {
@@ -61,15 +79,18 @@ let stage = "connection";
     stage = "save interruption";
     await interruptionResult("record");
     await select("direct");
-  } else if (await interruptionResult("consume")) {
-    await check("recovered");
-    stage = "finished";
-    await fetch("https://route.arket.test:19650/finished", {cache: "no-store"});
   } else {
-    await check("direct");
-    await select("tor");
+    stage = "read interruption";
+    if (await interruptionResult("consume")) {
+      await check("recovered");
+      stage = "finished";
+      await fetch("https://route.arket.test:19650/finished", {cache: "no-store"});
+    } else {
+      await check("direct");
+      await select("tor");
+    }
   }
 })().catch(error => {
   window.reportRouteError?.(error, stage);
   console.error(error);
-});
+}).finally(() => clearTimeout(deadline));

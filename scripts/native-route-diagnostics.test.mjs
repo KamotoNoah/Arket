@@ -18,10 +18,26 @@ test("a broken native bridge reports the phase without fetching a diagnostic URL
   const calls = [];
   window.__TAURI__ = {core: {invoke: async () => { throw new Error("Bridge unavailable"); }}};
   await runInNewContext(source("page.js"), {
-    window, document, console: {error() {}}, fetch: url => calls.push(url),
+    window, document, setTimeout, clearTimeout, console: {error() {}}, fetch: url => calls.push(url),
   });
   assert.equal(document.title, "ARKET_ROUTE_ERROR connection: Bridge unavailable");
   assert.deepEqual(calls, []);
+});
+
+test("the page reports a silent worker even before its own timer can start", async () => {
+  const {window, document} = fixture();
+  let expire;
+  window.arketMobileShell = true;
+  window.__TAURI__ = {core: {invoke: async () => ({status: "running", processRoute: "direct"})}};
+  runInNewContext(source("page.js"), {
+    window, document, location: {pathname: "/index.html"},
+    localStorage: {getItem: () => null, removeItem() {}},
+    setTimeout: callback => { expire = callback; }, clearTimeout() {},
+    Worker: class { postMessage() {} },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  expire();
+  assert.equal(document.title, "ARKET_ROUTE_ERROR direct: Page deadline exceeded");
 });
 
 test("script and promise errors preserve the first bounded, single-line diagnostic", () => {
