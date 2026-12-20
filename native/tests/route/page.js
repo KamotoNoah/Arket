@@ -1,8 +1,14 @@
 (async () => {
   const invoke = window.__TAURI__.core.invoke;
   const select = choice => invoke("set_connection", {choice, retry: false});
-  const stage = localStorage.getItem("route-test");
+  // Android kills the process when changing routes. Its first Direct page
+  // shares a WebView with setup, while the final Direct launch starts fresh.
+  const android = window.arketAndroidShell;
+  const stage = android
+    ? (window.arketTorRoute ? "tor" : sessionStorage.getItem("route-test") || "finished")
+    : localStorage.getItem("route-test");
   if (location.pathname === "/connection.html") {
+    if (android) sessionStorage.setItem("route-test", "direct");
     await select(stage === "tor" ? "tor" : "direct");
     return;
   }
@@ -24,11 +30,11 @@
     const cut = await fetch(origin + "/cut");
     if (await cut.text() !== "cut") throw new Error("Proxy interruption failed");
     await check("interrupted", false);
-    localStorage.setItem("route-test", "finished");
+    if (!android) localStorage.setItem("route-test", "finished");
     await select("direct");
   } else {
     await check("direct", true);
-    localStorage.setItem("route-test", "tor");
+    if (!android) localStorage.setItem("route-test", "tor");
     await select("tor");
   }
 })().catch(error => { document.title = "Failed: " + error.message; console.error(error); });

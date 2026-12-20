@@ -3,11 +3,14 @@ import asyncio
 import base64
 import hashlib
 import os
+import socket
 import ssl
 import sys
 from pathlib import Path
 
-HOST = "route.arket.test"
+ANDROID = sys.argv[1:] == ["android"]
+HOST = "10.0.2.2" if ANDROID else "route.arket.test"
+ADDRESS = socket.inet_aton(HOST if ANDROID else "127.0.0.1")
 ROOT = Path(os.environ["RUNNER_TEMP"])
 EXPECTED = {("direct", "/direct/http"), ("direct", "/direct/ws"),
             ("proxy", "/proxied/http"), ("proxy", "/proxied/ws"),
@@ -69,7 +72,7 @@ async def run():
                 size = (await reader.readexactly(1))[0]
                 if (await reader.readexactly(size)).decode() != HOST: return
             elif kind == 1:
-                if await reader.readexactly(4) != bytes([127, 0, 0, 1]): return
+                if await reader.readexactly(4) != ADDRESS: return
             else: return
             if int.from_bytes(await reader.readexactly(2), "big") != 19650: return
             remote, upstream = await asyncio.open_connection("127.0.0.1", 19652)

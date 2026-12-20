@@ -1,6 +1,5 @@
 """Prepare a disposable CI checkout. Release builds never use these test assets."""
 import json
-import shutil
 import struct
 import sys
 import zlib
@@ -9,15 +8,20 @@ from pathlib import Path
 platform = sys.argv[1]
 native = Path("native")
 fixture = native / "tests/route"
+# The Android emulator maps this address to the host's loopback interface.
+host = "10.0.2.2" if platform == "android" else "route.arket.test"
 web = native / "ios/WebApp" if platform == "ios" else Path(".local/native-web")
 web.mkdir(parents=True, exist_ok=True)
+if platform == "android":
+    routes = [f"wss://{host}:19650/"]
+    (web / "service.json").write_text(json.dumps({"relays": routes, "torRelays": routes}))
 for name in ["connection.html", "index.html"]:
     (web / name).write_text('<!doctype html><title>Arket route regression</title><script src="/page.js" defer></script>')
 for name in ["page.js", "probe.js"]:
-    shutil.copyfile(fixture / name, web / name)
+    (web / name).write_text((fixture / name).read_text().replace("route.arket.test", host))
 config = native / ("tauri.linux.conf.json" if platform == "linux" else "tauri.conf.json")
 doc = json.loads(config.read_text())
-csp = doc["app"]["security"]["csp"].replace("connect-src ", "connect-src https://route.arket.test:19650 ")
+csp = doc["app"]["security"]["csp"].replace("connect-src ", f"connect-src https://{host}:19650 ")
 if platform == "ios":
     (web / "native-csp.txt").write_text(csp)
 else:

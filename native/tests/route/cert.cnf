@@ -5,7 +5,7 @@ x509_extensions = tls
 [name]
 CN = route.arket.test
 [tls]
-subjectAltName = DNS:route.arket.test
+subjectAltName = DNS:route.arket.test,IP:10.0.2.2
 extendedKeyUsage = serverAuth
 basicConstraints = critical,CA:FALSE
 keyUsage = digitalSignature,keyEncipherment

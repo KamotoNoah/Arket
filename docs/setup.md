@@ -279,6 +279,13 @@ sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'plat
 
 ### Installed app checks
 
+The [Native Tor interruption workflow](../.github/workflows/native-routes.yml)
+runs the wallet shell on Windows, macOS, an iPhone simulator and an Android
+emulator. It checks HTTPS and WebSocket traffic before and after cutting a
+local SOCKS proxy. Both must fail until the app switches back to Direct.
+The Android test uses an x86-64 debug APK and a temporary TLS certificate.
+Only the separate Installed apps release job needs the Android signing secrets.
+
 For the Linux archive, keep `arket-desktop`, `arket-icon.png` and
 `install-links.sh` together. Run `bash install-links.sh` to register the
 per-user launcher and the three payment schemes. Use `bash install-links.sh remove`

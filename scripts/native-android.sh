@@ -64,22 +64,6 @@ if [[ $network == mainnet ]]; then
 fi
 sed -i -E "s/(applicationId = \")org\\.arket\\.(wallet|mainnet)\"/\\1$app_id\"/g" "$app/build.gradle.kts"
 sed -i -E "s@(<string name=\"(app_name|main_activity_title)\">)[^<]*@\\1\"$app_label\"@" "$app/src/main/res/values/strings.xml"
-node ../scripts/native-icons.mjs android "$app/src/main/res"
-node ../scripts/native-android-manifest.mjs "$app/src/main/AndroidManifest.xml" ../.local/native-service.json "$relay_ca"
-# The private relay CA is trusted only for the configured host.
-ca_resource="$app/src/main/res/raw/arket_relay_ca.pem"
-if [[ -n "$relay_ca" ]]; then
-  install -Dm 644 "$relay_ca" "$ca_resource"
-else
-  rm -f -- "$ca_resource"
-fi
-install -m 644 android/*.kt "$app/src/main/java/org/arket/wallet/"
-# WebView's asynchronous startup API is stable from AndroidX WebKit 1.16.
-sed -i 's/androidx\.webkit:webkit:1\.14\.0"/androidx.webkit:webkit:1.16.0"/g' "$app/build.gradle.kts"
-if ! grep -Fq 'androidx.webkit:webkit:1.16.0"' "$app/build.gradle.kts"; then
-  printf '\ndependencies { implementation("androidx.webkit:webkit:1.16.0") }\n' >> "$app/build.gradle.kts"
-fi
-sidecar="$app/src/main/jniLibs/arm64-v8a/libarti_cli.so"
 readelf="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
 android_elf() {
   "$readelf" -h "$1" | grep 'Machine:.*AArch64' >/dev/null || return 1
@@ -89,15 +73,8 @@ android_elf() {
 # the extracted, signed APK payload may provide the Arti executable.
 if [[ -n "$arti" ]]; then
   android_elf "$arti"
-  install -Dm 755 "$arti" "$sidecar"
-  if ! grep -q 'jniLibs.useLegacyPackaging = true' "$app/build.gradle.kts"; then
-    printf '\nandroid { packaging { jniLibs.useLegacyPackaging = true } }\n' >> "$app/build.gradle.kts"
-  fi
-else
-  rm -f -- "$sidecar"
 fi
-# JNI looks up the plugin by name and dispatches its annotated methods.
-printf '%s\n' '-keep class org.arket.wallet.ConnectionPlugin { *; }' '-keep class org.arket.wallet.ProxyEndpoint { *; }' '-keep class org.arket.wallet.DeviceVaultRequest { *; }' > "$app/proguard-arket-connection.pro"
+bash ../scripts/native-android-project.sh ../.local/native-service.json "$relay_ca" arm64-v8a "$arti"
 lock_before=$(sha256sum Cargo.lock)
 build_native_release "$cli" android build --ci --apk --target aarch64
 verify_coordinated_descriptor "$bootstrap" "$source_dir"
