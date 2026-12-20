@@ -1,31 +1,41 @@
-# Arket
+# Arket · Trade bitcoin. Keep your keys.
 
-Arket is a self-custodial Ark wallet and a peer-to-peer Bitcoin market.
-The buyer and seller lock Bitcoin in escrow and arrange the fiat payment outside Arket.
+Arket is a **peer-to-peer bitcoin market** built into a **non-custodial [Ark wallet](web/src/help/guides/how/ark.md)**. Buy and sell in your local currency. You pay the seller directly while multisig escrow protects the bitcoin.
 
-**Pre-release software.** Use Mutinynet test sats and simulate fiat payments.
-GitHub CI packages use example keys and origins, including packages labelled mainnet.
-Do not deploy them or send real funds.
+[Mobile and desktop apps](#take-arket-with-you) · [Your first trade](web/src/help/guides/start/first-trade.md) · [Deposits and fees](web/src/help/guides/market/deposits-fees.md)
 
-## Try Arket locally
+## Who holds the bitcoin?
 
-Follow the [setup guide](docs/setup.md#local-development) to install the prerequisites
-and build the app. The default build uses Mutinynet.
+The bitcoin for sale and both deposits sit in [2-of-3 multisig escrow](web/src/help/guides/how/behind-a-trade.md) on Ark. The buyer, seller and arbitrator each have a key. **No coordinator can move the bitcoin alone.**
 
-- **Trade Lab** — Run `npm run lab` to [explore sample trades](docs/setup.md#ports-and-frontend-tools) without a wallet or coordinator.
-- **Browser** — Start PostgreSQL, the relay and the coordinator, then open <http://127.0.0.1:8195>.
-  The coordinator’s `-fixture` mode simulates offers and disables settlement.
-- **Terminal** — Run `./arket-cli help` for commands or `./arket-cli tui` for an interactive session.
-  The [terminal guide](docs/cli.md) also covers MCP access and approvals.
-- **Desktop and mobile** — See [build instructions](docs/setup.md#installed-app-packages)
-  and [connection settings](web/src/help/guides/problems/connection.md). Tor is available in installed apps.
+Normally, the buyer and seller sign together. Once the seller confirms payment and releases the bitcoin, both traders get their deposits back minus fees.
 
-## Documentation
+Some Lightning marketplaces settle hold invoices when a dispute opens, giving the coordinator custody of the bitcoin. On Arket, the funds stay in multisig escrow throughout the [dispute](web/src/help/guides/problems/cancel-dispute.md). The arbitrator can review the evidence and sign with either trader.
 
-- [First trade](web/src/help/guides/start/first-trade.md) · [Wallet backups](web/src/help/guides/wallet/backups.md) · [Payment problems](web/src/help/guides/problems/trade-payment.md)
-- [How Arket works](docs/README.md) · [Escrow contracts](CONTRACTS.md) · [API specification](api/openapi.yaml)
-- [Network and release checks](docs/mainnet-readiness.md) · [Contributing](CONTRIBUTING.md) · [Report a vulnerability privately](SECURITY.md)
+## How fast is a trade?
 
-## License
+On-chain multisig trades can leave you waiting for Bitcoin confirmations. On Ark, both traders can lock their funds without waiting for the next block. Once the seller releases the bitcoin, it’s ready to spend almost instantly.
 
-Arket’s own code is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). Third-party components and assets are covered by their respective licenses. See [third-party notices](web/public/licenses/), [payment artwork sources](web/public/assets/payment-methods/sources.json) and [Arkade SDK and Swap attribution](web/public/licenses/arkade-typescript.txt).
+For international SWIFT transfers, Arket supports payment windows of up to seven days, depending on the route. During a long trade or dispute, Arket can [renew the escrow](web/src/help/guides/wallet/renewal.md#what-happens-when-escrow-renews). The full amount and both deposits stay locked under the same signing rules. The agreed payment deadline stays the same.
+
+## What’s with the animals?
+
+<p align="center">
+  <img src="web/public/assets/help/market-persona.webp" width="520" alt="A fox in a bow tie admires a slightly different fox in the mirror.">
+</p>
+
+Arket doesn’t ask for an email address or phone number to create a wallet. You share payment details in [encrypted chat](web/src/help/guides/how/nostr.md), though a bank transfer can still reveal your real name.
+
+For every trade, your wallet creates a [fresh name, illustrated portrait and signing key](web/src/help/guides/start/animal-names.md). Keep your [recovery phrase and backup details](web/src/help/guides/wallet/backups.md) safe and you won’t need to save a separate token for each trade.
+
+## Self-custody made simple
+
+The bitcoin you buy [goes straight to your Ark wallet](web/src/help/guides/start/trade-funds.md#buying-bitcoin-on-ark). You don’t need an invoice to collect it. You hold the keys and can [send and receive bitcoin](web/src/help/guides/wallet/receive.md) on-chain or over Lightning.
+
+## Take Arket with you
+
+The **mobile and desktop apps** are the best way to use Arket. [Tor is built in](web/src/help/guides/problems/connection.md#arket-is-waiting-for-tor) on Android, iOS, Linux, macOS and Windows. Turn it on to hide your IP address from the market.
+
+On your phone, unlock with a fingerprint or face scan and share payment requests straight to Arket.
+
+[Back up your wallet](web/src/help/guides/wallet/backups.md) · [Payment help](web/src/help/guides/problems/trade-payment.md) · [Open source](LICENSE) · [Credits](web/public/licenses/)
