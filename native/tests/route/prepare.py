@@ -16,9 +16,13 @@ if platform == "android":
     routes = [f"wss://{host}:19650/"]
     (web / "service.json").write_text(json.dumps({"relays": routes, "torRelays": routes}))
 for name in ["connection.html", "index.html"]:
-    (web / name).write_text('<!doctype html><title>Arket route regression</title><script src="/page.js" defer></script>')
-for name in ["page.js", "probe.js"]:
-    (web / name).write_text((fixture / name).read_text().replace("route.arket.test", host))
+    (web / name).write_text(
+        '<!doctype html><title>Arket route regression</title>'
+        '<script src="/diagnostics.js"></script><script src="/page.js" defer></script>'
+    )
+for name in ["diagnostics.js", "page.js", "probe.js"]:
+    script = (fixture / name).read_text(encoding="utf-8").replace("route.arket.test", host)
+    (web / name).write_text(script, encoding="utf-8")
 config = native / ("tauri.linux.conf.json" if platform == "linux" else "tauri.conf.json")
 doc = json.loads(config.read_text())
 csp = doc["app"]["security"]["csp"].replace("connect-src ", f"connect-src https://{host}:19650 ")
@@ -27,6 +31,45 @@ if platform == "ios":
 else:
     doc["app"]["security"]["csp"] = csp
     config.write_text(json.dumps(doc))
+
+# Observe terminal JS errors even when IPC or SOCKS has failed. These hooks
+# exist only in the test checkout and never grant the page a new command.
+def insert_before(path, anchor, hook):
+    source = path.read_text(encoding="utf-8")
+    if source.count(anchor) != 1:
+        raise RuntimeError(f"Expected one route diagnostics insertion point in {path}: {anchor}")
+    if hook + anchor in source:
+        return
+    path.write_text(source.replace(anchor, hook + anchor), encoding="utf-8")
+
+
+if platform == "ios":
+    swift = native / "ios/App/Arket.swift"
+    insert_before(swift, "    private var page: WKWebView?",
+                  "    private var routeErrorObserver: NSKeyValueObservation?\n")
+    insert_before(swift, "        next.load(", r'''        routeErrorObserver = next.observe(\.title, options: [.new]) { _, change in
+            guard let title = change.newValue ?? nil, title.hasPrefix("ARKET_ROUTE_ERROR ") else { return }
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("route-error")
+            try? title.write(to: file, atomically: true, encoding: .utf8)
+        }
+''')
+else:
+    # Android's app-private data directory is readable via run-as on a debug
+    # APK. Desktop restarts through LaunchServices may drop runtime env vars.
+    android = platform == "android"
+    source = native / ("src/android.rs" if android else "src/linux.rs")
+    directory = ('_window.state::<Connection>().directory' if android
+                 else 'std::path::Path::new(env!("RUNNER_TEMP"))')
+    insert_before(source, "        .on_navigation(move |url| {", f'''        .on_document_title_changed(|_window, title| {{
+            if title.starts_with("ARKET_ROUTE_ERROR ") {{
+                let file = {directory}.join("route-error");
+                let pending = file.with_extension("pending");
+                if std::fs::write(&pending, title).is_ok() {{
+                    let _ = std::fs::rename(pending, file);
+                }}
+            }}
+        }})
+''')
 
 # Both bundlers require a square icon even for a test-only shell.
 def chunk(kind, data):

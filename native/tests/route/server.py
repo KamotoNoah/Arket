@@ -5,6 +5,7 @@ import hashlib
 import os
 import socket
 import ssl
+import subprocess
 import sys
 from pathlib import Path
 
@@ -16,9 +17,30 @@ PHASES = (
     {("direct", "/direct/http"), ("direct", "/direct/ws")},
     {("proxy", "/proxied/http"), ("proxy", "/proxied/ws")},
     {("proxy", "/cut")},
+    {("direct", "/recovered/http"), ("direct", "/recovered/ws")},
     {("direct", "/finished")},
 )
 EXPECTED = set().union(*PHASES)
+
+
+def remove_android_proxy():
+    # Closing the host port alone leaves adbd accepting connections in the
+    # emulator. Remove the listener while the established /cut relay is alive.
+    endpoint = "tcp:19651"
+    subprocess.run(["adb", "reverse", "--remove", endpoint], check=True, timeout=4)
+    mappings = subprocess.check_output(["adb", "reverse", "--list"], text=True, timeout=4)
+    if any(endpoint in line.split() for line in mappings.splitlines()):
+        raise RuntimeError("Android SOCKS reverse mapping is still active")
+
+
+def route_error(root):
+    if ANDROID:
+        result = subprocess.run(
+            ["adb", "exec-out", "run-as", "org.arket.wallet", "cat", "route-error"],
+            capture_output=True, timeout=4, text=True, errors="replace")
+        return result.stdout
+    file = Path(os.environ.get("ROUTE_ERROR_FILE", root / "route-error"))
+    return file.read_text(encoding="utf-8") if file.is_file() else ""
 
 
 async def run(root, timeout=120):
@@ -26,8 +48,36 @@ async def run(root, timeout=120):
     unexpected = []
     finished = asyncio.Event()
     tunnels = {}
+    pending = {}
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(root / "route.crt", root / "route.key")
+
+    async def wait_for_result():
+        while not finished.is_set():
+            detail = await asyncio.to_thread(route_error, root)
+            if detail.startswith("ARKET_ROUTE_ERROR "):
+                print("WebView:", " ".join(detail[:800].splitlines()), flush=True)
+                unexpected.append("WebView failure")
+                finished.set()
+                return
+            try:
+                await asyncio.wait_for(finished.wait(), 1)
+            except TimeoutError:
+                pass
+
+    async def interrupt(current):
+        # Match each unfinished origin response to its own live SOCKS relay.
+        # Keep the third connection open long enough to acknowledge the cut.
+        peers = set(pending.values()) | {current}
+        live = {peer for tunnel, peer in tunnels.items() if peer and not tunnel.is_closing()}
+        if len(peers) != 3 or not peers <= live:
+            raise RuntimeError("Expected live HTTP, WebSocket and /cut SOCKS tunnels")
+        proxy.close()
+        for tunnel, peer in list(tunnels.items()):
+            if peer != current:
+                tunnel.transport.abort()
+        if ANDROID:
+            await asyncio.to_thread(remove_android_proxy)
 
     async def origin(reader, writer, route):
         try:
@@ -40,7 +90,8 @@ async def run(root, timeout=120):
             websocket = headers.get("upgrade", "").lower() == "websocket"
             # Even a preflight on the wrong route is a leak. A preflight on
             # the right route is harmless, but never counts as a successful probe.
-            valid_probe = method == "GET" and websocket == path.endswith("/ws")
+            valid_probe = (method == "GET" and websocket == path.endswith("/ws")
+                           and (not websocket or "sec-websocket-key" in headers))
             if event not in phase or (method != "OPTIONS" and not valid_probe):
                 print("Unexpected request:", route, method, path, flush=True)
                 unexpected.append(event)
@@ -48,28 +99,44 @@ async def run(root, timeout=120):
                 return
             if method == "OPTIONS":
                 writer.write(b"HTTP/1.1 204 No Content\r\n" + cors + b"Access-Control-Allow-Headers: *\r\n\r\n")
+                await writer.drain()
+                return
+            print(route, path, flush=True)
+            peer = writer.get_extra_info("peername")
+            streaming = path.startswith("/proxied/")
+            if path == "/cut":
+                await interrupt(peer)
+            seen.add(event)
+            if websocket:
+                key = headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+                accept = base64.b64encode(hashlib.sha1(key.encode()).digest())
+                writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n\x81\x02ok")
             else:
-                print(route, path, flush=True)
-                seen.add(event)
-                if websocket:
-                    key = headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-                    accept = base64.b64encode(hashlib.sha1(key.encode()).digest())
-                    writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n\x81\x02ok")
+                # Send enough data to flush WebView buffers, but promise
+                # twice the length so even an EOF exposes the truncation.
+                if streaming:
+                    body, length = b"x" * 16384, 32768
                 else:
                     body = b"cut" if path == "/cut" else b"ok"
-                    if path == "/cut":
-                        proxy.close()
-                        current = writer.get_extra_info("peername")
-                        for tunnel, peer in list(tunnels.items()):
-                            if peer != current:
-                                tunnel.transport.abort()
-                    writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\n" + cors + b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
-                if path == "/finished":
-                    finished.set()
+                    length = len(body)
+                writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\n" + cors
+                             + b"Content-Length: " + str(length).encode() + b"\r\n\r\n" + body)
             await writer.drain()
+            if streaming:
+                pending[path] = peer
+                try:
+                    await reader.read(1)
+                finally:
+                    pending.pop(path, None)
+            if path == "/finished":
+                finished.set()
         except (asyncio.IncompleteReadError, ConnectionError):
             # WebViews can discard speculative connections on restart.
             return
+        except Exception as error:
+            print("Origin failed:", error, flush=True)
+            unexpected.append(str(error))
+            finished.set()
         finally:
             writer.close()
 
@@ -119,7 +186,7 @@ async def run(root, timeout=120):
     servers = (direct, behind, proxy)
     try:
         (root / "route-ready").touch()
-        await asyncio.wait_for(finished.wait(), timeout)
+        await asyncio.wait_for(wait_for_result(), timeout)
     except TimeoutError:
         print("Timed out waiting for route observations", flush=True)
     finally:

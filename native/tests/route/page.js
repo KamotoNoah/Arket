@@ -24,9 +24,13 @@ function interruptionResult(action) {
   });
 }
 
+let stage = "connection";
 (async () => {
   const invoke = window.__TAURI__.core.invoke;
-  const select = choice => invoke("set_connection", {choice, retry: false});
+  const select = choice => {
+    stage = "switch to " + choice;
+    return invoke("set_connection", {choice, retry: false});
+  };
   const {saved, status, processRoute} = await invoke("connection_choice");
   if (location.pathname === "/connection.html") {
     // iOS returns here to start the saved Tor route after leaving Direct.
@@ -39,29 +43,33 @@ function interruptionResult(action) {
   if (status !== "running" || processRoute !== (tor ? "tor" : "direct")) {
     throw new Error("Wallet route does not match the native connection");
   }
-  const origin = "https://route.arket.test:19650";
-  if (!tor && await interruptionResult("consume")) {
-    await fetch(origin + "/finished");
-    return;
-  }
-  const worker = new Worker("probe.js");
-  function check(phase, expected) {
+  let worker;
+  function check(phase) {
+    stage = phase;
     return new Promise((resolve, reject) => {
-      worker.onerror = event => reject(new Error(phase + ": " + event.message));
-      worker.onmessage = ({data}) => data.length === 2 && data.every(value => value === expected)
-        ? resolve() : reject(new Error(phase + " " + JSON.stringify(data)));
+      worker ??= new Worker("probe.js");
+      worker.onerror = event => reject(new Error(event.message || "Worker failed to load"));
+      worker.onmessageerror = () => reject(new Error("Unreadable worker result"));
+      worker.onmessage = ({data}) => data?.phase === phase && data.ok === true
+        ? resolve() : reject(new Error(data?.error || "Invalid worker result"));
       worker.postMessage(phase);
     });
   }
   if (tor) {
-    await check("proxied", true);
-    const cut = await fetch(origin + "/cut");
-    if (await cut.text() !== "cut") throw new Error("Proxy interruption failed");
-    await check("interrupted", false);
+    await check("proxied");
+    await check("interrupted");
+    stage = "save interruption";
     await interruptionResult("record");
     await select("direct");
+  } else if (await interruptionResult("consume")) {
+    await check("recovered");
+    stage = "finished";
+    await fetch("https://route.arket.test:19650/finished", {cache: "no-store"});
   } else {
-    await check("direct", true);
+    await check("direct");
     await select("tor");
   }
-})().catch(error => { document.title = "Failed: " + error.message; console.error(error); });
+})().catch(error => {
+  window.reportRouteError?.(error, stage);
+  console.error(error);
+});

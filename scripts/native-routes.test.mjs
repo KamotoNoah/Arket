@@ -10,7 +10,7 @@ const page = readFileSync(new URL("../native/tests/route/page.js", import.meta.u
 // localStorage, leaving the old Tor selection visible in the Direct process.
 function fixture() {
   const indexedDB = new IDBFactory();
-  return async (route, {status = "running", interrupted = [false, false], marker = route === "tor"} = {}) => {
+  return async (route, {status = "running", fail, marker = route === "tor"} = {}) => {
     const calls = [];
     const invoke = async (command, args) => {
       if (command === "connection_choice")
@@ -20,18 +20,18 @@ function fixture() {
     };
     await runInNewContext(page, {
       indexedDB, document: {}, location: {pathname: status === "running" ? "/" : "/connection.html"},
-      window: {__TAURI__: {core: {invoke}}, arketTorRoute: marker},
+      window: {__TAURI__: {core: {invoke}}, arketTorRoute: marker,
+        reportRouteError: (error, stage) => calls.push("failed " + stage + " " + error.message)},
       localStorage: {getItem: () => "tor", setItem() {}},
-      console: {error: e => calls.push("failed " + e.message)},
+      console: {error() {}},
       Worker: class {
         postMessage(phase) {
           calls.push(phase);
-          this.onmessage({data: phase === "interrupted" ? interrupted : [true, true]});
+          this.onmessage({data: phase === fail ? {phase, error: "probe failed"} : {phase, ok: true}});
         }
       },
       fetch: async url => {
         calls.push(new URL(url).pathname);
-        return {text: async () => "cut"};
       }
     });
     return calls;
@@ -44,21 +44,23 @@ test("the native route drives probes and only the post-interruption Direct launc
   assert.deepEqual(await launch("direct"), ["direct", "switch tor"]);
   // iOS shows the startup screen again with Tor already selected.
   assert.deepEqual(await launch("tor", {status: "starting"}), ["switch tor"]);
-  assert.deepEqual(await launch("tor"), ["proxied", "/cut", "interrupted", "switch direct"]);
-  assert.deepEqual(await launch("direct"), ["/finished"]);
+  assert.deepEqual(await launch("tor"), ["proxied", "interrupted", "switch direct"]);
+  assert.deepEqual(await launch("direct"), ["recovered", "/finished"]);
   assert.deepEqual(await launch("direct"), ["direct", "switch tor"]);
 });
 
-test("neither a route mismatch nor one working transport after the cut can report completion", async () => {
+test("a mismatch or any failed worker phase cannot report completion", async () => {
   const launch = fixture();
-  assert.match((await launch("direct", {marker: true}))[0], /^failed Wallet route/);
-  assert.match((await launch("tor", {status: "offline"}))[0], /^failed Unexpected connection/);
-  for (const interrupted of [[true, false], [false, true]]) {
-    const calls = await launch("tor", {interrupted});
-    assert.deepEqual(calls.slice(0, 3), ["proxied", "/cut", "interrupted"]);
-    assert.match(calls.at(-1), /^failed interrupted/);
+  assert.match((await launch("direct", {marker: true}))[0], /^failed connection Wallet route/);
+  assert.match((await launch("tor", {status: "offline"}))[0], /^failed connection Unexpected connection/);
+  for (const fail of ["proxied", "interrupted"]) {
+    const calls = await launch("tor", {fail});
+    assert.equal(calls.at(-1), "failed " + fail + " probe failed");
     assert.deepEqual(await launch("direct"), ["direct", "switch tor"]);
   }
+  await launch("tor");
+  assert.deepEqual(await launch("direct", {fail: "recovered"}), ["recovered", "failed recovered probe failed"]);
+  assert.deepEqual(await launch("direct", {fail: "direct"}), ["direct", "failed direct probe failed"]);
 });
 
 test("an aborted result write cannot trigger a Direct restart", async t => {
@@ -67,6 +69,6 @@ test("an aborted result write cannot trigger a Direct restart", async t => {
     this.transaction.abort();
   });
   const calls = await launch("tor");
-  assert.deepEqual(calls, ["proxied", "/cut", "interrupted", "failed Interruption result was not committed"]);
+  assert.deepEqual(calls, ["proxied", "interrupted", "failed save interruption Interruption result was not committed"]);
   assert.deepEqual(await launch("direct"), ["direct", "switch tor"]);
 });
