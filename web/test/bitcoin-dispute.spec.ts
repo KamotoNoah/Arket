@@ -101,16 +101,16 @@ test("an interrupted context write retries without a new market read or a financ
     f.trade.state = "adjudicating";
     const ruled=JSON.parse(f.trade.details!);
     f.trade.details=JSON.stringify({...ruled,bitcoinRecoveryRuling:ruled.ruling.command.command_id});
-    await network.installTrade(f.trade, { fundOutputs: false });
-    const stopReads=network.serviceHook(async(request,phase)=>{if(phase==="request"&&["trade","snapshot","listing"].includes(request.operation)){await network.fulfillService(request,503,{code:"unavailable",message:"Fixture context unavailable."});return false;}});
     await page.goto(network.url);
     await restoreWallet(page, f.phrases.seller, true);
     await seedMember(page, f.sellerMember);
     await page.reload();
+    // Install while locked. Returning a setup 503 schedules a separate
+    // snapshot retry that can overlap the interrupted IndexedDB write.
+    await network.installTrade(f.trade, { fundOutputs: false });
     await unlockWallet(page);
     await navigate(page, "Home");
     expect(a.reads.filter(filter => (filter as { kinds?: number[] }).kinds?.[0] === 1059)).toHaveLength(0);
-    stopReads();
     await navigate(page, "Market");
     await expect.poll(()=>page.evaluate(async ({dbName,entity})=>{
       const open=indexedDB.open(dbName);
