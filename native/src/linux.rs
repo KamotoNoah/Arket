@@ -16,6 +16,8 @@ mod tor;
 mod workspace;
 
 use connection::Choice;
+#[cfg(windows)]
+use platform::restart;
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
@@ -229,6 +231,12 @@ fn tor_progress(state: State<'_, Connection>) -> (u8, String, bool) {
     }
 }
 
+#[cfg(not(windows))]
+fn restart(window: &WebviewWindow) -> Result<(), &'static str> {
+    window.app_handle().request_restart();
+    Ok(())
+}
+
 // Logout hands the installation back to its connection choice. No wallet
 // page stays open, and the previous choice is not reused for the next wallet.
 #[tauri::command]
@@ -254,7 +262,7 @@ async fn leave_wallet(
     connection::clear_choice(&state.directory)?;
     runtime.choice = None;
     #[cfg(windows)]
-    window.app_handle().request_restart();
+    restart(&window)?;
     Ok(())
 }
 
@@ -276,9 +284,9 @@ fn set_connection(
         if runtime.choice != Some(choice) {
             connection::save_choice(&state.directory, choice)
                 .map_err(|_| "Could not save the connection preference.")?;
-            app.request_restart();
+            restart(&window)?;
         } else if retry && choice == Choice::Tor {
-            app.request_restart();
+            restart(&window)?;
         }
         return Ok(());
     }
@@ -288,8 +296,7 @@ fn set_connection(
     // WebView2 owns proxy arguments for the life of a browser environment.
     // Restart with the saved choice so the wallet keeps the same storage profile.
     if cfg!(windows) {
-        app.request_restart();
-        return Ok(());
+        return restart(&window);
     }
     runtime.tor = open_wallet(&app, choice, &state.directory).map_err(|_| {
         if choice == Choice::Tor {
