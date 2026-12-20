@@ -121,6 +121,7 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
       stop();
       await unlockWallet(page,false);
     }
+    await expect(page.locator("[data-application]")).toHaveAttribute("data-owned-trades-ready","true");
     await openSavedTrade(page,id);
     await expect(room).toHaveAttribute("data-trade-state","listed");
     await confirmTradeAction(page,"Close offer");
