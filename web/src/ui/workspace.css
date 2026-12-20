@@ -1007,7 +1007,7 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
     background: #f5f5f4 var(--method-art) center / 17px 17px no-repeat;
   }
 }
-.currency-asset{width:26px;height:20px;object-fit:cover;border-radius:3px;flex-shrink:0}
+.currency-asset{width:26px;height:20px;object-fit:contain;border-radius:3px;flex-shrink:0}
 .offer-step[aria-label="Offer payment"] { gap: var(--s3); }
 .offer-money-fields { display: grid; grid-template-columns: minmax(106px, .65fr) minmax(0, 1fr); gap: var(--s2) var(--s3); align-items: end; }
 .offer-money-fields > .form-field:last-child:nth-child(3) { grid-column: 2; }

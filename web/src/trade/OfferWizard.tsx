@@ -4,7 +4,7 @@ import {useEffect,useLayoutEffect,useRef,useState,useId,type KeyboardEvent} from
 import {methodAvailable} from "./payment-timing";
 import {offerDraft,type DraftTerms} from "./offer-draft";
 import {formatWindow,useProgressDelay} from "../ui/time";
-import {ArrowLeft, ArrowRight, Coins, ChevronDown, Pencil} from "lucide-react";
+import {ArrowLeft, ArrowRight, ChevronDown, Pencil} from "lucide-react";
 import {MarketArrow,marketArrowPress} from "../ui/MarketArrow";
 import {Button,Dialog,Field,HelpTip,Notice} from "../ui/controls";
 import {PersonaChoice} from "./PersonaChoice";
@@ -14,7 +14,7 @@ import {sats} from "../protocol";
 import {depositSats,DEFAULT_ECONOMICS,percentText,tradeRange} from "./terms";
 import {allowed,type OfferTimingPolicy,listingPolicyIssue,premiumRange,type OfferLimits} from "./offer-limits";
 import {freshRate} from "./rates";
-import {fiat,currencies,currencyInfo,currencyFlagAsset,minorText,currencyName,paymentMethod,isCryptoPayment,premiumLabel,premiumPercent,exchangeRateLabel,CONTRACT_DESCRIPTION_LIMIT,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,currencies,currencyInfo,currencyAsset,minorText,currencyName,paymentMethod,isCryptoPayment,premiumLabel,premiumPercent,exchangeRateLabel,CONTRACT_DESCRIPTION_LIMIT,type ExchangeRate,type OfferTerms} from "./catalog";
 
 import {MethodAsset,PaymentImage,premiumExplanation} from "./PaymentMethod";
 
@@ -22,8 +22,8 @@ import {OfferPresets} from "./OfferPresets";
 import type {OfferPreset} from "./presets";
 
 function CurrencyAsset({code,option}:{code:string;option?:boolean}) {
- const flag=currencyFlagAsset(code);
- return flag?<PaymentImage className="currency-asset" src={flag} option={option}/>:<Coins className="currency-asset" aria-hidden="true"/>;
+ const src=currencyAsset(code);
+ return src?<PaymentImage className="currency-asset" src={src} option={option}/>:null;
 }
 const timerHelp="The clock starts when the Bitcoin and both deposits are secured. After the deadline, funds stay locked and you can still report or confirm payment.";
 function DurationPicker({label,hint,min,max,step,value,onChange,presets}:{label:string;hint?:string;min:number;max:number;step:number;value:number;presets:number[];onChange:(n:number)=>void}){

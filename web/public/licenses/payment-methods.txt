@@ -34,17 +34,25 @@ Brand marks identify payment labels only; no payment integration or endorsement.
 
 ## Scope of this notice
 
-The CC0 text above accompanies the Simple Icons reference and the USDT,
-USDC and XMR SVGs from Spot's Cryptocurrency Icons collection.
-Source: https://github.com/spothq/cryptocurrency-icons/blob/1a63530be6e374711a8554f31b17e4cb92c25fa5/LICENSE.md
-Do not assume that the CC0 notice covers every payment mark.
+The CC0 text above accompanies the artwork listed as CC0-1.0 in theSVG
+registry at https://thesvg.org/api/registry.json. Other entries from
+theSVG in this catalog have separate notices or terms.
 
-See assets/payment-methods/sources.json for source URLs and SHA-256
-hashes. The catalog includes 42 RoboSats bitmaps, four individually
-sourced marks and the app icons published for Monese, Paxum, Satispay,
-Tikkie and Uphold. The listed publishers retain their marks.
+- The Monero Project's logo is used unchanged from theSVG under
+  Creative Commons Attribution-ShareAlike 4.0 International.
+  https://www.getmonero.org/legal/
+  https://creativecommons.org/licenses/by-sa/4.0/
+- SPEI is listed under MIT. See licenses/thesvg.txt.
+- The registry lists UPI under custom terms and USDC as a trademark.
+  https://www.npci.org.in/what-we-do/upi/product-overview
+  https://www.circle.com/usdc
 
-The seven generic SVGs come from Lucide 1.61.0. See licenses/lucide.txt.
-The currency flags used for local transfers are covered by
-licenses/flags.txt. The file hashes identify the artwork and establish
-no licensing terms.
+See assets/payment-methods/sources.json for individual sources,
+adaptations and SHA-256 checksums. Additional marks come from the
+respective providers, Buckaroo Media, richiehug/payment-icons,
+Wikimedia Commons and the references listed there.
+
+The seven generic icons come from Lucide 1.61.0. See licenses/lucide.txt.
+For the flags shared with domestic transfers, see licenses/flags.txt.
+Brand names and marks belong to their owners. Their presence identifies
+payment methods and does not imply endorsement.

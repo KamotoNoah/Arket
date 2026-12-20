@@ -14,13 +14,13 @@ export function paymentMethod(id:string){
 export const isCryptoPayment=(id:string)=>paymentMethod(id)?.kind==="crypto";
 // Retired IDs are read only when displaying or verifying previously saved terms.
 export const paymentMethodLabel=(id:string)=>id==="cash"?"In-person payment (retired)":paymentMethod(id)?.name??id;
-export function currencyFlagAsset(code:string){
- const flag=currencyInfo(code)?.flag;
- return flag?`/assets/currencies/${flag}.svg`:undefined;
+export function currencyAsset(code:string){
+ const asset=currencyInfo(code)?.asset;
+ return asset?`/assets/currencies/${asset}.svg`:undefined;
 }
 export function paymentMethodAsset({asset}:PaymentMethodEntry){
- if(typeof asset==="string")return `/assets/payment-methods/${asset}`;
- return currencyFlagAsset(asset.currency);
+ if(typeof asset==="string")return `/assets/payment-methods/${asset}.svg`;
+ return currencyAsset(asset.currency);
 }
 const names=new Intl.DisplayNames(["en"],{type:"currency"});
 export const currencyName=(code:string)=>code==="BTC"?"Bitcoin":code==="XAU"?"Gold · troy ounce":code==="IRT"?"Iranian toman":names.of(code)??code;

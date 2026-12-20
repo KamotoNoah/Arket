@@ -20,4 +20,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Source: https://github.com/lipis/flag-icons/tree/ac7e0eb3259eb62aa6100c435607e2fe03896a97
+The currency flags come from the 4x3 set in @thesvg/flags 0.1.0.
+https://www.npmjs.com/package/@thesvg/flags/v/0.1.0
+
+The drawings are from flag-icons 7.6.0 by Panayiotis Lipiridis.
+https://github.com/lipis/flag-icons/tree/ac7e0eb3259eb62aa6100c435607e2fe03896a97
+
+The Bitcoin icon is from https://thesvg.org/icons/bitcoin/default.svg
+(CC0-1.0 in theSVG registry). See licenses/thesvg.txt for the library
+notice. The gold bar is an original Arket illustration.

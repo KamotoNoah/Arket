@@ -3,707 +3,707 @@
     {
       "code": "USD",
       "decimals": 2,
-      "flag": "us"
+      "asset": "us"
     },
     {
       "code": "EUR",
       "decimals": 2,
-      "flag": "eu"
+      "asset": "eu"
     },
     {
       "code": "JPY",
       "decimals": 0,
-      "flag": "jp"
+      "asset": "jp"
     },
     {
       "code": "GBP",
       "decimals": 2,
-      "flag": "gb"
+      "asset": "gb"
     },
     {
       "code": "AUD",
       "decimals": 2,
-      "flag": "au"
+      "asset": "au"
     },
     {
       "code": "CAD",
       "decimals": 2,
-      "flag": "ca"
+      "asset": "ca"
     },
     {
       "code": "CHF",
       "decimals": 2,
-      "flag": "ch"
+      "asset": "ch"
     },
     {
       "code": "CNY",
       "decimals": 2,
-      "flag": "cn"
+      "asset": "cn"
     },
     {
       "code": "HKD",
       "decimals": 2,
-      "flag": "hk"
+      "asset": "hk"
     },
     {
       "code": "NZD",
       "decimals": 2,
-      "flag": "nz"
+      "asset": "nz"
     },
     {
       "code": "SEK",
       "decimals": 2,
-      "flag": "se"
+      "asset": "se"
     },
     {
       "code": "KRW",
       "decimals": 0,
-      "flag": "kr"
+      "asset": "kr"
     },
     {
       "code": "SGD",
       "decimals": 2,
-      "flag": "sg"
+      "asset": "sg"
     },
     {
       "code": "NOK",
       "decimals": 2,
-      "flag": "no"
+      "asset": "no"
     },
     {
       "code": "MXN",
       "decimals": 2,
-      "flag": "mx"
+      "asset": "mx"
     },
     {
       "code": "BYN",
       "decimals": 2,
-      "flag": "by"
+      "asset": "by"
     },
     {
       "code": "RUB",
       "decimals": 2,
-      "flag": "ru"
+      "asset": "ru"
     },
     {
       "code": "ZAR",
       "decimals": 2,
-      "flag": "za"
+      "asset": "za"
     },
     {
       "code": "TRY",
       "decimals": 2,
-      "flag": "tr"
+      "asset": "tr"
     },
     {
       "code": "BRL",
       "decimals": 2,
-      "flag": "br"
+      "asset": "br"
     },
     {
       "code": "CLP",
       "decimals": 0,
-      "flag": "cl"
+      "asset": "cl"
     },
     {
       "code": "CZK",
       "decimals": 2,
-      "flag": "cz"
+      "asset": "cz"
     },
     {
       "code": "DKK",
       "decimals": 2,
-      "flag": "dk"
+      "asset": "dk"
     },
     {
       "code": "HRK",
       "decimals": 2,
-      "flag": "hr"
+      "asset": "hr"
     },
     {
       "code": "HUF",
       "decimals": 2,
-      "flag": "hu"
+      "asset": "hu"
     },
     {
       "code": "INR",
       "decimals": 2,
-      "flag": "in"
+      "asset": "in"
     },
     {
       "code": "ISK",
       "decimals": 2,
-      "flag": "is"
+      "asset": "is"
     },
     {
       "code": "PLN",
       "decimals": 2,
-      "flag": "pl"
+      "asset": "pl"
     },
     {
       "code": "RON",
       "decimals": 2,
-      "flag": "ro"
+      "asset": "ro"
     },
     {
       "code": "ARS",
       "decimals": 2,
-      "flag": "ar"
+      "asset": "ar"
     },
     {
       "code": "VES",
       "decimals": 2,
-      "flag": "ve"
+      "asset": "ve"
     },
     {
       "code": "COP",
       "decimals": 2,
-      "flag": "co"
+      "asset": "co"
     },
     {
       "code": "PEN",
       "decimals": 2,
-      "flag": "pe"
+      "asset": "pe"
     },
     {
       "code": "UYU",
       "decimals": 2,
-      "flag": "uy"
+      "asset": "uy"
     },
     {
       "code": "PYG",
       "decimals": 0,
-      "flag": "py"
+      "asset": "py"
     },
     {
       "code": "BOB",
       "decimals": 2,
-      "flag": "bo"
+      "asset": "bo"
     },
     {
       "code": "IDR",
       "decimals": 2,
-      "flag": "id"
+      "asset": "id"
     },
     {
       "code": "ANG",
       "decimals": 2,
-      "flag": "cw"
+      "asset": "cw"
     },
     {
       "code": "CRC",
       "decimals": 2,
-      "flag": "cr"
+      "asset": "cr"
     },
     {
       "code": "CUP",
       "decimals": 2,
-      "flag": "cu"
+      "asset": "cu"
     },
     {
       "code": "DOP",
       "decimals": 2,
-      "flag": "do"
+      "asset": "do"
     },
     {
       "code": "GHS",
       "decimals": 2,
-      "flag": "gh"
+      "asset": "gh"
     },
     {
       "code": "GTQ",
       "decimals": 2,
-      "flag": "gt"
+      "asset": "gt"
     },
     {
       "code": "ILS",
       "decimals": 2,
-      "flag": "il"
+      "asset": "il"
     },
     {
       "code": "JMD",
       "decimals": 2,
-      "flag": "jm"
+      "asset": "jm"
     },
     {
       "code": "KES",
       "decimals": 2,
-      "flag": "ke"
+      "asset": "ke"
     },
     {
       "code": "KZT",
       "decimals": 2,
-      "flag": "kz"
+      "asset": "kz"
     },
     {
       "code": "MYR",
       "decimals": 2,
-      "flag": "my"
+      "asset": "my"
     },
     {
       "code": "NAD",
       "decimals": 2,
-      "flag": "na"
+      "asset": "na"
     },
     {
       "code": "NGN",
       "decimals": 2,
-      "flag": "ng"
+      "asset": "ng"
     },
     {
       "code": "AZN",
       "decimals": 2,
-      "flag": "az"
+      "asset": "az"
     },
     {
       "code": "PAB",
       "decimals": 2,
-      "flag": "pa"
+      "asset": "pa"
     },
     {
       "code": "PHP",
       "decimals": 2,
-      "flag": "ph"
+      "asset": "ph"
     },
     {
       "code": "PKR",
       "decimals": 2,
-      "flag": "pk"
+      "asset": "pk"
     },
     {
       "code": "QAR",
       "decimals": 2,
-      "flag": "qa"
+      "asset": "qa"
     },
     {
       "code": "SAR",
       "decimals": 2,
-      "flag": "sa"
+      "asset": "sa"
     },
     {
       "code": "THB",
       "decimals": 2,
-      "flag": "th"
+      "asset": "th"
     },
     {
       "code": "TTD",
       "decimals": 2,
-      "flag": "tt"
+      "asset": "tt"
     },
     {
       "code": "VND",
       "decimals": 0,
-      "flag": "vn"
+      "asset": "vn"
     },
     {
       "code": "XOF",
       "decimals": 0,
-      "flag": "bj"
+      "asset": "bj"
     },
     {
       "code": "TWD",
       "decimals": 2,
-      "flag": "tw"
+      "asset": "tw"
     },
     {
       "code": "TZS",
       "decimals": 2,
-      "flag": "tz"
+      "asset": "tz"
     },
     {
       "code": "XAF",
       "decimals": 0,
-      "flag": "cm"
+      "asset": "cm"
     },
     {
       "code": "UAH",
       "decimals": 2,
-      "flag": "ua"
+      "asset": "ua"
     },
     {
       "code": "EGP",
       "decimals": 2,
-      "flag": "eg"
+      "asset": "eg"
     },
     {
       "code": "LKR",
       "decimals": 2,
-      "flag": "lk"
+      "asset": "lk"
     },
     {
       "code": "MAD",
       "decimals": 2,
-      "flag": "ma"
+      "asset": "ma"
     },
     {
       "code": "AED",
       "decimals": 2,
-      "flag": "ae"
+      "asset": "ae"
     },
     {
       "code": "TND",
       "decimals": 3,
-      "flag": "tn"
+      "asset": "tn"
     },
     {
       "code": "ETB",
       "decimals": 2,
-      "flag": "et"
+      "asset": "et"
     },
     {
       "code": "GEL",
       "decimals": 2,
-      "flag": "ge"
+      "asset": "ge"
     },
     {
       "code": "UGX",
       "decimals": 0,
-      "flag": "ug"
+      "asset": "ug"
     },
     {
       "code": "RSD",
       "decimals": 2,
-      "flag": "rs"
+      "asset": "rs"
     },
     {
       "code": "IRT",
       "decimals": 0,
-      "flag": "ir"
+      "asset": "ir"
     },
     {
       "code": "BDT",
       "decimals": 2,
-      "flag": "bd"
+      "asset": "bd"
     },
     {
       "code": "ALL",
       "decimals": 2,
-      "flag": "al"
+      "asset": "al"
     },
     {
       "code": "DZD",
       "decimals": 2,
-      "flag": "dz"
+      "asset": "dz"
     },
     {
       "code": "UZS",
       "decimals": 2,
-      "flag": "uz"
+      "asset": "uz"
     },
     {
       "code": "XAU",
       "decimals": 8,
-      "flag": ""
+      "asset": "xau"
     },
     {
       "code": "BTC",
       "decimals": 8,
-      "flag": ""
+      "asset": "btc"
     }
   ],
   "methods": [
     {
       "id": "wise",
       "name": "Wise",
-      "asset": "wise.png",
+      "asset": "wise",
       "class": "instant"
     },
     {
       "id": "revolut",
       "name": "Revolut",
-      "asset": "revolut.png",
+      "asset": "revolut",
       "class": "instant"
     },
     {
       "id": "paypal",
       "name": "PayPal",
-      "asset": "paypal.png",
+      "asset": "paypal",
       "class": "instant"
     },
     {
       "id": "cashapp",
       "name": "Cash App",
-      "asset": "cashapp.png",
+      "asset": "cashapp",
       "class": "instant"
     },
     {
       "id": "zelle",
       "name": "Zelle",
-      "asset": "zelle.png",
+      "asset": "zelle",
       "class": "instant"
     },
     {
       "id": "venmo",
       "name": "Venmo",
-      "asset": "venmo.png",
+      "asset": "venmo",
       "class": "instant"
     },
     {
       "id": "sepa",
       "name": "SEPA transfer",
-      "asset": "sepa.jpg",
+      "asset": "sepa",
       "class": "standard"
     },
     {
       "id": "pix",
       "name": "PIX",
-      "asset": "pix.png",
+      "asset": "pix",
       "class": "instant"
     },
     {
       "id": "interac",
       "name": "Interac e-Transfer",
-      "asset": "interac.png",
+      "asset": "interac",
       "class": "fast"
     },
     {
       "id": "strike",
       "name": "Strike",
-      "asset": "strike.png",
+      "asset": "strike",
       "class": "instant"
     },
     {
       "id": "usdt",
       "name": "USDT",
-      "asset": "usdt.svg",
+      "asset": "usdt",
       "class": "fast",
       "kind": "crypto"
     },
     {
       "id": "usdc",
       "name": "USDC",
-      "asset": "usdc.svg",
+      "asset": "usdc",
       "class": "fast",
       "kind": "crypto"
     },
     {
       "id": "xmr",
       "name": "Monero (XMR)",
-      "asset": "xmr.svg",
+      "asset": "xmr",
       "class": "fast",
       "kind": "crypto"
     },
     {
       "id": "faster",
       "name": "Faster Payments",
-      "asset": "faster.png",
+      "asset": "faster",
       "class": "fast"
     },
     {
       "id": "applepay",
       "name": "Apple Pay",
-      "asset": "applepay.jpg",
+      "asset": "applepay",
       "class": "instant"
     },
     {
       "id": "gpay",
       "name": "GPay",
-      "asset": "gpay.png",
+      "asset": "gpay",
       "class": "instant"
     },
     {
       "id": "alipay",
       "name": "AliPay",
-      "asset": "alipay.png",
+      "asset": "alipay",
       "class": "instant"
     },
     {
       "id": "bizum",
       "name": "Bizum",
-      "asset": "bizum.png",
+      "asset": "bizum",
       "class": "instant"
     },
     {
       "id": "blik",
       "name": "BLIK",
-      "asset": "blik.png",
+      "asset": "blik",
       "class": "instant"
     },
     {
       "id": "upi",
       "name": "UPI",
-      "asset": "upi.png",
+      "asset": "upi",
       "class": "instant"
     },
     {
       "id": "mpesa",
       "name": "M-Pesa",
-      "asset": "mpesa.png",
+      "asset": "mpesa",
       "class": "instant"
     },
     {
       "id": "payid",
       "name": "PayID",
-      "asset": "payid.png",
+      "asset": "payid",
       "class": "fast"
     },
     {
       "id": "paysafe",
       "name": "Paysafe",
-      "asset": "paysafe.png",
+      "asset": "paysafe",
       "class": "standard"
     },
     {
       "id": "spei",
       "name": "SPEI",
-      "asset": "spei.png",
+      "asset": "spei",
       "class": "standard"
     },
     {
       "id": "paysera",
       "name": "Paysera",
-      "asset": "paysera.png",
+      "asset": "paysera",
       "class": "fast"
     },
     {
       "id": "verse",
       "name": "Verse",
-      "asset": "verse.png",
+      "asset": "verse",
       "class": "instant"
     },
     {
       "id": "n26",
       "name": "N26",
-      "asset": "n26.png",
+      "asset": "n26",
       "class": "fast"
     },
     {
       "id": "advcash",
       "name": "Advcash",
-      "asset": "advcash.png",
+      "asset": "advcash",
       "class": "standard"
     },
     {
       "id": "mbway",
       "name": "MBWay",
-      "asset": "mbway.png",
+      "asset": "mbway",
       "class": "fast"
     },
     {
       "id": "twint",
       "name": "TWINT",
-      "asset": "twint.png",
+      "asset": "twint",
       "class": "instant"
     },
     {
       "id": "promptpay",
       "name": "PromptPay",
-      "asset": "promptpay.png",
+      "asset": "promptpay",
       "class": "fast"
     },
     {
       "id": "sinpe",
       "name": "Sinpe",
-      "asset": "sinpe.png",
+      "asset": "sinpe",
       "class": "slow"
     },
     {
       "id": "shakepay",
       "name": "ShakePay",
-      "asset": "shakepay.png",
+      "asset": "shakepay",
       "class": "instant"
     },
     {
       "id": "nequi",
       "name": "Nequi",
-      "asset": "nequi.png",
+      "asset": "nequi",
       "class": "fast"
     },
     {
       "id": "halcash",
       "name": "HalCash",
-      "asset": "halcash.png",
+      "asset": "halcash",
       "class": "slow"
     },
     {
       "id": "vivid",
       "name": "Vivid",
-      "asset": "vivid.png",
+      "asset": "vivid",
       "class": "fast"
     },
     {
       "id": "wechatpay",
       "name": "WeChat Pay",
       "class": "instant",
-      "asset": "wechatpay.png"
+      "asset": "wechatpay"
     },
     {
       "id": "mercadopago",
       "name": "Mercado Pago",
       "class": "fast",
-      "asset": "mercadopago.png"
+      "asset": "mercadopago"
     },
     {
       "id": "westernunion",
       "name": "Western Union",
       "class": "slow",
-      "asset": "westernunion.svg"
+      "asset": "westernunion"
     },
     {
       "id": "moneygram",
       "name": "MoneyGram",
       "class": "slow",
-      "asset": "moneygram.svg"
+      "asset": "moneygram"
     },
     {
       "id": "swish",
       "name": "Swish",
       "class": "instant",
-      "asset": "swish.png"
+      "asset": "swish"
     },
     {
       "id": "sepa-instant",
       "name": "SEPA Instant",
       "class": "instant",
-      "asset": "sepa.jpg"
+      "asset": "sepa"
     },
     {
       "id": "perfectmoney",
       "name": "Perfect Money",
       "class": "instant",
-      "asset": "perfectmoney.png"
+      "asset": "perfectmoney"
     },
     {
       "id": "linepay",
       "name": "LINE Pay",
       "class": "instant",
-      "asset": "linepay.png"
+      "asset": "linepay"
     },
     {
       "id": "pouch",
       "name": "Pouch.ph",
       "class": "instant",
-      "asset": "pouch.jpg"
+      "asset": "pouch"
     },
     {
       "id": "tinkoff",
       "name": "Tinkoff",
       "class": "fast",
-      "asset": "tinkoff.png"
+      "asset": "tinkoff"
     },
     {
       "id": "sberbank",
       "name": "Sber Bank",
       "class": "fast",
-      "asset": "sberbank.png"
+      "asset": "sberbank"
     },
     {
       "id": "sbp",
       "name": "SBP",
       "class": "fast",
-      "asset": "sbp.png"
+      "asset": "sbp"
     },
     {
       "id": "gopay",
       "name": "GoPay",
       "class": "instant",
-      "asset": "gopay.jpg"
+      "asset": "gopay"
     },
     {
       "id": "codi",
       "name": "CoDi",
       "class": "fast",
-      "asset": "codi.png"
+      "asset": "codi"
     },
     {
       "id": "ach",
@@ -717,13 +717,13 @@
       "id": "domestic-wire",
       "name": "Domestic wire transfer",
       "class": "standard",
-      "asset": "landmark.svg"
+      "asset": "landmark"
     },
     {
       "id": "swift",
       "name": "SWIFT international transfer",
       "class": "standard",
-      "asset": "globe.svg"
+      "asset": "globe"
     },
     {
       "id": "zengin",
@@ -745,7 +745,7 @@
       "id": "rtgs",
       "name": "RTGS",
       "class": "fast",
-      "asset": "zap.svg"
+      "asset": "zap"
     },
     {
       "id": "imps",
@@ -759,55 +759,55 @@
       "id": "cash-deposit",
       "name": "Cash deposit at a bank",
       "class": "slow",
-      "asset": "banknote-arrow-down.svg"
+      "asset": "banknote-arrow-down"
     },
     {
       "id": "cash-mail",
       "name": "Cash by mail",
       "class": "slow",
-      "asset": "mail.svg"
+      "asset": "mail"
     },
     {
       "id": "postal-money-order",
       "name": "US postal money order",
       "class": "slow",
-      "asset": "mailbox.svg"
+      "asset": "mailbox"
     },
     {
       "id": "satispay",
       "name": "Satispay",
       "class": "instant",
-      "asset": "satispay.jpg"
+      "asset": "satispay"
     },
     {
       "id": "tikkie",
       "name": "Tikkie",
       "class": "instant",
-      "asset": "tikkie.jpg"
+      "asset": "tikkie"
     },
     {
       "id": "monese",
       "name": "Monese",
       "class": "fast",
-      "asset": "monese.jpg"
+      "asset": "monese"
     },
     {
       "id": "uphold",
       "name": "Uphold",
       "class": "fast",
-      "asset": "uphold.jpg"
+      "asset": "uphold"
     },
     {
       "id": "paxum",
       "name": "Paxum",
       "class": "standard",
-      "asset": "paxum.jpg"
+      "asset": "paxum"
     },
     {
       "id": "custom",
       "name": "Custom",
       "class": "standard",
-      "asset": "pen-line.svg"
+      "asset": "pen-line"
     }
   ]
 }

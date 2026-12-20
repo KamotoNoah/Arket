@@ -1,5 +1,5 @@
 import {writeFile} from "node:fs/promises";
-import {test,expect} from "@playwright/test";
+import {test,expect,type Locator} from "@playwright/test";
 import {createWallet,unlockWallet,setAutomaticSaleFunding} from "./helpers";
 import {navigate,confirmOffer,prepareOfferReview,openSettingsSection,chooseOfferCurrency,replaceOfferMethod} from "../../scripts/live-browser";
 import {boardingFixture} from "./boarding-fixture";
@@ -395,7 +395,7 @@ test("offer display clock does not reread SDK wallet activity",async({browser})=
  }finally{await context.close();await f.close();}
 });
 
-test("the currency picker reorders available methods and every payment icon decodes",async({page})=>{
+test("the currency picker reorders methods and every currency and payment SVG decodes",async({page})=>{
  test.setTimeout(60000);
  const fixture=await boardingFixture();
  try{
@@ -403,6 +403,19 @@ test("the currency picker reorders available methods and every payment icon deco
   await page.getByRole("button",{name:"Create offer",exact:true}).click();
   const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+  async function checkIcons(icons:Locator,count:number){
+   await expect(icons).toHaveCount(count);
+   // Only options that enter the viewport request their images.
+   await expect(icons.last()).not.toHaveAttribute("src",/.+/);
+   for(const icon of await icons.all()){
+    await icon.scrollIntoViewIfNeeded();
+    await expect(icon).toHaveAttribute("src",/^\/assets\/(currencies|payment-methods)\/[a-z0-9-]+\.svg$/);
+   }
+   await icons.evaluateAll(images=>Promise.all(images.map(image=>(image as HTMLImageElement).decode())));
+  }
+  await dialog.getByRole("button",{name:"Currency USD",exact:true}).click();
+  await checkIcons(dialog.getByRole("listbox",{name:"Currencies"}).locator("img.currency-asset"),80);
+  await page.keyboard.press("Escape");
   const trigger=dialog.getByRole("button",{name:"Payment methods",exact:true});
   const menu=dialog.getByRole("listbox",{name:"Payment methods",exact:true});
   for(const [currency,first] of [["JPY","Zengin Furikomi"],["BRL","PIX"],["NZD","Wise"],["EUR","SEPA Instant"]]){
@@ -410,14 +423,7 @@ test("the currency picker reorders available methods and every payment icon deco
    await trigger.click();
    await expect(menu.getByRole("option").first()).toHaveAccessibleName(first);
    if(currency==="EUR"){
-    const icons=menu.locator("img.method-asset");
-    await expect(icons).toHaveCount(65);
-    // The menu only requests images after the option enters the viewport.
-    for(const icon of await icons.all()){
-     await icon.scrollIntoViewIfNeeded();
-     await expect(icon).toHaveAttribute("src",/^\/assets\/(currencies|payment-methods)\//);
-    }
-    await icons.evaluateAll(images=>Promise.all(images.map(image=>(image as HTMLImageElement).decode())));
+    await checkIcons(dialog.locator(".method-menu img.method-asset"),66);
     await dialog.getByLabel("Search payment methods").fill("cash");
     await expect(menu.getByRole("option",{name:"Cash App",exact:true})).toBeVisible();
     await expect(menu.getByRole("option",{name:"Cash in person",exact:true})).toHaveCount(0);

@@ -2,12 +2,12 @@ import {labOfferPolicy} from "../dev/offer-policy";
 import {escrowCoverage} from "./terms";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {readFileSync,existsSync} from "node:fs";
+import {readFileSync,readdirSync} from "node:fs";
 import {SingleKey} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
   fiat,expiredOffer,quotedOfferRange,currencies,currencyMinor,minorText,satsForFiat,fiatForSats,
-  parsePremium,premiumLabel,exchangeRateLabel,type ExchangeRate,paymentMethods,paymentMethodAsset,currencyFlagAsset,
+  parsePremium,premiumLabel,exchangeRateLabel,type ExchangeRate,paymentMethods,paymentMethodAsset,currencyAsset,
   inactiveDraft,validPaymentMethods,
 } from "./catalog";
 import {freshRate,rateBytes,takeRateUsable,verifyRate} from "./rates";
@@ -130,16 +130,24 @@ test("acceptance refuses a repriced seller payout below dust before funding",asy
  }finally{f.close();}
 });
 
-test("every catalog payment method has a class and a real packaged asset",async()=>{
- const {fileURLToPath}=await import("node:url");
+test("the catalog packages only local vector artwork for every currency and payment method",()=>{
  assert.equal(paymentMethods.length,66);
  assert.equal(new Set(paymentMethods.map(method=>method.id)).size,66);
  for(const method of paymentMethods){
   assert.ok(method.class.trim(),"payment method class is required for stable styling");
-  const src=paymentMethodAsset(method);
-  assert.ok(src,method.id);
-  const file=fileURLToPath(new URL(`../../../web/public${src}`,import.meta.url));
-  assert.ok(existsSync(file),`${method.id} asset ${paymentMethodAsset(method)} is missing`);
+ }
+ const paths=new Set([...currencies.map(c=>currencyAsset(c.code)),...paymentMethods.map(paymentMethodAsset)]);
+ for(const path of paths){
+  assert.ok(path);
+  assert.match(path,/^\/assets\/(?:currencies|payment-methods)\/[a-z0-9-]+\.svg$/);
+  const svg=readFileSync(new URL(`../../public${path}`,import.meta.url),"utf8");
+  assert.match(svg,/<svg\b[^>]*\bviewBox="[^"]+"/,path);
+  assert.doesNotMatch(svg,/<(?:image|feImage|foreignObject|script|style|text|animate\w*|set)\b|\bon\w+\s*=|(?:href|src)\s*=\s*["'][^#]|url\((?!#)|data:|<!DOCTYPE/i,path);
+ }
+ for(const dir of ["currencies","payment-methods"]){
+  const prefix=`/assets/${dir}/`;
+  const files=readdirSync(new URL(`../../public${prefix}`,import.meta.url)).filter(file=>file!=="sources.json");
+  assert.deepEqual(files.map(file=>prefix+file).sort(),[...paths].filter(path=>path?.startsWith(prefix)).sort());
  }
 });
 
@@ -147,49 +155,23 @@ test("domestic transfer artwork reuses the currency picker flags",()=>{
  const flags=paymentMethods.filter(m=>typeof m.asset!=="string");
  const matches=new Map([["ach","USD"],["zengin","JPY"],["neft","INR"],["imps","INR"]]);
  assert.equal(flags.length,matches.size);
- for(const method of flags)assert.equal(paymentMethodAsset(method),currencyFlagAsset(matches.get(method.id)!),method.id);
- for(const currency of currencies){
-  const path=currencyFlagAsset(currency.code);
-  if(!path){assert.ok(["BTC","XAU"].includes(currency.code));continue;}
-  assert.ok(existsSync(new URL(`../../../web/public${path}`,import.meta.url)),currency.code);
- }
+ for(const method of flags)assert.equal(paymentMethodAsset(method),currencyAsset(matches.get(method.id)!),method.id);
+ assert.equal(currencyAsset("BTC"),"/assets/currencies/btc.svg");
+ assert.equal(currencyAsset("XAU"),"/assets/currencies/xau.svg");
 });
 
-test("every dedicated payment icon has a single source, a file and a matching checksum",async()=>{
- const {readFile,readdir}=await import("node:fs/promises"),{createHash}=await import("node:crypto");
- const assets=new URL("../../../web/public/assets/payment-methods/",import.meta.url);
- type Source={asset:string;sha256:string;processedSha256?:string;id:string;source:string;recipe?:string;listing?:string};
- const {sources,reproduction}=JSON.parse(await readFile(new URL("sources.json",assets),"utf8")) as {
-  sources:Source[]; reproduction:Record<string,string>;
- };
- const files=sources.map(row=>row.asset).sort();
+test("each dedicated payment icon has one source and a matching checksum",()=>{
+ const assets=new URL("../../public/assets/payment-methods/",import.meta.url);
+ type Source={asset:string;sha256:string;id:string;source:string};
+ const {sources}=JSON.parse(readFileSync(new URL("sources.json",assets),"utf8")) as {sources:Source[]};
  // SEPA and SEPA Instant share one logo. Flags live in the currency directory.
- const dedicated=paymentMethods.flatMap(m=>typeof m.asset==="string"?[m.asset]:[]);
- assert.deepEqual(files,[...new Set(dedicated)].sort());
- assert.deepEqual(files,(await readdir(assets)).filter(name=>name!=="sources.json").sort());
- for(const original of sources){
-  assert.equal(paymentMethods.find(method=>method.id===original.id)?.asset,original.asset);
-  const url=new URL(original.source);
-  assert.equal(url.protocol,"https:");
-  if(url.hostname==="raw.githubusercontent.com"){
-   assert.match(url.pathname,/^\/(?:RoboSats\/robosats\/[0-9a-f]{40}\/frontend\/src\/components\/PaymentMethods\/Icons|lucide-icons\/lucide\/1\.61\.0\/icons|spothq\/cryptocurrency-icons\/[0-9a-f]{40}\/svg\/color)\//);
-   assert.equal(url.pathname.split("/").at(-1),original.asset);
-  }
-  assert.match(original.sha256,/^[0-9a-f]{64}$/);
-  if(original.listing){
-   assert.equal(new URL(original.listing).hostname,"apps.apple.com");
-   assert.ok(url.hostname.endsWith(".mzstatic.com"));
-   assert.equal(original.processedSha256,undefined);
-  }else if(!original.asset.endsWith(".svg")){
-   assert.match(original.processedSha256??"",/^[0-9a-f]{64}$/);
-   assert.ok(original.recipe&&Object.hasOwn(reproduction,original.recipe),original.asset);
-  }
- }
+ const dedicated=paymentMethods.flatMap(m=>typeof m.asset==="string"?[m.asset+".svg"]:[]);
+ assert.deepEqual(sources.map(s=>s.asset).sort(),[...new Set(dedicated)].sort());
  for(const record of sources){
-  const bytes=await readFile(new URL(record.asset,assets));
-  const digest=record.processedSha256??record.sha256;
-  assert.equal(createHash("sha256").update(bytes).digest("hex"),digest,record.asset);
-  if(record.asset.endsWith(".svg"))assert.doesNotMatch(bytes.toString(),/<script|<foreignObject|\bon\w+\s*=|(?:href|src)\s*=\s*["']https?:/i);
+  assert.equal(paymentMethods.find(method=>method.id===record.id)?.asset+".svg",record.asset);
+  assert.equal(new URL(record.source).protocol,"https:");
+  const bytes=readFileSync(new URL(record.asset,assets));
+  assert.equal(hex(sha256(bytes)),record.sha256,record.asset);
  }
 });
 

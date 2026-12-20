@@ -1,0 +1,13 @@
+<svg viewBox="220 160 400 505" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <g transform="translate(25, 13) rotate(5, 400, 400)">
+    <g clip-path="url(#clip0_favicon)">
+      <path d="M280.504 481.887L379.843 177.013H299.89C278.674 176.402 232 197.543 232 248.694V558.062C235.661 583.121 251.801 619.087 303.217 623L365.033 481.887H280.504Z" fill="#F7931A"/>
+      <path d="M414.535 420.279L522.359 228.547C581.864 292.885 571.945 370.743 559.549 401.63C526.671 487.48 451.003 511.496 417.281 512.772L494.988 420.279H414.535Z" fill="#F7931A"/>
+    </g>
+  </g>
+  <defs>
+    <clipPath id="clip0_favicon">
+      <rect width="337" height="446" fill="white" transform="translate(232 177)"/>
+    </clipPath>
+  </defs>
+</svg>
