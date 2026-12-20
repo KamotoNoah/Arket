@@ -85,26 +85,40 @@ jobs:
           fi
       - name: Add Android tools for the build and emulator steps
         if: matrix.platform == 'android'
-        run: printf '%s\n' "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+        run: |
+          printf '%s\n' "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo 'ROUTE_IMAGE=system-images;android-35;google_apis;x86_64' >> "$GITHUB_ENV"
       - name: Build Android emulator wallet shell
         if: matrix.platform == 'android'
         working-directory: native
         run: |
-          export JAVA_HOME="$JAVA_HOME_21_X64" NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           sudo apt-get update
           sudo apt-get install -y acl librsvg2-bin
           sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0' \
-            'emulator' 'system-images;android-35;google_apis;x86_64'
+            'emulator' "$ROUTE_IMAGE"
           rustup target add x86_64-linux-android
           bash tests/route/android-build.sh
       - name: Boot Android emulator and install test APK
         if: matrix.platform == 'android'
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          echo no | avdmanager create avd -n route -k 'system-images;android-35;google_apis;x86_64'
-          "$ANDROID_HOME/emulator/emulator" -avd route -accel on -no-window -no-audio -no-snapshot \
-            -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          # avdmanager can write under XDG_CONFIG_HOME or Java's user.home
+          # while the emulator searches HOME. Give both the same registry.
+          ANDROID_AVD_HOME=$(mktemp -d "$RUNNER_TEMP/route-avd.XXXXXXXX")
+          export ANDROID_AVD_HOME
+          avdmanager create avd -n route -k "$ROUTE_IMAGE" -d pixel_6 -p "$ANDROID_AVD_HOME/route.avd"
+          emulator_bin="$ANDROID_HOME/emulator/emulator"
+          if [[ ! -s "$ANDROID_AVD_HOME/route.ini" || ! -s "$ANDROID_AVD_HOME/route.avd/config.ini" ]] ||
+             ! "$emulator_bin" -list-avds | grep -Fx route; then
+            echo "::error::Android emulator cannot discover route in $ANDROID_AVD_HOME"
+            avdmanager list avd
+            exit 1
+          fi
+          "$emulator_bin" -avd route -accel on -no-window -no-audio -no-snapshot \
+            -no-boot-anim -no-metrics -gpu swiftshader > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
           emulator=$!
           until adb shell getprop sys.boot_completed 2>/dev/null | grep -q '^1'; do
             kill -0 "$emulator" || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
@@ -194,4 +208,6 @@ jobs:
         timeout-minutes: 1
         run: |
           if [[ -f "$RUNNER_TEMP/emulator.log" ]]; then tail -100 "$RUNNER_TEMP/emulator.log"; fi
-          adb logcat -d -t 100 AndroidRuntime:E chromium:W RustStdoutStderr:V '*:S'
+          if adb get-state 2>/dev/null | grep -Fx device; then
+            adb logcat -d -t 100 AndroidRuntime:E chromium:W RustStdoutStderr:V '*:S'
+          fi
