@@ -1,23 +1,11 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {activityAction,closedTrade,tradeStatus,offerStage,fundingWaiting,agreedTimePassed,emptyTradeChat,estimatedTrade,chatReadable,chatWritable,tradeTitle,tradePeople,historyOrder} from "./view";
+import {activityAction,closedTrade,tradeStatus,offerStage,fundingWaiting,estimatedTrade,tradeTitle,tradePeople,historyOrder} from "./view";
 import {POLICY,type Trade} from "../protocol";
 
 const trade=(id:string,revision:string,state:Trade["state"]="matched",details?:string):Trade=>({
  id,revision,state,maker_role:"seller",maker:"maker",taker:"taker",principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",
  policy_id:POLICY,maker_bond_sats:"10000",taker_bond_sats:"10000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:false,details,
-});
-test("the agreed time passing is an elapsed-time projection, not an execution gate",()=>{
- const t={details:JSON.stringify({deadline:1000})};
- assert.equal(agreedTimePassed(t,999_999),false);
- assert.equal(agreedTimePassed(t,1_000_000),true);
- // Past the agreed second the projection reports elapsed time; it never
- // forbids reporting a payment or the seller's release.
- assert.equal(agreedTimePassed(t,1_001_000),true);
- // Not started (no authenticated readiness clock) is not elapsed time.
- for(const deadline of [undefined,null,0,-1,"1000",1000.5])
-  assert.equal(agreedTimePassed({details:JSON.stringify({deadline})},999_999),false);
- assert.equal(agreedTimePassed({}),false);
 });
 test("history classification and participant-facing actions preserve both maker roles",()=>{
  for(const maker of ["buyer","seller"] as const){
@@ -62,7 +50,7 @@ test("a confirmed independent cancellation goes to that participant's history on
   assert.equal(closedTrade({...value,details},"maker"),false);
 });
 
-test("room, navigation and history share people, estimates and chat phases without granting authority",()=>{
+test("room, navigation and history share people and estimates without granting authority",()=>{
  const maker={actor:"maker",key:"",chat:"",address:""},taker={...maker,actor:"taker"};
  for(const maker_role of ["buyer","seller"] as const){
   const listed={...trade("a","1","listed"),maker_role};
@@ -73,8 +61,6 @@ test("room, navigation and history share people, estimates and chat phases witho
  for(const state of ["draft","listed","paused","matched","funded","payment_sent","releasing","completed","withdrawing","withdrawn","cancelling","refunding","refunded","disputed","adjudicating","resolved"] as const){
   const value=trade("a","1",state);
   assert.equal(estimatedTrade(value),["draft","listed","paused"].includes(state));
-  assert.equal(chatWritable(value),["funded","payment_sent","cancelling"].includes(state));
-  assert.equal(chatReadable(value),["funded","payment_sent","cancelling","disputed","adjudicating"].includes(state));
   if(closedTrade(value))assert.equal(tradeTitle(value,"maker"),"Trade receipt");
  }
  assert.deepEqual(tradePeople(trade("a","1")),{});
@@ -90,12 +76,4 @@ test("funding waits name the missing contribution for either maker role",()=>{
   assert.equal(fundingWaiting({maker_role},[buyer,seller]),"Waiting for the buyer’s payout approval.");
   assert.equal(fundingWaiting({maker_role},[buyer,seller],false),maker_role==="seller"?"Waiting for the seller to lock the Bitcoin.":"Waiting for the maker to secure the offer deposit.");
  }
-});
-
-test("empty chat asks about payment instructions only before a payment report",()=>{
- assert.match(emptyTradeChat("funded","buyer",true),/where to send/);
- assert.match(emptyTradeChat("payment_sent","buyer",true),/Don’t pay again/);
- assert.match(emptyTradeChat("payment_sent","seller",true),/Check your account/);
- assert.equal(emptyTradeChat("cancelling","buyer",true),"No messages were exchanged.");
- assert.equal(emptyTradeChat("funded","buyer",false),"No messages were exchanged.");
 });

@@ -195,7 +195,8 @@ observations before Activity reports broadcast or confirmation.
 | Maker actions in the offer list, trade room and CLI | `web/src/trade/offer-actions.ts` |
 | Private trade projection and worker notifications | `web/src/trade/owned-trades.ts` |
 | Observer read coalescing, retries and warnings | `web/src/trade/market-reads.ts` |
-| Trade room progress, chat hints and action controls | `web/src/trade/room-view.ts` |
+| Trade guidance, chat access and available actions for both the room and CLI | `web/src/trade/trade-guidance.ts` |
+| Trade room progress, connection state and action controls | `web/src/trade/room-view.ts` |
 | Trade follow-up rules, room sync and wallet scheduling | `web/src/trade/follow-up.ts`, `web/src/trade/useTradeSync.ts`, `web/src/wallet/trade-follow-up.ts` |
 | Trader chat drafts, message delivery feedback and history | `web/src/trade/trade-chat.ts` |
 | Encrypted storage, replication and coordinator restore | `web/src/wallet/recovery.ts`, `web/src/wallet/recovery-store.ts`, `web/src/wallet/recovery-outbox.ts`, `web/src/wallet/coordinator-recovery.ts` |
@@ -206,6 +207,7 @@ observations before Activity reports broadcast or confirmation.
 | Operator dashboard and signed case review | `web/src/trade/Arbiter.tsx`, `server/internal/httpapi/arbiter.go` |
 | Market state, receipts and streams | `server/internal/market` proposes transitions and rechecks them under the row lock; `server/internal/httpapi` authenticates and observes; `server/internal/store` commits and retains receipts |
 | Ordered changes and notification audiences | `server/internal/store/changes.go` |
+| Coordinator attempt admission, reply retention and replay | `server/internal/httpapi/channel_attempts.go` |
 | Wire format | `api/openapi.yaml`, `api/signing.md`; generated `web/src/api.gen.ts` and `server/internal/wire/api.gen.go` |
 
 Owners close their subscriptions and reject stale account/connection results.
@@ -583,8 +585,12 @@ reply key, expiry and session-token hash). Observer challenge proofs bind the re
 and persona grants (`authorize`) share the worker/channel owner across display and
 financial callers: token replacement invalidates grants before private reads and permits
 one reauthorized private-read retry, while mutations retain receipt-first recovery. The
-transport coalesces identical authenticated in-flight requests across relays and retains
-completed responses with stable chunk identity, count and expiry across retries.
+attempt module keys each authenticated request by author and request ID. It rejects
+changed content, coalesces identical requests across relays during execution and
+publication handoff, and replays the retained reply on the control lane. Replays
+keep the original chunk identity, count and expiry. A busy lane leaves a new
+request free to retry and an existing reply available for replay. Durable command
+receipts remain with the application.
 
 Multipart envelopes use bounded 16,000-character ASCII base64 chunks (`kind 58724` rumors
 inside NIP-59 seals/gift wraps) and reserve completion capacity before admission:
@@ -1203,10 +1209,14 @@ The verified buyer payout starts both clocks. Its `arket.timing.v3` proof
 binds the selected method, payment window, readiness time and payment deadline.
 The chat deadline follows the payment deadline unless both traders signed
 `chatSeconds` for that method. The row lock rejects new chat writes when the
-chat deadline arrives. Payment reporting,
-release and dispute review can continue. The coordinator flags unresolved
-trades and shares the alert privately. Renewal during a dispute keeps using
-the existing scoped authorization.
+chat deadline arrives. The room and CLI use the same trade guidance for
+both clocks. They suggest exchanging payment instructions only while chat
+is writable and the payment window is open. The buyer can still report a
+payment already sent and the seller can release after confirming receipt.
+The wallet and coordinator independently validate commands. The coordinator
+flags unresolved trades and shares the alert privately. Dispute review can
+continue, and renewal during a dispute keeps using the existing scoped
+authorization.
 
 ### Release after payment
 

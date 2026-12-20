@@ -232,12 +232,7 @@ type ServiceChannel struct {
 	secret          nostr.SecretKey
 	api             *API
 	mu              sync.Mutex
-	active          chan struct{}
-	reads           chan struct{}
-	requests        map[serviceRequestKey]*serviceRequestResult
-	seen            map[string]time.Time
-	sweptAt         int64
-	resultBytes     int
+	attempts        serviceAttempts
 	replying        atomic.Int32
 	metrics         serviceTransportMetrics
 	routes          []*serviceRoute
@@ -253,7 +248,7 @@ type serviceRoute struct {
 }
 
 type serviceTransportMetrics struct {
-	verified, executions, duplicates, socketWrites, notifyRecipients, notifyPages        atomic.Int64
+	verified, executions, socketWrites, notifyRecipients, notifyPages                    atomic.Int64
 	verificationMicros, applicationMicros, wrappingMicros, socketMicros, notifySQLMicros atomic.Int64
 }
 
@@ -291,7 +286,7 @@ func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []
 	return a.startServiceChannel(ctx, secret, relays), nil
 }
 func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, relays []string) *ServiceChannel {
-	channel := &ServiceChannel{secret: secret, api: a, active: make(chan struct{}, 4), reads: make(chan struct{}, 4), requests: make(map[serviceRequestKey]*serviceRequestResult), observationWake: make(chan struct{}, 1)}
+	channel := &ServiceChannel{secret: secret, api: a, observationWake: make(chan struct{}, 1)}
 	channel.Connection = wire.ServiceConnection{Coordinator: market.Coordinator, Network: market.Network, Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
 	// Read relay metadata in parallel once at startup. Unavailable metadata
 	// leaves expiry disabled on that route; service traffic can still proceed.
@@ -346,79 +341,6 @@ func advertisesExpiration(ctx context.Context, route string) bool {
 	return false
 }
 
-// A response may contain up to one maximum message. Reserve its capacity before
-// executing a one-use command, then charge the actual encoded result until expiry.
-const serviceResultBytes = 64 << 20
-const serviceResultCount = 4096
-
-var serviceRequestConflict = errors.New("conflicting service request")
-var serviceCapacityOccupied = errors.New("service response capacity occupied")
-
-type serviceRequestKey struct {
-	author nostr.PubKey
-	id     string
-}
-type serviceRequestResult struct {
-	fingerprint string
-	expires     int64
-	response    *serviceMessage
-	bytes       int
-	running     bool
-}
-
-// Returns a single execution owner or the exact prior response. Running duplicates
-// share its publication and consume no application worker or one-use challenge.
-func (s *ServiceChannel) admit(request wire.ServiceRequestHeader, author nostr.PubKey, fingerprint string) (*serviceRequestResult, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.seen == nil {
-		s.seen = make(map[string]time.Time)
-	}
-	// Expiries have whole-second resolution. Sweep once per second of
-	// activity so each request can look up its own response directly.
-	now := time.Now()
-	if second := now.Unix(); second != s.sweptAt {
-		s.sweptAt = second
-		for key, entry := range s.requests {
-			if entry.expires < second && !entry.running {
-				delete(s.requests, key)
-				s.resultBytes -= entry.bytes
-			}
-		}
-		if len(s.seen) >= 1024 {
-			cutoff := now.Add(-15 * time.Minute)
-			for key, last := range s.seen {
-				if last.Before(cutoff) {
-					delete(s.seen, key)
-				}
-			}
-		}
-	}
-	if id := author.Hex(); len(s.seen) < 1024 || !s.seen[id].IsZero() {
-		s.seen[id] = now
-	}
-	key := serviceRequestKey{author, request.Id}
-	// Assembly already verified the group SHA-256 over the exact encoded bytes.
-	if entry := s.requests[key]; entry != nil {
-		s.metrics.duplicates.Add(1)
-		if entry.fingerprint != fingerprint {
-			return nil, false, serviceRequestConflict
-		}
-		if entry.running {
-			return nil, false, nil
-		}
-		entry.running = true
-		return entry, false, nil
-	}
-	if len(s.requests) >= serviceResultCount || s.resultBytes+serviceMessageChars > serviceResultBytes {
-		return nil, false, serviceCapacityOccupied
-	}
-	entry := &serviceRequestResult{fingerprint: fingerprint, expires: request.Expires, bytes: serviceMessageChars, running: true}
-	s.requests[key] = entry
-	s.resultBytes += entry.bytes
-	return entry, true, nil
-}
-
 func (s *ServiceChannel) run(ctx context.Context) {
 	service := s.secret.Public()
 	var assembly serviceAssembly
@@ -456,79 +378,61 @@ func (s *ServiceChannel) run(ctx context.Context) {
 			if !valid || !validServiceHeader(request, author, service) {
 				continue
 			}
-			entry, execute, err := s.admit(request, author, part.Group)
+			work, err := s.attempts.admit(request, author, part.Group)
 			if err != nil {
 				s.refuse(ctx, request, author, err)
 				continue
 			}
-			if entry == nil {
-				continue
-			}
-			// Reserve a control lane so slow provider effects cannot consume every
-			// worker needed by configuration, session renewal, receipts or cursor reads.
-			lane := s.active
-			switch request.Operation {
-			case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "receipt", "changes", "chat", "case_chat", "telegram", "admin":
-				lane = s.reads
-			}
-			if !execute {
-				lane = s.reads
-			}
-			select {
-			case lane <- struct{}{}:
-			default:
-				s.mu.Lock()
-				entry.running = false
-				if execute {
-					delete(s.requests, serviceRequestKey{author, request.Id})
-					s.resultBytes -= entry.bytes
-				}
-				s.mu.Unlock()
-				s.refuse(ctx, request, author, serviceCapacityOccupied)
+			if work == nil {
 				continue
 			}
 			go func() {
 				s.replying.Add(1)
-				defer func() { <-lane; s.mu.Lock(); entry.running = false; s.mu.Unlock() }()
 				deadline := time.Now().Add(20 * time.Second)
 				call, stop := context.WithDeadline(ctx, deadline)
 				defer stop()
-				if execute {
+				work(func() wire.ServiceResponse {
 					applicationAt := time.Now()
 					response := s.api.serviceCall(call, request, input, author, service)
 					s.metrics.applicationMicros.Add(time.Since(applicationAt).Microseconds())
 					s.metrics.executions.Add(1)
-					message, err := newServiceMessage(response, request.Expires)
-					if err != nil && response.MatchReceipt != nil {
-						response.MatchReceipt = nil
-						message, err = newServiceMessage(response, request.Expires)
-					}
-					if err != nil {
-						response.Status = 413
-						response.Payload = `{"code":"response_too_large","message":"The service response exceeds its supported size."}`
-						message, _ = newServiceMessage(response, request.Expires)
-					}
-					s.mu.Lock()
-					s.resultBytes += len(message.text) - entry.bytes
-					entry.bytes = len(message.text)
-					entry.response = message
-					s.mu.Unlock()
-				}
-				done, queued := s.publish(ctx, entry.response, author, deadline)
-				if queued {
-					go func() {
-						select {
-						case <-done:
-						case <-time.After(100 * time.Millisecond):
-						}
-						s.replying.Add(-1)
-					}()
-				} else {
-					s.replying.Add(-1)
-				}
+					return response
+				}, func(message *serviceMessage) {
+					s.publishReply(ctx, message, author, deadline)
+				})
 			}()
 		}
 	}
+}
+
+// Retain the exact reply we can send, including the fallback for a large result.
+func serviceReply(response wire.ServiceResponse, expires int64) *serviceMessage {
+	message, err := newServiceMessage(response, expires)
+	if err != nil && response.MatchReceipt != nil {
+		response.MatchReceipt = nil
+		message, err = newServiceMessage(response, expires)
+	}
+	if err != nil {
+		response.Status = 413
+		response.Payload = `{"code":"response_too_large","message":"The service response exceeds its supported size."}`
+		message, _ = newServiceMessage(response, expires)
+	}
+	return message
+}
+
+func (s *ServiceChannel) publishReply(ctx context.Context, message *serviceMessage, author nostr.PubKey, deadline time.Time) {
+	done, queued := s.publish(ctx, message, author, deadline)
+	if !queued {
+		s.replying.Add(-1)
+		return
+	}
+	go func() {
+		select {
+		case <-done:
+		case <-time.After(100 * time.Millisecond):
+		}
+		s.replying.Add(-1)
+	}()
 }
 
 // A single watcher owns each route. Pool.EnsureRelay holds a shared lock
@@ -768,20 +672,7 @@ func (s *ServiceChannel) notify(ctx context.Context) {
 			}
 			pageLen := len(recipients)
 			after = recipients[pageLen-1].key
-			s.mu.Lock()
-			hasActive := !s.api.Fixture && len(s.seen) > 0
-			now := time.Now()
-			recentSessionCutoff := now.Add(8*time.Hour - 5*time.Minute)
-			filtered := recipients[:0]
-			for _, r := range recipients {
-				r.seen = s.seen[r.key]
-				if len(audience) == 0 && hasActive && (r.seen.IsZero() || now.Sub(r.seen) > 10*time.Minute) && r.expires.Before(recentSessionCutoff) {
-					continue
-				}
-				filtered = append(filtered, r)
-			}
-			recipients = filtered
-			s.mu.Unlock()
+			recipients = s.attempts.activeRecipients(recipients, len(audience) == 0 && !s.api.Fixture)
 			slices.SortFunc(recipients, func(a, b notificationRecipient) int {
 				if c := b.seen.Compare(a.seen); c != 0 {
 					return c

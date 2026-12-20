@@ -3,9 +3,10 @@ import type {WalletState} from "../wallet/types";
 import type {TradeDetails} from "./model";
 import type {fundingReviewState} from "./signing";
 import {fiat} from "./catalog";
-import {fullySecuredMatch,participantRole,rotationTarget,sellerFunded} from "./lifecycle";
+import {participantRole,sellerFunded} from "./lifecycle";
 import {saleReserveIssue} from "./terms";
-import {agreedTimePassed,chatReadable,chatWritable,closedTrade,fundingWaiting,offerStage,tradeProgressText} from "./view";
+import {tradeGuidance} from "./trade-guidance";
+import {closedTrade,fundingWaiting,offerStage,tradeProgressText} from "./view";
 
 const commandText={
   publish:tradeProgressText.publish,match:tradeProgressText.match,lock:"Locking your Bitcoin…",
@@ -25,8 +26,8 @@ type Room={
   command?:RoomCommand;failedAction?:RoomFailure;visible:boolean;offline?:boolean;connectionProblem?:boolean;
 };
 type Display={
-  funding:ReturnType<typeof fundingReviewState>;lockAmount:bigint;makerTimeoutAvailable:boolean;
-  chatReady:boolean;chatReadOnly:boolean;failed:boolean;checking:boolean;
+  funding:ReturnType<typeof fundingReviewState>;lockAmount:bigint;
+  chatReady:boolean;failed:boolean;checking:boolean;
 };
 
 function currentFeedback(trade:Trade,wallet:Wallet,participant:boolean){
@@ -65,30 +66,22 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
   const sellerMaker=role==="seller"&&actor===trade.maker;
   const saleReserve=sellerMaker?d.directFunding?.autoPairSellerMaxSats:undefined;
   const fundingReady=!connectionProblem&&wallet.connected&&wallet.preparation?.phase!=="paused";
-  const rotating=!!rotationTarget(d);
-  const agreedTimeElapsed=["funded","payment_sent"].includes(trade.state)&&agreedTimePassed(trade,now,d);
-  const cancellationRequester=d.cancellation?.command.actor===actor;
   const agreedReturn=trade.state==="refunding"&&d.outcome==="refund";
   const settling=agreedReturn||trade.state==="releasing";
 
-  function view({funding,lockAmount,makerTimeoutAvailable,chatReady,chatReadOnly,failed,checking}:Display){
-    const {action,offer:{pendingFunding},fundingWindowClosed,waitingForMakerPairing}=funding;
+  function view({funding,lockAmount,chatReady,failed,checking}:Display){
+    const guide=tradeGuidance(trade,actor,d,now,funding);
+    const {matched,chat,approvingPayment,primary,next}=guide;
+    const {action}=funding;
     const needsFunding=action==="publish"||action==="lock";
-    const matched=trade.state==="matched"&&!!d.taker&&!!role;
-    const canChat=chatWritable(trade)||matched&&(role==="buyer"||sellerFunded(trade,d));
-    const conversation=!closed&&!!role&&(trade.state==="matched"||canChat);
-    const chatView=visible&&(matched||chatReadable(trade))&&role&&!d.evidence?.[actor]&&!d.ruling
-      ? d.disputeTranscriptDigest??d.dispute?.command.command_id??"live":undefined;
-    const approvingPayment=fullySecuredMatch(trade,d);
+    const canChat=chat==="write",chatReadOnly=chat==="expired";
+    const conversation=!!chat&&chat!=="frozen";
+    const chatView=visible&&chat?d.disputeTranscriptDigest??d.dispute?.command.command_id??"live":undefined;
     const sellerSecured=role==="seller"&&approvingPayment;
     const securing=!!role&&(trade.state==="matched"&&!sellerSecured||(trade.state==="funded"||sellerSecured)&&!chatReady);
 
-    const buyerAutoPair=waitingForMakerPairing&&trade.maker_role==="buyer"&&!!d.directFunding?.autoPairBuyer;
-    const waitingOnMaker=waitingForMakerPairing&&actor===trade.taker&&!fundingWindowClosed;
-    const reconcilePairing=trade.state==="matched"&&actor===trade.taker&&d.outcome==="pairing"&&!!d.pairingConsent;
-    const verifyingSecurity=approvingPayment||trade.state==="matched"&&(d.outcome==="pairing"||waitingOnMaker&&buyerAutoPair||
-      actor===trade.maker&&(!waitingForMakerPairing||buyerAutoPair)&&!fundingWindowClosed&&
-      !d.makerBondPaired&&!pendingFunding&&d.locks.some(lock=>lock.role==="taker_bond"));
+    const reconcilePairing=matched&&actor===trade.taker&&d.outcome==="pairing"&&!!d.pairingConsent;
+    const verifyingSecurity=next==="securing";
     // Pairing can arrive during the seller's lock. The chat is usable while
     // waiting quietly for the buyer, even if both local and worker calls remain.
     const waitingForBuyerWallet=sellerSecured&&sellerMaker&&(!local||local==="lock")&&
@@ -98,14 +91,23 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     const paused=checkingFunds&&wallet.preparation?.phase==="paused";
     const active=busy||verifyingSecurity||settling||trade.state==="withdrawing";
     const running=checkingFunds?!paused:active&&!failed&&!connectionProblem&&(wallet.connected||openingWallet);
-    const missingReport=trade.state==="payment_sent"&&!d.paymentReport;
-    const sellerCanRelease=trade.state==="payment_sent"&&role==="seller"&&!missingReport;
-    const buyerCanReport=trade.state==="funded"&&role==="buyer"&&!!d.paymentReadyAt;
     const secureMessage=sellerMaker?commandText.lock:tradeProgressText.secure;
+
+    function emptyChat(){
+      if(!conversation||matched)return;
+      if(canChat)switch(next){
+        case "share-instructions":return "Agree with buyer on where to send the payment";
+        case "review-payment":return "Agree with seller on where to send the payment";
+        case "check-receipt":
+        case "wait-release":
+        case "report-stands":return role==="buyer"?"You reported the payment. Don’t pay again.":"Check your account for the full payment before releasing Bitcoin.";
+      }
+      return "No messages were exchanged.";
+    }
 
     function chatHint(){
       if(!matched)return;
-      if(makerTimeoutAvailable)return role==="buyer"?"No payment is due.":undefined;
+      if(guide.closure)return role==="buyer"?"No payment is due.":undefined;
       if(role==="buyer")return sellerFunded(trade,d)
         ?"Wait until escrow is ready before paying."
         :"The seller can reply once they lock their Bitcoin.";
@@ -129,42 +131,38 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
       if(working)return working;
       if(progress?.pending&&!settling)return progress.intent==="secure"?secureMessage:progress.stage;
       if(failed&&!reconcilePairing)return;
-      if(missingReport)return "The buyer’s signed payment report is missing. Reopen this trade to check again.";
-      if(agreedTimeElapsed)return trade.state==="payment_sent"
-        ?"The payment window has ended. The payment report still counts. The seller can release Bitcoin after confirming receipt."
-        :"The payment window has ended. The buyer can still report a payment already sent. The seller can release Bitcoin after confirming receipt.";
-
+      switch(next){
+        case "missing-report":return "The buyer’s signed payment report is missing. Reopen this trade to check again.";
+        case "report-stands":return "The payment window has ended. The payment report still counts. The seller can release Bitcoin after confirming receipt.";
+        case "payment-ended":return "The payment window has ended. The buyer can still report a payment already sent.";
+        case "securing":return secureMessage;
+        case "check-overdue-funding":return "The funding window ended. Checking the saved attempt before closing the trade.";
+        case "check-funding":return "Waiting for confirmation of the locked funds.";
+        case "recover":
+        case "funding-ended":return "The funding window has ended.";
+        case "lock":{
+          if(!saleReserve)return "Your offer was accepted.";
+          const issue=saleReserveIssue(BigInt(saleReserve),lockAmount);
+          if(issue==="overLimit")return "The new quote exceeds the amount set aside. Review the sale before funding.";
+          if(issue==="smallChange")return "The new quote would leave less than 330 sats in change. Review funding to continue.";
+          return "Your unlocked wallet will try to fund this sale. You can also review it now.";
+        }
+        case "wait-maker":return `Waiting for the ${trade.maker_role} to secure the trade.`;
+        case "secure":return "Your offer was accepted. Secure the trade to continue.";
+        case "funding":return fundingWaiting(trade,d.locks,!!d.makerBondPaired);
+        case "updating-payment":return role==="buyer"?"Escrow is updating. Wait before sending payment.":"Escrow is updating. Wait for the buyer’s payment report.";
+        case "updating-release":return "The payment report still counts. Updating escrow before release…";
+        case "updating-refund":return "Escrow is updating. You can decline the cancellation now or review it once the update finishes.";
+        case "await-cancellation":return "You asked to cancel. Waiting for the other trader to agree or decline."+(canChat?" You can keep using chat.":"");
+        case "review-cancellation":return "The other trader asked to cancel. Agree only if no payment is owed.";
+        case "share-instructions":
+        case "wait-report":return "Waiting for the buyer to report payment.";
+        case "check-receipt":return `The buyer reported paying ${fiat(trade.fiat_minor,trade.fiat_currency)} ${trade.fiat_currency}. Check that you received it before releasing Bitcoin.`;
+        case "wait-release":return "Waiting for seller confirmation and Bitcoin release";
+      }
       switch(trade.state){
         case "paused":return "Paused · Hidden from the market. Your deposit stays locked.";
-        case "matched":
-          if(verifyingSecurity)return secureMessage;
-          if(pendingFunding)return fundingWindowClosed
-            ?"The funding window ended. Checking the saved attempt before closing the trade."
-            :"Waiting for confirmation of the locked funds.";
-          if(fundingWindowClosed&&!d.makerBondPaired)return "The funding window has ended.";
-          if(action==="lock"){
-            if(!saleReserve)return "Your offer was accepted.";
-            const issue=saleReserveIssue(BigInt(saleReserve),lockAmount);
-            if(issue==="overLimit")return "The new quote exceeds the amount set aside. Review the sale before funding.";
-            if(issue==="smallChange")return "The new quote would leave less than 330 sats in change. Review funding to continue.";
-            return "Your unlocked wallet will try to fund this sale. You can also review it now.";
-          }
-          if(waitingForMakerPairing)return waitingOnMaker
-            ?`Waiting for the ${trade.maker_role} to secure the trade.`:"Your offer was accepted. Secure the trade to continue.";
-          return fundingWaiting(trade,d.locks,!!d.makerBondPaired);
-        case "funded":
-          if(rotating)return "Escrow is updating. Wait before sending payment.";
-          if(role==="seller")return "Waiting for the buyer to report payment.";
-          return;
-        case "payment_sent":
-          if(rotating)return "Updating escrow before release…";
-          return role==="seller"
-            ?`The buyer reported paying ${fiat(trade.fiat_minor,trade.fiat_currency)} ${trade.fiat_currency}. Check that you received it before releasing Bitcoin.`
-            :"Waiting for seller confirmation and Bitcoin release";
         case "withdrawing":return tradeProgressText.withdraw;
-        case "cancelling":return cancellationRequester
-          ?"You asked to cancel. Waiting for the other trader to agree or decline."+(chatReadOnly?"":" You can keep using chat.")
-          :"The other trader asked to cancel. Agree only if no payment is owed.";
         case "refunding":{
           const early=d.earlyCancellation,leg=early?.returns[actor];
           if(!early)return tradeProgressText.refund;
@@ -179,21 +177,20 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     }
 
     const message=nextAction();
-    const status=message?{kind:"message" as const,message,working:running,waitingForBuyer:waitingOnMaker&&buyerAutoPair,
+    const status=message?{kind:"message" as const,message,working:running,waitingForBuyer:guide.autoSecuring&&actor===trade.taker,
       label:verifyingSecurity?"Securing trade funds":checkingFunds?"Checking available funds":undefined}
       :visible&&waitingForBuyerWallet&&running?{kind:"buyerWallet" as const}:undefined;
     const control=busy?undefined:
       needsFunding?{action,disabled:checking||verifyingSecurity||!fundingReady}:
-      buyerCanReport?{action:"paid" as const,disabled:!wallet.connected||!!offline}:
-      sellerCanRelease?{action:"release" as const,disabled:rotating||!wallet.connected||!!offline}:
-      trade.state==="cancelling"&&role?{action:cancellationRequester?"retract" as const:"refund" as const,disabled:!cancellationRequester&&rotating}:undefined;
+      primary&&{action:primary.action,disabled:primary.disabled||
+        (primary.action==="paid"||primary.action==="release")&&(!wallet.connected||!!offline)};
     return {
-      status,control,paused,canChat,conversation,chatView,chatHint:chatHint(),securing,reconcilePairing,
+      guide,status,control,paused,canChat,chatReadOnly,conversation,chatView,emptyChat:emptyChat(),chatHint:chatHint(),securing,reconcilePairing,
       buyerApproval:approvingPayment&&role==="buyer",
-      release:sellerCanRelease||trade.state==="releasing"&&role==="seller",
-      myTurn:needsFunding||role==="buyer"&&trade.state==="funded"||sellerCanRelease,
+      release:primary?.action==="release"||trade.state==="releasing"&&role==="seller",
+      myTurn:needsFunding||primary?.action==="paid"||primary?.action==="release",
     };
   }
-  return {role,closed,working,progress,busy,actionError,savedTake,saleReserve,fundingReady,rotating,
-    agreedTimeElapsed,cancellationRequester,agreedReturn,settling,stage:offerStage(trade),view};
+  return {role,closed,working,progress,busy,actionError,savedTake,saleReserve,fundingReady,
+    agreedReturn,settling,stage:offerStage(trade),view};
 }

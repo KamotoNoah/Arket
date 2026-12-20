@@ -3,7 +3,7 @@ import {test} from "node:test";
 import {CHAIN} from "../deployment";
 import {labFixture,LAB_TIME,type SceneID,type TraderRole} from "../dev/trade-scenes";
 import type {TradeProgress} from "../wallet/types";
-import {canCloseMakerTimeout,contributionTotal,details,type TradeDetails} from "./model";
+import {contributionTotal,details,type TradeDetails} from "./model";
 import {tradeRoomStatus,type RoomCommand,type RoomFailure} from "./room-view";
 import {fundingReviewState} from "./signing";
 import {tradeProgressText} from "./view";
@@ -11,26 +11,51 @@ import {tradeProgressText} from "./view";
 type Options={
   maker?:TraderRole;viewer?:TraderRole;command?:RoomCommand;failedAction?:RoomFailure;
   feedback?:Omit<TradeProgress,"id">;terms?:Partial<TradeDetails>;revision?:string;
-  offline?:boolean;connected?:boolean;visible?:boolean;chatReady?:boolean;failed?:boolean;
+  now?:number;offline?:boolean;connected?:boolean;visible?:boolean;chatReady?:boolean;failed?:boolean;
 };
 
 function project(scene:SceneID,{maker="seller",viewer="seller",feedback,terms:changes,revision="7",
-  command,failedAction,offline,connected=true,visible=true,chatReady=true,failed=false}:Options={}){
+  command,failedAction,offline,now=LAB_TIME,connected=true,visible=true,chatReady=true,failed=false}:Options={}){
   const {trade,actor}=labFixture({scene,maker,viewer});
   const terms={...details(trade),...changes};
   trade.revision=revision;
   trade.details=JSON.stringify(terms);
   const wallet={connected,tradeFeedback:feedback&&{[trade.id]:{...feedback,id:trade.id}}};
-  const room=tradeRoomStatus({trade,terms,actor,wallet,now:LAB_TIME,command,failedAction,visible,offline});
-  const funding=fundingReviewState(trade,actor,{terms,now:LAB_TIME,pending:!!(room.progress?.pending&&room.progress.funding)});
-  const makerTimeoutAvailable=canCloseMakerTimeout(trade,actor,LAB_TIME,terms);
-  const view=room.view({funding,lockAmount:contributionTotal(funding.targets),makerTimeoutAvailable,
-    chatReady,chatReadOnly:false,failed,checking:false});
+  const room=tradeRoomStatus({trade,terms,actor,wallet,now,command,failedAction,visible,offline});
+  const funding=fundingReviewState(trade,actor,{terms,now,pending:!!(room.progress?.pending&&room.progress.funding)});
+  const view=room.view({funding,lockAmount:contributionTotal(funding.targets),chatReady,failed,checking:false});
   return {...room,...view,message:view.status?.kind==="message"?view.status.message:undefined};
 }
 
 const lock={action:"lock",phase:"matched"} as const;
 const securing={stage:tradeProgressText.secure,intent:"secure",pending:true} as const;
+
+test("only live conversations suggest a payment step and closed trades have no chat",()=>{
+  assert.match(project("funded",{viewer:"buyer"}).emptyChat!,/where to send/);
+  assert.match(project("payment_sent",{viewer:"buyer"}).emptyChat!,/Don’t pay again/);
+  assert.match(project("payment_sent").emptyChat!,/Check your account/);
+  const cancelling=project("cancel-requested");
+  assert.equal(cancelling.canChat,true);
+  assert.equal(cancelling.emptyChat,"No messages were exchanged.");
+  for(const scene of ["draft","listed","paused","releasing","completed","refunding","refunded","resolved"] as const){
+    const room=project(scene);
+    assert.equal(room.chatView,undefined,scene);
+    assert.equal(room.canChat,false,scene);
+  }
+});
+
+test("the payment deadline changes advice without blocking an already sent payment",()=>{
+  const options={viewer:"buyer" as const,terms:{deadline:LAB_TIME/1000}};
+  for(const now of [LAB_TIME-1,LAB_TIME,LAB_TIME+1000]){
+    const room=project("funded",{...options,now});
+    assert.equal(room.guide.paymentEnded,now>=LAB_TIME);
+    assert.deepEqual(room.control,{action:"paid",disabled:false});
+  }
+  for(const deadline of [undefined,null,0,-1,"1000",1000.5]){
+    const terms=JSON.parse(JSON.stringify({deadline}));
+    assert.equal(project("funded",{terms}).guide.paymentEnded,false);
+  }
+});
 
 test("the seller maker sees locking, then quiet chat while the same lock and worker calls are still pending",()=>{
   const before=project("buyer-funded");
@@ -77,6 +102,38 @@ test("the payment report supersedes the pending lock and late securing text, nev
 });
 
 for(const maker of ["seller","buyer"] as const){
+  test(`the ${maker} maker's chat and payment deadlines govern different controls`,()=>{
+    const {trade}=labFixture({scene:"funded",maker,viewer:"seller"});
+    const terms=details(trade);
+    const chatEnd=(terms.paymentReadyAt!+14400)*1000,paymentEnd=terms.deadline!*1000;
+    terms.paymentOptions[0].chatSeconds=14400;
+    assert.ok(chatEnd<paymentEnd);
+    const before=project("funded",{maker,terms,now:chatEnd-1});
+    assert.equal(before.canChat,true);
+    assert.match(before.emptyChat!,/Agree with buyer/);
+    for(const now of [chatEnd,paymentEnd]){
+      const seller=project("funded",{maker,terms,now});
+      assert.equal(seller.chatView,"live");
+      assert.equal(seller.conversation,true);
+      assert.equal(seller.chatReadOnly,true);
+      assert.equal(seller.canChat,false);
+      assert.equal(seller.emptyChat,"No messages were exchanged.");
+      assert.equal(seller.control,undefined);
+      assert.equal(seller.guide.paymentEnded,now===paymentEnd);
+      const buyer=project("funded",{maker,terms,viewer:"buyer",now});
+      assert.deepEqual(buyer.control,{action:"paid",disabled:false});
+      assert.equal(buyer.canChat,false);
+    }
+    terms.paymentOptions[0].chatSeconds=172800;
+    const late=project("funded",{maker,terms,now:paymentEnd});
+    assert.equal(late.canChat,true);
+    assert.equal(late.emptyChat,"No messages were exchanged.");
+    assert.match(late.message!,/payment window has ended/);
+    const reported=project("payment_sent",{maker,now:paymentEnd});
+    assert.match(reported.message!,/report still counts/);
+    assert.deepEqual(reported.control,{action:"release",disabled:false});
+  });
+
   test(`chat can open before payment readiness with the ${maker} as maker`,()=>{
     const seller=project("seller-funded",{maker});
     assert.equal(seller.chatView,"live");
@@ -119,7 +176,37 @@ test("a frozen conversation is available for a statement until that trader submi
   const disputed=project("disputed",{terms});
   assert.equal(disputed.chatView,"frozen");
   assert.equal(disputed.canChat,false);
+  assert.equal(disputed.guide.canSubmitStatement,true);
+  const deadline=LAB_TIME/1000;
+  const elapsed=project("disputed",{terms:{...terms,statementDeadline:deadline}});
+  assert.equal(elapsed.guide.canSubmitStatement,false);
+  assert.equal(elapsed.guide.caseOpen,true);
   assert.equal(project("evidence-shared",{terms}).chatView,undefined);
+});
+
+test("disputes and cancellation follow recorded terms independently of the payment clock",()=>{
+  const terms={fundingDeadline:LAB_TIME/1000};
+  assert.equal(project("funded",{terms,now:LAB_TIME-1}).guide.dispute,"waiting");
+  const ready=project("funded",{terms});
+  assert.equal(ready.guide.dispute,"open");
+  assert.equal(ready.guide.canCancel,true);
+  const pending=project("funded",{terms:{...terms,funding:{maker:{operation:"saved",locks:[]}}}});
+  assert.equal(pending.guide.dispute,"pending");
+  assert.equal(pending.guide.canCancel,false);
+});
+
+test("escrow updates cannot restart payment or offer blocked settlement actions",()=>{
+  const rotating={operator:CHAIN.retiredSigners[0].slice(2)};
+  const elapsed=project("expired",{viewer:"buyer",terms:rotating});
+  assert.match(elapsed.message!,/window has ended/);
+  assert.deepEqual(elapsed.control,{action:"paid",disabled:false});
+  const reported=project("expired-payment-sent",{terms:rotating});
+  assert.match(reported.message!,/Updating escrow before release/);
+  assert.deepEqual(reported.control,{action:"release",disabled:true});
+  assert.deepEqual(project("cancel-requested",{terms:rotating}).control,{action:"retract",disabled:false});
+  const partner=project("cancel-received",{terms:rotating});
+  assert.match(partner.message!,/decline/);
+  assert.deepEqual(partner.control,{action:"refund",disabled:true});
 });
 
 test("public revision changes preserve an unresolved take and retire a previous refusal after return",()=>{

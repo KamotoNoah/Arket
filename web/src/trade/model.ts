@@ -35,7 +35,7 @@ import {allocateContributions,contributionAmount,contributionOwner,lockRoles,typ
 import {currencyInfo,validStoredPaymentMethods,validContractDescription,satsForFiat,type ExchangeRate} from "./catalog";
 import {verifyRate} from "./rates";
 import {
-  completeLock,escrowSigner,currentEscrowRenewal,earlyCancellationOpen,hasBothEscrowLocks,makerBondMaturity,makerFundingDeadline,
+  completeLock,escrowSigner,currentEscrowRenewal,hasBothEscrowLocks,makerBondMaturity,canCloseMakerTimeout,
   needsEscrowRenewal,participantRole,quietPaymentEscrow,readTradeDetails,sameEscrowLocks,sameSignedFields,sellerFunded,
 } from "./lifecycle";
 export type TradeCommand=components["schemas"]["TradeCommand"];
@@ -724,19 +724,6 @@ export const payoutExecutor=(value:TradeInput,parsed?:TradeDetails):"buyer"|"sel
 };
 export const payoutPeer=(value:TradeInput,parsed?:TradeDetails)=>payoutExecutor(value,parsed)==="buyer"?"seller":"buyer";
 
-export function canCancelEarly(value:TradeInput,actor:string,parsed?:TradeDetails){
- const trade=tradeOf(value),d=parsed??details(value),role=roleOf(trade,actor);
- return !!role&&earlyCancellationOpen(trade,d);
-}
-export function disputeWindowOpen(d:Pick<TradeDetails,"fundingDeadline">,now:number){
- return !!d.fundingDeadline && d.fundingDeadline>0 && now>=d.fundingDeadline*1000;
-}
-// Local eligibility over recorded terms. The existing action verification and
-// the locked coordinator transition still authenticate the signed match.
-export function canCloseMakerTimeout(trade:Trade,actor:string,now:number,d=details(trade)){
- const deadline=makerFundingDeadline(trade,d);
- return !!actor&&actor===trade.taker&&deadline!==undefined&&now>=deadline*1000;
-}
 export function fundingClosurePlan(trade:Trade,actor:string,now:number,d=details(trade)){
  if(canCloseMakerTimeout(trade,actor,now,d))return settlementPlan(trade,{outcome:"early_refund",actor,parsed:{...d,makerTimeout:true}});
 }

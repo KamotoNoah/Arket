@@ -2,8 +2,8 @@ import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {POLICY,type Trade} from "../protocol";
-import {fullySecuredMatch} from "./lifecycle";
-import {canCancelEarly,canCloseMakerTimeout,type TradeDetails} from "./model";
+import {canCancelEarly,canCloseMakerTimeout,fullySecuredMatch} from "./lifecycle";
+import type {TradeDetails} from "./model";
 
 type Case={name:string;actor:string;makerRole?:Trade["maker_role"];state?:Trade["state"];seconds:number;
  paired?:boolean;pending?:boolean;pairing?:boolean;changedDeadline?:boolean;missingConsent?:boolean;

@@ -18,12 +18,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
@@ -305,79 +301,7 @@ func TestServiceConfigurationTransportObservations(t *testing.T) {
 		t.Fatal("transport observation failed", err, string(result))
 	}
 	t.Log(strings.TrimSpace(string(result)))
-	t.Logf("Go transport totals verified=%d executions=%d duplicates=%d verify_us=%d application_us=%d wrap_us=%d socket_us=%d socket_writes=%d notify_recipients=%d notify_pages=%d notify_sql_us=%d", channel.metrics.verified.Load(), channel.metrics.executions.Load(), channel.metrics.duplicates.Load(), channel.metrics.verificationMicros.Load(), channel.metrics.applicationMicros.Load(), channel.metrics.wrappingMicros.Load(), channel.metrics.socketMicros.Load(), channel.metrics.socketWrites.Load(), channel.metrics.notifyRecipients.Load(), channel.metrics.notifyPages.Load(), channel.metrics.notifySQLMicros.Load())
-}
-
-func TestServiceRequestCoalescingBindsExactAuthenticatedContent(t *testing.T) {
-	channel := &ServiceChannel{requests: make(map[serviceRequestKey]*serviceRequestResult)}
-	author := nostr.Generate().Public()
-	request := wire.ServiceRequestHeader{Id: "00000001-0000-4000-8000-000000000001", Expires: time.Now().Unix() + 60}
-	fingerprint := serviceDigest(`{"session":"bound","operation":"authenticate"}`)
-	const workers = 12
-	var owners atomic.Int32
-	var group sync.WaitGroup
-	for range workers {
-		group.Go(func() {
-			entry, owner, err := channel.admit(request, author, fingerprint)
-			if err != nil {
-				t.Error(err)
-			}
-			if owner {
-				owners.Add(1)
-				if entry == nil {
-					t.Error("missing owner")
-				}
-			}
-		})
-	}
-	group.Wait()
-	if owners.Load() != 1 {
-		t.Fatal("duplicate one-use operation", owners.Load())
-	}
-	channel.mu.Lock()
-	original := channel.requests[serviceRequestKey{author, request.Id}]
-	original.response, _ = newServiceMessage(wire.ServiceResponse{Status: 200, Payload: "same login"}, request.Expires)
-	original.running = false
-	channel.mu.Unlock()
-	replay, owner, err := channel.admit(request, author, fingerprint)
-	if err != nil || owner || replay != original {
-		t.Fatal("exact retry lost its original reply", err)
-	}
-	if _, _, err = channel.admit(request, author, serviceDigest(`{"session":"changed","operation":"authenticate"}`)); err == nil {
-		t.Fatal("changed request reused a response")
-	}
-	other, owner, err := channel.admit(request, nostr.Generate().Public(), fingerprint)
-	if err != nil || !owner || other == original {
-		t.Fatal("authors share a request identity", err)
-	}
-}
-
-func TestServiceResponseRetentionBoundsAndExpiry(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		channel := &ServiceChannel{requests: make(map[serviceRequestKey]*serviceRequestResult)}
-		author := nostr.Generate().Public()
-		for i := range serviceResultBytes / serviceMessageChars {
-			request := wire.ServiceRequestHeader{Id: strconv.Itoa(i), Expires: time.Now().Unix() + 60}
-			if _, owner, err := channel.admit(request, author, serviceDigest(request.Id)); err != nil || !owner {
-				t.Fatal("capacity refused", err)
-			}
-		}
-		request := wire.ServiceRequestHeader{Id: "overflow", Expires: time.Now().Unix() + 60}
-		if _, _, err := channel.admit(request, author, serviceDigest("overflow")); err == nil {
-			t.Fatal("unbounded in-flight response capacity")
-		}
-		for _, entry := range channel.requests {
-			entry.running = false
-		}
-		time.Sleep(61 * time.Second)
-		request.Expires = time.Now().Unix() + 60
-		if _, owner, err := channel.admit(request, author, serviceDigest("overflow")); err != nil || !owner {
-			t.Fatal("expired result capacity not reclaimed", err)
-		}
-		if len(channel.requests) != 1 || channel.resultBytes != serviceMessageChars {
-			t.Fatal("expired result retained memory")
-		}
-	})
+	t.Logf("Go transport totals verified=%d executions=%d duplicates=%d verify_us=%d application_us=%d wrap_us=%d socket_us=%d socket_writes=%d notify_recipients=%d notify_pages=%d notify_sql_us=%d", channel.metrics.verified.Load(), channel.metrics.executions.Load(), channel.attempts.duplicates.Load(), channel.metrics.verificationMicros.Load(), channel.metrics.applicationMicros.Load(), channel.metrics.wrappingMicros.Load(), channel.metrics.socketMicros.Load(), channel.metrics.socketWrites.Load(), channel.metrics.notifyRecipients.Load(), channel.metrics.notifyPages.Load(), channel.metrics.notifySQLMicros.Load())
 }
 
 func TestSingleFrameRequestNeedsNoMultipartCapacity(t *testing.T) {
@@ -393,23 +317,6 @@ func TestSingleFrameRequestNeedsNoMultipartCapacity(t *testing.T) {
 	p.Text = "AAAA"
 	if _, err := assembly.add(author, p); err == nil {
 		t.Fatal("accepted a mismatched single frame digest")
-	}
-}
-
-func TestServiceKeepsActiveRecipientsFreshAtCapacity(t *testing.T) {
-	author := nostr.Generate().Public()
-	now := time.Now()
-	channel := &ServiceChannel{requests: make(map[serviceRequestKey]*serviceRequestResult), seen: make(map[string]time.Time)}
-	for i := range 1023 {
-		channel.seen[strconv.Itoa(i)] = now
-	}
-	channel.seen[author.Hex()] = now.Add(-11 * time.Minute)
-	request := wire.ServiceRequestHeader{Id: "active", Expires: now.Unix() + 60}
-	if _, owner, err := channel.admit(request, author, serviceDigest(request.Id)); !owner || err != nil {
-		t.Fatal("active request refused", err)
-	}
-	if len(channel.seen) != 1024 || channel.seen[author.Hex()].Before(now) {
-		t.Fatal("active channel would miss public changes")
 	}
 }
 
@@ -492,9 +399,8 @@ func TestNotifyFanoutAndOccupiedEffectsKeepControlReadsUsable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range cap(channel.active) {
-		channel.active <- struct{}{}
-	}
+	release := occupyServiceLane(t, &channel.attempts, "execute")
+	defer release()
 	started := time.Now()
 	// Keep attribution in this test owner: bounded count/timing snapshots, no
 	// request bodies, identities or awaited production diagnostic persistence.
@@ -702,26 +608,20 @@ func testServiceStalledWrites(t *testing.T, healthy string) {
 		}
 		return true
 	})
-	// Retain actual completed results and start actual writes, rather than only
-	// occupying an execution semaphore. All publication references share these bytes.
+	// Start real writes and hold a replay of each result on the control lane.
+	// Replays share the original bytes, leaving room for a new 12 MiB reservation
+	// so the lane alone accounts for the refusal below.
 	author := nostr.Generate().Public()
-	for index := range 4 {
-		request := wire.ServiceRequestHeader{Id: fmt.Sprintf("00000001-0000-4000-8000-%012d", index), Expires: time.Now().Unix() + 60}
-		entry, _, err := channel.admit(request, author, serviceDigest(request.Id))
-		if err != nil {
-			t.Fatal(err)
-		}
-		message, err := newServiceMessage(wire.ServiceResponse{Id: request.Id, Payload: strings.Repeat("x", 2<<20)}, request.Expires)
-		if err != nil {
-			t.Fatal(err)
-		}
-		channel.mu.Lock()
-		channel.resultBytes += len(message.text) - entry.bytes
-		entry.bytes = len(message.text)
-		entry.response = message
-		entry.running = false
-		channel.mu.Unlock()
-		channel.publish(ctx, message, author, time.Now().Add(15*time.Second))
+	var replays [serviceLaneSize]serviceWork
+	for index := range replays {
+		request := wire.ServiceRequestHeader{Id: fmt.Sprintf("00000001-0000-4000-8000-%012d", index), Operation: "execute", Expires: time.Now().Unix() + 60}
+		work := requireServiceWork(t, &channel.attempts, request, author)
+		work(func() wire.ServiceResponse {
+			return wire.ServiceResponse{Id: request.Id, Payload: strings.Repeat("x", 2<<20)}
+		}, func(message *serviceMessage) {
+			channel.publish(ctx, message, author, time.Now().Add(15*time.Second))
+		})
+		replays[index] = requireServiceWork(t, &channel.attempts, request, author)
 	}
 	until(func() bool { return channel.metrics.socketWrites.Load() > 10 })
 	// Bounded test-only attribution under the original load/deadlines. Sampling
@@ -755,8 +655,8 @@ func testServiceStalledWrites(t *testing.T, healthy string) {
 	defer func() { close(stopSamples); <-sampled }()
 	// Refusal is also nonblocking. A full execution lane must not stall the
 	// receive owner before the next admitted read or one-use authentication.
-	for range cap(channel.reads) {
-		channel.reads <- struct{}{}
+	if _, retained := channel.attempts.retention(); retained+serviceMessageChars > serviceResultBytes {
+		t.Fatal("reply storage would mask the busy read lane")
 	}
 	input, _ := json.Marshal(map[string]any{"connection": channel.Connection})
 	run := func(requestCount int, script string) {
@@ -773,8 +673,9 @@ const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
 		command := walletfixture.ServiceCommand(commandCtx, channel.Connection, "("+"async()=>{"+trace+"try{"+script+"}finally{console.log(JSON.stringify({timeline}));}})().then(()=>process.exit(0),error=>{console.error(error.name);process.exit(1)});")
 		command.Stdin = strings.NewReader(string(input))
 		if output, err := command.CombinedOutput(); err != nil {
+			count, retained := channel.attempts.retention()
 			channel.mu.Lock()
-			t.Logf("transport executions=%d verified=%d writes=%d results=%d bytes=%d route_work=%d/%d", channel.metrics.executions.Load(), channel.metrics.verified.Load(), channel.metrics.socketWrites.Load(), len(channel.requests), channel.resultBytes, channel.routes[0].publications, channel.routes[1].publications)
+			t.Logf("transport executions=%d verified=%d writes=%d results=%d bytes=%d route_work=%d/%d", channel.metrics.executions.Load(), channel.metrics.verified.Load(), channel.metrics.socketWrites.Load(), count, retained, channel.routes[0].publications, channel.routes[1].publications)
 			channel.mu.Unlock()
 			t.Fatal(err, string(output))
 		} else {
@@ -788,8 +689,11 @@ const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
 	if stalledDuringAdmission == 0 {
 		t.Fatal("capacity refusal was not exercised during stalled publication")
 	}
-	for range cap(channel.reads) {
-		<-channel.reads
+	for _, replay := range replays {
+		replay(func() wire.ServiceResponse {
+			t.Fatal("replay executed an effect twice")
+			return wire.ServiceResponse{}
+		}, func(*serviceMessage) {})
 	}
 	run(15, `const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));
 const {CoordinatorChannel,channelSessionBytes}=await import('./web/src/service.ts');
@@ -819,8 +723,8 @@ try{
  if(replay.status!==200||replay.payload!==first.payload)throw Error('exact mutation retry failed');
  console.log(JSON.stringify({controlReads:12,completeReadMs:samples,authenticationAndReadsMs:performance.now()-started}));
 }finally{c.close();console.log(JSON.stringify({completedControlReads:samples.length,elapsedMs:performance.now()-started}));}`)
+	count, retained := channel.attempts.retention()
 	channel.mu.Lock()
-	retained, count := channel.resultBytes, len(channel.requests)
 	for _, route := range channel.routes {
 		if route.publications > 8 || route.bytes > serviceResultBytes {
 			t.Error("unbounded route work")

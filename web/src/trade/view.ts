@@ -26,15 +26,6 @@ export function closedTrade(trade:Pick<Trade,"state">&Partial<Pick<Trade,"maker"
   return d.outcome==="early_refund"&&!!d.earlyCancellation?.returns[actor]?.observed;
  }catch{return false;}
 }
-// UI preflight only; the locked coordinator transition still decides authority.
-// Match its whole-second boundary and fail closed for missing current terms.
-// The agreed payment-and-confirmation time has passed. This records elapsed
-// time only: it proves neither payment nor nonpayment, so it never authorizes
-// or forbids a settlement action by itself.
-export function agreedTimePassed(trade:Pick<Trade,"details">,now=Date.now(),parsed?:Pick<TradeDetails,"deadline">) {
-  const deadline=parsed?parsed.deadline:JSON.parse(trade.details??"{}").deadline;
-  return Number.isSafeInteger(deadline)&&deadline!>0&&Math.floor(now/1000)>=deadline!;
-}
 const labels:Record<Trade["state"],string>={
  draft:"Offer draft",listed:"Open offer",paused:"Paused",matched:"Deposits pending",funded:"Ready for payment",payment_sent:"Payment sent",
  releasing:"Releasing Bitcoin",completed:"Completed",withdrawing:"Returning your deposit",withdrawn:"Withdrawn",
@@ -48,13 +39,6 @@ export const tradeStatus=(trade:Trade,actor?:string,parsed?:Pick<TradeDetails,"o
 };
 export const statusTone=(trade:Pick<Trade,"state">)=>trade.state==="matched"?"caution":["funded","completed","withdrawn"].includes(trade.state)?"positive":["payment_sent","releasing","withdrawing"].includes(trade.state)?"accent":"neutral";
 export const estimatedTrade=(trade:Pick<Trade,"state">)=>trade.state==="draft"||trade.state==="listed"||trade.state==="paused";
-export const chatWritable=(trade:Pick<Trade,"state">)=>["funded","payment_sent","cancelling"].includes(trade.state);
-export const chatReadable=(trade:Pick<Trade,"state">)=>chatWritable(trade)||["disputed","adjudicating"].includes(trade.state);
-export function emptyTradeChat(state:Trade["state"],role:"buyer"|"seller",canWrite:boolean){
- if(!canWrite||state==="cancelling")return "No messages were exchanged.";
- if(state==="payment_sent")return role==="buyer"?"You reported the payment. Don’t pay again.":"Check your account for the full payment before releasing Bitcoin.";
- return role==="buyer"?"Agree with seller on where to send the payment":"Agree with buyer on where to send the payment";
-}
 export function tradeTitle(trade?:Trade,actor?:string){
  if(!trade)return "Bitcoin trade";
  if(closedTrade(trade,actor))return "Trade receipt";

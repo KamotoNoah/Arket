@@ -1,13 +1,12 @@
 import type {Trade} from "../web/src/protocol";
-import {details,roleOf,canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,earlyReturnSummary,escrowRenewalPolicy,rulingSigner,rulingUsesBitcoin,type TradeDetails} from "../web/src/trade/model";
-import {chatReadable,chatWritable,closedTrade,estimatedTrade} from "../web/src/trade/view";
+import {details,roleOf,earlyReturnSummary,escrowRenewalPolicy,rulingSigner,rulingUsesBitcoin,type TradeDetails} from "../web/src/trade/model";
+import {estimatedTrade} from "../web/src/trade/view";
 import {currencyInfo,minorText,type ExchangeRate,type OfferTerms} from "../web/src/trade/catalog";
 import {availableOfferMethods,offerDraft} from "../web/src/trade/offer-draft";
 import type {AvailabilityState} from "../web/src/trade/offer-actions";
-import {chatDeadline} from "../web/src/trade/payment-timing";
+import {tradeGuidance} from "../web/src/trade/trade-guidance";
 import {allowed,type OfferTimingPolicy} from "../web/src/trade/offer-limits";
 import {allocateContributions} from "../web/src/trade/terms";
-import {rotationTarget,sellerFunded} from "../web/src/trade/lifecycle";
 import {fundingReviewState,tradeSigningDiagram,type TradeReview} from "../web/src/trade/signing";
 
 export function policyView(policy:OfferTimingPolicy,currency?:string){
@@ -49,12 +48,13 @@ export function summary(t:Trade,actor?:string,d=t.details?details(t):undefined) 
 // Hints for a human or agent. The worker still checks current state, exact
 // approvals, membership and all financial admission rules before it signs.
 function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:AvailabilityState) {
-  const role=roleOf(t,actor),actions:string[]=[];
-  const {action,offer,fundingWindowClosed,offerAvailable}=fundingReviewState(t,actor,{terms:d,now,availability});
-  if(!role)return {actions:offerAvailable?["offer.take"]:[]};
-  const isMaker=actor===t.maker,closed=closedTrade(t,actor,d);
+  const actions:string[]=[];
+  const funding=fundingReviewState(t,actor,{terms:d,now,availability});
+  const {action,offer,offerAvailable}=funding;
+  const guide=tradeGuidance(t,actor,d,now,funding);
+  const {role,closed,primary,chat,chatClosesAt}=guide;
+  if(!role)return {actions:offerAvailable?["offer.take"]:[],chatDeadline:chatClosesAt};
   let next:string|undefined;
-  const {pendingFunding}=offer;
   if(action==="publish"){
     actions.push("offer.publish");
     next="Review and publish the draft to lock your deposit.";
@@ -66,32 +66,55 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
   }
   if(offer.renew&&!offer.renew.disabled)actions.push("offer.renew");
   if(offer.withdraw&&!offer.withdraw.disabled)actions.push("offer.withdraw");
-  if(t.state==="matched"){
-    const timedOut=t.taker&&canCloseMakerTimeout(t,t.taker,now,d);
-    if(action==="lock"){
+  switch(guide.next){
+    case "lock":
       actions.push("trade.lock");
       next="Fund the sale before the maker deadline. Then run trade sync to check escrow.";
-    }else if(timedOut&&!isMaker){
+      break;
+    case "recover":
       actions.push("trade.close-funding");
       next="Maker funding timed out. Recover your locked contribution.";
-    }else if(!d.makerBondPaired&&!isMaker&&!d.outcome)next="Wait for maker funding. Run trade sync to check again. Do not pay yet.";
-    else next=fundingWindowClosed&&!d.makerBondPaired?"Funding window closed. Run trade sync to check settlement.":
-      "Run trade sync to finish securing escrow and allow the buyer wallet to authorize payout. Do not pay yet.";
-    if(!timedOut&&canCancelEarly(t,actor,d))actions.push("trade.cancel-early");
+      break;
+    case "check-funding":
+    case "check-overdue-funding":
+      next="Run trade sync to check the saved funding attempt. Do not pay yet.";
+      break;
+    case "wait-maker":next="Wait for maker funding. Run trade sync to check again. Do not pay yet.";break;
+    case "funding-ended":next="Funding window closed. Run trade sync to check settlement.";break;
+    case "securing":
+    case "secure":
+    case "funding":
+      next="Run trade sync to finish securing escrow and allow the buyer wallet to authorize payout. Do not pay yet.";
+      break;
+    case "share-instructions":next="Share payment instructions in chat and wait for the buyer to report payment.";break;
+    case "wait-report":next="Chat is read-only. Wait for the buyer to report payment.";break;
+    case "review-payment":next="Check the payment details in chat. Only report a payment after sending it.";break;
+    case "payment-ended":
+      next=role==="buyer"?"Payment window ended. Report only an already sent payment.":
+        "Payment window ended. The buyer can still report a payment already sent.";
+      break;
+    case "report-stands":
+    case "wait-release":
+    case "check-receipt":
+      next=role==="buyer"?"Wait for the seller to check receipt and release Bitcoin. Do not pay again.":
+        "Check your own account for the full fiat payment before releasing Bitcoin.";
+      break;
+    case "missing-report":next="The buyer’s signed payment report is missing. Check trade show again.";break;
+    case "updating-payment":
+      next=role==="buyer"?"Escrow is updating. Run trade sync before paying. Report any payment already sent.":
+        "Escrow is updating. Run trade sync and wait for the buyer’s payment report.";
+      break;
+    case "updating-release":
+      next=role==="buyer"?"Escrow is updating. Your payment report still counts. Do not pay again.":
+        "Escrow is updating. Run trade sync and confirm receipt before releasing Bitcoin.";
+      break;
+    case "updating-refund":next="Escrow is updating. You can decline now or run trade sync before agreeing to cancel.";break;
+    case "await-cancellation":next="Wait for the other trader to respond or withdraw your cancellation request.";break;
+    case "review-cancellation":next="The other trader asked to cancel. Agree only if no payment is owed.";break;
   }
-  const rotating=!!rotationTarget(d);
-  if(t.state==="funded"&&role==="seller")next="Share payment instructions in chat and wait for the buyer to report payment.";
-  if(t.state==="funded"&&role==="buyer"&&d.paymentReadyAt){
-    actions.push("trade.paid");
-    next=d.deadline&&now>=d.deadline*1000?"Payment window ended. Report only an already sent payment.":
-      "Check the payment details in chat. Only report a payment after sending it.";
-  }
-  if(t.state==="payment_sent"&&role==="buyer")next="Wait for the seller to check receipt and release Bitcoin. Do not pay again.";
-  if(t.state==="payment_sent"&&role==="seller"&&d.paymentReport&&!rotating){
-    actions.push("trade.release");
-    next="Check your own account for the full fiat payment before releasing Bitcoin.";
-  }
-  if(rotating)next="Escrow is updating. Run trade sync before paying or releasing. Report any payment already sent.";
+  if(guide.cancelEarly)actions.push("trade.cancel-early");
+  if(primary&&!primary.disabled)actions.push("trade."+primary.action);
+  if(primary?.action==="refund")actions.push("trade.decline");
   if(t.state==="releasing")next="Check trade show for completion. Run trade sync if the release was interrupted.";
   if(!closed&&["adjudicating","withdrawing","refunding"].includes(t.state))
     next="Settlement is pending. Run trade sync to continue the saved operation.";
@@ -99,41 +122,29 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
     next=role==="seller"?"Run trade sync to finish returning both traders' funds.":
       "Wait for the seller to run trade sync and complete the refund.";
   if(t.state==="adjudicating"&&role!==d.executor)next="Waiting for the other trader to complete the approved payment.";
-  if(["funded","payment_sent"].includes(t.state)&&!d.outcome&&!rotating&&!pendingFunding&&d.locks.length===2)
-    actions.push("trade.cancel");
-  if(t.state==="cancelling"){
-    if(d.cancellation?.command.actor===actor)actions.push("trade.retract");
-    else actions.push(...(rotating?[]:["trade.refund"]),"trade.decline");
-  }
+  if(guide.canCancel)actions.push("trade.cancel");
   const early=d.earlyCancellation;
   if(t.state==="refunding"&&early){
-    if(early.makerTimeout&&isMaker)next="The funding deadline passed. Check trade show for deposit settlement.";
+    if(early.makerTimeout&&actor===t.maker)next="The funding deadline passed. Check trade show for deposit settlement.";
     else if(!early.makerTimeout&&early.consent.command.actor!==actor&&!early.returns[actor]&&earlyReturnSummary(t,actor,d)?.ownReturn){
       actions.push("trade.return-cancelled");
       next="Run trade return-cancelled to recover your locked funds.";
     }
   }
-  if(!closed&&(t.state==="matched"||chatReadable(t))&&!d.evidence?.[actor]&&!d.ruling){
-    const deadline=chatDeadline(d);
-    actions.push("trade.chat");
-    if((!deadline||now<deadline*1000)&&(chatWritable(t)||t.state==="matched"&&(role==="buyer"||sellerFunded(t,d))))
-      actions.push("trade.message");
-  }
-  if(["matched","funded","payment_sent","cancelling"].includes(t.state)&&d.makerBondPaired&&d.locks.length===2&&
-    !d.outcome&&!pendingFunding&&disputeWindowOpen(d,now))actions.push("trade.dispute");
+  if(chat)actions.push("trade.chat");
+  if(chat==="write")actions.push("trade.message");
+  if(guide.dispute==="open")actions.push("trade.dispute");
   if(d.dispute){
     actions.push("trade.case");
-    if(t.state==="disputed"&&!d.ruling&&!d.priorRuling){
-      actions.push("trade.reply");
-      if(!d.evidence?.[actor]&&d.statementDeadline&&now<d.statementDeadline*1000)actions.push("trade.evidence");
-    }
+    if(guide.caseOpen)actions.push("trade.reply");
+    if(guide.canSubmitStatement)actions.push("trade.evidence");
     if(t.state==="disputed"&&d.ruling&&rulingSigner(t,role,d)&&!d.rulingSelection)actions.push("trade.accept-ruling");
     if(rulingUsesBitcoin(t,d))next="This dispute already uses unilateral exit. Continue in the full app.";
   }
   const renewal=escrowRenewalPolicy(t,d,actor);
   if(renewal.quiet||renewal.eligible)actions.push("trade.renew-escrow");
   if(!closed)actions.push("trade.sync");
-  return {next,actions};
+  return {next,actions,chatDeadline:chatClosesAt};
 }
 
 export function room(t:Trade,actor="",now=Date.now(),availability?:AvailabilityState) {
@@ -142,7 +153,7 @@ export function room(t:Trade,actor="",now=Date.now(),availability?:AvailabilityS
     paymentOptions:d.paymentOptions.map(({method,seconds,chatSeconds})=>({method,seconds,chatSeconds})),
     swiftRoute:d.swift?.route,fundingWindow:d.directFunding.fundingWindow,autoSaleLimitSats:d.directFunding.autoPairSellerMaxSats,
     duration:d.publicDuration,draftExpiresAt:d.draftExpiresAt,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,
-    deadline:d.deadline,chatDeadline:chatDeadline(d),escrowExpiresAt:d.escrowExpiresAt,statementDeadline:d.statementDeadline,
+    deadline:d.deadline,escrowExpiresAt:d.escrowExpiresAt,statementDeadline:d.statementDeadline,
     statementSubmitted:d.dispute?!!d.evidence?.[actor]:undefined,
     rulingSats:award&&{buyer:String(award.buyer),seller:String(award.seller),arbiter:String(award.arbiter)},
   };

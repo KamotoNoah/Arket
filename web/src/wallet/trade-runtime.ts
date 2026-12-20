@@ -12,8 +12,6 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR,NETWORK,POLICY,hex,sats,sessionActorBytes,type Trade,type Receipt} from "../protocol";
 import {CHAIN} from "../deployment";
 import {
-  canCancelEarly,
-  canCloseMakerTimeout,
   renewalLocks,
   fundingClosurePlan,
   chatCommitment,
@@ -54,9 +52,8 @@ import {
   type TradeInput,
   type TradeDetails,
   type TradeMember,
-  disputeWindowOpen,
 } from "../trade/model";
-import {ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameSignedFields,sellerFunded} from "../trade/lifecycle";
+import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameSignedFields,sellerFunded} from "../trade/lifecycle";
 import {followUpFor} from "../trade/follow-up";
 import {psbtString, financialPSBT, parseSubmit} from "./psbt";
 import {read,writeCommand,writeCommandRefusal,type CommandRefusal,writeMember,pendingCommands,commandReceipts,exclusive} from "../trade/storage";

@@ -1,0 +1,94 @@
+import type {Trade} from "../protocol";
+import type {TradeDetails} from "./model";
+import type {fundingReviewState} from "./signing";
+import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,fullySecuredMatch,participantRole,rotationTarget,sellerFunded} from "./lifecycle";
+import {chatDeadline} from "./payment-timing";
+import {closedTrade} from "./view";
+
+type Funding = ReturnType<typeof fundingReviewState>;
+type ChatAccess = "write"|"locked"|"expired"|"frozen";
+type PrimaryAction = {action:"paid"|"release"|"retract"|"refund";disabled:boolean};
+
+// Project one trader's choices at one instant. These are display decisions.
+// The worker and coordinator independently verify every command.
+export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number,funding:Funding){
+  const role=participantRole(trade,actor);
+  const closed=closedTrade(trade,actor,d);
+  const participant=!!role&&!closed;
+  const {fundingWindowClosed,waitingForMakerPairing,offer:{pendingFunding}}=funding;
+  const matched=participant&&trade.state==="matched"&&!!d.taker;
+  const timedOut=matched&&!!trade.taker&&canCloseMakerTimeout(trade,trade.taker,now,d);
+  const closure=timedOut&&actor===trade.taker;
+  const cancelEarly=!timedOut&&canCancelEarly(trade,actor,d);
+  const approvingPayment=matched&&fullySecuredMatch(trade,d);
+  const autoSecuring=matched&&waitingForMakerPairing&&!pendingFunding&&!fundingWindowClosed&&
+    trade.maker_role==="buyer"&&!!d.directFunding?.autoPairBuyer&&
+    (actor===trade.taker||d.locks.some(lock=>lock.role==="taker_bond"));
+  const rotating=!!rotationTarget(d);
+  const paying=trade.state==="funded"||trade.state==="payment_sent";
+  // Elapsed time proves neither payment nor nonpayment. Reporting a payment
+  // already made and releasing after receipt remain available.
+  const paymentEnded=paying&&Number.isSafeInteger(d.deadline)&&d.deadline!>0&&now>=d.deadline!*1000;
+
+  // Both clocks start at payment readiness but can expire in either order.
+  // A frozen transcript is readable only until the trader submits a statement.
+  const chatClosesAt=chatDeadline(d);
+  const frozen=trade.state==="disputed"||trade.state==="adjudicating";
+  const readable=participant&&(matched||paying||trade.state==="cancelling"||frozen)&&!d.evidence?.[actor]&&!d.ruling;
+  const chat:ChatAccess|undefined=!readable?undefined:
+    frozen?"frozen":
+    matched&&role==="seller"&&!sellerFunded(trade,d)?"locked":
+    chatClosesAt&&now>=chatClosesAt*1000?"expired":"write";
+
+  const missingReport=trade.state==="payment_sent"&&!d.paymentReport;
+  const cancellationRequester=d.cancellation?.command.actor===actor;
+  // The room keeps a temporarily unavailable action visible. The CLI only
+  // lists actions that can be taken now.
+  function primaryAction():PrimaryAction|undefined{
+    if(!participant)return;
+    if(trade.state==="funded"&&role==="buyer"&&d.paymentReadyAt)
+      return {action:"paid",disabled:false};
+    if(trade.state==="payment_sent"&&role==="seller"&&!missingReport)
+      return {action:"release",disabled:rotating};
+    if(trade.state==="cancelling")
+      return cancellationRequester?{action:"retract",disabled:false}:{action:"refund",disabled:rotating};
+  }
+  const primary=primaryAction();
+  const paired=!!d.makerBondPaired&&d.locks.length===2;
+  const canCancel=participant&&paying&&d.locks.length===2&&!d.outcome&&!rotating&&!pendingFunding;
+  const dispute=participant&&(matched||paying||trade.state==="cancelling")&&paired&&!d.outcome
+    ? !disputeWindowOpen(d,now)?"waiting":pendingFunding?"pending":"open" : undefined;
+  const caseOpen=participant&&!!d.dispute&&trade.state==="disputed"&&!d.ruling&&!d.priorRuling;
+  const statementExpired=!d.statementDeadline||now>=d.statementDeadline*1000;
+
+  function nextStep(){
+    if(!participant)return;
+    if(matched){
+      if(pendingFunding)return fundingWindowClosed?"check-overdue-funding":"check-funding";
+      if(d.outcome==="pairing"||approvingPayment||autoSecuring)return "securing";
+      if(closure)return "recover";
+      if(fundingWindowClosed&&!d.makerBondPaired)return "funding-ended";
+      if(funding.action==="lock")return "lock";
+      if(waitingForMakerPairing)return actor===trade.taker?"wait-maker":"secure";
+      return "funding";
+    }
+    if(primary?.action==="retract")return "await-cancellation";
+    if(primary?.action==="refund")return primary.disabled?"updating-refund":"review-cancellation";
+    if(trade.state==="payment_sent"){
+      if(missingReport)return "missing-report";
+      if(rotating)return "updating-release";
+      if(paymentEnded)return "report-stands";
+      return primary?"check-receipt":"wait-release";
+    }
+    if(trade.state==="funded"&&d.paymentReadyAt){
+      if(paymentEnded)return "payment-ended";
+      if(rotating)return "updating-payment";
+      if(role==="buyer")return "review-payment";
+      return chat==="write"?"share-instructions":"wait-report";
+    }
+  }
+
+  return {role,closed,matched,chat,chatClosesAt,rotating,approvingPayment,autoSecuring,primary,next:nextStep(),
+    paymentEnded,cancellationRequester,canCancel,cancelEarly,closure,timedOut,dispute,
+    caseOpen,statementExpired,canSubmitStatement:caseOpen&&!d.evidence?.[actor]&&!statementExpired};
+}

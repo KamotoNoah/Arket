@@ -1,8 +1,9 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
+import {canCancelEarly} from "../trade/lifecycle";
 import {
-  canCancelEarly,lockValue,
+  lockValue,
   details,
   fundingClosurePlan,
   earlyReturnSummary,

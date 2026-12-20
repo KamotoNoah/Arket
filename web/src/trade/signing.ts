@@ -3,8 +3,8 @@ import {POLICY,type Trade} from "../protocol";
 import {offerActions,type AvailabilityState} from "./offer-actions";
 import type {FundingRequest} from "./funding-request";
 import type {SigningDiagram,SigningPerson,SigningParty} from "../ui/SigningFlow";
-import {sameReleaseAfterRenewalApproval,canCancelEarly,canCloseMakerTimeout,contributionTotal,details,earlyReturnAmounts,fundingClosurePlan,fundingContributions,makerTimeoutSplit,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers,type TradeDetails} from "./model";
-import {makerBondMaturity,sameReviewTerms} from "./lifecycle";
+import {sameReleaseAfterRenewalApproval,contributionTotal,details,earlyReturnAmounts,fundingClosurePlan,fundingContributions,makerTimeoutSplit,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers,type TradeDetails} from "./model";
+import {canCancelEarly,canCloseMakerTimeout,makerBondMaturity,sameReviewTerms} from "./lifecycle";
 import {contributionLabel,contributionOwner,DEFAULT_ECONOMICS,percentText,type Allocation} from "./terms";
 
 type SigningAction="publish"|"match"|"lock"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"refund"|"dispute"|"accept_ruling"|"ruling"|"bitcoin_ruling";

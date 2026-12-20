@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {test,type TestContext} from "node:test";
 import {labOfferPolicy} from "../web/src/dev/offer-policy";
-import {labFixture,labRate,LAB_TIME,type SceneID} from "../web/src/dev/trade-scenes";
+import {labCommand,labFixture,labRate,LAB_TIME,type SceneID} from "../web/src/dev/trade-scenes";
+import {CHAIN} from "../web/src/deployment";
 import type {Trade} from "../web/src/protocol";
 import {disputeCryptoFixture,paidTradeFixture,paymentCommandFixture,renewEscrowFixture,signDirectFixture,tradeCryptoFixture} from "../web/test/trade-fixture";
 import {readTradeDetails} from "../web/src/trade/lifecycle";
@@ -78,6 +79,78 @@ test("available actions distinguish maker, taker, timeout, cancellation and disp
     const {trade,actor}=labFixture({scene:"refunding",viewer,maker:"seller"});
     assert.match(room(trade,actor,LAB_TIME).next??"",viewer==="buyer"?/Wait for the seller/:/Run trade sync/);
   }
+});
+
+for(const maker of ["buyer","seller"] as const){
+  for(const [timing,chatSeconds] of [["shorter",14400],["default",undefined],["longer",172800]] as const)
+  test(`payment guidance respects the ${timing} chat window with a ${maker} maker`,()=>{
+    const {trade,actor:seller}=labFixture({scene:"funded",maker,viewer:"seller"});
+    const buyer=maker==="buyer"?trade.maker:trade.taker!;
+    const terms=readTradeDetails(trade);
+    terms.paymentOptions[0].chatSeconds=chatSeconds;
+    trade.details=JSON.stringify(terms);
+    const paymentEnd=terms.deadline!*1000;
+    const chatEnd=chatSeconds?(terms.paymentReadyAt!+chatSeconds)*1000:paymentEnd;
+    const instructions=/\b(?:share|send|give)\b.*\b(?:instructions|details)\b/i;
+    const afterBoth=Math.max(paymentEnd,chatEnd)+1;
+    for(const at of new Set([chatEnd-1,chatEnd,paymentEnd-1,paymentEnd,afterBoth])){
+      const view=room(trade,seller,at);
+      assert.ok(view.actions.includes("trade.chat"));
+      assert.equal(view.actions.includes("trade.message"),at<chatEnd);
+      if(at<chatEnd&&at<paymentEnd)assert.match(view.next??"",instructions);
+      else assert.doesNotMatch(view.next??"",instructions);
+      assert.ok(!view.actions.includes("trade.release"));
+      const report=room(trade,buyer,at);
+      assert.ok(report.actions.includes("trade.paid"));
+      assert.equal(report.actions.includes("trade.message"),at<chatEnd);
+      if(at>=paymentEnd){
+        assert.match(view.next??"",/payment window.*(?:end|expir|clos)/i);
+        assert.match(report.next??"",/already sent/i);
+      }
+    }
+    trade.state="payment_sent";
+    trade.details=JSON.stringify({...terms,paymentReport:labCommand("paid",buyer)});
+    const after=room(trade,seller,afterBoth);
+    assert.ok(after.actions.includes("trade.release"));
+    assert.ok(!after.actions.includes("trade.message"));
+    assert.ok(!room(trade,buyer,afterBoth).actions.includes("trade.paid"));
+  });
+
+  test(`pending funding takes precedence over a missed deadline with a ${maker} maker`,()=>{
+    const {trade}=labFixture({scene:"maker-absent",maker,viewer:maker});
+    const terms=readTradeDetails(trade);
+    assert.ok(room(trade,trade.taker!,LAB_TIME).actions.includes("trade.close-funding"));
+    terms.funding={[trade.maker]:{operation:"saved",locks:[]}};
+    trade.details=JSON.stringify(terms);
+    for(const actor of [trade.maker,trade.taker!]){
+      const view=room(trade,actor,LAB_TIME);
+      assert.ok(view.actions.includes("trade.sync"));
+      assert.ok(!view.actions.some(action=>["trade.lock","trade.cancel-early","trade.close-funding"].includes(action)));
+      assert.match(view.next??"",/pending|saved|reconcil/i);
+    }
+  });
+}
+
+test("escrow updates keep late reports, release and cancellation guidance consistent with actions",()=>{
+  function updating(scene:SceneID,viewer:"buyer"|"seller"){
+    const {trade,actor}=labFixture({scene,maker:"seller",viewer});
+    trade.details=JSON.stringify({...readTradeDetails(trade),operator:CHAIN.retiredSigners[0].slice(2)});
+    return room(trade,actor,LAB_TIME);
+  }
+  const elapsed=updating("expired","buyer");
+  assert.match(elapsed.next!,/already sent/);
+  assert.doesNotMatch(elapsed.next!,/before paying/);
+  assert.ok(elapsed.actions.includes("trade.paid"));
+  const buyer=updating("payment_sent","buyer");
+  assert.match(buyer.next!,/Do not pay again/);
+  assert.ok(!buyer.actions.includes("trade.paid"));
+  const seller=updating("payment_sent","seller");
+  assert.match(seller.next!,/Escrow is updating/);
+  assert.ok(!seller.actions.includes("trade.release"));
+  const partner=updating("cancel-received","buyer");
+  assert.match(partner.next!,/decline/);
+  assert.ok(partner.actions.includes("trade.decline"));
+  assert.ok(!partner.actions.includes("trade.refund"));
 });
 
 test("maker guidance offers renewal only after expiry and never under a retired key",()=>{

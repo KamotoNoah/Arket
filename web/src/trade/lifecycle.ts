@@ -34,9 +34,13 @@ export function fullySecuredMatch(trade:Pick<Trade,"state">,d:Pick<TradeDetails,
   return trade.state==="matched"&&!!d.makerBondPaired&&hasBothEscrowLocks(d)&&d.outcome===undefined&&!Object.keys(d.funding??{}).length;
 }
 
-export function earlyCancellationOpen(trade:Trade,d:TradeDetails){
+function earlyCancellationOpen(trade:Trade,d:TradeDetails){
   return trade.state==="matched"&&!!d.taker&&!d.outcome&&!d.payout&&!d.released&&!d.earlyCancellation&&
     !d.paymentReadyAt&&!d.deadline&&!d.timingProof&&!Object.keys(d.funding??{}).length&&hasBothEscrowLocks(d);
+}
+
+export function canCancelEarly(trade:Trade,actor:string,d=readTradeDetails(trade)){
+  return !!participantRole(trade,actor)&&earlyCancellationOpen(trade,d);
 }
 
 // The publication script fixes the latest possible maker timeout before a match.
@@ -51,6 +55,16 @@ export function makerFundingDeadline(trade:Trade,d:TradeDetails){
   if(!d.makerBondPaired&&makerBondMaturity(d)&&d.takerConsent&&d.matchedAt&&d.fundingDeadline&&
      d.fundingDeadline===d.matchedAt+d.directFunding.fundingWindow&&earlyCancellationOpen(trade,d))
     return d.fundingDeadline;
+}
+
+export function disputeWindowOpen(d:Pick<TradeDetails,"fundingDeadline">,now:number){
+  return !!d.fundingDeadline&&d.fundingDeadline>0&&now>=d.fundingDeadline*1000;
+}
+// Local eligibility over recorded terms. The existing action verification and
+// the locked coordinator transition still authenticate the signed match.
+export function canCloseMakerTimeout(trade:Trade,actor:string,now:number,d=readTradeDetails(trade)){
+  const deadline=makerFundingDeadline(trade,d);
+  return !!actor&&actor===trade.taker&&deadline!==undefined&&now>=deadline*1000;
 }
 
 // Both records contain only scalar JSON fields. The signature covers the

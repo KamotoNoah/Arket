@@ -614,6 +614,17 @@ for(const viewer of ["buyer","seller"] as const)test(`elapsed agreed time retain
   }finally{await context.close();}
 });
 
+test("a seller with read-only chat waits for the buyer’s report without a prompt to send instructions",async({page})=>{
+  for(const maker of ["buyer","seller"]){
+    await page.goto(`/?frame=1&state=expired&maker=${maker}&viewer=seller&scenario=empty`);
+    const chat=page.getByRole("region",{name:"Chat",exact:true});
+    await expect(chat).toContainText("Chat is read-only. The buyer can still report a payment already sent.");
+    await expect(chat).not.toContainText("where to send the payment");
+    await expect(chat.getByLabel("Message",{exact:true})).toHaveCount(0);
+    await expect(page.getByRole("button",{name:"Release Bitcoin",exact:true})).toHaveCount(0);
+  }
+});
+
 test("empty chat after a payment report guides each trader without asking for payment again",async({page})=>{
   for(const viewer of ["buyer","seller"]){
     await page.goto(`/?frame=1&state=payment_sent&scenario=empty&viewer=${viewer}`);
