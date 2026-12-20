@@ -19,6 +19,7 @@ on:
       - 'package*.json'
       - 'web/vite.config.ts'
       - 'web/module-workers.ts'
+      - 'web/public/assets/brand/fox.svg'
       - 'web/src/connection.tsx'
       - 'web/src/ConnectionChoice.tsx'
       - 'web/src/deployment.ts'
