@@ -114,7 +114,17 @@ ARKET_BITCOIND="$(bash scripts/prepare-regtest.sh)" npm run test:browser
 
 See [How Arket works](README.md) for the system map, protocol and relay configuration.
 
-Use `npm run test:browser -- --list` to discover cases without starting the test services. For a focused run, pass a spec or title, for example `npm run test:browser -- web/test/bitcoin-recovery.spec.ts -g maturity`. The runner schedules independent cases across up to eight workers, sized to available CPU and memory. Cases using the shared coordinator run one at a time. Use `--workers=1` for a serial run. UI review captures default to one worker. For a distributed full run, start one Playwright shard on each independent runner, for example `npm run test:browser -- --shard=1/4` through `--shard=4/4`. Each runner needs its own checkout, package and test services. All four shards must pass.
+Use `npm run test:browser -- --list` to discover cases without starting the test services. For a focused run, pass a spec or title, for example `npm run test:browser -- web/test/bitcoin-recovery.spec.ts -g maturity`. The runner schedules independent cases across up to eight workers, sized to available CPU and memory. Cases using the shared coordinator run one at a time. Use `--workers=1` for a serial run. UI review captures default to one worker.
+
+The [Release checks workflow](../.github/workflows/checks.yml) runs six Playwright shards alongside the core tests. Each runner verifies the signed preview for the same commit and starts its own PostgreSQL database and relay. The release bundle checks wait for every shard and the core tests to pass.
+
+To reproduce a shard after preparing the archive above, replace `1/6` with the shard from the failed job. Run one shard at a time on a given host because the fixtures bind fixed ports.
+
+```sh
+export ARKET_BITCOIND
+ARKET_BITCOIND="$(bash scripts/prepare-regtest.sh)" &&
+  ARKET_REQUIRE_INTEGRATION=1 npm run test:browser -- --fully-parallel --forbid-only --shard=1/6
+```
 
 See the [API specification](../api/openapi.yaml), [contributor guide](../CONTRIBUTING.md) and [security reporting policy](../SECURITY.md).
 

@@ -15,30 +15,98 @@ concurrency:
   cancel-in-progress: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
 
 jobs:
-  acceptance:
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - &checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: ./.github/actions/verifier-cache
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - &verifier
+        uses: ./.github/actions/verifier-cache
+      - &node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.1'
           cache: npm
           cache-dependency-path: package-lock.json
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - &go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
           cache: ${{ github.event_name != 'workflow_dispatch' }}
           cache-dependency-path: |
             server/go.mod
             server/go.sum
+      - &install
+        name: Install dependencies
+        run: npm ci
+      # Warm checksum-verified inputs before the workers start. Database and
+      # relay state stay private to each runner.
+      - &strfry
+        name: Cache pinned strfry
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/arket-ci/stock-strfry/strfry-*
+          key: strfry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('relay/strfry.json', 'relay/strfry.Dockerfile', 'scripts/prepare-strfry.mjs') }}
+      - &bitcoin
+        name: Cache Bitcoin Core regtest archive
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/arket-ci/toolchains/bitcoin-*.tar.gz
+          key: bitcoin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-regtest.sh') }}
+      - name: Prepare integration tools
+        run: |
+          node scripts/prepare-strfry.mjs
+          bash scripts/prepare-regtest.sh
+      - name: Build the shared preview
+        run: |
+          npm run package
+          git diff --exit-code HEAD --
+          mkdir "$RUNNER_TEMP/preview"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/preview/COMMIT"
+          cp .local/arket-*.tar.gz{,.sha256} "$RUNNER_TEMP/preview/"
+      - uses: ./.github/actions/signed-artifact
+        with:
+          mode: ci
+          name: ci-preview-${{ github.sha }}
+          directory: ${{ runner.temp }}/preview
+
+  core:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - *checkout
+      - *verifier
+      - *node
+      - *go
+      - *install
+      - &download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ci-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/preview
+      - &restore
+        name: Verify and restore this commit's preview
+        run: |
+          dir="$RUNNER_TEMP/preview"
+          python3 .github/actions/signed-artifact/signatures.py verify-ci "$dir"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(<"$dir/COMMIT")" = "$GITHUB_SHA"
+          name="arket-$(node -p 'require("./package.json").version')-$(go env GOOS)-$(go env GOARCH)"
+          (cd "$dir" && sha256sum "$name.tar.gz" | cmp - "$name.tar.gz.sha256")
+          mkdir -p .local
+          cp "$dir/$name.tar.gz"{,.sha256} .local/
+          tar -xzf "$dir/$name.tar.gz" -C "$dir" "$name/web" "$name/admin-case.cjs"
+          mv "$dir/$name/web" web/dist
+          mv "$dir/$name/admin-case.cjs" web/
+          cp web/dist/{exit-verify.wasm,wasm_exec.js} web/public/
+          # The fresh checkout has newer mtimes than the verified build.
+          touch web/dist/index.html
       - name: Test detached signatures and release assets with disposable keys
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
-      - name: Install dependencies
-        run: npm ci
       - name: Verify ordinary trade consent and wallet funding
         run: npm run check:trade-consent
       - name: Check dependency monitor and reproduce the patched Nostr source
@@ -50,13 +118,15 @@ jobs:
         run: |
           go mod tidy -diff
           go mod verify
-      - name: Cache Playwright browsers
+      - &browsers
+        name: Cache Playwright browsers
         if: github.event_name != 'workflow_dispatch'
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
-      - name: Install browser for acceptance
+      - &chromium
+        name: Install browser for acceptance
         run: npx playwright install --with-deps chromium
       - name: Check production Node dependencies
         run: npm audit --omit=dev
@@ -70,26 +140,78 @@ jobs:
         run: |
           GOBIN="$RUNNER_TEMP/arket-tools" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           "$RUNNER_TEMP/arket-tools/govulncheck" ./...
-      # Both inputs are SHA-256 checked on every use. Never restore the
-      # relay policy, database, extracted tools or qualification directory.
-      - name: Cache pinned strfry
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ~/.cache/arket-ci/stock-strfry/strfry-*
-          key: strfry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('relay/strfry.json', 'relay/strfry.Dockerfile', 'scripts/prepare-strfry.mjs') }}
-      - name: Cache Bitcoin Core regtest archive
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ~/.cache/arket-ci/toolchains/bitcoin-*.tar.gz
-          key: bitcoin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-regtest.sh') }}
-      - name: Run isolated acceptance
-        run: npm run qualify
+      - *strfry
+      - *bitcoin
+      - &regtest
+        name: Prepare Bitcoin regtest
+        run: |
+          binary=$(bash scripts/prepare-regtest.sh)
+          test -x "$binary"
+          echo "ARKET_BITCOIND=$binary" >> "$GITHUB_ENV"
+      - name: Run core, CLI and integration tests
+        run: |
+          ./scripts/check.sh --ci-core
+          git diff --exit-code HEAD --
+
+  playwright:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
+    steps:
+      - *checkout
+      - *verifier
+      - *node
+      - *go
+      - *install
+      - *download
+      - *restore
+      - *browsers
+      - *chromium
+      - *strfry
+      - *bitcoin
+      - *regtest
+      - name: Run Playwright shard
+        env:
+          ARKET_REQUIRE_INTEGRATION: '1'
+          SHARD: ${{ matrix.shard }}
+        run: |
+          npm run test:browser -- --fully-parallel --forbid-only --shard="$SHARD"
+          git diff --exit-code HEAD --
+
+  acceptance:
+    needs: [core, playwright]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Require core and every browser shard
+        run: |
+          test "${{ needs.core.result }}" = success
+          test "${{ needs.playwright.result }}" = success
+      - *checkout
+      - *verifier
+      - *node
+      - *go
+      - *install
+      - *download
+      - *restore
+      - *browsers
+      - *chromium
+      - name: Exercise release bundles
+        run: |
+          node scripts/test-web-release.mjs
+          git diff --exit-code HEAD --
       - name: Prepare fixture packages for CI only
         run: |
-          cd "$ARKET_ARTIFACTS/qualification/$GITHUB_SHA"
-          sha256sum --check SHA256SUMS
+          cd .local
+          sha256sum --check ./*.tar.gz.sha256
           mkdir "$RUNNER_TEMP/qualified"
-          cp -- COMMIT arket-*-mainnet.tar.gz arket-*-mutinynet.tar.gz "$RUNNER_TEMP/qualified/"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/qualified/COMMIT"
+          cp -- arket-*-mainnet.tar.gz arket-*-mutinynet.tar.gz "$RUNNER_TEMP/qualified/"
           cd "$RUNNER_TEMP/qualified"
           echo 'Test builds with example origins and fixture keys. Do not deploy.' > README.txt
           sha256sum COMMIT README.txt arket-*.tar.gz > SHA256SUMS
