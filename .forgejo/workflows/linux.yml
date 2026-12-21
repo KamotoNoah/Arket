@@ -5,7 +5,7 @@ on:
       profile:
         description: Checks or disposable package builds
         type: choice
-        options: [checks, linux, android, native, all, routes, cross, android-route, signatures, watch]
+        options: [checks, linux, android, native, all, routes, cross, all-platforms, windows, macos, ios, macos-objects, ios-lib, ios-swift, android-route, signatures, watch]
         default: checks
         required: true
 
@@ -36,6 +36,8 @@ jobs:
           esac
           case "$PROFILE" in
             linux|android) expected+=(candidate-{mainnet,mutinynet}-"$PROFILE") ;;
+            windows|macos|ios) expected+=(portable-{mainnet,mutinynet}-"$PROFILE") ;;
+            all-platforms) expected+=(candidate-{mainnet,mutinynet}-{linux,android} portable-{mainnet,mutinynet}-{windows,macos,ios}) ;;
             native|all) expected+=(candidate-{mainnet,mutinynet}-{linux,android}) ;;
           esac
           if (( ${#expected[@]} == 0 )); then exit 0; fi

@@ -34,13 +34,14 @@ def receipt_context(producer, state, revision):
 
 
 def check_prerequisites(phase, state, revision):
-    checks = plan()["checks"]
+    profiles = plan()
+    checks = profiles["checks"]
     required = []
     if phase == "acceptance":
         required = checks[:-1]
     elif phase in checks[1:]:
         required = ["build"]
-    elif phase.startswith(("linux-", "android-")) and phase != "android-route":
+    elif phase in profiles["all-platforms"] + profiles["macos-objects"] and not phase.startswith("assets-"):
         required = ["assets-" + phase.split("-", 1)[1]]
     if not required:
         return None
@@ -100,6 +101,10 @@ def execute(phase, doc, source, transfer):
         "RAYON_NUM_THREADS",
         "RUSTUP_HOME",
         "CARGO_BUILD_JOBS",
+        "ARKET_DARWIN_SYSROOT",
+        "ARKET_APPLE_SDK_DIR",
+        "ARKET_SWIFT_RESOURCES",
+        "ARKET_IOS_OBJECTS",
         "RUSTUP_TOOLCHAIN",
         "RUSTUP_AUTO_INSTALL",
         "ANDROID_HOME",

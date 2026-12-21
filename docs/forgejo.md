@@ -32,6 +32,10 @@ python3 .github/actions/signed-artifact/signatures.py verify-ci "$out/results/ci
 | `routes` | Test the SOCKS verifier and probe workers on Linux |
 | `cross` | Cross-compile the desktop route helpers and exercise the Windows, macOS and iOS route fixtures in Linux Chromium |
 | `linux`, `android`, `native` | Build both network editions for the selected platform or both platforms, with example service descriptors |
+| `windows` | Build both x64 portable Windows test ZIPs with stock Arti and the matching WebView2 loader |
+| `macos`, `ios` | Build both editions as Apple Silicon app ZIPs or unsigned iPhone IPAs on an authorized worker |
+| `all-platforms` | Build all ten test packages, sharing one signed wallet per network |
+| `macos-objects`, `ios-lib`, `ios-swift` | Check the desktop object, mobile Rust library or Swift sources separately without Apple SDKs |
 | `android-route` | Build the test APK, boot a real emulator, interrupt SOCKS and require recovery |
 | `signatures` | Test signing, preview restoration and the release API with disposable keys and fixtures |
 | `watch` | Run a read-only dependency scan and print findings |
@@ -40,6 +44,25 @@ python3 .github/actions/signed-artifact/signatures.py verify-ci "$out/results/ci
 For packages, prepare rustup, Rust, Cargo, rsync, librsvg (`rsvg-convert`) and the [platform build dependencies](setup.md#installed-app-packages). Linux needs patchelf and development files for WebKitGTK 4.1, librsvg and Ayatana AppIndicator. Android needs unzip, JDK 21 (`JAVA_HOME_21_X64`), `ANDROID_HOME`, NDK 28.2.13676358, build tools 36.0.0, platforms 36 and 37.0, and the Rust `aarch64-linux-android` target. Put JDK tools on `PATH`. The Android route test additionally needs Rust 1.93.1 with `x86_64-linux-android`, the SDK command line tools, platform tools, emulator, `system-images;android-35;google_apis;x86_64`, free emulator port 5554 and read/write access to `/dev/kvm`.
 
 ## Windows, macOS and iOS
+
+These package profiles are opt-in. Run `python3 -B scripts/forgejo/run.py all-platforms --list` to see each stage. For a complete run, put the worker home, compiler caches, temporary directory and results on the build disk. Use a clean, single-use worker. The launcher runs one job at a time. For offline Windows and Apple jobs, prepare the public Cargo dependencies in the worker's `$HOME/.cargo`, including the pinned Arti sources for desktop builds. The launcher filters out the caller's `CARGO_HOME`.
+
+```sh
+out=$(mktemp -d)
+python3 -B scripts/forgejo/run.py all-platforms --output "$out/results"
+for dir in "$out/results"/candidate-* "$out/results"/portable-*; do
+  python3 .github/actions/signed-artifact/signatures.py verify-ci "$dir"
+  (cd "$dir" && sha256sum --check SHA256SUMS)
+done
+```
+
+- Windows needs the Rust `x86_64-pc-windows-gnu` target, MinGW-w64 GCC, binutils and `file`. Extract the entire ZIP together on a Windows desktop with the WebView2 runtime. The portable package omits the NSIS installer and URL registration.
+- For Apple builds, use only a worker and SDKs covered by your authorization. Review [Apple’s SDK terms](https://www.apple.com/legal/sla/docs/xcode.pdf). Keep SDKs outside the checkout, runner caches and published artifacts. Provide the Rust `aarch64-apple-darwin` or `aarch64-apple-ios` target, Clang, LLVM tools including `ld64.lld`, and `ARKET_APPLE_SDK_DIR` containing the corresponding `MacOSX.sdk` and `libclang_rt.osx.a` or `iPhoneOS.sdk` and `libclang_rt.ios.a`. Include the framework re-exports and versioned library paths. The macOS package is a test app without Developer ID signing or notarization.
+- iOS also needs a compatible Swift compiler and `ARKET_SWIFT_RESOURCES` pointing to the Darwin toolchain's `usr/lib/swift`. The unsigned IPA contains the wallet and share extension, uses loose iPhone icons and needs provisioning and signing for both targets before device installation. Use the Xcode workflow for asset catalogs and distribution preparation.
+
+To split the iOS build across trusted workers, set `RUNNER_TEMP` on the authorized Swift worker and run `bash scripts/forgejo/apple.sh ios-compile`. It tests the payment inbox on Linux and compiles both device targets. Transfer only `Arket.o`, `ArketShare.o` and `swift.sha256` from `$RUNNER_TEMP/apple/` over an authenticated connection. On the linker worker, set `ARKET_IOS_OBJECTS` to that read-only directory before running the `ios` or `all-platforms` profile at the same commit. The job checks both objects and their sources against the manifest before linking. With this option the linker worker needs the device SDK, linker and Rust toolchain but can omit Swift.
+
+Without Apple SDKs, `macos-objects` uses Clang, LLVM, `file` and the macOS Rust target to compile the wallet entry point to a Mach-O object. `ios-lib` checks the ARM64 library and C exports using the iOS Rust target, Clang, LLVM and `ARKET_DARWIN_SYSROOT` with open-source Darwin headers under `usr/include` (tested with Zig 0.15.2's `lib/libc/include/any-macos-any`). `ios-swift` runs shared Swift tests on the host and parses both iPhone targets. These checks produce no installable artifact.
 
 Run `python3 -B scripts/forgejo/run.py cross` with Python 3.13+, Go, a C compiler, `file`, OpenSSL, GNU coreutils and Chromium's system libraries. The check builds the Windows x64 and macOS arm64 Go helpers and checks the iOS C stub against its header. It prepares each fixture separately, loads its content security policy, and drives the connection screen, page and worker in Chromium. The native connection bridge is mocked. The HTTPS, WebSocket and SOCKS traffic is real. The verifier requires the interruption, recovery and all eight observations including Direct `/finished`.
 
@@ -66,6 +89,6 @@ Every transferred payload has a detached `.asc` signature. The disposable CI key
 
 [Fast checks](../.forgejo/workflows/fast-checks.yaml) run on a Docker runner labeled `docker` for pull requests and pushes to `main`. The [Linux qualification workflow](../.forgejo/workflows/linux.yml) is manual. Provide a single-use worker labeled `arket-linux` with the tools above, including `forgejo-runner` on `PATH`. Restrict the worker to trusted repositories and revisions. Keep it separate from personal machines and release infrastructure. Do not give a job access to the workstation Docker socket.
 
-Select **Linux qualification → Run workflow** and choose a profile. The outer job verifies the commit, signatures and checksums of final test packages and retains them for one day using the [Forgejo artifact action](https://forgejo.org/docs/latest/user/actions/advanced-features/). Intermediate archives stay on the worker. macOS, iOS and Windows still need their native runners. GitHub retains the weekly dependency issue, release verification and publishing.
+Select **Linux qualification → Run workflow** and choose a profile. The outer job verifies the commit, signatures and checksums of final test packages and retains them for one day using the [Forgejo artifact action](https://forgejo.org/docs/latest/user/actions/advanced-features/). Intermediate archives stay on the worker. Native installation and WebView testing still need the corresponding OS. GitHub retains the weekly dependency issue, release verification and publishing.
 
 After changing a workflow or adapter, run `python3 -B -m unittest discover -s scripts/forgejo` and exercise the affected profile.

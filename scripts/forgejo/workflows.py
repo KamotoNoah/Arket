@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 from routes import route_job
 
-from native import find_step, native_job
+from native import cross_job, find_step, native_job
 
 ACTIONS = Path(".github/actions")
 WORKFLOWS = Path(".github/workflows")
@@ -33,17 +33,28 @@ def plan():
     workers = ["core", *(f"playwright-{s.split('/')[0]}" for s in shards())]
     checks = ["build", *workers, "acceptance"]
     native = jobs("native")["assets"]["strategy"]["matrix"]["network"]
-    packages = [f"{phase}-{network}" for network in native for phase in ("assets", "linux", "android")]
+
+    def builds(*platforms):
+        return [f"{phase}-{network}" for network in native for phase in ("assets", *platforms)]
+
+    packages = builds("linux", "android")
     return {
         "fast": ["fast"],
         "checks": checks,
         "routes": ["routes"],
         "cross": ["cross"],
+        "windows": builds("windows"),
+        "macos-objects": builds("macobj"),
+        "macos": builds("macos"),
+        "ios": builds("ios"),
+        "all-platforms": builds("linux", "android", "windows", "macos", "ios"),
+        "ios-lib": ["ios-lib"],
+        "ios-swift": ["ios-swift"],
         "android-route": ["android-route"],
         "signatures": ["signatures"],
         "watch": ["watch"],
-        "linux": [p for p in packages if not p.startswith("android-")],
-        "android": [p for p in packages if not p.startswith("linux-")],
+        "linux": builds("linux"),
+        "android": builds("android"),
         "native": packages,
         "all": ["fast", "routes", "cross", *checks, *packages, "watch"],
     }
@@ -53,6 +64,15 @@ def select(phase, offline):
     name, _, part = phase.partition("-")
     if name in ("assets", "linux", "android") and part != "route":
         return native_job(jobs("native"), name, part)
+    if name in ("windows", "macos", "macobj", "ios") and part not in ("lib", "swift"):
+        return cross_job(jobs("native"), name, part)
+    if name == "ios":
+        script = {"lib": "ios-lib.sh", "swift": "swift.sh"}[part]
+        return {
+            "name": "iOS components on Linux",
+            "timeout-minutes": 60,
+            "steps": [jobs("native")["packages"]["steps"][0], {"run": f"bash scripts/forgejo/{script}"}],
+        }
     if phase in ("routes", "android-route"):
         return route_job(jobs("native-routes"), phase == "android-route")
     if phase == "cross":

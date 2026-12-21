@@ -112,6 +112,51 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("bash scripts/forgejo/cross.sh", commands)
             self.assertNotIn("signatures.py", commands)
 
+    def test_cross_compilers_are_opt_in_and_use_verified_inputs(self):
+        profiles = workflows.plan()
+        manual = workflows.read(Path(".forgejo/workflows/linux.yml"))
+        options = manual[True]["workflow_dispatch"]["inputs"]["profile"]["options"]
+        self.assertEqual(set(options), set(profiles) - {"fast"})
+        self.assertCountEqual(
+            profiles["all-platforms"],
+            (
+                f"{phase}-{network}"
+                for network in ("mainnet", "mutinynet")
+                for phase in ("assets", "linux", "android", "windows", "macos", "ios")
+            ),
+        )
+        for profile in ("windows", "macos", "ios", "macos-objects", "ios-lib", "ios-swift"):
+            self.assertNotIn(profiles[profile][-1], profiles["all"])
+        for network in ("mainnet", "mutinynet"):
+            assets = job(f"assets-{network}")["steps"][-1]["env"]["NAME"]
+            for platform in ("windows", "macos", "ios"):
+                phase = f"{platform}-{network}"
+                self.assertIn(phase, profiles["all-platforms"])
+                stage = job(phase, True)
+                self.assertEqual(stage["strategy"]["matrix"], {"network": [network], "platform": [platform]})
+                restore = next(s for s in stage["steps"] if s.get("name") == "Restore and verify")
+                self.assertEqual(restore["env"]["NAME"], assets)
+                self.assertIn("verify-ci", restore["run"])
+                commands = shell(phase, True)
+                self.assertIn("native-edition.mjs", commands)
+                self.assertNotRegex(commands, r"Start-Process|hdiutil|xcodebuild|tauri build")
+                if platform == "windows":
+                    self.assertIn("scripts/forgejo/windows.sh", commands)
+                    self.assertIn("cargo install arti ", commands)
+                    self.assertIn("--target x86_64-pc-windows-gnu", commands)
+                else:
+                    self.assertIn(f"scripts/forgejo/apple.sh {platform}", commands)
+                upload = stage["steps"][-1]
+                self.assertEqual(upload["env"]["NAME"], "portable-${{ matrix.network }}-" + platform)
+                self.assertIn("verify-ci", upload["run"])
+            obj = shell(f"macobj-{network}", True)
+            self.assertIn("scripts/forgejo/macos.sh", obj)
+            self.assertNotIn("signatures.py ci ", obj)
+        for phase, script in (("ios-lib", "ios-lib"), ("ios-swift", "swift")):
+            commands = shell(phase, True)
+            self.assertIn(f"scripts/forgejo/{script}.sh", commands)
+            self.assertNotRegex(commands, r"signatures.py|xcodebuild|simctl")
+
     def test_transfer_rejects_tampering_after_a_valid_restore(self):
         upload = job("build")["steps"][-1]
         (restore,) = [s for s in job("core")["steps"] if s.get("name") == "Restore and verify"]
@@ -197,10 +242,10 @@ class WorkflowTests(unittest.TestCase):
             (state / "assets-mutinynet").write_text(f"assets-mutinynet {main}")
             with self.assertRaises(ValueError):
                 run.check_prerequisites("linux-mutinynet", state, rev)
-            for platform in ("linux", "android"):
+            for platform in ("linux", "android", "windows", "macos", "macobj", "ios"):
                 self.assertEqual(run.check_prerequisites(f"{platform}-mainnet", state, rev), main)
             (Path(tmp) / "native-assets-mainnet/assets.tgz").write_bytes(b"changed archive")
-            for platform in ("linux", "android"):
+            for platform in ("linux", "android", "windows", "macos", "macobj", "ios"):
                 with self.assertRaises(ValueError):
                     run.check_prerequisites(f"{platform}-mainnet", state, rev)
 
