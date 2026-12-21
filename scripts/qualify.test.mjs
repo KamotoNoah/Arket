@@ -2,7 +2,8 @@
 // tiny deterministic package. The full suite provides the financial evidence.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -52,11 +53,11 @@ cp payload .local/arket-fixture.tar.gz
   assert.equal(git('worktree','list','--porcelain').split('\n').filter(line=>line.startsWith('worktree ')).length,1);
 });
 
-test('qualification reuses the verifier only with matching sources and intact outputs', t => {
+function verifierFixture(t) {
   const cwd=mkdtempSync(join(tmpdir(),'arket-verifier-'));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
   const env={...process.env, ARKET_ARTIFACTS:cwd, ARKET_ARTIFACT_MOUNT:''};
-  const build=()=>execFileSync('bash',['scripts/build-exit.sh'],{cwd,env});
+  const build=(source=cwd)=>execFileSync('bash',['scripts/build-exit.sh'],{cwd:source,env,stdio:'pipe'});
   const write=(name,body)=>writeFileSync(join(cwd,name),body,{mode:0o755});
   const read=name=>readFileSync(join(cwd,name),'utf8');
   mkdirSync(join(cwd,'scripts'));
@@ -84,6 +85,35 @@ while [[ $1 != -o ]]; do shift; done
 printf x >> builds
 cp internal/bitcoin/exit.go "$2"
 `);
+  return {cwd,env,build,write,read,tools};
+}
+
+test('a fresh checkout verifies the cached TinyGo archive before extraction', t => {
+  const {cwd,env,build,write,read,tools}=verifierFixture(t);
+  const installed=join(cwd,tools);
+  renameSync(installed,join(cwd,'tinygo'));
+  execFileSync('tar',['-czf','release.tar.gz','tinygo'],{cwd});
+  const digest=createHash('sha256').update(readFileSync(join(cwd,'release.tar.gz'))).digest('hex');
+  const script='scripts/build-exit.sh';
+  write(script,read(script).replace(/digest=[0-9a-f]{64}/g,'digest='+digest));
+  // Supply exactly one local download. A second curl invocation will fail.
+  env.PATH=cwd+':'+env.PATH;
+  write('curl','#!/bin/bash\nmv release.tar.gz "${!#}"\n');
+  const fresh=join(cwd,'fresh');
+  for(const dir of ['scripts','server']) cpSync(join(cwd,dir),join(fresh,dir),{recursive:true});
+  build();
+  rmSync(installed,{recursive:true});
+  build(fresh);
+  assert.equal(read('fresh/web/public/exit-verify.wasm'),'first');
+
+  rmSync(installed,{recursive:true});
+  write(tools+'.tar.gz','corrupt');
+  assert.throws(()=>build(fresh),/TinyGo archive checksum mismatch/);
+  assert.equal(existsSync(installed),false);
+});
+
+test('qualification reuses the verifier only with matching sources and intact outputs', t => {
+  const {build,write,read}=verifierFixture(t);
   const wasm='web/public/exit-verify.wasm';
   build();
   write('server/internal/store/store.go','coordinator only');

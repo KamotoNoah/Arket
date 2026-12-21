@@ -10,6 +10,7 @@ on:
       - 'scripts/native-*'
       - 'server/go.mod'
       - '.github/workflows/native*.yml'
+      - '.github/actions/native-cache/**'
   push:
     branches: [main]
     paths: *paths
@@ -42,11 +43,15 @@ jobs:
         if: matrix.platform != 'ios'
         with:
           go-version-file: server/go.mod
-          cache: false
+          cache-dependency-path: |
+            server/go.mod
+            native/tests/route/sidecar.go
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: matrix.platform != 'ios'
         with:
           node-version: '24.22.1'
+          cache: npm
+          cache-dependency-path: native/cli/package-lock.json
       - name: Test the verifier and worker failure cases
         if: runner.os == 'Linux'
         run: |
@@ -59,6 +64,11 @@ jobs:
           rustup toolchain install "$version" --profile minimal --no-self-update
           rustc +"$version" --version
           echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/native-cache
+        if: matrix.platform != 'ios'
+        with:
+          platform: ${{ matrix.platform }}
+          build: route
       - name: Prepare local test origin
         run: |
           python native/tests/route/prepare.py "${{ matrix.platform }}"
@@ -98,6 +108,7 @@ jobs:
         if: matrix.platform == 'android'
         working-directory: native
         run: |
+          export GRADLE_USER_HOME="$HOME/.cache/arket-ci/native-gradle"
           export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           sudo apt-get update
           sudo apt-get install -y acl librsvg2-bin

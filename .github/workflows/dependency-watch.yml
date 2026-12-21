@@ -24,10 +24,12 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24.22.1'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: package-lock.json
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: server/go.mod
+          # The monitor deliberately fetches candidate modules into a fresh directory.
           cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - id: watch

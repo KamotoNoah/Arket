@@ -19,16 +19,25 @@ esac
 name="tinygo$version.linux-$arch"
 toolchain="$artifacts/toolchains/$name"
 mkdir -p .local
-stage=$(mktemp -d "$TMPDIR/arket-verifier.XXXXXX")
 publish=$(mktemp -d "$PWD/.local/verifier.XXXXXX")
-trap 'rm -rf -- "$stage" "$publish"' EXIT
+trap 'rm -rf -- "$publish"' EXIT
 (
   flock 9
   if [[ ! -x "$toolchain/bin/tinygo" ]]; then
-    curl --fail --silent --show-error --location --retry 2 \
-      "https://github.com/tinygo-org/tinygo/releases/download/v$version/$name.tar.gz" -o "$stage/toolchain.tar.gz"
-    printf '%s  %s\n' "$digest" "$stage/toolchain.tar.gz" | sha256sum --check --status
-    tar -xzf "$stage/toolchain.tar.gz" -C "$stage"
+    stage=$(mktemp -d "$artifacts/toolchains/.tinygo.XXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    archive="$toolchain.tar.gz"
+    if [[ ! -f "$archive" ]]; then
+      archive="$stage/$name.tar.gz"
+      curl --fail --silent --show-error --location --retry 2 \
+        "https://github.com/tinygo-org/tinygo/releases/download/v$version/$name.tar.gz" -o "$archive"
+    fi
+    if ! printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status; then
+      echo "TinyGo archive checksum mismatch: $archive" >&2
+      exit 1
+    fi
+    tar -xzf "$archive" -C "$stage"
+    if [[ $archive != "$toolchain.tar.gz" ]]; then mv -T "$archive" "$toolchain.tar.gz"; fi
     mv "$stage/tinygo" "$toolchain"
   fi
 ) 9>"$toolchain.lock"

@@ -30,6 +30,8 @@ on:
       - 'web/src/treasury-pin.ts'
       - '.github/workflows/native.yml'
       - '.github/actions/signed-artifact/**'
+      - '.github/actions/verifier-cache/**'
+      - '.github/actions/native-cache/**'
   push:
     branches: [main]
     paths: *packaging
@@ -67,12 +69,20 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - uses: ./.github/actions/verifier-cache
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24.22.1'
+          cache: npm
+          cache-dependency-path: package-lock.json
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: server/go.mod
+          cache: ${{ github.event_name != 'workflow_dispatch' }}
+          cache-dependency-path: |
+            server/go.mod
+            server/go.sum
+            scripts/build-exit.sh
       - env:
           NETWORK: ${{ matrix.network }}
           WEB_DESCRIPTOR: ${{ inputs.web_descriptor }}
@@ -89,8 +99,6 @@ jobs:
           printf '%s' "$DESCRIPTOR" > "$RUNNER_TEMP/service.json"
           printf '%s' "$WEB_DESCRIPTOR" > "$RUNNER_TEMP/web.json"
           node scripts/native-bootstrap.mjs --check-installed "$RUNNER_TEMP/web.json" "$RUNNER_TEMP/service.json"
-          export ARKET_ARTIFACTS="$RUNNER_TEMP/arket"
-          mkdir -p "$ARKET_ARTIFACTS/tmp"
           sudo apt-get update
           sudo apt-get install -y librsvg2-bin
           npm ci
@@ -138,9 +146,21 @@ jobs:
           fi
           python .github/actions/signed-artifact/signatures.py verify-ci "$RUNNER_TEMP/assets"
           tar xzf - < "$RUNNER_TEMP/assets/assets.tgz"
+      - uses: ./.github/actions/verifier-cache
+        if: matrix.platform == 'android'
+      - name: Match the Android build's Cargo registry
+        if: matrix.platform == 'android'
+        run: echo "CARGO_HOME=$ARKET_ARTIFACTS/native-cargo" >> "$GITHUB_ENV"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24.22.1'
+          cache: ${{ (matrix.platform == 'windows' || matrix.platform == 'macos' || matrix.platform == 'android') && 'npm' || '' }}
+          cache-dependency-path: ${{ matrix.platform == 'android' && '**/package-lock.json' || 'native/cli/package-lock.json' }}
+      - uses: ./.github/actions/native-cache
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          platform: ${{ matrix.platform }}
+          build: package
       - name: Configure native edition
         if: matrix.platform != 'android'
         shell: bash
@@ -153,7 +173,7 @@ jobs:
         shell: bash
         run: |
           export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
-          cargo install arti --version '=2.7.0' --locked --no-default-features --features tokio,rustls-ring,static-sqlite,compression,onion-service-client,hsc --root tools
+          cargo install arti --version '=2.7.0' --locked --no-default-features --features tokio,rustls-ring,static-sqlite,compression,onion-service-client,hsc --root tools --target-dir "$HOME/.cache/arket-ci/arti-target"
           npm ci --prefix cli --ignore-scripts --no-audit --no-fund
           cli/node_modules/.bin/tauri icon icons/icon.png -o generated-icons
           cli/node_modules/.bin/tauri build
@@ -177,12 +197,16 @@ jobs:
         if: matrix.platform == 'android'
         with:
           go-version-file: server/go.mod
+          cache: ${{ github.event_name != 'workflow_dispatch' }}
+          cache-dependency-path: |
+            server/go.mod
+            server/go.sum
+            scripts/build-exit.sh
       - name: Build and check Android APK
         if: matrix.platform == 'android'
         run: |
-          export JAVA_HOME="$JAVA_HOME_21_X64" ARKET_ARTIFACTS="$RUNNER_TEMP/android-build" NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export JAVA_HOME="$JAVA_HOME_21_X64" NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          mkdir -p "$ARKET_ARTIFACTS/tmp"
           # The Tauri library compiles against API 36 and its generated app against API 37.
           sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
           rustup target add aarch64-linux-android

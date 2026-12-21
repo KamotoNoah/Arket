@@ -22,21 +22,23 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - uses: ./.github/actions/verifier-cache
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.1'
+          cache: npm
+          cache-dependency-path: package-lock.json
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
-          cache: false
+          cache: ${{ github.event_name != 'workflow_dispatch' }}
+          cache-dependency-path: |
+            server/go.mod
+            server/go.sum
       - name: Test detached signatures and release assets with disposable keys
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - name: Install dependencies
-        run: |
-          export ARKET_ARTIFACTS="$RUNNER_TEMP/arket-artifacts"
-          mkdir -p "$ARKET_ARTIFACTS/tmp"
-          printf 'ARKET_ARTIFACTS=%s\n' "$ARKET_ARTIFACTS" >> "$GITHUB_ENV"
-          npm ci
+        run: npm ci
       - name: Verify ordinary trade consent and wallet funding
         run: npm run check:trade-consent
       - name: Check dependency monitor and reproduce the patched Nostr source
@@ -48,6 +50,12 @@ jobs:
         run: |
           go mod tidy -diff
           go mod verify
+      - name: Cache Playwright browsers
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
       - name: Install browser for acceptance
         run: npx playwright install --with-deps chromium
       - name: Check production Node dependencies
@@ -62,6 +70,18 @@ jobs:
         run: |
           GOBIN="$RUNNER_TEMP/arket-tools" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           "$RUNNER_TEMP/arket-tools/govulncheck" ./...
+      # Both inputs are SHA-256 checked on every use. Never restore the
+      # relay policy, database, extracted tools or qualification directory.
+      - name: Cache pinned strfry
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/arket-ci/stock-strfry/strfry-*
+          key: strfry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('relay/strfry.json', 'relay/strfry.Dockerfile', 'scripts/prepare-strfry.mjs') }}
+      - name: Cache Bitcoin Core regtest archive
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/arket-ci/toolchains/bitcoin-*.tar.gz
+          key: bitcoin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-regtest.sh') }}
       - name: Run isolated acceptance
         run: npm run qualify
       - name: Prepare fixture packages for CI only

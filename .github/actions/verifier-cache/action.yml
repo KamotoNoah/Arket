@@ -1,0 +1,31 @@
+name: Prepare verifier build caches
+description: Share pinned tools and compiler inputs across Linux wallet builds
+runs:
+  using: composite
+  steps:
+    # Configure the paths before setup-go and setup-node discover their caches.
+    # The detached checkout and the Android staging tree use these same paths.
+    - shell: bash
+      run: |
+        root="$HOME/.cache/arket-ci"
+        mkdir -p "$root/tmp"
+        {
+          echo "ARKET_ARTIFACTS=$root"
+          echo "GOCACHE=$root/go-build-cache"
+          echo "GOMODCACHE=$root/go-mod-cache"
+          echo "npm_config_cache=${npm_config_cache:-$root/npm-cache}"
+        } >> "$GITHUB_ENV"
+    - name: Cache the checksum-verified TinyGo archive
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ~/.cache/arket-ci/toolchains/tinygo*.tar.gz
+        key: tinygo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-exit.sh') }}
+    - name: Cache TinyGo compilation inputs
+      if: github.event_name != 'workflow_dispatch'
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: |
+          ~/.cache/arket-ci/compiler-cache/tinygo/*
+          !~/.cache/arket-ci/compiler-cache/tinygo/goroot-*
+          !~/.cache/arket-ci/compiler-cache/tinygo/*.lock
+        key: tinygo-objects-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-exit.sh', 'server/go.mod', 'server/go.sum') }}
