@@ -72,6 +72,18 @@ GitHub generates source archive links and Actions ZIP containers separately.
 Signatures cover the attached assets and the individual files inside Actions
 downloads.
 
+## Recover from a wrong signing key
+
+If verification rejects a signature, compare the asset with the final
+`arket-<network>-<platform>` download from the trusted **Installed apps** run.
+Verify that download against the release fingerprint above. A `candidate-*` or
+`ci-*` download uses a disposable key.
+
+For an editable release, restore the verified artifact and its matching release
+`.asc` together, then rerun **Verify and sign release assets**. If the bytes
+differ, investigate before publishing anything. For an immutable release,
+publish a corrected release. The job never replaces an existing signature.
+
 ## Add a workflow upload
 
 Use [the signed artifact action](../.github/actions/signed-artifact/action.yml)

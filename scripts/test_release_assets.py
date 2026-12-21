@@ -5,6 +5,7 @@ from contextlib import nullcontext
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -84,6 +85,40 @@ class ReleaseAssets(unittest.TestCase):
         self.add("old", b"previous")
         self.add("old.asc", b"invalid")
         with self.assertRaises(ValueError):
+            self.run_job()
+        self.assertEqual(self.uploads, [])
+
+    def test_disposable_signature_blocks_release_until_replaced_by_operator(self):
+        self.release["prerelease"] = False
+        self.add("missing", b"new")
+        self.add("package", b"installer")
+        with tempfile.TemporaryDirectory() as tmp, signatures.ci_signer() as disposable:
+            payload = Path(tmp) / "package"
+            payload.write_bytes(b"installer")
+            disposable.sign(payload)
+            signature = Path(tmp) / "package.asc"
+            wrong = self.add("package.asc", signature.read_bytes())
+            with self.assertRaisesRegex(ValueError, r"Release 42 .*'package\.asc'.*unrecognized signing key") as caught:
+                self.run_job()
+            self.assertIn(self.signer.fingerprint, str(caught.exception))
+            self.assertEqual(self.uploads, [])
+            # Simulate a maintainer supplying the trusted pair, then retry.
+            del self.assets[wrong["id"]]
+            signature.unlink()
+            self.signer.sign(payload)
+            self.add("package.asc", signature.read_bytes())
+            self.run_job()
+            self.assertEqual(self.uploads, ["missing.asc"])
+
+    def test_altered_payload_blocks_release_even_with_known_signer(self):
+        self.add("missing", b"new")
+        self.add("package", b"changed")
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = Path(tmp) / "package"
+            payload.write_bytes(b"original")
+            self.signer.sign(payload)
+            self.add("package.asc", (Path(tmp) / "package.asc").read_bytes())
+        with self.assertRaisesRegex(ValueError, r"package\.asc.*signature does not match the file"):
             self.run_job()
         self.assertEqual(self.uploads, [])
 

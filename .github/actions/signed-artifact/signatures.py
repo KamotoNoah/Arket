@@ -66,7 +66,19 @@ class Verifier:
         with signature.open("rb") as f:
             if f.readline(64).rstrip() != b"-----BEGIN PGP SIGNATURE-----":
                 raise ValueError(f"Expected an armored detached signature for {path.name}")
-        status = gpg(self.home, "--status-fd", "1", "--verify", "--", signature, path)
+        try:
+            status = gpg(self.home, "--status-fd", "1", "--verify", "--", signature, path)
+        except subprocess.CalledProcessError as error:
+            # The verifier keyring contains only the expected primary and its subkeys.
+            status = error.stdout or b""
+            if b"[GNUPG:] NO_PUBKEY " in status:
+                reason = "unrecognized signing key"
+            elif b"[GNUPG:] BADSIG " in status:
+                reason = "signature does not match the file"
+            else:
+                reason = f"GPG verification failed (exit {error.returncode})"
+            raise ValueError(f"Verification of {path.name!r} failed ({reason}). "
+                             f"Expected primary key {self.fingerprint}.") from None
         # VALIDSIG ends with the primary key fingerprint even for a signing subkey.
         valid = [line.split() for line in status.decode().splitlines()
                  if line.startswith("[GNUPG:] VALIDSIG ")]

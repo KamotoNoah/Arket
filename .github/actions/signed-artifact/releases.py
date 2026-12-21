@@ -88,7 +88,14 @@ def process(client, release, signer):
                 assets[name + ".asc"] = client.upload(endpoint, name + ".asc", sidecar)
                 sidecar.unlink()
             client.download(assets[name + ".asc"], sidecar)
-            signer.verify(payload)
+            try:
+                signer.verify(payload)
+            except ValueError as error:
+                raise ValueError(
+                    f"Release {release['id']} could not verify {name + '.asc'!r}. {error} "
+                    "Check the asset against the trusted release build and supply its release signature. "
+                    "See docs/signatures.md."
+                ) from None
             sidecar.unlink()
             print(f"Verified {name!r} for release {release['id']}", flush=True)
 
@@ -108,4 +115,7 @@ def main(target):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    try:
+        main(sys.argv[1])
+    except ValueError as error:
+        sys.exit(str(error))
