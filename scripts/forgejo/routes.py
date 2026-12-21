@@ -1,0 +1,82 @@
+"""Run the native workflow's portable checks, optionally followed by real Android."""
+
+from native import find_step, use_installed_tools
+
+
+def route_job(jobs, emulator):
+    job = jobs["route"]
+    steps = job["steps"]
+
+    verifier = find_step(job, "Test the verifier and worker failure cases")
+    if not emulator:
+        # These tests drive the TLS/SOCKS server and JS workers on Linux.
+        # Do not report a passing Android matrix entry without a device.
+        return {
+            "name": "Route verifier and workers",
+            "runs-on": "ubuntu-24.04",
+            "defaults": job["defaults"],
+            "timeout-minutes": job["timeout-minutes"],
+            "steps": [steps[0], verifier],
+        }
+
+    job["strategy"]["matrix"]["platform"] = ["android"]
+    # The prepared VM owns its toolchains, KVM permissions and trust store.
+    # Keep the workflow's version selection, build and device checks.
+    steps[:] = [
+        step
+        for step in steps
+        if step.get("if")
+        not in {
+            "runner.os == 'macOS'",
+            "matrix.platform == 'ios'",
+            "matrix.platform == 'windows' || matrix.platform == 'macos'",
+            "failure() && matrix.platform == 'ios' && env.SIMULATOR != ''",
+            "always() && matrix.platform == 'windows'",
+        }
+    ]
+    rust = find_step(job, "Install Rust for the wallet shell")
+    build = find_step(job, "Build Android emulator wallet shell")
+    use_installed_tools(rust, "rustup toolchain install ")
+    use_installed_tools(
+        build, "sudo apt-get update", "sudo apt-get install ", "sdkmanager ", "rustup target add "
+    )
+
+    build["run"] = r"""[[ -r /dev/kvm && -w /dev/kvm ]] ||
+  { echo "Android routes require access to /dev/kvm" >&2; exit 1; }
+[[ -x "$ANDROID_HOME/emulator/emulator" && -d "$ANDROID_HOME/${ROUTE_IMAGE//;/\/}" ]] ||
+  { echo "Install the Android emulator and $ROUTE_IMAGE first" >&2; exit 1; }
+command -v rsvg-convert
+""" + build["run"]
+
+    # Every adb call, including server.py's reverse removal, must target only
+    # the disposable AVD. Refuse to reuse a running emulator on the same port.
+    job["env"]["ANDROID_SERIAL"] = "emulator-5554"
+    boot = find_step(job, "Boot Android emulator and install test APK")
+    for marker, local in (
+        (
+            'sudo setfacl -m "u:$(id -un):rw" /dev/kvm',
+            """devices=$(adb devices)
+if grep -q "^${ANDROID_SERIAL}[[:space:]]" <<< "$devices"; then
+  echo "$ANDROID_SERIAL is already in use" >&2
+  exit 1
+fi""",
+        ),
+        ("-avd route ", '-avd route -port "${ANDROID_SERIAL#emulator-}" '),
+        ("emulator=$!", 'emulator=$!\necho "$emulator" > "$RUNNER_TEMP/route-emulator.pid"'),
+    ):
+        if boot["run"].count(marker) != 1:
+            raise ValueError(f"Review the native-routes.yml emulator command containing {marker!r}")
+        boot["run"] = boot["run"].replace(marker, local)
+    find_step(job, "Exercise Direct, interrupt SOCKS, and observe both transports")
+    report = find_step(job, "Report Android startup errors")
+    report["run"] = '[[ -f "$RUNNER_TEMP/route-emulator.pid" ]] || exit 0\n' + report["run"]
+    steps.append(
+        {
+            "name": "Stop the route emulator",
+            "if": "always()",
+            "run": """if [[ -f "$RUNNER_TEMP/route-emulator.pid" ]]; then
+  kill "$(cat "$RUNNER_TEMP/route-emulator.pid")" 2>/dev/null || true
+fi""",
+        }
+    )
+    return job

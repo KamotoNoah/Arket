@@ -1,6 +1,10 @@
 # Root hidden directories are private workspaces unless shared explicitly.
 /.*/
 !/.github/
+!/.forgejo/
+/.forgejo/*
+!/.forgejo/workflows/
+/.runner
 .local/
 .work/
 .idea/

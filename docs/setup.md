@@ -10,6 +10,7 @@ For a walkthrough of the app, see [Your first trade](../web/src/help/guides/star
 | Deploy a market | [Pinned package](#build-and-run-the-app-bundle) and a separate database for the selected network |
 
 - [Local development and tests](#local-development)
+- [Linux checks with Forgejo Runner](forgejo.md)
 - [Ports and frontend tools](#ports-and-frontend-tools)
 - [Telegram alerts](#telegram-alerts)
 - [Pinned browser releases](#build-a-pinned-browser-release)

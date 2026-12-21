@@ -1,0 +1,187 @@
+"""Exercise the standalone plans against the checked-in workflows."""
+
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import run
+import workflows
+
+
+def job(phase, offline=False):
+    return workflows.workflow(phase, offline)["jobs"][phase]
+
+
+def shell(phase, offline=False):
+    return "\n".join(step.get("run", "") for step in job(phase, offline)["steps"])
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_only_checkout_runs_as_an_action(self):
+        for phase in sorted({p for phases in workflows.plan().values() for p in phases}):
+            with self.subTest(phase=phase):
+                doc = workflows.workflow(phase, False)
+                self.assertEqual(doc["on"], ["push"])
+                self.assertEqual(list(doc["jobs"]), [phase])
+                steps = doc["jobs"][phase]["steps"]
+                self.assertRegex(steps[0]["uses"], r"^actions/checkout@[a-f0-9]{40}$")
+                self.assertIs(steps[0]["with"]["persist-credentials"], False)
+                self.assertTrue(all("run" in step and "uses" not in step for step in steps[1:]))
+                self.assertNotRegex(
+                    json.dumps(doc),
+                    r"secrets\.|github\.token|gh api|sudo |release-signing|signatures.py release",
+                )
+        for action in (
+            {"uses": "third-party/action@v1"},
+            {
+                "uses": "./.github/actions/signed-artifact",
+                "with": {"name": "upload", "directory": "output", "mode": "release"},
+            },
+        ):
+            with self.assertRaises(ValueError):
+                workflows.adapt(action, False)
+
+    def test_real_check_commands_and_every_shard(self):
+        self.assertIn("npm run package", shell("build"))
+        self.assertIn("./scripts/check.sh --ci-core", shell("core"))
+        self.assertIn("node scripts/test-web-release.mjs", shell("acceptance"))
+        original = workflows.jobs("checks")["playwright"]
+        shards = original["strategy"]["matrix"]["shard"]
+        phases = workflows.plan()["checks"][2:-1]
+        self.assertEqual([job(p)["strategy"]["matrix"]["shard"] for p in phases], [[s] for s in shards])
+        for phase in phases:
+            step = job(phase)["steps"][-1]
+            self.assertEqual(step, original["steps"][-1])
+            self.assertIn('--shard="$SHARD"', step["run"])
+
+    def test_offline_keeps_tests_and_vet_without_online_audits(self):
+        online, offline = shell("core"), shell("core", True)
+        for cmd in ("npm audit", "govulncheck", "playwright install"):
+            self.assertIn(cmd, online)
+            self.assertNotIn(cmd, offline)
+        for cmd in ("go vet ./...", "check.sh --ci-core", "chromium.launch()"):
+            self.assertIn(cmd, offline)
+        self.assertIn("node scripts/dependency-watch.mjs", shell("watch"))
+        self.assertNotIn("node scripts/dependency-watch.mjs", shell("watch", True))
+        self.assertIn("dependency-watch.test.mjs", shell("watch", True))
+
+    def test_linux_and_android_use_the_selected_network_and_signed_assets(self):
+        for network in ("mainnet", "mutinynet"):
+            assets = job(f"assets-{network}")["steps"][-1]
+            for platform, build in (("linux", "build_linux_desktop"), ("android", "native-android.sh")):
+                phase = f"{platform}-{network}"
+                package = job(phase)
+                self.assertEqual(
+                    package["strategy"]["matrix"], {"network": [network], "platform": [platform]}
+                )
+                (restore,) = [s for s in package["steps"] if s.get("name") == "Restore and verify"]
+                self.assertEqual(restore["env"]["NAME"], assets["env"]["NAME"])
+                self.assertIn(build, shell(phase))
+                self.assertIn("verify-ci", package["steps"][-1]["run"])
+
+    def test_portable_routes_do_not_claim_an_emulator(self):
+        portable = shell("routes")
+        self.assertIn("native/tests/route/test_server.py", portable)
+        self.assertIn("native-route-*.test.mjs", portable)
+        self.assertNotIn("adb ", portable)
+        self.assertEqual(job("android-route")["strategy"]["matrix"], {"platform": ["android"]})
+        android = shell("android-route")
+        for cmd in (
+            "tests/route/android-build.sh",
+            "avdmanager create avd",
+            "adb install",
+            "route/server.py",
+        ):
+            self.assertIn(cmd, android)
+
+    def test_transfer_rejects_tampering_after_a_valid_restore(self):
+        upload = job("build")["steps"][-1]
+        (restore,) = [s for s in job("core")["steps"] if s.get("name") == "Restore and verify"]
+        self.assertEqual(upload["env"]["NAME"], restore["env"]["NAME"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "preview").mkdir()
+            (root / "preview/package").write_bytes(b"verified bytes")
+
+            def transfer(step, directory):
+                env = {
+                    "PATH": os.environ["PATH"],
+                    "HOME": tmp,
+                    "TRANSFER": tmp,
+                    "NAME": "artifact",
+                    "DIRECTORY": str(root / directory),
+                }
+                return subprocess.run(
+                    ["bash", "-ec", step["run"]],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
+
+            transfer(upload, "preview").check_returncode()
+            self.assertTrue((root / "artifact/package.asc").is_file())
+            transfer(restore, "good").check_returncode()
+            self.assertEqual((root / "good/package").read_bytes(), b"verified bytes")
+            (root / "artifact/package").write_bytes(b"tampered")
+            bad = transfer(restore, "bad")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("signature does not match the file", bad.stderr)
+
+    def test_acceptance_requires_complete_current_receipts(self):
+        rev = "abc offline"
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            required = workflows.plan()["checks"][:-1]
+            for phase in required:
+                (state / phase).write_text(rev)
+            run.check_prerequisites("acceptance", state, rev)
+            for phase in required:
+                (state / phase).unlink()
+                with self.subTest(missing=phase), self.assertRaises(ValueError):
+                    run.check_prerequisites("acceptance", state, rev)
+                (state / phase).write_text(rev)
+            for stale in ("def offline", "abc online"):
+                (state / "playwright-1").write_text(stale)
+                with self.assertRaises(ValueError):
+                    run.check_prerequisites("acceptance", state, rev)
+            (state / "assets-mainnet").write_text(rev)
+            with self.assertRaises(ValueError):
+                run.check_prerequisites("linux-mutinynet", state, rev)
+
+    def test_exec_drops_credentials_and_requires_real_job_success(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("subprocess.Popen") as popen,
+            patch.dict(os.environ, GH_TOKEN="token", GPG_PRIVATE_KEY="key", SSH_AUTH_SOCK="socket"),
+            patch("sys.stdout", new=io.StringIO()),
+        ):
+            doc = {"jobs": {"core": {"steps": [{"run": "true"}]}}}
+            proc = popen.return_value.__enter__.return_value
+            proc.wait.return_value = 0
+
+            def result(**fields):
+                return json.dumps({"jobID": "core", "msg": "ok", "dryrun": False, **fields})
+
+            success = result(jobResult="success")
+            step = result(stage="Main", stepResult="success", stepNumber=0)
+            for events in (
+                [step, result(jobResult="success", dryrun=True)],
+                [step, result(jobID="build", jobResult="success")],
+                [success],
+            ):
+                proc.stdout = events
+                with self.assertRaises(RuntimeError):
+                    run.execute("core", doc, Path(tmp) / "repo", Path(tmp))
+            proc.stdout = [step, success]
+            run.execute("core", doc, Path(tmp) / "repo", Path(tmp))
+            env = popen.call_args.kwargs["env"]
+            self.assertEqual(env["HOME"], str(Path(tmp) / "runner"))
+            self.assertIn("HOME=" + os.environ["HOME"], popen.call_args.args[0])
+            self.assertFalse({"GH_TOKEN", "GPG_PRIVATE_KEY", "SSH_AUTH_SOCK"} & env.keys())

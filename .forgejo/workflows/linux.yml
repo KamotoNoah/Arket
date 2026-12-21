@@ -1,0 +1,58 @@
+name: Linux qualification
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Checks or disposable package builds
+        type: choice
+        options: [checks, linux, android, native, all, routes, android-route, signatures, watch]
+        default: checks
+        required: true
+
+jobs:
+  test:
+    # Dedicated single-use Linux worker. Never put a personal workstation
+    # or a release-signing runner behind this label.
+    runs-on: arket-linux
+    timeout-minutes: 900
+    env:
+      PROFILE: ${{ inputs.profile }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Test the workflow adapter
+        run: python3 -B -m unittest discover -s scripts/forgejo
+      - name: Run the selected checks
+        shell: bash
+        run: python3 -B scripts/forgejo/run.py --output "$RUNNER_TEMP/results" -- "$PROFILE"
+      - name: Collect only verified test packages
+        id: collect
+        shell: bash
+        run: |
+          expected=()
+          case "$PROFILE" in
+            checks|all) expected+=("ci-fixtures-$GITHUB_SHA") ;;
+          esac
+          case "$PROFILE" in
+            linux|android) expected+=(candidate-{mainnet,mutinynet}-"$PROFILE") ;;
+            native|all) expected+=(candidate-{mainnet,mutinynet}-{linux,android}) ;;
+          esac
+          if (( ${#expected[@]} == 0 )); then exit 0; fi
+          mkdir "$RUNNER_TEMP/packages"
+          for name in "${expected[@]}"; do
+            dir="$RUNNER_TEMP/results/$name"
+            python3 .github/actions/signed-artifact/signatures.py verify-ci "$dir"
+            test "$(cat "$dir/COMMIT")" = "$GITHUB_SHA"
+            (cd "$dir" && sha256sum --check SHA256SUMS)
+            mv "$dir" "$RUNNER_TEMP/packages/"
+          done
+          echo "found=true" >> "$GITHUB_OUTPUT"
+      - name: Save test packages and their detached signatures
+        if: steps.collect.outputs.found == 'true'
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # Forgejo v4
+        with:
+          name: disposable-${{ github.sha }}
+          path: ${{ runner.temp }}/packages/
+          retention-days: 1
+          if-no-files-found: error
