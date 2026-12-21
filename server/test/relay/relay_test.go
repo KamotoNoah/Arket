@@ -53,7 +53,8 @@ func startNative(t *testing.T, path string, options ...string) (string, func()) 
 		})
 	}
 	t.Cleanup(stop)
-	limit := time.Now().Add(5 * time.Second)
+	// Allow the launcher's ten-second EOSE deadline plus process startup.
+	limit := time.Now().Add(15 * time.Second)
 	for time.Now().Before(limit) {
 		if raw, err := os.ReadFile(ready); err == nil && len(raw) > 0 {
 			return string(raw), stop

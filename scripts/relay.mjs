@@ -6,11 +6,11 @@ import {createServer} from 'node:net';
 import {spawn} from 'node:child_process';
 import WebSocket from 'ws';
 
-function probeRelay(url){
+function probeRelay(url,timeout){
  return new Promise((resolve,reject)=>{
   const ws=new WebSocket(url),id='arket-ready';
   const finish=error=>{clearTimeout(timer);ws.removeAllListeners();ws.on('error',()=>{});ws.terminate();error?reject(error):resolve();};
-  const timer=setTimeout(()=>finish(Error('Relay readiness did not return EOSE.')),200);
+  const timer=setTimeout(()=>finish(Error('Relay readiness did not return EOSE.')),timeout);
   ws.on('error',finish);ws.on('close',()=>finish(Error('Relay closed before readiness.')));
   ws.on('open',()=>ws.send(JSON.stringify(['REQ',id,{ids:['0'.repeat(64)],limit:1}])));
   ws.on('message',raw=>{try{const m=JSON.parse(raw);if(m[0]==='EOSE'&&m[1]===id)finish();}catch{}});
@@ -50,11 +50,14 @@ const binary=v.binary.includes('/')?realpathSync(v.binary):v.binary;
 const child=spawn(binary,['--config',config,'relay'],{stdio:'inherit',cwd:'/'});
 for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>child.kill(signal));
 const exited=new Promise(resolve=>{child.once('error',error=>{console.error(error.message);resolve(1);});child.once('exit',(code,signal)=>resolve(code??(signal?1:0)));});
-let ready=false;
-for(let attempt=0;attempt<50&&!ready;attempt++){
- if(child.exitCode!==null)break;
- try{await probeRelay(localURL);ready=true;}catch{await new Promise(r=>setTimeout(r,50));}
+// Connection refusals can be immediate. Bound startup by elapsed time, within
+// the 15s fixture and 20s acceptance limits, and still require a matching EOSE.
+const deadline=performance.now()+10_000;
+let ready=false,lastError;
+while(child.pid&&child.exitCode===null&&child.signalCode===null&&performance.now()<deadline){
+ try{await probeRelay(localURL,Math.min(1000,deadline-performance.now()));ready=true;break;}
+ catch(error){lastError=error;await new Promise(r=>setTimeout(r,50));}
 }
-if(!ready){child.kill('SIGTERM');throw Error('Stock strfry readiness failed.');}
+if(!ready){child.kill('SIGTERM');throw Error('Stock strfry readiness failed.',{cause:lastError});}
 if(v['ready-file'])writeFileSync(v['ready-file'],localURL,{mode:0o600});
 process.exitCode=await exited;
