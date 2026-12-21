@@ -15,12 +15,14 @@ Use the [local setup guide](docs/setup.md#local-development) and test with synth
 
 ## Updating dependencies
 
+[Dependabot](.github/dependabot.yml) proposes weekly patch and minor updates for npm, Cargo, GitHub Actions and Docker Compose. Review major upgrades and Go dependency changes manually.
+
 After changing Go dependencies, run `go mod tidy` and `go mod verify` in `server/`. Commit changes to `go.mod` and `go.sum` together. CI checks the module graph and verifies the downloaded modules.
 
 The [weekly dependency watch](.github/workflows/dependency-watch.yml) keeps one GitHub issue for Nostr revisions, compatible TypeScript majors and OSV advisories on the three watched packages. Run `node scripts/dependency-watch.mjs` after `npm ci` to see the same report locally without writing to GitHub.
 
 - **Nostr** — Run `node scripts/nostr-upstream.mjs <version>` to check how the [subscription patch](patches/nostr-subscription.patch) applies. Review the upstream change before updating the [pin](patches/nostr-subscription.json), `server/go.mod` and the patched subset under `server/third_party/nostr`. Run the script without arguments to verify the upstream checksum, patched tree and subset. Run the [offline Go checks](docs/setup.md#tests), including the close-during-dispatch regression test against the patched client.
-- **TypeScript** — [Dependabot](.github/dependabot.yml) skips routine major updates. Review the compiler and `openapi-typescript` together. Check the new pair with `npm ci`, `npm run generate` and `npm run typecheck`.
+- **TypeScript** — Review the compiler and `openapi-typescript` together. Check the new pair with `npm ci`, `npm run generate` and `npm run typecheck`.
 
 ## Qualifying a release
 

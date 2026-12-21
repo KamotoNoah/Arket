@@ -47,11 +47,8 @@ class ReleaseAssets(unittest.TestCase):
         endpoint, *args = command[2:]
         if endpoint.endswith("?per_page=100"):
             self.assertEqual(args, ["--paginate", "--slurp"])
-            if endpoint == self.base + "?per_page=100":
-                result = [[{"id": 11, "draft": True}], [self.release]]
-            else:
-                self.assertEqual(endpoint, self.base + "/42/assets?per_page=100")
-                result = [[asset] for asset, _ in self.assets.values()]
+            self.assertEqual(endpoint, self.base + "/42/assets?per_page=100")
+            result = [[asset] for asset, _ in self.assets.values()]
         elif endpoint == self.base + "/42":
             result = self.release
         elif endpoint.startswith(self.base + "/assets/"):
@@ -75,10 +72,8 @@ class ReleaseAssets(unittest.TestCase):
         self.add(name, b"\0\x80\xff")
         self.run_job()
         self.assertEqual(self.downloads, [name, name + ".asc"])
-        self.run_job("missing")
-        self.assertEqual(len(self.downloads), 2)
         self.add("SHA256SUMS", b"more bytes")
-        self.run_job("missing")
+        self.run_job()
         self.release["prerelease"] = False
         self.run_job()
         self.assertEqual(self.uploads, [name + ".asc", "SHA256SUMS.asc"])
@@ -92,21 +87,12 @@ class ReleaseAssets(unittest.TestCase):
             self.run_job()
         self.assertEqual(self.uploads, [])
 
-    def test_broken_older_release_does_not_block_other_releases(self):
-        older = {"id": 41, "draft": False, "immutable": True}
-        pages = releases.GitHub.pages
-
-        def multiple(client, endpoint):
-            if endpoint == self.base:
-                return [older, self.release]
-            if endpoint == self.base + "/41/assets":
-                return [{"name": "old", "state": "uploaded"}]
-            return pages(client, endpoint)
-
-        self.add("binary", b"payload")
-        with patch.object(releases.GitHub, "pages", multiple), self.assertRaises(ExceptionGroup):
-            self.run_job("missing")
-        self.assertEqual(self.uploads, ["binary.asc"])
+    def test_requires_one_numeric_release_id_before_contacting_github(self):
+        with patch.object(releases, "GitHub") as client:
+            for target in ("", "missing", "0", "-1", "42/assets"):
+                with self.subTest(target=target), self.assertRaisesRegex(ValueError, "numeric release ID"):
+                    self.run_job(target)
+            client.assert_not_called()
 
     def test_corrupt_remote_signature_fails_verification(self):
         self.add("binary", b"payload")

@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
-from subprocess import CalledProcessError, PIPE, run
+from subprocess import PIPE, run
 import sys
 import tempfile
 from urllib.parse import quote
@@ -69,13 +69,11 @@ def inventory(client, endpoint):
     return assets
 
 
-def process(client, release, signer, missing_only):
+def process(client, release, signer):
     endpoint = f"{client.base}/{int(release['id'])}/assets"
     assets = inventory(client, endpoint)
     files = [name for name in assets if not name.endswith(".asc")]
     missing = {name for name in files if name + ".asc" not in assets}
-    if missing_only and not missing:
-        return
     if missing and release.get("immutable"):
         raise ValueError(f"Release {release['id']} is immutable. Sign the draft before publishing.")
 
@@ -101,28 +99,12 @@ def process(client, release, signer, missing_only):
 
 
 def main(target):
+    if not re.fullmatch("[1-9][0-9]*", target):
+        raise ValueError("Expected a numeric release ID")
     client = GitHub()
-    if target == "missing":
-        releases = [r for r in client.pages(client.base) if not r["draft"]]
-    elif re.fullmatch("[1-9][0-9]*", target):
-        releases = [client.api(f"{client.base}/{target}")]
-    else:
-        raise ValueError("Expected a numeric release ID or 'missing'")
-    if not releases:
-        return
-    errors = []
+    release = client.api(f"{client.base}/{target}")
     with signatures.release_signer() as signer:
-        for release in releases:
-            try:
-                process(client, release, signer, target == "missing")
-            except (ValueError, CalledProcessError) as error:
-                if target != "missing":
-                    raise
-                # A historical immutable or invalid release shouldn't block later ones.
-                error.add_note(f"Release {release['id']}")
-                errors.append(error)
-    if errors:
-        raise ExceptionGroup("Failed to process all releases", errors)
+        process(client, release, signer)
 
 
 if __name__ == "__main__":

@@ -6,23 +6,12 @@ updates:
       - /native/cli
     schedule:
       interval: weekly
+    open-pull-requests-limit: 1
     ignore:
-      # dependency-watch checks new compiler majors against the generator's peer range.
-      - dependency-name: typescript
+      - dependency-name: "*"
         update-types: ["version-update:semver-major"]
     groups:
       npm-minor-and-patch:
-        update-types: [minor, patch]
-
-  - package-ecosystem: gomod
-    directory: /server
-    schedule:
-      interval: weekly
-    ignore:
-      # dependency-watch checks our patched replacement and reports advisories.
-      - dependency-name: fiatjaf.com/nostr
-    groups:
-      go-minor-and-patch:
         update-types: [minor, patch]
 
   - package-ecosystem: cargo
@@ -31,6 +20,10 @@ updates:
       - /native/ios/tor-native
     schedule:
       interval: weekly
+    open-pull-requests-limit: 1
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       rust-minor-and-patch:
         update-types: [minor, patch]
@@ -39,6 +32,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 1
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       actions-minor-and-patch:
         update-types: [minor, patch]
@@ -47,3 +44,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 1
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

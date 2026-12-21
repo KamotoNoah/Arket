@@ -8,21 +8,13 @@ on:
         description: Numeric GitHub release ID (can be a draft)
         type: string
         required: true
-  workflow_call:
-    inputs:
-      release_id:
-        type: string
-        required: true
-  # Catch late uploads and releases created using GITHUB_TOKEN.
-  schedule:
-    - cron: '27 3 * * *'
 permissions:
   contents: write
 jobs:
   sign:
     runs-on: ubuntu-24.04
     environment: release-signing
-    concurrency: release-signatures-${{ inputs.release_id || github.event.release.id || 'missing' }}
+    concurrency: release-signatures-${{ inputs.release_id || github.event.release.id }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -33,7 +25,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Verify existing signatures and publish missing ones
         env:
-          RELEASE_ID: ${{ inputs.release_id || github.event.release.id || 'missing' }}
+          RELEASE_ID: ${{ inputs.release_id || github.event.release.id }}
           GH_TOKEN: ${{ github.token }}
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}

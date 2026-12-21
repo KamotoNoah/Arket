@@ -44,21 +44,22 @@ Keep the primary private key offline when using a signing subkey. Publish the
 public key and fingerprint through a trusted channel. Keep private exports
 outside the checkout. A missing secret or mismatched fingerprint stops signing.
 
-The [release workflow](../.github/workflows/release-signatures.yml) handles
-published releases and prereleases. It verifies existing signatures before
-adding missing ones, then downloads and verifies each new signature. A daily
-check catches missing pairs on published releases, including late uploads and
-releases created by workflows using `GITHUB_TOKEN`. It also checks older releases
-for gaps. Reserve the `.asc` suffix for detached signatures.
+The [release workflow](../.github/workflows/release-signatures.yml) runs when
+a release or prerelease is published, edited or released. It verifies existing
+signatures before adding missing ones, then downloads and verifies each new
+signature. Reserve the `.asc` suffix for detached signatures.
+
+For late uploads or releases created using `GITHUB_TOKEN`, run **Verify and
+sign release assets** with the numeric release ID after uploading the files.
 
 For [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases),
 upload the assets to a draft first. Run **Verify and sign release assets** with
 the numeric release ID and wait for success before publishing. To find the ID,
 run `gh api repos/OWNER/REPO/releases --paginate --jq '.[] | [.id, .tag_name, .draft] | @tsv'`.
-An automated publisher can call the same workflow with `release_id` and
-`contents: write` before publishing. GitHub generates source archive links and
-Actions ZIP containers separately. Signatures cover the attached assets and
-the individual files inside Actions downloads.
+
+GitHub generates source archive links and Actions ZIP containers separately.
+Signatures cover the attached assets and the individual files inside Actions
+downloads.
 
 ## Add a workflow upload
 

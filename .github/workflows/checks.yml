@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: checks-${{ github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+
 jobs:
   acceptance:
     runs-on: ubuntu-24.04
@@ -50,6 +54,8 @@ jobs:
         run: npm audit --omit=dev
       - name: Vet Go code
         working-directory: server
+        env:
+          GOPROXY: "off"
         run: go vet ./...
       - name: Check Go dependencies
         working-directory: server
