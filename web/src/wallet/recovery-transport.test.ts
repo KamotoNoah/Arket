@@ -34,38 +34,48 @@ test("resume permits one early relay probe while refusal backoff and eventual re
  }finally{stop();replicas.close();key.fill(0);await a.close();await b.close();}
 });
 
-test("foreground wake redials a refused route at once while healthy routes keep their subscriptions",async()=>{
+test("foreground wake redials a refused route at once while healthy routes keep their subscriptions",async t=>{
  const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),replicas=new RecoveryReplicas([a.url,b.url],key),seen=new Set<string>();
  b.disconnectOnRead=true;
  const event=recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:"wake",revision:1,parent:null,payload:{}}).event;b.records.set(event.id,event);
- const stop=replicas.watch(event=>seen.add(event.id));
+ let refusals=0;
+ const stop=replicas.watch(event=>seen.add(event.id),undefined,()=>refusals++);
  try{
-  for(let i=0;i<100&&!b.reads.length;i++)await wait(10);assert.equal(b.reads.length,1);
+  await t.waitFor(()=>{assert.equal(a.eoses,1);assert.equal(refusals,1);});
   await wait(100);assert.equal(b.reads.length,1,"refusal backoff holds the next dial");
+  // Force the redial to arrive before the independent healthy socket's probe.
+  let releaseProbe!:()=>void;
+  const probe=new Promise<void>(resolve=>{releaseProbe=resolve;});
+  a.beforeMessage=()=>probe;
   const healthy=a.reads.length,started=performance.now();
   replicas.wake();
-  for(let i=0;i<40&&b.reads.length<2;i++)await wait(10);
-  assert.equal(b.reads.length,2);assert.ok(performance.now()-started<500);
+  await t.waitFor(()=>assert.equal(b.reads.length,2),{timeout:500});
+  assert.ok(performance.now()-started<500);
   // The healthy route is probed once with an impossible id; its subscription stays.
-  assert.equal(a.reads.length,healthy+1);assert.deepEqual(a.reads.at(-1)!.ids,["0".repeat(64)]);
+  releaseProbe();
+  await t.waitFor(()=>assert.equal(a.reads.length,healthy+1));
+  assert.deepEqual(a.reads.at(-1)!.ids,["0".repeat(64)]);
   b.disconnectOnRead=false;for(let i=0;i<350&&!seen.has(event.id);i++)await wait(10);
   assert.ok(seen.has(event.id));
  }finally{stop();replicas.close();key.fill(0);await a.close();await b.close();}
 });
 
-test("coordinator and backup sockets stay separate and resume probes only the failed route",async()=>{
+test("coordinator and backup sockets stay separate and resume probes only the failed route",async t=>{
  const f=await relayFixture(),b=await relayFixture(),pool=new SimplePool({enablePing:false,enableReconnect:false});
  const channel=new CoordinatorChannel({network:NETWORK,coordinator:COORDINATOR,service:getPublicKey(generateSecretKey()),relays:[f.url]},pool,false);
  const key=generateSecretKey(),replicas=new RecoveryReplicas([f.url,b.url],key),seen=new Set<string>();
  const stop=replicas.watch(event=>seen.add(event.id));
  try{
-  await wait(300);const idle={sockets:f.activeSockets,subscriptions:f.activeSubscriptions,req:f.reads.length,eose:f.eoses};assert.equal(idle.sockets,2);assert.equal(idle.subscriptions,2);
+  await t.waitFor(()=>{assert.equal(f.eoses,2);assert.equal(b.eoses,1);});
+  const idle={sockets:f.activeSockets,subscriptions:f.activeSubscriptions,req:f.reads.length,eose:f.eoses};assert.equal(idle.sockets,2);assert.equal(idle.subscriptions,2);
   for(let i=0;i<8;i++){channel.resume();replicas.resume();}await wait(30);assert.equal(f.reads.length,idle.req,"healthy sockets/subscriptions are retained");
   f.disconnectOnRead=true;f.disconnect();await wait(8500);
   f.disconnectOnRead=false;const started=performance.now(),reads=f.reads.length,healthy=b.reads.length;
   channel.resume();replicas.resume();
   for(let i=0;i<100&&f.reads.length===reads;i++)await wait(10);
-  assert.ok(f.reads.length>reads);assert.ok(performance.now()-started<1000);assert.equal(b.reads.length,healthy);
+  assert.ok(f.reads.length>reads);assert.ok(performance.now()-started<1000);
+  await t.waitFor(()=>{assert.equal(f.activeSockets,2);assert.equal(f.activeSubscriptions,2);});
+  assert.equal(b.reads.length,healthy);
   channel.close();const event=recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:"shared",revision:1,parent:null,payload:{}}).event;f.publish(event);
   for(let i=0;i<100&&!seen.has(event.id);i++)await wait(10);assert.ok(seen.has(event.id),"closing the channel cannot close backup sockets");
   console.info(JSON.stringify({fixture:"overlapping service/recovery route",idle,attemptsDuringFailure:reads-idle.req,resumeToReadMs:Math.round(performance.now()-started),healthyFollowups:b.reads.length-healthy}));
