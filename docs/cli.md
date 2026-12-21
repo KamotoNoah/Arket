@@ -172,3 +172,9 @@ To access one private profile, have a trusted launcher supply an inherited passw
 ```sh
 bash -ec 'source scripts/test-services.sh; start_test_services; build_boarding_fixture; npm run test:cli'
 ```
+
+On Linux the test runner first tries sandboxed Chromium. If Playwright reports
+a sandbox startup failure, the runner warns and permits unsandboxed Chromium
+only for temporary profiles inside that test run. Use trusted fixtures on an
+isolated runner. This exception is disabled when `ARKET_WEB_RELEASE` is set.
+Normal CLI, TUI and MCP wallet sessions always require the sandbox.

@@ -51,6 +51,20 @@ test("storage and browser failures are distinct from contention and leave the pr
   (await claimProfile(path,"MCP")).close();
 });
 
+test("a wallet sandbox failure releases its lock without retrying unsandboxed",async t=>{
+  const path=directory(t);
+  const {chromium}=await import("@playwright/test");
+  const launch=t.mock.method(chromium,"launchPersistentContext",async()=>{
+    throw Error("Chromium sandboxing failed!");
+  });
+  await assert.rejects(browserFactory(deployment())(path),{code:"BROWSER_UNAVAILABLE",message:/sandbox/});
+  assert.equal(launch.mock.callCount(),1);
+  const options=launch.mock.calls[0].arguments[1];
+  assert.equal(options?.chromiumSandbox,true);
+  assert.ok(!options.args?.includes("--no-sandbox"));
+  (await claimProfile(path,"MCP")).close();
+});
+
 test("simultaneous imports under distinct names publish one wallet", {timeout:15_000},async t=>{
   const root=directory(t);
   const workers=["first","second","third"].map(name=>{

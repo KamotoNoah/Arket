@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "cli": "node ./arket-cli",
-    "test:cli": "tsc -p cli/tsconfig.json && node --import tsx --test --test-concurrency=2 'cli/*.test.ts'",
+    "test:cli": "tsc -p cli/tsconfig.json && node --import tsx --test --test-global-setup=./scripts/cli-test-setup.ts --test-concurrency=2 'cli/*.test.ts'",
     "lab": "cd server && go run ./cmd/arket -trade-lab",
     "dev": "vite --config web/vite.config.ts",
     "preview": "vite preview --config web/vite.config.ts",
