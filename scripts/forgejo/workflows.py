@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 from routes import route_job
 
-from native import native_job
+from native import find_step, native_job
 
 ACTIONS = Path(".github/actions")
 WORKFLOWS = Path(".github/workflows")
@@ -38,13 +38,14 @@ def plan():
         "fast": ["fast"],
         "checks": checks,
         "routes": ["routes"],
+        "cross": ["cross"],
         "android-route": ["android-route"],
         "signatures": ["signatures"],
         "watch": ["watch"],
         "linux": [p for p in packages if not p.startswith("android-")],
         "android": [p for p in packages if not p.startswith("linux-")],
         "native": packages,
-        "all": ["fast", "routes", *checks, *packages, "watch"],
+        "all": ["fast", "routes", "cross", *checks, *packages, "watch"],
     }
 
 
@@ -54,6 +55,18 @@ def select(phase, offline):
         return native_job(jobs("native"), name, part)
     if phase in ("routes", "android-route"):
         return route_job(jobs("native-routes"), phase == "android-route")
+    if phase == "cross":
+        core = jobs("checks")["core"]
+        return {
+            "name": "Native route fixtures in Linux Chromium",
+            "timeout-minutes": 15,
+            "steps": [
+                core["steps"][0],
+                find_step(core, "Install dependencies"),
+                find_step(core, "Install browser for acceptance"),
+                {"name": "Check Windows, macOS and iOS fixtures", "run": "bash scripts/forgejo/cross.sh"},
+            ],
+        }
     if phase == "fast":
         job = read(Path(".forgejo/workflows/fast-checks.yaml"))["jobs"]["wallet"]
         job.pop("container")

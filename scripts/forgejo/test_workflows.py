@@ -99,6 +99,19 @@ class WorkflowTests(unittest.TestCase):
         ):
             self.assertIn(cmd, android)
 
+    def test_cross_uses_linux_chromium_and_no_native_artifacts(self):
+        self.assertIn("cross", workflows.plan()["all"])
+        for offline in (True, False):
+            cross = job("cross", offline)
+            self.assertEqual(cross["runs-on"], "ubuntu-24.04")
+            self.assertNotIn("strategy", cross)
+            commands = shell("cross", offline)
+            self.assertIn("npm ci", commands)
+            self.assertIn("chromium.launch()", commands)
+            self.assertEqual("playwright install" in commands, not offline)
+            self.assertIn("bash scripts/forgejo/cross.sh", commands)
+            self.assertNotIn("signatures.py", commands)
+
     def test_transfer_rejects_tampering_after_a_valid_restore(self):
         upload = job("build")["steps"][-1]
         (restore,) = [s for s in job("core")["steps"] if s.get("name") == "Restore and verify"]
@@ -137,23 +150,59 @@ class WorkflowTests(unittest.TestCase):
     def test_acceptance_requires_complete_current_receipts(self):
         rev = "abc offline"
         with tempfile.TemporaryDirectory() as tmp:
-            state = Path(tmp)
+            state = Path(tmp) / ".passed"
+            state.mkdir()
+            preview = Path(tmp) / "ci-preview-abc"
+            preview.mkdir()
+            (preview / "package").write_bytes(b"preview")
+            (preview / "package.asc").write_bytes(b"first signature")
+            context = run.receipt_context("build", state, rev)
             required = workflows.plan()["checks"][:-1]
             for phase in required:
-                (state / phase).write_text(rev)
+                (state / phase).write_text(f"{phase} {context}")
             run.check_prerequisites("acceptance", state, rev)
             for phase in required:
                 (state / phase).unlink()
                 with self.subTest(missing=phase), self.assertRaises(ValueError):
                     run.check_prerequisites("acceptance", state, rev)
-                (state / phase).write_text(rev)
+                (state / phase).write_text(f"{phase} {context}")
             for stale in ("def offline", "abc online"):
-                (state / "playwright-1").write_text(stale)
+                (state / "playwright-1").write_text("playwright-1 " + context.replace(rev, stale))
                 with self.assertRaises(ValueError):
                     run.check_prerequisites("acceptance", state, rev)
-            (state / "assets-mainnet").write_text(rev)
+            # Another build of the same revision can have identical payloads.
+            (preview / "package.asc").write_bytes(b"second signature")
+            with self.assertRaises(ValueError):
+                run.check_prerequisites("core", state, rev)
+            current = run.receipt_context("build", state, rev)
+            for phase in required:
+                (state / phase).write_text(f"{phase} {current}")
+            for phase in ("core", "playwright-1"):
+                (state / phase).write_text(f"{phase} {context}")
+                with self.subTest(stale=phase), self.assertRaises(ValueError):
+                    run.check_prerequisites("acceptance", state, rev)
+                (state / phase).write_text(f"{phase} {current}")
+
+    def test_native_jobs_require_the_exact_assets_for_their_network(self):
+        rev = "abc offline"
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / ".passed"
+            state.mkdir()
+            for network in ("mainnet", "mutinynet"):
+                assets = Path(tmp) / f"native-assets-{network}"
+                assets.mkdir()
+                (assets / "assets.tgz").write_bytes(b"same archive")
+            main = run.receipt_context("assets-mainnet", state, rev)
+            (state / "assets-mainnet").write_text(f"assets-mainnet {main}")
+            (state / "assets-mutinynet").write_text(f"assets-mutinynet {main}")
             with self.assertRaises(ValueError):
                 run.check_prerequisites("linux-mutinynet", state, rev)
+            for platform in ("linux", "android"):
+                self.assertEqual(run.check_prerequisites(f"{platform}-mainnet", state, rev), main)
+            (Path(tmp) / "native-assets-mainnet/assets.tgz").write_bytes(b"changed archive")
+            for platform in ("linux", "android"):
+                with self.assertRaises(ValueError):
+                    run.check_prerequisites(f"{platform}-mainnet", state, rev)
 
     def test_exec_drops_credentials_and_requires_real_job_success(self):
         with (

@@ -2,6 +2,7 @@
 """Execute reviewed Linux jobs with Forgejo Runner, without a server or a push."""
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -10,6 +11,26 @@ import tempfile
 from pathlib import Path
 
 from workflows import plan, workflow
+
+
+def receipt_context(producer, state, revision):
+    """Identify one signed transfer, including its disposable key and signatures."""
+    if producer == "build":
+        name = "ci-preview-" + revision.split()[0]
+    elif producer.startswith("assets-"):
+        name = "native-" + producer
+    else:
+        return revision
+    directory = state.parent / name
+    files = sorted(directory.iterdir()) if directory.is_dir() and not directory.is_symlink() else []
+    if not files or any(path.is_symlink() or not path.is_file() for path in files):
+        raise ValueError(f"Missing or invalid transfer: {name}")
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(os.fsencode(path.name) + b"\0")
+        with path.open("rb") as stream:
+            digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return f"{revision} {name} {digest.hexdigest()}"
 
 
 def check_prerequisites(phase, state, revision):
@@ -21,10 +42,14 @@ def check_prerequisites(phase, state, revision):
         required = ["build"]
     elif phase.startswith(("linux-", "android-")) and phase != "android-route":
         required = ["assets-" + phase.split("-", 1)[1]]
+    if not required:
+        return None
+    context = receipt_context(required[0], state, revision)
     for job in required:
         receipt = state / job
-        if not receipt.is_file() or receipt.read_text() != revision:
-            raise ValueError(f"{phase} requires a successful {job} for this revision and mode")
+        if not receipt.is_file() or receipt.read_text() != f"{job} {context}":
+            raise ValueError(f"{phase} requires a successful {job} for this revision, mode and transfer")
+    return context
 
 
 def snapshot(path, commit):
@@ -175,11 +200,15 @@ def main():
         snapshot(source, sha)
         os.chdir(source)
         for phase in [args.stage] if args.stage else plan()[args.profile]:
-            check_prerequisites(phase, state, revision)
             receipt = state / phase
             receipt.unlink(missing_ok=True)
+            context = check_prerequisites(phase, state, revision)
             execute(phase, workflow(phase, args.offline), source, output)
-            receipt.write_text(revision)
+            if context is None:
+                context = receipt_context(phase, state, revision)
+            elif context != check_prerequisites(phase, state, revision):
+                raise ValueError(f"{phase}: signed inputs changed while running")
+            receipt.write_text(f"{phase} {context}")
 
 
 if __name__ == "__main__":

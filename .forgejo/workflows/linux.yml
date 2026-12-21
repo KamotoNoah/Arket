@@ -5,7 +5,7 @@ on:
       profile:
         description: Checks or disposable package builds
         type: choice
-        options: [checks, linux, android, native, all, routes, android-route, signatures, watch]
+        options: [checks, linux, android, native, all, routes, cross, android-route, signatures, watch]
         default: checks
         required: true
 

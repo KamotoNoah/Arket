@@ -30,19 +30,33 @@ python3 .github/actions/signed-artifact/signatures.py verify-ci "$out/results/ci
 | `fast` | Verify the SDK, typecheck the wallet and run focused tests |
 | `checks` | Build a signed preview, run core, CLI, integration and every browser shard, then exercise the release bundles |
 | `routes` | Test the SOCKS verifier and probe workers on Linux |
+| `cross` | Cross-compile the desktop route helpers and exercise the Windows, macOS and iOS route fixtures in Linux Chromium |
 | `linux`, `android`, `native` | Build both network editions for the selected platform or both platforms, with example service descriptors |
 | `android-route` | Build the test APK, boot a real emulator, interrupt SOCKS and require recovery |
 | `signatures` | Test signing, preview restoration and the release API with disposable keys and fixtures |
 | `watch` | Run a read-only dependency scan and print findings |
-| `all` | Fast checks, routing harness, full checks, native packages and dependency scan. Full checks include the signature suite. Run `android-route` separately on a KVM worker. |
+| `all` | Fast checks, `routes`, `cross`, full checks, native packages and dependency scan. Full checks include the signature suite. Run `android-route` separately on a KVM worker. |
 
 For packages, prepare rustup, Rust, Cargo, rsync, librsvg (`rsvg-convert`) and the [platform build dependencies](setup.md#installed-app-packages). Linux needs patchelf and development files for WebKitGTK 4.1, librsvg and Ayatana AppIndicator. Android needs unzip, JDK 21 (`JAVA_HOME_21_X64`), `ANDROID_HOME`, NDK 28.2.13676358, build tools 36.0.0, platforms 36 and 37.0, and the Rust `aarch64-linux-android` target. Put JDK tools on `PATH`. The Android route test additionally needs Rust 1.93.1 with `x86_64-linux-android`, the SDK command line tools, platform tools, emulator, `system-images;android-35;google_apis;x86_64`, free emulator port 5554 and read/write access to `/dev/kvm`.
+
+## Windows, macOS and iOS
+
+Run `python3 -B scripts/forgejo/run.py cross` with Python 3.13+, Go, a C compiler, `file`, OpenSSL, GNU coreutils and Chromium's system libraries. The check builds the Windows x64 and macOS arm64 Go helpers and checks the iOS C stub against its header. It prepares each fixture separately, loads its content security policy, and drives the connection screen, page and worker in Chromium. The native connection bridge is mocked. The HTTPS, WebSocket and SOCKS traffic is real. The verifier requires the interruption, recovery and all eight observations including Direct `/finished`.
+
+Keep the [native route](../.github/workflows/native-routes.yml) and [packaging](../.github/workflows/native.yml) jobs for the following checks.
+
+| Target | Where to verify it |
+| --- | --- |
+| Windows | A Windows desktop session with WebView2 for the shell, installer and registry checks. [Dockur Windows](https://github.com/dockur/windows) runs a Windows VM using KVM. Keep management ports private and the Docker socket outside jobs. |
+| macOS and iOS | One compatible Mac with [Xcode and the iOS Simulator](https://developer.apple.com/xcode/system-requirements/) can run both jobs in sequence. Check the mounted DMG and both WKWebViews there. Set `ENABLE_APPLE_BUILDS=true` in GitHub repository variables to include both platforms. |
+
+For a small Windows worker, keep one offline, credential-free base disk on the HDD and use a disposable [QEMU overlay](https://www.qemu.org/docs/master/tools/qemu-img.html) per run. The overlay records changed blocks. A personal VM still exposes its files to the guest even with an overlay. Keep it separate from CI.
 
 ## How the jobs run
 
 The [launcher](../scripts/forgejo/run.py) reads the GitHub job definitions at runtime. It resolves the shard and network matrices, uses installed compilers and local caches, and replaces server artifact transfers with directories. It checks every required step and the job result. Unknown actions stop the run. The launcher never invokes the GitHub jobs that edit issues, publish releases or use production signing credentials.
 
-The default is one job at a time because the fixtures use fixed loopback ports. For isolated parallel workers, use `--stage` with an ID from `--list` and `--output` for the run. Start with `build`. Copy its output into a separate directory per worker, run `core` and each `playwright-N`, then return only their success records from `.passed/` to the build directory. Run `acceptance` there. It requires the build, core and every shard for the same revision and mode. Native builds start with `assets-NETWORK`, followed by the corresponding Linux and Android jobs.
+The default is one job at a time because the fixtures use fixed loopback ports. For isolated parallel workers, use `--stage` with an ID from `--list` and `--output` for the run. Start with `build`. Copy its output into a separate directory per worker, run `core` and each `playwright-N`, then return only their success records from `.passed/` to the build directory. Run `acceptance` there. It requires the build, core and every shard for the same revision, mode and signed preview. Rebuilding the same commit with a new disposable key invalidates old records. Native builds apply the same check to `assets-NETWORK` before running the corresponding Linux and Android jobs.
 
 Use `--offline` inside a network-isolated worker with prepared npm, Go, browser, Bitcoin, relay and compiler caches. Native builds also need the Cargo registry and offline Gradle cache. This mode leaves out the live npm and Go vulnerability scans and uses fixtures for dependency monitoring. Network isolation belongs to the worker. A cache miss can fail the job.
 
