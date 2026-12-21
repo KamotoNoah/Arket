@@ -2,8 +2,8 @@
 // executable override in the test runner. Never change normal wallet launches.
 import {chromium} from "@playwright/test";
 import {existsSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from "node:fs";
-import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {launchFailure} from "../cli/browser-launch.ts";
 
 let root:string|undefined;
 
@@ -17,27 +17,35 @@ export async function globalSetup(){
     probe=await chromium.launchPersistentContext("",{executablePath,headless:true,chromiumSandbox:true});
   }catch(error){
     // Playwright normalizes Chromium's sandbox startup diagnostics to this line.
-    if(!(error instanceof Error)||!/^Chromium sandboxing failed!$/m.test(error.message))throw error;
+    if(!(error instanceof Error)||!/^Chromium sandboxing failed!$/m.test(error.message))throw new Error(launchFailure(error));
   }
   if(probe)return probe.close();
 
-  // Keep the exception inside this run, including Playwright's temporary
-  // profiles. Refuse to launch against any wallet outside the fixture tree.
-  root=mkdtempSync(join(realpathSync(tmpdir()),"arket-cli-tests-"));
+  // Full Chromium creates a Unix socket below TMPDIR. Nesting this root
+  // under the qualification worktree can exceed Linux's socket path limit.
+  root=mkdtempSync(join(realpathSync("/tmp"),"arket-cli-tests-"));
   const wrapper=join(root,"chromium");
   try{
     writeFileSync(wrapper,`#!/bin/sh
 set -eu
-test -z "\${ARKET_WEB_RELEASE+x}" || exit 1
+refuse() { echo "arket-launch: $1" >&2; exit 1; }
+test -z "\${ARKET_WEB_RELEASE+x}" || refuse release-refused
 profile=
 for arg do
-  case "$arg" in --user-data-dir=*) test -z "$profile" || exit 1; profile=\${arg#*=} ;; esac
+  case "$arg" in
+    --user-data-dir|--user-data-dir=) refuse invalid-profile ;;
+    --user-data-dir=*) test -z "$profile" || refuse invalid-profile; profile=\${arg#*=} ;;
+  esac
 done
-profile=$(realpath -e -- "$profile")
+profile=$(realpath -e -- "$profile" 2>/dev/null) || refuse invalid-profile
+test -d "$profile" || refuse invalid-profile
 case "$profile" in
-  "$(dirname "$0")"/*) exec "$ARKET_TEST_CHROMIUM" --no-sandbox "$@" ;;
-  *) exit 1 ;;
+  "$(dirname "$0")"/*) ;;
+  *) refuse outside-profile ;;
 esac
+test -f "\${ARKET_TEST_CHROMIUM:-}" || refuse missing-browser
+test -x "$ARKET_TEST_CHROMIUM" || refuse permission-denied
+exec "$ARKET_TEST_CHROMIUM" --no-sandbox "$@"
 `,{mode:0o700});
   }catch(error){
     globalTeardown();

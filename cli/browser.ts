@@ -4,6 +4,7 @@ import {enableCompileCache} from "node:module";
 import {fileURLToPath} from "node:url";
 import {parseWebRelease} from "../web/src/release.ts";
 import {CommandError} from "./errors.ts";
+import {launchFailure} from "./browser-launch.ts";
 import {claimProfile,profileBusy,profileStorageError,type ProfileOwner} from "./profile.ts";
 
 export function deployment(){
@@ -20,17 +21,14 @@ export function deployment(){
 export type Deployment=ReturnType<typeof deployment>;
 const base="/__arket_cli__/";
 function launchError(profile:string,cause:unknown){
-  // Playwright diagnostics include environment-specific paths and command lines.
   const reason=cause instanceof Error?cause.message:"";
-  if(/ProcessSingleton|profile is already in use|Opening in existing browser session/i.test(reason))
+  // A wallet can itself be named ProcessSingleton. Match Chromium's
+  // contention diagnostic, not a component of the profile path.
+  if(/Failed to create a ProcessSingleton|profile is already in use|Opening in existing browser session/i.test(reason))
     return profileBusy(profile);
   if(/ENOSPC|no space left on device|disk quota exceeded/i.test(reason))
     return new CommandError("STORAGE_FULL","Insufficient disk space to start the wallet. Free up space and retry.");
-  if(/Executable doesn't exist|spawn .*ENOENT/i.test(reason))
-    return new CommandError("BROWSER_UNAVAILABLE","Chromium was not found. Check ARKET_CHROMIUM or run npx playwright install chromium.");
-  if(/Chromium sandboxing failed|No usable sandbox/i.test(reason))
-    return new CommandError("BROWSER_UNAVAILABLE","Chromium could not start its sandbox. Check the system sandbox configuration.");
-  return new CommandError("BROWSER_UNAVAILABLE","Could not start Chromium for the wallet. Check the Chromium installation and profile permissions.");
+  return new CommandError("BROWSER_UNAVAILABLE",launchFailure(cause));
 }
 
 export function browserFactory(config:Deployment,owner:ProfileOwner="CLI"){
