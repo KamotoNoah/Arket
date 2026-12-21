@@ -83,24 +83,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ci-preview-${{ github.sha }}
-          path: ${{ runner.temp }}/preview
+          path: &preview ${{ runner.temp }}/preview
       - &restore
         name: Verify and restore this commit's preview
-        run: |
-          dir="$RUNNER_TEMP/preview"
-          python3 .github/actions/signed-artifact/signatures.py verify-ci "$dir"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(<"$dir/COMMIT")" = "$GITHUB_SHA"
-          name="arket-$(node -p 'require("./package.json").version')-$(go env GOOS)-$(go env GOARCH)"
-          (cd "$dir" && sha256sum "$name.tar.gz" | cmp - "$name.tar.gz.sha256")
-          mkdir -p .local
-          cp "$dir/$name.tar.gz"{,.sha256} .local/
-          tar -xzf "$dir/$name.tar.gz" -C "$dir" "$name/web" "$name/admin-case.cjs"
-          mv "$dir/$name/web" web/dist
-          mv "$dir/$name/admin-case.cjs" web/
-          cp web/dist/{exit-verify.wasm,wasm_exec.js} web/public/
-          # The fresh checkout has newer mtimes than the verified build.
-          touch web/dist/index.html
+        env:
+          ARKET_CI_PREVIEW: *preview
+        run: bash scripts/browser-preview.sh
       - name: Test detached signatures and release assets with disposable keys
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - name: Verify ordinary trade consent and wallet funding
@@ -164,7 +152,6 @@ jobs:
       - *go
       - *install
       - *download
-      - *restore
       - *browsers
       - *chromium
       - *strfry
@@ -172,6 +159,7 @@ jobs:
       - *regtest
       - name: Run Playwright shard
         env:
+          ARKET_CI_PREVIEW: *preview
           ARKET_REQUIRE_INTEGRATION: '1'
           SHARD: ${{ matrix.shard }}
         run: |

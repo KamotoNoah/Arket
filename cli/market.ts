@@ -1,6 +1,7 @@
 import {type Snapshot,type Trade} from "../web/src/protocol";
 import {digest} from "../web/src/service";
 import {currencyMinor,minorText,satsForFiat,type ExchangeRate} from "../web/src/trade/catalog";
+import {sendChat} from "../web/src/trade/chat-delivery";
 import {fetchRate,request} from "../web/src/trade/client";
 import {details,roleOf,selectTradeAmount,verifyTradeConsent} from "../web/src/trade/model";
 import {personaGrants} from "../web/src/trade/persona-grants";
@@ -143,26 +144,16 @@ async function caseChat(trade:Trade,after?:string,text?:string){
 // A chat command is durably queued before delivery. Give one-shot processes a
 // chance to receive the ack, and distinguish a saved message from delivery.
 async function message(trade:Trade,text:string){
-  const results=new Map<string,ChatResult>();
-  let wake=()=>{},id:string|undefined;
-  const delivered=new Promise<void>(resolve=>{wake=resolve;});
-  const stop=wallet.watchTradeChat(result=>{
-    if(result.trade===trade.id){
-      results.set(result.id,result);
-      if(id===result.id)wake();
-    }
-  });
+  const delivery=await sendChat(wallet,trade,text);
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{
-    id=(await wallet.sendTradeChat(trade,text)).id;
-    if(!results.has(id)){
-      timer=setTimeout(wake,20_000);
-      await delivered;
-    }
-    const result=results.get(id);
+    const result=await new Promise<ChatResult|undefined>(resolve=>{
+      timer=setTimeout(()=>resolve(undefined),20_000);
+      delivery.onResult(resolve);
+    });
     if(result?.status==="refused")throw new Error(result.message);
-    return {id:trade.id,messageID:id,status:result?.status??"pending",actions:["trade.chat"]};
-  }finally{stop();clearTimeout(timer);}
+    return {id:trade.id,messageID:delivery.id,status:result?.status??"pending",actions:["trade.chat"]};
+  }finally{delivery.stop();clearTimeout(timer);}
 }
 
 const operations={

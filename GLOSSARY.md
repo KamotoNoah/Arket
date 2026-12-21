@@ -377,6 +377,9 @@ The signed Bitcoin payout, fee transaction and escrow proofs the selected trader
 **Chat**:
 The encrypted conversation between a trade's two personas, carried as signed commands and stored by the coordinator as ciphertext only.
 
+**Chat delivery**:
+Confirmation that the coordinator accepted a particular signed chat message. The wallet can save the message before delivery. Delivery says nothing about when the other trader reads it.
+
 **Fiat instructions**:
 The seller's payment details shared in encrypted chat. The buyer should wait for payment readiness before sending fiat.
 

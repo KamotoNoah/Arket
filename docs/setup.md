@@ -116,7 +116,7 @@ See [How Arket works](README.md) for the system map, protocol and relay configur
 
 Use `npm run test:browser -- --list` to discover cases without starting the test services. For a focused run, pass a spec or title, for example `npm run test:browser -- web/test/bitcoin-recovery.spec.ts -g maturity`. The runner schedules independent cases across up to eight workers, sized to available CPU and memory. Cases using the shared coordinator run one at a time. Use `--workers=1` for a serial run. UI review captures default to one worker.
 
-The [Release checks workflow](../.github/workflows/checks.yml) runs six Playwright shards alongside the core tests. Each runner verifies the signed preview for the same commit and starts its own PostgreSQL database and relay. The release bundle checks wait for every shard and the core tests to pass.
+The [Release checks workflow](../.github/workflows/checks.yml) runs six Playwright shards alongside the core tests. Each runner verifies the signed preview for the same commit and starts its own PostgreSQL database and relay. Shards use the verified files, including the admin helper, regardless of checkout timestamps. An incomplete preview fails the job. Standalone local runs still rebuild stale inputs and refresh the helper. The release bundle checks wait for every shard and the core tests to pass.
 
 To reproduce a shard after preparing the archive above, replace `1/6` with the shard from the failed job. Run one shard at a time on a given host because the fixtures bind fixed ports.
 

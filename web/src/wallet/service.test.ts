@@ -10,6 +10,8 @@ import {SimplePool,useWebSocketImplementation} from "nostr-tools/pool";
 import {relayFixture} from "../../test/relay-fixture";
 import {RecoveryReplicas,recoveryBundle} from "./recovery";
 import {WalletRelayPool} from "../relay-route";
+import {deriveKeys,newPhrase} from "./keys";
+import {tradeCommands} from "./trade-runtime";
 import {
   serviceRequestDigest,CoordinatorChannel,coordinator,closeCoordinator,defaultCoordinatorRelay,fetchServiceConnection,
   ServiceAssembly,ServiceBackpressure,openService,wrapServiceReply,replyToken,digest,
@@ -332,21 +334,61 @@ test("a complete reply needs no multipart reservation and expired groups have no
  assert.deepEqual(assembly.missing(first.author,full.id),[]);
 });
 
-test("cancelled one-shot reads release their incomplete reply reservations",async()=>{
+const multipart={text:"x".repeat(16000)};
+function replyParts(f:Awaited<ReturnType<typeof fixture>>,request:ServiceRequest){
+ const value={...replyFixture(multipart),id:request.id,operation:request.operation,service:request.service,digest:serviceRequestDigest(request)};
+ const packets=wrapServiceReply(value,f.key,request.reply);
+ assert.equal(packets.length,2);
+ return packets;
+}
+
+for(const operation of ["receipt","writer"] as const)test(`cancelling a ${operation} attempt resumes a blocked reply without resending`,async()=>{
  const f=await fixture(),abort=new AbortController();
- const pending=f.channel.call("configuration",{},abort.signal);
+ f.channel["assembly"]=new ServiceAssembly(2*16000);
+ const pending=operation==="receipt"
+   ?tradeCommands(deriveKeys(newPhrase()),"01".repeat(32),{access:async()=>f.channel}).call("receipt",{},abort.signal)
+   :f.channel.withAttempt("writer",{},send=>send(abort.signal));
  const rejected=assert.rejects(pending,{name:"AbortError"});
  try{
   await until(()=>f.requests.length===1);
-  const request=f.requests[0]!,author=f.channel.connection.service;
-  const value={...replyFixture({text:"x".repeat(40000)}),id:request.id,service:author,digest:serviceRequestDigest(request)};
-  const packets=wrapServiceReply(value,f.key,request.reply);
-  const assembly=f.channel["assembly"];
-  f.relay.publish(packets[0]!);
-  await until(()=>assembly.missing(author,request.id).length===packets.length-1);
+  f.relay.publish(replyParts(f,f.requests[0]!)[0]!);
+  const blocked=f.channel.call("listing",{},AbortSignal.timeout(4000));
+  const result=assert.doesNotReject(async()=>assert.deepEqual(await blocked,multipart));
+  await until(()=>f.requests.length===2);
+  const second=f.requests[1]!;
+  f.reply(second,multipart);
+  // A complete single packet can still pass and trigger a deferred read.
+  const control=f.channel.call("configuration",{});
+  await until(()=>f.requests.length===3);
+  f.reply(f.requests[2]!,{});
+  await control;
+  await until(()=>f.relay.reads.some(filter=>filter["#X"]?.includes(replyToken(second.id,0))));
   abort.abort();
   await rejected;
-  assert.deepEqual(assembly.missing(author,request.id),[]);
+  await result;
+  assert.equal(f.requests.length,3);
+ }finally{abort.abort();await f.close();}
+});
+
+test("a saved command retry needs only the remaining reply packet",async()=>{
+ const f=await fixture(),abort=new AbortController();
+ const attempt=f.channel.prepare("command",{}),saved=savedServiceAttempt(attempt);
+ const rejected=assert.rejects(f.channel.send(attempt,abort.signal),{name:"AbortError"});
+ try{
+  await until(()=>f.requests.length===1);
+  const [first,last]=replyParts(f,f.requests[0]!);
+  f.relay.publish(first!);
+  const control=f.channel.call("configuration",{});
+  await until(()=>f.requests.length===2);
+  f.reply(f.requests[1]!,{});
+  await control;
+  abort.abort();
+  await rejected;
+  f.relay.records.delete(first!.id);
+  f.relay.records.set(last!.id,last!);
+  const result=await f.channel.sendSaved("command",{},saved,async()=>assert.fail("replaced saved attempt"),()=>{});
+  assert.deepEqual(JSON.parse(result.payload),multipart);
+  assert.ok(f.relay.reads.some(filter=>filter["#X"]?.includes(replyToken(attempt.request.id,1))));
  }finally{abort.abort();await f.close();}
 });
 

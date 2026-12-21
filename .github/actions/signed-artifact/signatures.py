@@ -2,9 +2,11 @@
 import argparse
 import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,54 +22,90 @@ def fingerprint(value):
     return value
 
 
-def gpg(home, *args, data=None):
-    return subprocess.run(
-        ["gpg", "--no-options", "--homedir", str(home), "--batch", "--quiet", "--no-tty",
-         "--no-auto-key-retrieve", *map(str, args)],
-        input=data, stdout=subprocess.PIPE, check=True,
-    ).stdout
+def gpg_tool(name):
+    # Git Bash prepends its own tools to PATH. The Windows workflow selects
+    # one native installation for both the keyring and the signing agent.
+    if sys.platform == "win32" and "ARKET_GNUPG_BIN" in os.environ:
+        tool = Path(os.environ["ARKET_GNUPG_BIN"]) / (name + ".exe")
+        if not tool.is_absolute() or not tool.is_file():
+            raise ValueError(f"ARKET_GNUPG_BIN must point to an absolute directory containing {tool.name}")
+        return str(tool)
+    tool = shutil.which(name)
+    if not tool:
+        raise ValueError(f"GPG requires the {name} executable on PATH")
+    return os.path.abspath(tool)
+
+
+def gpg(home, *args, data=None, stdin=None):
+    # Native Python and Git Bash's GnuPG can disagree about drive-letter
+    # paths. Let the OS set the working directory and GnuPG resolve its home.
+    try:
+        return subprocess.run(
+            [gpg_tool("gpg"), "--no-options", "--homedir", ".", "--batch", "--quiet", "--no-tty",
+             "--no-default-keyring", "--keyring", "./pubring.kbx",
+             "--no-auto-key-retrieve", *map(str, args)],
+            cwd=home, input=data, stdin=stdin, stdout=subprocess.PIPE, check=True,
+        ).stdout
+    except OSError as error:
+        raise ValueError(f"Cannot run gpg in the isolated keyring directory. {error}") from None
 
 
 def primary(home, secret=False):
-    listing = gpg(home, "--with-colons", "--fingerprint",
-                  "--list-secret-keys" if secret else "--list-keys")
+    command = ["--list-secret-keys"] if secret else ["--no-autostart", "--list-keys"]
+    listing = gpg(home, "--with-colons", "--fingerprint", *command)
     keys = []
     for line in listing.decode().splitlines():
         fields = line.split(":")
         if fields[0] in ("sec", "pub"):
             keys.append(None)
-        elif fields[0] == "fpr" and keys and keys[-1] is None:
+        elif fields[0] == "fpr" and len(fields) > 9 and keys and keys[-1] is None:
             keys[-1] = fields[9]
     if len(keys) != 1 or not keys[0]:
         raise ValueError("Expected exactly one primary GPG key")
-    return keys[0]
+    return fingerprint(keys[0])
 
 
 @contextmanager
-def keyring():
-    with tempfile.TemporaryDirectory(prefix="arket-gpg-") as directory:
+def keyring(*, signing=False):
+    gpgconf = gpg_tool("gpgconf") if signing else None
+    try:
+        temporary = tempfile.TemporaryDirectory(prefix="arket-gpg-")
+    except OSError as error:
+        raise ValueError(f"GPG requires a writable temporary directory for its isolated keyring. {error}") from None
+    with temporary as directory:
         home = Path(directory)
         try:
             yield home
         finally:
-            subprocess.run(["gpgconf", "--homedir", str(home), "--kill", "gpg-agent"], check=True)
+            if gpgconf:
+                subprocess.run([gpgconf, "--homedir", ".", "--kill", "gpg-agent"],
+                               cwd=home, check=True)
 
 
 class Verifier:
     def __init__(self, home, public, expected):
         self.home = home
-        gpg(home, "--import", data=public)
-        self.fingerprint = primary(home)
+        try:
+            gpg(home, "--no-autostart", "--import", data=public)
+            self.fingerprint = primary(home)
+        except subprocess.CalledProcessError as error:
+            raise ValueError("GPG could not load the public key. Verification requires a valid "
+                             f"public key and a writable isolated keyring (exit {error.returncode}).") from None
         if expected and self.fingerprint != fingerprint(expected):
             raise ValueError("Unexpected GPG public key fingerprint")
 
     def verify(self, path):
-        signature = path.with_name(path.name + ".asc")
+        # Keep both the signature and the signed bytes independent of the
+        # platform's path syntax. Stream large installers without copying them.
+        signature = self.home / "signature.asc"
+        shutil.copyfile(path.with_name(path.name + ".asc"), signature)
         with signature.open("rb") as f:
             if f.readline(64).rstrip() != b"-----BEGIN PGP SIGNATURE-----":
                 raise ValueError(f"Expected an armored detached signature for {path.name}")
         try:
-            status = gpg(self.home, "--status-fd", "1", "--verify", "--", signature, path)
+            with path.open("rb") as payload:
+                status = gpg(self.home, "--no-autostart", "--status-fd", "1",
+                             "--verify", "--", signature.name, "-", stdin=payload)
         except subprocess.CalledProcessError as error:
             # The verifier keyring contains only the expected primary and its subkeys.
             status = error.stdout or b""
@@ -97,6 +135,7 @@ class Signer(Verifier):
         super().__init__(verifier, self.public, expected)
 
     def sign(self, path):
+        path = path.absolute()
         gpg(self.signing_home, "--pinentry-mode", "loopback", "--passphrase-fd", "0",
             "--local-user", self.fingerprint, "--armor", "--detach-sign",
             "--output", path.with_name(path.name + ".asc"), "--", path,
@@ -112,7 +151,7 @@ def release_signer():
     expected = fingerprint(os.environ["GPG_FINGERPRINT"])
     if not key or not password:
         raise ValueError("Missing GPG_PRIVATE_KEY or GPG_PASSPHRASE")
-    with keyring() as home, keyring() as verifier:
+    with keyring(signing=True) as home, keyring() as verifier:
         gpg(home, "--import", data=key.encode())
         yield Signer(home, verifier, expected, password.encode())
 
@@ -120,7 +159,7 @@ def release_signer():
 @contextmanager
 def ci_signer():
     # Pull requests and internal transfers never receive the release key.
-    with keyring() as home, keyring() as verifier:
+    with keyring(signing=True) as home, keyring() as verifier:
         gpg(home, "--pinentry-mode", "loopback", "--passphrase", "",
             "--quick-generate-key", "Arket disposable CI <ci@example.invalid>", "ed25519", "sign", "0")
         yield Signer(home, verifier, primary(home, secret=True), b"")
@@ -181,7 +220,7 @@ def promote(directory, output):
         shutil.move(path, output / path.name)
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["ci", "release", "verify-ci", "verify", "promote"])
     parser.add_argument("directory", type=Path)
@@ -192,6 +231,24 @@ if __name__ == "__main__":
     elif args.mode == "verify-ci":
         verify_directory(args.directory)
     elif args.mode == "promote":
+        if not args.argument:
+            parser.error("promote requires an output directory")
         promote(args.directory, Path(args.argument))
     else:
         sign_directory(args.directory, args.mode == "release")
+
+
+def run_cli(command, *args):
+    system = platform.system() or sys.platform
+    if system == "Darwin":
+        system = "macOS (Darwin)"
+    try:
+        command(*args)
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"{system}: {error.cmd[0]} failed (exit {error.returncode}).")
+    except (ValueError, KeyError, OSError, NotImplementedError) as error:
+        sys.exit(f"{system}: {error}")
+
+
+if __name__ == "__main__":
+    run_cli(main)

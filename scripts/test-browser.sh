@@ -7,23 +7,9 @@ for arg in "$@"; do
   esac
 done
 source scripts/test-services.sh
+bash scripts/browser-preview.sh
 if [[ -z ${ARKET_TEST_DATABASE_URL:-} || -z ${ARKET_SERVICE_RELAYS:-} ]]; then
   start_test_services
-fi
-
-# The shared coordinator needs the local wallet, dashboard and Trade Lab
-# even if the caller supplies the database and relay. A pinned build omits the lab.
-inputs=(web/src web/public web/{vite.config,compress,help-markdown,module-workers}.ts web/*.html
-  package{,-lock}.json native/notice-content.json server/internal/market/catalog.json
-  server/internal/httpapi/admin-actions.json server/{cmd/exitverify,internal/bitcoin,internal/deployment}
-  server/go.{mod,sum} scripts/build-exit.sh)
-if [[ ! -s web/dist/index.html || ! -s web/dist/admin.html || ! -s web/dist/trade-lab.html ||
-      ! -s web/dist/exit-verify.wasm || ! -s web/dist/wasm_exec.js ||
-      ! -s web/public/exit-verify.wasm || ! -s web/public/wasm_exec.js ||
-      -n "$(find "${inputs[@]}" -newer web/dist/index.html -print -quit)" ]]; then
-  (unset ARKET_WEB_RELEASE ARKET_WEB_PROXY_PREVIEW; npm run build)
-else
-  node scripts/build-admin-case.mjs
 fi
 
 # An isolated bundle can borrow the local dispute helper without writing

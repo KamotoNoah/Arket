@@ -92,6 +92,29 @@ test("an early delivery and later transcript render a signed message exactly onc
   room.close();
 });
 
+test("a reopened room can confirm a message before its save reply without clearing a new draft",async()=>{
+  const chats=tradeChats(),save=deferred<{id:string}>();
+  let reads=0,stopped=0;
+  const wallet:ChatWallet={
+    tradeChat:async()=>({messages:++reads===1?[]:[row("sent")]}),
+    watchTradeChat:()=>()=>{stopped++;},
+    sendTradeChat:()=>save.promise,
+  };
+  const first=open(chats,wallet);
+  first.observe(first.read);await setImmediate();
+  first.edit("sent");
+  const sending=first.send();
+  first.close();
+  const back=open(chats,wallet);
+  back.observe(back.read);await setImmediate();
+  back.edit("next");
+  save.resolve({id:"sent"});await sending;
+  assert.equal(stopped,1);
+  assert.deepEqual(back.snapshot().messages,[row("sent")]);
+  assert.equal(back.snapshot().draft.text,"next");
+  back.close();
+});
+
 test("a verified transcript settles just its own pending send after a room reopens",async()=>{
   const chats=tradeChats(),listeners=new Set<(result:ChatResult)=>void>();
   const messages:ReturnType<typeof row>[]=[];

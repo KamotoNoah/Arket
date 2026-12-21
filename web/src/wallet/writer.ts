@@ -1,6 +1,6 @@
 import {sha256} from "@noble/hashes/sha2.js";
 import {measured,retainServiceAttempt} from "./recovery-store";
-import {coordinator,digest,savedServiceAttempt} from "../service";
+import {coordinator,digest} from "../service";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import type { components } from "../api.gen";
 import { COORDINATOR, NETWORK, hex } from "../protocol";
@@ -111,33 +111,33 @@ export class WriterSession {
     guard();
     // Transport interruptions retry the exact signed command. A semantic
     // conflict needs a new explicit action, never an automatic device takeover.
-    let response: import("../service").ServiceResponse | undefined;
     const {operation,body}=request;
-    const channel=await (this.options.access??coordinator)(),transport=channel.prepare(operation,body);
+    const channel=await (this.options.access??coordinator)();
     const missingReply=()=>operation==="execute"
       ? Object.assign(new ProviderConfirmationRequired(),{code:"writer_unavailable"})
       : new Error("The trade service is unavailable. This saved operation is retained.");
-    if(request.operation==="execute"){
-      const {operation_id,phase}=request.body.authorization.command;
-      await retainServiceAttempt(this.keys.accountID,`financial:${operation_id}:${phase}`,request.event,savedServiceAttempt(transport));
-    }
-    for (let attempt = 0; attempt < 2; attempt++) {
-      // A retry may be the first disclosure. Check authority on each transmission.
-      authorize();
-      try {
-        const started=performance.now();
-        response=await measured(this.keys.accountID,"service","writer reply "+operation,()=>channel.send(transport,AbortSignal.timeout(20_000),authorize));
-        serviceTiming(response,performance.now()-started);
-        break;
-      } catch {
-        if (attempt === 1) throw missingReply();
+    const response=await channel.withAttempt(operation,body,async(send,snapshot)=>{
+      if(request.operation==="execute"){
+        const {operation_id,phase}=request.body.authorization.command;
+        await retainServiceAttempt(this.keys.accountID,`financial:${operation_id}:${phase}`,request.event,snapshot());
       }
-    }
+      for(let attempt=0;attempt<2;attempt++){
+        // A retry may be the first disclosure. Check authority on each transmission.
+        authorize();
+        const started=performance.now();
+        try{
+          const reply=await measured(this.keys.accountID,"service","writer reply "+operation,()=>send(AbortSignal.timeout(20_000),authorize));
+          serviceTiming(reply,performance.now()-started);
+          return reply;
+        }catch{ /* Retry this exact attempt once on transport failure. */ }
+      }
+      throw missingReply();
+    });
     let result;
-    try { result = JSON.parse(response!.payload); }
+    try { result = JSON.parse(response.payload); }
     catch { throw missingReply(); }
     if (!result || typeof result!=="object" || Array.isArray(result)) throw missingReply();
-    if (response!.status>=400) {
+    if (response.status>=400) {
       const error=result.code==="financial_uncertain"
         ? new ProviderConfirmationRequired()
         : result.code==="financial_not_started"
@@ -149,7 +149,7 @@ export class WriterSession {
     // Submission success proves this operation was fenced. Local observation
     // cannot make new spending ready before a newer coordinator status clears it.
     if(request.operation!=="execute")return result;
-    verifyCoordinatorReceipt(request.body.recovery,response!.recovery??null);
+    verifyCoordinatorReceipt(request.body.recovery,response.recovery??null);
     const {phase,expected_fence,operation_id}=request.body.authorization.command;
     if(phase==="submit"&&this.view?.owned&&this.view.fence===expected_fence&&!this.cleared.has(operation_id)&&
       (!this.view.operationID||this.view.operationID===operation_id)){

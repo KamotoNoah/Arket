@@ -1,11 +1,12 @@
 import type {Trade} from "../protocol";
-import type {ChatResult,WalletReply} from "../wallet/types";
+import type {WalletReply} from "../wallet/types";
+import {sendChat,type ChatSender} from "./chat-delivery";
 import type {TradeDetails} from "./model";
 
 type Message=NonNullable<WalletReply["messages"]>[number];
 type Draft={text:string;saving?:Message;pending?:Message[];refused?:Message[];error?:string};
 type History={admission:string;rows:Message[];cursor:string};
-export type ChatWallet=Pick<typeof import("../wallet/client").wallet,"tradeChat"|"watchTradeChat"|"sendTradeChat">;
+export type ChatWallet=ChatSender&Pick<typeof import("../wallet/client").wallet,"tradeChat">;
 type ChatRead={
   wallet:ChatWallet;
   trade:Trade;
@@ -52,39 +53,17 @@ export function tradeChats(){
     viewers.get(key)?.(delivered);
   }
 
-  function outcome(key:string,result:ChatResult){
-    update(key,old=>{
+  // Keep the wait with the pending message so closing the view releases
+  // its transcript without discarding the delivery or a newer draft.
+  function trackPending(key:string,message:Message,delivery:Awaited<ReturnType<typeof sendChat>>){
+    stopDelivery.set(message,delivery.stop);
+    delivery.onResult(result=>update(key,old=>{
       const pending=old.pending??[];
-      const message=pending.find(row=>row.id===result.id);
-      if(!message)return old;
+      if(!pending.includes(message))return old;
       if(result.status==="delivered")
         return {...old,pending:pending.map(row=>row===message?{...row,pending:false}:row)};
       return unsent({...old,pending:pending.filter(row=>row!==message)},message,result.message);
-    },result.status==="delivered");
-  }
-
-  // Subscribe before saving. An outcome can beat the save reply, and more
-  // than one message for this trade can be outstanding. Keep the subscription
-  // with the pending message so closing the view can release its transcript.
-  function watchDelivery(key:string,tradeID:string,wallet:ChatWallet){
-    const early=new Map<string,ChatResult>();
-    let savedID:string|undefined;
-    const receive=(result:ChatResult)=>{
-      if(result.trade!==tradeID)return;
-      if(!savedID)early.set(result.id,result);
-      else if(result.id===savedID){
-        stop();
-        outcome(key,result);
-      }
-    };
-    const stop=wallet.watchTradeChat(receive);
-    return {stop,bind(message:Message){
-      savedID=message.id;
-      const result=early.get(message.id);
-      early.clear();
-      if(result)receive(result);
-      else stopDelivery.set(message,stop);
-    }};
+    },result.status==="delivered"));
   }
 
   function open(scope:ReturnType<typeof chatScope>,connected:boolean){
@@ -223,7 +202,6 @@ export function tradeChats(){
       const local={id:`local:${++localID}`,actor,text:value.trim(),pending:true};
       update(key,old=>({...old,saving:local,error:undefined,
         ...(retry?{refused:old.refused?.filter(message=>message!==retry)}:{text:""})}));
-      const delivery=watchDelivery(key,read.trade.id,read.wallet);
       try{
         // Funding can change between pressing and releasing Send. Keep the
         // tap in the same conversation, but never sign under the old check.
@@ -232,15 +210,15 @@ export function tradeChats(){
           if(admission!==read.admission||current?.admission!==admission)
             throw new Error("Chat changed while saving.");
         }
-        const {id}=await read.wallet.sendTradeChat(read.trade,value);
+        const delivery=await sendChat(read.wallet,read.trade,value);
+        const {id}=delivery;
         const confirmed=rows.some(row=>row.id===id)||history.get(key)?.rows.some(row=>row.id===id);
         const message={...local,id};
         update(key,old=>({...old,saving:undefined,
           pending:confirmed?old.pending:[...(old.pending??[]),message]}));
         if(confirmed)delivery.stop();
-        else delivery.bind(message);
+        else trackPending(key,message,delivery);
       }catch{
-        delivery.stop();
         update(key,old=>unsent({...old,saving:undefined},{...local,text:value},"Message couldn't be saved. Edit it or try sending again."));
         return current?.admission===read.admission?"failed":undefined;
       }

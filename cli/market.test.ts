@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {test,type TestContext} from "node:test";
+import {setImmediate} from "node:timers/promises";
 import {labOfferPolicy} from "../web/src/dev/offer-policy";
 import {labCommand,labFixture,labRate,LAB_TIME,type SceneID} from "../web/src/dev/trade-scenes";
 import {CHAIN} from "../web/src/deployment";
@@ -8,6 +9,7 @@ import {disputeCryptoFixture,paidTradeFixture,paymentCommandFixture,renewEscrowF
 import {readTradeDetails} from "../web/src/trade/lifecycle";
 import {DEFAULT_ECONOMICS,type TradeEconomics} from "../web/src/trade/terms";
 import {wallet} from "../web/src/wallet/client";
+import type {ChatResult} from "../web/src/wallet/types";
 import {market,participantPage} from "./market";
 import {draftTerms,policyView,room} from "./market-view";
 
@@ -230,6 +232,46 @@ function tradeSession(t:TestContext,trade:Trade,actor?:string){
   if(actor)t.mock.method(wallet,"tradeIdentity",async()=>({actor}));
   return ()=>({status:"unlocked" as const,connected:true,sessionActor:"test-session"});
 }
+
+test("trade.message distinguishes refusal and delivery from pending 20 seconds after save",async t=>{
+  const f=await paidTradeFixture();
+  t.after(()=>f.close());
+  await signDirectFixture(f);
+  const id=f.trade.id,state=tradeSession(t,f.trade,f.buyerMember.actor);
+  const send=async(text:string)=>{
+    const args={id,text};
+    const {bind}=await market("trade.message",args,state) as {bind:Record<string,string>};
+    return market("trade.message",{...args,...bind,confirm:"true"},state);
+  };
+  let save!:()=>void;
+  const delayed=new Promise<void>(resolve=>{save=resolve;});
+  let notify:((event:ChatResult)=>void)|undefined;
+  t.mock.method(wallet,"watchTradeChat",(listener:typeof notify)=>{
+    notify=listener;
+    return ()=>{notify=undefined;};
+  });
+  t.mock.method(wallet,"sendTradeChat",async(_:Trade,text:string)=>{
+    const event={id:"signed-"+text,trade:id};
+    if(text==="slow")await delayed;
+    else if(text==="closed")notify!({...event,status:"refused",message:"Chat closed"});
+    else notify!({...event,status:"delivered"});
+    return {id:event.id};
+  });
+  t.mock.timers.enable({apis:["setTimeout"]});
+  await assert.rejects(send("closed"),/Chat closed/);
+  assert.equal(notify,undefined);
+  assert.deepEqual(await send("ok"),{id,messageID:"signed-ok",status:"delivered",actions:["trade.chat"]});
+  assert.equal(notify,undefined);
+  const sending=send("slow");
+  await setImmediate();
+  t.mock.timers.tick(20_000);
+  save();await setImmediate();
+  t.mock.timers.tick(19_999);await setImmediate();
+  assert.ok(notify,"the full delivery wait starts at the save reply");
+  t.mock.timers.tick(1);
+  assert.deepEqual(await sending,{id,messageID:"signed-slow",status:"pending",actions:["trade.chat"]});
+  assert.equal(notify,undefined);
+});
 
 async function listedOffer(t:TestContext,maker:"buyer"|"seller",economics?:TradeEconomics){
   const f=await tradeCryptoFixture(maker,undefined,undefined,undefined,false);

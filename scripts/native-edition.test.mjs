@@ -8,6 +8,13 @@ import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("./native-edition.mjs", import.meta.url));
 
+test("macOS retains the app used to verify the mounted disk image", () => {
+  const config = new URL("../native/tauri.macos.conf.json", import.meta.url);
+  const {bundle} = JSON.parse(readFileSync(config, "utf8"));
+  // Tauri removes the intermediate .app after a DMG-only build.
+  assert.ok(bundle.active && bundle.targets.includes("app") && bundle.targets.includes("dmg"));
+});
+
 test("reusing a packaging checkout keeps each edition and its integrations consistent", t => {
   const cwd = mkdtempSync(join(tmpdir(), "native-edition-"));
   t.after(() => rmSync(cwd, {recursive: true, force: true}));

@@ -429,7 +429,7 @@ export class CoordinatorChannel{
  async read(operation:"trade"|"snapshot"|"chat"|"case_chat",payload:unknown,authorize:()=>Promise<unknown>,guard:()=>void=()=>{}){
   for(let retry=0;retry<2;retry++){
    guard();if(this.identity)await this.authenticateSession();await authorize();guard();this.identity?.guard();const token=this.session;
-   const response=await this.once(operation,payload);guard();this.identity?.guard();
+   const response=await this.once(operation,payload,undefined,guard);guard();this.identity?.guard();
    if(this.session===token&&response.status!==401)return response;
    if(retry){if(this.session!==token)throw new Error("Service session changed. Retry the read.");return response;}
    if(response.status===401&&this.session===token&&this.identity)this.invalidateSession();
@@ -576,11 +576,20 @@ export class CoordinatorChannel{
   try{if(retry)this.readReply(attempt.request.id);publish();const result=await response;this.finish(probe,result.status>=400?"refused":"ok",result.status);if(result.status===401&&attempt.request.session===this.session)this.invalidateSession();return result;}
   finally{clearTimeout(catchUp);this.finish(probe,"ended");signal.removeEventListener("abort",abort);abortPublication.abort();this.pending.delete(id);this.pendingBytes-=pendingBytes;if(!this.pending.size)noteServiceRelayActivity(attempt.route.relays,0);}
  }
- // Unlike a retained attempt, an ordinary read never reuses this request ID.
- private async once(operation:ServiceOperation,payload:unknown,signal?:AbortSignal){
+ // A request can outlive a single transmission. Keep its partial reply until
+ // the last local retry finishes, including when a guard stops the next send.
+ // Durable commands use sendSaved instead, since they can resume after return.
+ async withAttempt(operation:ServiceOperation,payload:unknown,use:(
+   send:(signal?:AbortSignal,beforeSend?:()=>void)=>Promise<ServiceResponse>,
+   snapshot:()=>SavedServiceAttempt,
+ )=>Promise<ServiceResponse>){
   const attempt=this.prepare(operation,payload);
-  try{return await this.send(attempt,signal);}
+  try{return await use((signal,guard)=>this.send(attempt,signal,guard),()=>savedServiceAttempt(attempt));}
   finally{if(this.assembly.prune(attempt.request.id))this.resumeDeferred();}
+ }
+ // Return the raw reply for callers that interpret status or verify receipts.
+ once(operation:ServiceOperation,payload:unknown,signal?:AbortSignal,beforeSend?:()=>void){
+  return this.withAttempt(operation,payload,send=>send(signal,beforeSend));
  }
  async call<T>(operation:ServiceOperation,payload:unknown={},signal?:AbortSignal):Promise<T>{
   const response=await this.once(operation,payload,signal);
@@ -740,7 +749,7 @@ export function closeCoordinator(){
  else session?.abort.abort(new Error("Service session closed."));
 }
 
-export type ServiceAccess=Pick<CoordinatorChannel,"prepare"|"send"|"publicKey"|"grant"|"read"|"sendSaved">;
+export type ServiceAccess=Pick<CoordinatorChannel,"publicKey"|"grant"|"read"|"once"|"withAttempt"|"sendSaved">;
 
 // Persist ciphertext and routing only. The existing owner already retains the
 // inner command; session tokens and a second plaintext copy do not belong here.

@@ -1,5 +1,5 @@
 import {serviceUnit} from "../../test/service-unit";
-import {digest,savedServiceAttempt,type SavedServiceAttempt,type ServiceAccess} from "../service";
+import {digest,savedServiceAttempt,type SavedServiceAttempt,type ServiceAccess,type ServiceResponse} from "../service";
 import {test} from "node:test";
 let serviceReply: typeof fetch = async()=>{throw new Error("Unexpected service call.");};
 const fixtureChannel=serviceUnit((operation,options)=>serviceReply(operation,options));
@@ -508,7 +508,7 @@ test(`early return retries a refusal with fresh transport, then reopens an accep
  const f=await tradeCryptoFixture("seller"),member=f.buyerMember,prior=walletNetwork.arbiter;
  walletNetwork.arbiter=f.data.arbiter;await writeMember(member);
  let available=false,accepted=0,receipt:Response|undefined;
- const bodies:string[]=[],ids:string[]=[],refused=new Map<string,Awaited<ReturnType<ServiceAccess["send"]>>>();
+ const bodies:string[]=[],ids:string[]=[],refused=new Map<string,ServiceResponse>();
  const channel=serviceUnit(async(operation,options)=>{
   if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
   if(operation==="authorize")return new Response(null,{status:204});
@@ -630,7 +630,7 @@ test(`${action} retries a refusal and recovers a lost approval receipt with the 
   receipt=Response.json({command_id:signed.command.command_id,trade:{...f.trade,revision:String(BigInt(f.trade.revision)+1n)}},{headers});
   throw new Error("Approval reply lost.");
  });
- const send=channel.send.bind(channel),cache=new Map<string,Awaited<ReturnType<ServiceAccess["send"]>>>();
+ const send=channel.send.bind(channel),cache=new Map<string,ServiceResponse>();
  channel.send=async attempt=>{
   if(attempt.request.operation!=="command")return send(attempt);
   const id=attempt.request.id;

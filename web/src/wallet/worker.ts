@@ -1964,7 +1964,7 @@ self.onmessage = (
     const response=operation==="authenticate"?await channel.authenticateSession():
      detail&&typeof detail.id==="string"&&!detail.summary&&!detail.standing_actor
       ?await readTradeWithMatchReceipt(detail.id,tradeActor(owner!,detail.id),input=>read("trade",input),guard)
-      :operation==="trade"||operation==="chat"||operation==="snapshot"?await read(operation,payload):await channel.send(channel.prepare(operation,payload));
+      :operation==="trade"||operation==="chat"||operation==="snapshot"?await read(operation,payload):await channel.once(operation,payload,undefined,guard);
     guard();
     self.postMessage({id,result:{service:response}});
    })().catch(error=>self.postMessage({id,error:error instanceof Error?error.message:"Service unavailable."}));return;

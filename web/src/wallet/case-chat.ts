@@ -68,7 +68,7 @@ function openEntry(row:EncryptedEntry,thread:Thread,arbiter:string,key:Uint8Arra
   return {id,author,createdAt,text:clear.text};
 }
 
-export async function caseChat(channel:Pick<ServiceAccess,"read"|"prepare"|"send">,keys:WalletKeys,arbiter:string,
+export async function caseChat(channel:Pick<ServiceAccess,"read"|"once">,keys:WalletKeys,arbiter:string,
   {trade,after,message}:Command,grant:()=>Promise<unknown>,guard:()=>void):Promise<CaseChatPage>{
   guard();
   const {thread,closed}=scope(keys,arbiter,trade);
@@ -84,7 +84,7 @@ export async function caseChat(channel:Pick<ServiceAccess,"read"|"prepare"|"send
     const signature=signTrade(signedBytes(thread,arbiter,"trader",id,cipher),keys,thread.trade);
     // A lost reply may be retried explicitly with the same ID. Only reads
     // participate in the channel's automatic session replacement retry.
-    response=await channel.send(channel.prepare("case_chat",{...thread,after,message:{id,cipher,signature}}));
+    response=await channel.once("case_chat",{...thread,after,message:{id,cipher,signature}},undefined,guard);
   }else{
     response=await channel.read("case_chat",{...thread,after},grant,guard);
   }

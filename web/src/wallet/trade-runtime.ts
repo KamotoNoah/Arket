@@ -175,7 +175,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
   async function request(operation:ServiceOperation,payload:unknown,lifetime?:AbortSignal){
     guard();const started=performance.now(),channel=await access();guard();
     const response=await measured(keys.accountID,"service","service read "+operation,()=>operation==="trade"||operation==="chat"?
-      channel.read(operation,payload,()=>grant((payload as {id:string}).id),guard):channel.send(channel.prepare(operation,payload),lifetime,guard));
+      channel.read(operation,payload,()=>grant((payload as {id:string}).id),guard):channel.once(operation,payload,lifetime,guard));
     guard();serviceTiming(response,performance.now()-started);
     return response;
   }

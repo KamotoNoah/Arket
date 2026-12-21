@@ -2,14 +2,19 @@
 import hashlib
 import os
 from pathlib import Path
+import platform
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github/actions/signed-artifact/signatures.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import signatures
+
 SHA = "a" * 40
 
 
@@ -20,6 +25,20 @@ class UploadPolicy(unittest.TestCase):
                    if re.search(r"""(?i)\buses\s*:\s*["']?actions/upload-artifact@""", p.read_text())}
         self.assertEqual(uploads, {SCRIPT.with_name("action.yml")},
                          "Upload through ./.github/actions/signed-artifact to include .asc files")
+
+
+class ToolSelection(unittest.TestCase):
+    def test_windows_uses_only_the_selected_native_tools(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "Program Files" / "GnuPG" / "bin"
+            directory.mkdir(parents=True)
+            with patch.object(sys, "platform", "win32"), patch.dict(os.environ, ARKET_GNUPG_BIN=str(directory)):
+                for name in ("gpg", "gpgconf"):
+                    with self.assertRaisesRegex(ValueError, name + ".exe"):
+                        signatures.gpg_tool(name)
+                    tool = directory / (name + ".exe")
+                    tool.touch()
+                    self.assertEqual(signatures.gpg_tool(name), str(tool))
 
 
 class ArtifactSignatures(unittest.TestCase):
@@ -55,20 +74,72 @@ class ArtifactSignatures(unittest.TestCase):
         self.candidate.mkdir()
         self.output = Path(temp.name) / "release"
         self.package = "mainnet-Arket Mainnet_0.1.0_x64-setup.exe"
-        binary = b"installer\x00\xff\r\n"
+        binary = b"installer\x00\xff\r\n\x1aend"
         digest = hashlib.sha256(binary).hexdigest()
         self.files = {self.package: binary, "COMMIT": (SHA + "\n").encode(),
                       "SHA256SUMS": f"{digest}  {self.package}\n".encode()}
         for name, data in self.files.items():
             (self.candidate / name).write_bytes(data)
 
-    def action(self, mode, directory, *args, fail=False, **env):
+    def action(self, mode, directory, *args, fail=False, cwd=None, **env):
         result = subprocess.run([sys.executable, "-B", SCRIPT, mode, directory, *args],
-                                env={**self.env, **env}, capture_output=True, text=True, timeout=45)
+                                cwd=cwd, env={**self.env, **env}, capture_output=True, text=True, timeout=45)
         if fail:
             self.assertNotEqual(result.returncode, 0, mode)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn(platform.system(), result.stderr)
         else:
             self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_verify_keeps_host_paths_out_of_gpg_arguments(self):
+        self.action("ci", self.candidate.name, cwd=self.candidate.parent)
+        # Model a GPG build that cannot interpret the host's absolute paths.
+        # The real tool still imports the key and verifies each signed byte.
+        run = subprocess.run
+        homes = set()
+
+        def isolated_gpg(command, **kwargs):
+            self.assertEqual(Path(command[0]).stem, "gpg")
+            self.assertFalse(any(Path(arg).is_absolute() for arg in command[1:]))
+            self.assertIn("--no-autostart", command)
+            self.assertEqual(command[command.index("--homedir") + 1], ".")
+            homes.add(kwargs["cwd"])
+            return run(command, **kwargs)
+
+        root = self.candidate.parent / "Runner Name~1"
+        root.mkdir()
+        with (patch.dict(os.environ, self.env, clear=True),
+              patch.object(tempfile, "tempdir", str(root)),
+              patch.object(subprocess, "run", isolated_gpg)):
+            payloads = signatures.verify_directory(self.candidate)
+            self.assertEqual({p.name for p in payloads}, set(self.files))
+        self.assertEqual(len(homes), 1)
+        self.assertEqual(next(iter(homes)).parent, root)
+        self.assertEqual(list(root.iterdir()), [])
+
+    def test_missing_gpg_or_unusable_keyring_stops_verification(self):
+        self.action("ci", self.candidate)
+        missing = self.action("verify-ci", self.candidate, fail=True, PATH="")
+        self.assertIn("gpg executable", missing.stderr)
+        broken = self.candidate.parent / ("gpg.exe" if sys.platform == "win32" else "gpg")
+        broken.write_bytes(b"invalid executable")
+        broken.chmod(0o700)
+        unusable = self.action("verify-ci", self.candidate, fail=True, PATH=str(broken.parent))
+        self.assertIn("Cannot run gpg", unusable.stderr)
+        (self.candidate / "CI-KEY.gpg").write_bytes(b"invalid key")
+        unusable = self.action("verify-ci", self.candidate, fail=True)
+        self.assertIn("writable isolated keyring", unusable.stderr)
+
+    def test_multiple_primary_keys_are_rejected(self):
+        self.action("ci", self.candidate)
+        self.output.mkdir()
+        (self.output / "file").write_bytes(b"another artifact")
+        self.action("ci", self.output)
+        key = self.candidate / "CI-KEY.gpg"
+        key.write_bytes(key.read_bytes() + (self.output / key.name).read_bytes())
+        error = self.action("verify-ci", self.candidate, fail=True)
+        self.assertIn("exactly one primary GPG key", error.stderr)
 
     def check_pairs(self, directory, key):
         names = set(self.files) | {key}

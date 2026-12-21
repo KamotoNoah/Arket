@@ -115,7 +115,4 @@ def main(target):
 
 
 if __name__ == "__main__":
-    try:
-        main(sys.argv[1])
-    except ValueError as error:
-        sys.exit(str(error))
+    signatures.run_cli(main, sys.argv[1] if len(sys.argv) == 2 else "")

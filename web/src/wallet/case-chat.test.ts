@@ -8,7 +8,7 @@ import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {renewalConsent,ruleFixture} from "../../test/trade-fixture";
 import {returnContributions} from "../trade/terms";
 import {COORDINATOR,NETWORK,hex,unhex} from "../protocol";
-import type {ServiceAttempt,ServiceResponse} from "../service";
+import type {ServiceResponse} from "../service";
 import {caseChat} from "./case-chat";
 import {financialPSBT} from "./psbt";
 import {signDisputeRefresh} from "./trade";
@@ -47,8 +47,7 @@ async function fixture(){
 }
 
 const noWrite={
-  prepare():never{throw Error("Unexpected write");},
-  async send():Promise<never>{throw Error("Unexpected write");},
+  async once():Promise<never>{throw Error("Unexpected write");},
 };
 
 test("a private case exchange authenticates both authors and exposes only ciphertext on the service",async t=>{
@@ -57,8 +56,9 @@ test("a private case exchange authenticates both authors and exposes only cipher
   const answer=await reply();
   const order:string[]=[];
   const page=await caseChat({
-    prepare(operation,payload){
-      order.push("prepare");
+    async once(operation,payload,_signal,beforeSend){
+      order.push("send");
+      assert.equal(beforeSend,guard);
       assert.equal(operation,"case_chat");
       const {message:box,...address}=JSON.parse(JSON.stringify(payload));
       assert.deepEqual(address,{...thread,after});
@@ -67,15 +67,11 @@ test("a private case exchange authenticates both authors and exposes only cipher
       assert(!JSON.stringify(payload).includes(message.text));
       assert(ed25519.verify(unhex(box.signature),signed("trader",box.id,box.cipher),unhex(thread.participant)));
       assert.deepEqual(JSON.parse(decrypt(box.cipher,key)),{domain,...thread,author:"trader",...message});
-      return {request:{payload:JSON.stringify(box)}} as ServiceAttempt;
-    },
-    async send(attempt){
-      order.push("send");
-      return response([{...JSON.parse(attempt.request.payload),author:"trader",createdAt:time},answer]);
+      return response([{...box,author:"trader",createdAt:time},answer]);
     },
     async read(){throw Error("Unexpected automatic replay");},
   },f.buyer,f.data.arbiter,{...command,after,message},async()=>{order.push("grant");},guard);
-  assert.deepEqual(order,["grant","prepare","send"]);
+  assert.deepEqual(order,["grant","send"]);
   assert.deepEqual(page,{closed:false,messages:[
     {...message,author:"trader",createdAt:time},
     {id:answer.id,author:"arbiter",text:"Do you have a reference?",createdAt:time},
@@ -121,6 +117,6 @@ test("case messages check UTF-8 bounds, dispute signatures, pinned authority, se
   let current=true;
   await assert.rejects(caseChat(channel,f.buyer,arbiter,{...command,message},async()=>{current=false;},
     ()=>{if(!current)throw Error("locked");}),/locked/);
-  await assert.rejects(caseChat({...channel,prepare(){return {} as ServiceAttempt;},async send(){return response([]);}},
+  await assert.rejects(caseChat({...channel,async once(){return response([]);}},
     f.buyer,arbiter,{...command,message},grant,guard),/unconfirmed/);
 });

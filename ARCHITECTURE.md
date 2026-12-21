@@ -198,7 +198,8 @@ observations before Activity reports broadcast or confirmation.
 | Trade guidance, chat access and available actions for both the room and CLI | `web/src/trade/trade-guidance.ts` |
 | Trade room progress, connection state and action controls | `web/src/trade/room-view.ts` |
 | Trade follow-up rules, room sync and wallet scheduling | `web/src/trade/follow-up.ts`, `web/src/trade/useTradeSync.ts`, `web/src/wallet/trade-follow-up.ts` |
-| Trader chat drafts, message delivery feedback and history | `web/src/trade/trade-chat.ts` |
+| Chat delivery shared by the room and CLI | `web/src/trade/chat-delivery.ts` |
+| Trader chat drafts, message feedback and history | `web/src/trade/trade-chat.ts` |
 | Encrypted storage, replication and coordinator restore | `web/src/wallet/recovery.ts`, `web/src/wallet/recovery-store.ts`, `web/src/wallet/recovery-outbox.ts`, `web/src/wallet/coordinator-recovery.ts` |
 | Exit collection and explicit Bitcoin execution | `web/src/wallet/exit-collector.ts`, `web/src/wallet/exit.ts`, `web/src/wallet/bitcoin-recovery.ts`, `web/src/wallet/boarding-recovery.ts` |
 | Bitcoin dispute verification and handoff | `web/src/wallet/bitcoin-dispute.ts`, `web/src/wallet/bitcoin-dispute-execution.ts`, `server/internal/httpapi/bitcoin.go` |
@@ -599,6 +600,9 @@ at 8 MiB, partial assembly at 64 MiB across at most 64 groups, Go execution at f
 jobs and four control/read jobs, and retained responses at 64 MiB across 4,096 identities
 (reserving 12 MiB per executing request until completion). The browser bounds pending
 requests to 16/64 MiB of event bytes and outstanding frames to 16 per route plus 64 MiB.
+The channel releases incomplete replies when a one-shot request or the writer's
+bounded retry finishes. It then rechecks blocked replies. A saved command can
+resume the same attempt and fetch only the missing packets.
 Completed business work releases its execution slot independently of slower publication
 routes; each connected Go route retains at most eight publications and 64 MiB of encoded
 result references. Funding observation bounds its batched indexer read to five seconds (or
@@ -628,8 +632,9 @@ trader conversation. An arbitrator reply wakes the addressed trader's private th
 
 One [chat session](web/src/trade/trade-chat.ts) keeps drafts by trade, offer
 generation and participants until the wallet locks or the account changes.
-The session listens for delivery before saving a message. It matches outcomes
-by trade and signed message ID, even if the outcome arrives first. A verified
+The room and CLI [listen for delivery](web/src/trade/chat-delivery.ts) before
+saving a message. They match outcomes by trade and signed message ID, even if
+the outcome arrives first. Ending the wait leaves wallet retries intact. A verified
 transcript can also confirm a pending message. A reconnect checks the live
 cursor. A change of state or escrow outpoints requires fresh
 chat admission. At most two live rooms retain their last 100 messages for

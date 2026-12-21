@@ -109,7 +109,7 @@ test(`a delayed ${mismatch?"mismatched":"valid"} lookup preserves the transport 
   await started;
   const details=(matchReceipt:Receipt)=>readTradeWithMatchReceipt(member.id,member.actor,async input=>{
     assert.deepEqual(input.match_receipts,[receipt.command_id]);
-    const trade=await channel.send(channel.prepare("trade",input));
+    const trade=await channel.once("trade",input);
     return {...trade,matchReceipt};
   },()=>{});
   const transport=savedServiceAttempt(channel.prepare("command",saved.signed));

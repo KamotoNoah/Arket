@@ -15,7 +15,8 @@ test('release qualification uses committed input, publishes hashes, and revokes 
   mkdirSync(join(cwd,'scripts'),{recursive:true});
   mkdirSync(artifacts);
   const env={...process.env, ARKET_ARTIFACTS:artifacts, ARKET_ARTIFACT_MOUNT:'',
-    ARKET_TEST_WEB_ROOT:'/external',ARKET_UI_REVIEW:'1',ARKET_TEST_CLOCK_OFFSET:'99',ARKET_RELEASE_PROFILES:'fixture'};
+    ARKET_CI_PREVIEW:'/external/preview',ARKET_TEST_WEB_ROOT:'/external',ARKET_UI_REVIEW:'1',
+    ARKET_TEST_CLOCK_OFFSET:'99',ARKET_RELEASE_PROFILES:'fixture'};
   const run=(command,args)=>execFileSync(command,args,{cwd,env,encoding:'utf8',stdio:'pipe'});
   const git=(...args)=>run('git',args).trim();
   for (const name of ['artifact-root.mjs','qualify.sh']) {
@@ -27,7 +28,7 @@ test('release qualification uses committed input, publishes hashes, and revokes 
   writeFileSync(join(cwd,'scripts/check.sh'),`#!/usr/bin/env bash
 set -eu
 test ! -e "$ARKET_ARTIFACTS/inject-failure"
-test -z "\${ARKET_TEST_WEB_ROOT-}\${ARKET_UI_REVIEW-}\${ARKET_TEST_CLOCK_OFFSET-}"
+test -z "\${ARKET_CI_PREVIEW+x}\${ARKET_TEST_WEB_ROOT-}\${ARKET_UI_REVIEW-}\${ARKET_TEST_CLOCK_OFFSET-}"
 test "$ARKET_RELEASE_PROFILES" = fixture
 mkdir -p .local
 cp payload .local/arket-fixture.tar.gz
