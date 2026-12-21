@@ -102,11 +102,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y librsvg2-bin
           npm ci
-          ln -s "$PWD/node_modules" "$ARKET_ARTIFACTS/node_modules"
+          # Matrix jobs can share dependency caches. Each descriptor and
+          # its generated wallet must stay in the job's own staging tree.
+          export ARKET_NATIVE_NODE_MODULES="$PWD/node_modules"
           repo=$PWD
           artifacts=$ARKET_ARTIFACTS
           source scripts/native-web.sh
-          prepare_native_web "$RUNNER_TEMP/service.json" "$artifacts/source"
+          prepare_native_web "$RUNNER_TEMP/service.json" "$RUNNER_TEMP/source"
           node scripts/native-icons.mjs ios native/icons
           mkdir "$RUNNER_TEMP/assets"
           tar --owner=0 --group=0 --numeric-owner -czf "$RUNNER_TEMP/assets/assets.tgz" .local/native-web native/icons
@@ -211,7 +213,7 @@ jobs:
           sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
           rustup target add aarch64-linux-android
           npm ci
-          ln -s "$PWD/node_modules" "$ARKET_ARTIFACTS/node_modules"
+          export ARKET_NATIVE_NODE_MODULES="$PWD/node_modules"
           bash scripts/build-android-arti.sh
           export ARKET_ANDROID_ARTI="$ARKET_ARTIFACTS/native-android/arti"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
