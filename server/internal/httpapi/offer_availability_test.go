@@ -200,6 +200,7 @@ func TestTakeReturnRequiresOneExactContribution(t *testing.T) {
 func TestLosingTakeAfterOfferRenewal(t *testing.T) {
 	for _, path := range []string{"ordinary", "swept"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			api, maker, taker, listed, _, reader := listedOffer(t, "buyer")
 			p := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil, path == "swept")
 			refresh := p.Refresh
@@ -321,6 +322,7 @@ func TestLosingTakeAfterOfferRenewal(t *testing.T) {
 func TestOfferAvailabilityExactReceiptsAndAuthority(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
+			t.Parallel()
 			api, maker, taker, listed, _, reader := listedOffer(t, role)
 			ctx := context.Background()
 			initial, _ := market.ReadDetails(listed)
@@ -393,6 +395,7 @@ func TestOfferAvailabilityExactReceiptsAndAuthority(t *testing.T) {
 func TestOfferResumeRefusesUnavailableOriginalBond(t *testing.T) {
 	for _, kind := range []string{"missing", "spent", "swept", "expired"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			api, maker, _, listed, _, reader := listedOffer(t, "seller")
 			var receipt wire.Receipt
 			maker.call(t, "command", tradeSigned(maker, listed, "pause", offerGeneration(listed)), 200, &receipt)
@@ -418,6 +421,7 @@ func TestOfferResumeRefusesUnavailableOriginalBond(t *testing.T) {
 func TestRetakeSeparatesDelayedMatchAndReturn(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
+			t.Parallel()
 			api, maker, taker, listed, _, reader := listedOffer(t, role)
 			d, _ := market.ReadDetails(listed)
 			first := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil)
@@ -456,6 +460,7 @@ func TestOfferAvailabilityRaces(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		for _, race := range []string{"pause-match", "resume-withdraw"} {
 			t.Run(role+"/"+race, func(t *testing.T) {
+				t.Parallel()
 				_, maker, taker, listed, payout, reader := listedOffer(t, role)
 				var a, b wire.SignedTradeCommand
 				other := maker

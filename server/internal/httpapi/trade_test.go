@@ -861,6 +861,7 @@ func TestCooperativeCancellationRacesPaymentAndRelease(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		for _, other := range []string{"paid", "release"} {
 			t.Run(role+"/"+other, func(t *testing.T) {
+				t.Parallel()
 				state := wire.TradeState("funded")
 				if other == "release" {
 					state = "payment_sent"
@@ -899,6 +900,7 @@ func TestPendingCancellationCanContinueWithExactApproval(t *testing.T) {
 		for _, state := range []wire.TradeState{"funded", "payment_sent"} {
 			for _, action := range []wire.TradeCommandAction{"decline", "retract"} {
 				t.Run(role+"/"+string(state)+"/"+string(action), func(t *testing.T) {
+					t.Parallel()
 					f := fundedCancellation(t, role, state)
 					before, _ := market.ReadDetails(f.trade)
 					approval, _ := json.Marshal(before.Payout)
@@ -961,6 +963,7 @@ func TestCancellationAcceptanceRacesUndo(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		for _, action := range []wire.TradeCommandAction{"decline", "retract"} {
 			t.Run(role+"/"+string(action), func(t *testing.T) {
+				t.Parallel()
 				f := fundedCancellation(t, role, "payment_sent")
 				var receipt wire.Receipt
 				f.seller.call(t, "command", tradeSigned(f.seller, f.trade, "cancel", market.TradePayload{PreviousState: "payment_sent", Payout: &f.refund}), 200, &receipt)
@@ -993,6 +996,7 @@ func TestMatchedCancellationReturnsOnlyObservedContributions(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		for _, paired := range []bool{false, true} {
 			t.Run(role+"/paired="+strconv.FormatBool(paired), func(t *testing.T) {
+				t.Parallel()
 				f := fundedCancellationFixture(t, role, "matched", "", false, paired)
 				var receipt wire.Receipt
 				request := tradeSigned(f.seller, f.trade, "cancel", market.TradePayload{PreviousState: "matched", Payout: &f.refund})
@@ -1030,6 +1034,7 @@ func TestMatchedCancellationReturnsOnlyObservedContributions(t *testing.T) {
 func TestMatchedCancellationRacesPaymentReadiness(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
+			t.Parallel()
 			f := fundedCancellation(t, role, "matched")
 			d, err := market.ReadDetails(f.trade)
 			if err != nil {
@@ -1233,6 +1238,7 @@ func TestDisputeExactRulingAuthorizationAndReceipts(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		for _, variant := range []string{"buyer", "seller", "timeout"} {
 			t.Run(role+"/"+variant, func(t *testing.T) {
+				t.Parallel()
 				recipient := variant
 				if variant == "timeout" {
 					recipient = "buyer"
@@ -1488,6 +1494,7 @@ func TestDisputeRacesSettlementAndCancellation(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		for _, other := range []string{"paid", "release", "refund", "cancel"} {
 			t.Run(role+"/"+other, func(t *testing.T) {
+				t.Parallel()
 				state := wire.TradeState("funded")
 				if other == "release" {
 					state = "payment_sent"
@@ -2011,6 +2018,7 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 				continue
 			}
 			t.Run(openerRole+"/"+mode, func(t *testing.T) {
+				t.Parallel()
 				f := fundedCancellation(t, "buyer", "payment_sent")
 				cmd := walletfixture.Command(t.Context(), `
 import {DefaultVtxo, SingleKey} from '@arkade-os/sdk';

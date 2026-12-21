@@ -103,6 +103,7 @@ func freshMakerKey(t *testing.T) string {
 func TestOfferDraftDeletionExpiryAndReservations(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
+			t.Parallel()
 			api, maker, other, listed, _, _ := listedOffer(t, role)
 			d, _ := market.ReadDetails(listed)
 			// A new persona cannot claim an existing publication or a service key.
@@ -212,6 +213,7 @@ func TestOfferDraftDeletionExpiryAndReservations(t *testing.T) {
 func TestPublicTimerAdmissionAndExactWithdrawal(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
+			t.Parallel()
 			api, maker, _, listed, payout, _ := listedOffer(t, role)
 			ctx := context.Background()
 			d, _ := market.ReadDetails(listed)
@@ -344,6 +346,7 @@ func TestMatchDuringFinalPublicMinute(t *testing.T) {
 func TestFundedTakeExpiryDuringStandingWait(t *testing.T) {
 	for _, cutoff := range []string{"public timer", "rate"} {
 		t.Run(cutoff, func(t *testing.T) {
+			t.Parallel()
 			api, _, taker, listed, _, reader := listedOffer(t, "seller")
 			payload := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil)
 			terms, err := market.ReadDetails(listed)

@@ -19,13 +19,19 @@ npm run build:cli
 npm run test:cli
 # Acceptance requires every TypeScript and native relay fixture.
 export ARKET_REQUIRE_INTEGRATION=1
-# Go's cache does not track the TypeScript fixtures launched by Go tests.
-(cd server && go test -race -count=1 ./...)
-# Exercise the mainnet funding, recovery and signer rules with local fixtures.
-(cd server && go test -count=1 -tags arket_mainnet \
-  -run '^Test.*(DatabaseDeploymentBoundary|SharedVector|LiveWalletFeatures|FrontendEntryRevalidatesWithoutDisablingHashedAssetCaching|WalletCoordinatorFundingBoundaries|Renew|Refresh|SignerRotation|SponsoredEscrow|SweptMakerBond|BitcoinDisputeExactAuthorityReceipt)' \
-  ./internal/market ./internal/store ./internal/ark ./internal/httpapi)
-(cd server && go test -race -count=1 -run '^TestSubscriptionCloseDuringDispatch$' fiatjaf.com/nostr)
+(
+  cd server
+  # Each wallet scenario owns its database and Node process. Limit concurrent
+  # fixtures and reuse compiled modules only for the lifetime of this run.
+  export NODE_COMPILE_CACHE="$test_work/node-compile-cache"
+  # Go's cache does not track the TypeScript fixtures launched by Go tests.
+  go test -race -count=1 -parallel=2 ./...
+  # Exercise the mainnet funding, recovery and signer rules with local fixtures.
+  go test -count=1 -parallel=2 -tags arket_mainnet \
+    -run '^Test.*(DatabaseDeploymentBoundary|SharedVector|LiveWalletFeatures|FrontendEntryRevalidatesWithoutDisablingHashedAssetCaching|WalletCoordinatorFundingBoundaries|Renew|Refresh|SignerRotation|SponsoredEscrow|SweptMakerBond|BitcoinDisputeExactAuthorityReceipt)' \
+    ./internal/market ./internal/store ./internal/ark ./internal/httpapi
+  go test -race -count=1 -run '^TestSubscriptionCloseDuringDispatch$' fiatjaf.com/nostr
+)
 # Public SDK SSE needs Node's EventSource. Cover native maintenance durability,
 # registration races, the strict graph-before-disclosure counterexample,
 # and competing funded takes with independent escrow returns.

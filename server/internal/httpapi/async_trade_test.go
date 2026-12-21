@@ -25,6 +25,7 @@ import (
 func TestPayoutPreparationIsImmutableAndReceiptSurvivesRestart(t *testing.T) {
 	for _, maker := range []string{"buyer", "seller"} {
 		t.Run(maker, func(t *testing.T) {
+			t.Parallel()
 			db, _ := setup(t)
 			key, err := btcec.NewPrivateKey()
 			if err != nil {

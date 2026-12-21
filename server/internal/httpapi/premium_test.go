@@ -19,6 +19,7 @@ func TestPremiumSignedAdmissionAndExactRetry(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		for _, premium := range []int64{-500, 500} {
 			t.Run(fmt.Sprintf("%s/%d", role, premium), func(t *testing.T) {
+				t.Parallel()
 				db, _ := setup(t)
 				authority, err := market.NewAuthority("")
 				if err != nil {

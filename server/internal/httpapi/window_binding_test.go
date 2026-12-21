@@ -318,6 +318,7 @@ func TestReadinessAfterGenuineCancellationUndoAlwaysGetsANewProof(t *testing.T) 
 	for _, role := range []string{"buyer", "seller"} {
 		for _, action := range []wire.TradeCommandAction{"decline", "retract"} {
 			t.Run(role+"/"+string(action), func(t *testing.T) {
+				t.Parallel()
 				f := fundedCancellation(t, role, "matched")
 				cancelled := tradeSigned(f.seller, f.trade, "cancel", market.TradePayload{PreviousState: "matched", Payout: &f.refund})
 				var receipt wire.Receipt
@@ -639,6 +640,7 @@ func TestQuietRenewalExpiredQueue(t *testing.T) {
 			name = "after-signing"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			f := escrowFixture(t, "buyer", "payment_sent", "", false, true, "", true)
 			d, err := market.ReadDetails(f.trade)

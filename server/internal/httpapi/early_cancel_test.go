@@ -42,6 +42,7 @@ func TestEarlyCancellationExactPenaltyAndIndependentReturn(t *testing.T) {
 	for _, maker := range []string{"buyer", "seller"} {
 		for _, side := range []string{"buyer", "seller"} {
 			t.Run(maker+"/"+side, func(t *testing.T) {
+				t.Parallel()
 				// Both roles use only their own contribution under the paired scripts.
 				f := fundedCancellation(t, maker, "matched")
 				actor, peer := f.buyer, f.seller
@@ -131,6 +132,7 @@ func TestEarlyCancellationExactPenaltyAndIndependentReturn(t *testing.T) {
 func TestReadinessRequiresTheFullSellerContribution(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
+			t.Parallel()
 			f := fundedCancellation(t, role, "matched")
 			d, err := market.ReadDetails(f.trade)
 			if err != nil || !d.MakerBondPaired || len(d.Locks) != market.EscrowLockCount {
@@ -238,6 +240,7 @@ func TestEarlyCancellationCompetingActorsSignOnlyOneOutcome(t *testing.T) {
 func TestIndependentReturnStandingDoesNotWaitForOfflinePeer(t *testing.T) {
 	for _, maker := range []string{"buyer", "seller"} {
 		t.Run(maker, func(t *testing.T) {
+			t.Parallel()
 			f := fundedCancellation(t, maker, "matched")
 			actor, peer := f.buyer, f.seller
 			if maker == "buyer" {
@@ -346,6 +349,7 @@ func (resumeOnlyIdentity) SignTransaction(context.Context, string, map[string]st
 func TestSweptTimeoutRestoresOnlyTaker(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			other := "seller"
 			if role == "seller" {
