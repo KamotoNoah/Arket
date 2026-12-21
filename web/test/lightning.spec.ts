@@ -516,6 +516,7 @@ test("default receive code carries the selected invoice and its exact sender amo
  let releaseLookup!:()=>void;
  const heldLookup=new Promise<void>(resolve=>{releaseLookup=resolve;});
  try{
+  await context.grantPermissions(["clipboard-read","clipboard-write"]);
   await context.route(host+"/**",async route=>{
     const request=route.request(),url=new URL(request.url());
     const json=(value:unknown)=>route.fulfill({json:value,headers:{"access-control-allow-origin":"*"}});
@@ -547,10 +548,29 @@ test("default receive code carries the selected invoice and its exact sender amo
   await expect(codeText).toHaveText("bitcoin:"+localRequest.pathname);
   await expect(page.getByText("Opening Bitcoin receiving…",{exact:true})).toHaveCount(0);
   await chooseReceiveFormat(page,"Unified");
+  // Hold the lookup through the first copy, then verify the updated request
+  // separately. A completed lookup changes both the QR and the button label.
+  const copy=page.getByRole("button",{name:"Copy payment request",exact:true});
+  const copied=page.getByRole("button",{name:"Payment request copied",exact:true});
+  async function copyRequest(){
+    const request=(await codeText.textContent())!;
+    await copy.click();
+    await expect(copied).toBeVisible();
+    expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(request);
+    return request;
+  }
+  await expect(codeText).toHaveText(localRequest.href);
+  const first=await copyRequest();
   releaseLookup();
   await expect(codeText).toHaveText(/lightning=lnurl1/i);
-  const initial=new URL((await page.locator("[data-receive-code]").textContent())!);
+  await expect(copy).toBeVisible();
+  expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(first);
+  const initial=new URL(await copyRequest());
   expect(initial.searchParams.get("lightning")).toMatch(/^lnurl1/i);
+  await page.evaluate(()=>Object.defineProperty(navigator.clipboard,"writeText",{value:()=>Promise.reject(new Error("fixture unavailable"))}));
+  await copied.click();
+  await expect(page.getByRole("region",{name:"Receiving details"}).getByRole("alert")).toContainText("Could not copy");
+  await expect(copy).toBeVisible();
   await page.getByText("Set an amount",{exact:true}).click();
   await page.getByLabel("Amount in sats (optional)").fill("1234");
   const manual=new URL((await page.locator("[data-receive-code]").textContent())!);
