@@ -292,7 +292,11 @@ Monitor `/healthz` for process liveness and `/readyz` for a recent signed relay 
 
 ## Installed app packages
 
-Open the [Installed apps workflow](../.github/workflows/native.yml) in GitHub Actions, select **Run workflow** and choose one platform or `all`. Each selected platform produces separate Mainnet and Mutinynet downloads. The outputs are an arm64 Android APK, Linux x86-64 executable tarball, Windows installer, macOS disk image, and unsigned iPhone IPA (iOS 17+, requires signing). Each download includes the source commit, SHA-256 checksum, public key and a detached GPG signature for every file. [Configure signing and verify a download](signatures.md).
+Open the [Installed apps workflow](../.github/workflows/native.yml) in GitHub Actions, select **Run workflow** and choose one platform or `all`. By default, `all` builds the arm64 Android APK, Linux x86-64 executable tarball and Windows installer.
+
+To include the macOS disk image and unsigned iPhone IPA (iOS 17+, requires signing), set the repository variable `ENABLE_APPLE_BUILDS` to `true` under **Settings → Secrets and variables → Actions → Variables**. This enables both Apple platforms for pull requests, pushes and manual runs. With Apple builds disabled, selecting `macos` or `ios` individually stops the run before qualification.
+
+Each selected platform produces separate Mainnet and Mutinynet downloads. Each download includes the source commit, SHA-256 checksum, public key and a detached GPG signature for every file. [Configure signing and verify a download](signatures.md).
 
 Supply both workflow inputs as JSON objects keyed by `mainnet` and `mutinynet`. In `web_descriptor`, each value is that network’s public web service descriptor. In `descriptor`, each value is its native descriptor with the matching network, coordinator ID and service public key, externally reachable WSS Direct relays, and WSS Tor routes. For indexed fees, add the same public `treasuryDescriptor` from the release pin to both inputs. The runtime `/service.json` alone omits this field. For Android, configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Pull requests use disposable fixture keys and endpoints.
 
@@ -305,8 +309,9 @@ sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'plat
 ### Installed app checks
 
 The [Native Tor interruption workflow](../.github/workflows/native-routes.yml)
-runs the wallet shell on Windows, macOS, an iPhone simulator and an Android
-emulator. It checks HTTPS and WebSocket traffic before and after cutting a
+runs the wallet shell on Windows and an Android emulator. Setting
+`ENABLE_APPLE_BUILDS` to `true` adds macOS and an iPhone simulator.
+It checks HTTPS and WebSocket traffic before and after cutting a
 local SOCKS proxy. Both must fail until the app switches back to Direct.
 The Android test uses an x86-64 debug APK and a temporary TLS certificate.
 Only the separate Installed apps release job needs the Android signing secrets.

@@ -38,6 +38,7 @@ on:
   workflow_dispatch:
     inputs:
       platform:
+        description: Choose an enabled platform or all enabled platforms. macOS and iOS require ENABLE_APPLE_BUILDS=true.
         type: choice
         options: [all, android, linux, windows, macos, ios]
         default: all
@@ -51,8 +52,30 @@ permissions:
   contents: read
 
 jobs:
-  qualify:
+  validate-platform:
     if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the selected platform before qualification
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          APPLE_ENABLED: ${{ vars.ENABLE_APPLE_BUILDS == 'true' }}
+        run: |
+          case "$PLATFORM" in
+            all|android|linux|windows) ;;
+            macos|ios)
+              if [[ "$APPLE_ENABLED" != true ]]; then
+                echo "::error::Set the repository variable ENABLE_APPLE_BUILDS to true to build $PLATFORM."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Unknown platform"
+              exit 1
+              ;;
+          esac
+  qualify:
+    needs: validate-platform
     uses: ./.github/workflows/checks.yml
   assets:
     needs: qualify
@@ -117,11 +140,18 @@ jobs:
           directory: ${{ runner.temp }}/assets
   packages:
     needs: assets
+    # Pushes and pull requests intentionally skip the upstream release qualification.
+    if: ${{ !cancelled() && needs.assets.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
         network: [mainnet, mutinynet]
-        platform: &platforms ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.platform == 'all') && '["windows","macos","ios","android","linux"]' || format('["{0}"]', inputs.platform)) }}
+        platform: &platforms >-
+          ${{ fromJSON(
+            github.event_name == 'workflow_dispatch' && inputs.platform != 'all' && format('["{0}"]', inputs.platform) ||
+            vars.ENABLE_APPLE_BUILDS == 'true' && '["windows","macos","ios","android","linux"]' ||
+            '["windows","android","linux"]'
+          ) }}
     runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || (matrix.platform == 'android' || matrix.platform == 'linux') && 'ubuntu-24.04' || 'macos-15' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd

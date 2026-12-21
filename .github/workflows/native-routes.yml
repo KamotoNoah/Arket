@@ -22,9 +22,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows, macos, ios, android]
+        platform: ${{ fromJSON(vars.ENABLE_APPLE_BUILDS == 'true' && '["windows","macos","ios","android"]' || '["windows","android"]') }}
     runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || matrix.platform == 'android' && 'ubuntu-24.04' || 'macos-15' }}
     timeout-minutes: 50
+    env:
+      TARGET_PLATFORM: ${{ matrix.platform }}
     defaults:
       run:
         shell: bash
@@ -67,7 +69,7 @@ jobs:
           build: route
       - name: Prepare local test origin
         run: |
-          python native/tests/route/prepare.py "${{ matrix.platform }}"
+          python native/tests/route/prepare.py "$TARGET_PLATFORM"
           openssl req -x509 -newkey rsa:2048 -nodes -days 2 -sha256 -config native/tests/route/cert.cnf \
             -keyout "$RUNNER_TEMP/route.key" -out "$RUNNER_TEMP/route.crt"
       - if: runner.os == 'macOS'
@@ -159,7 +161,7 @@ jobs:
       - name: Exercise Direct, interrupt SOCKS, and observe both transports
         timeout-minutes: 4
         run: |
-          python -u native/tests/route/server.py "${{ matrix.platform }}" &
+          python -u native/tests/route/server.py "$TARGET_PLATFORM" &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in {1..30}; do
@@ -168,7 +170,7 @@ jobs:
             sleep 1
           done
           test -f "$RUNNER_TEMP/route-ready"
-          case "${{ matrix.platform }}" in
+          case "$TARGET_PLATFORM" in
             windows)
               # Scope DNS and certificate trust to this WebView2 process and
               # its restarts. Neither the hosts file nor the root store changes.
