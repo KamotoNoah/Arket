@@ -1,17 +1,28 @@
 # Verify a download
 
-Download the file and its matching `.asc`. For example, keep
-`arket-mainnet-arm64.apk` and `arket-mainnet-arm64.apk.asc` in the same folder.
-Obtain the release key's **full primary fingerprint** independently from the maintainers.
-A public key inside the download alone cannot establish who signed it.
+## Verify a release with KEYS
 
-With the release public key imported into GnuPG, run the following command.
-Check that GnuPG reports a good signature and the expected primary fingerprint.
-If either check fails, leave the file unopened.
+Place the artifact and its matching `.asc` beside [`KEYS`](../KEYS) in the
+repository root. Inspect the release key before importing it.
 
 ```sh
-gpg --verify arket-mainnet-arm64.apk.asc arket-mainnet-arm64.apk
+gpg --show-keys --with-fingerprint KEYS
 ```
+
+Confirm the full **primary fingerprint** with the maintainers through an
+independent channel. Ignoring spaces, it must match
+`23A1E21F0EE27DFEDE83B69ADFF19FB96C9EEB32`. Stop if the key is missing or differs.
+
+Use GnuPG's [`--assert-signer`](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Configuration-Options.html#index-assert_002dsigner)
+to require that signer. Substitute your artifact and signature filenames below.
+
+```sh
+gpg --import KEYS &&
+  gpg --assert-signer 23A1E21F0EE27DFEDE83B69ADFF19FB96C9EEB32 \
+    --verify arket-mainnet-arm64.apk.asc arket-mainnet-arm64.apk
+```
+
+Only open the artifact if the command succeeds and GnuPG reports a good signature.
 
 ## Check an entire app download
 

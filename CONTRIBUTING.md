@@ -15,7 +15,7 @@ Use the [local setup guide](docs/setup.md#local-development) and test with synth
 
 ## Updating dependencies
 
-[Dependabot](.github/dependabot.yml) proposes weekly patch and minor updates for npm, Cargo, GitHub Actions and Docker Compose. Review major upgrades and Go dependency changes manually.
+Review and apply dependency updates manually.
 
 After changing Go dependencies, run `go mod tidy` and `go mod verify` in `server/`. Commit changes to `go.mod` and `go.sum` together. CI checks the module graph and verifies the downloaded modules.
 

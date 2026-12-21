@@ -50,10 +50,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: native-${{ github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
-
 jobs:
   qualify:
     if: github.event_name == 'workflow_dispatch'

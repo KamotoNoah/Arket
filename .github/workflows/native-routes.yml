@@ -17,10 +17,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: native-routes-${{ github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
-
 jobs:
   route:
     strategy:

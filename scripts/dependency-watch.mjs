@@ -54,7 +54,7 @@ function compatibleUpgrades(current, pinned, latest, registry) {
       findings.push(`The pinned ${name} does not support TypeScript ${current}.`);
     const candidate = semver.maxSatisfying(stable, peer);
     if (candidate && semver.major(candidate) > semver.major(current) && !seen.has(candidate)) {
-      findings.push(`Test TypeScript ${version(candidate)} with ${name} and review the Dependabot exclusion.`);
+      findings.push(`Test TypeScript ${version(candidate)} with ${name} before updating the pinned versions.`);
       seen.add(candidate);
     }
   }
