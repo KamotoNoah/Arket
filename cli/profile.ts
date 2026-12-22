@@ -129,7 +129,10 @@ export function walletProfiles(root:string){
     profileFiles(()=>mkdirSync(profiles,{recursive:true,mode:0o700}));
     if(checkSetup(name))throw new CommandError("WALLET_EXISTS","Wallet name already in use. Choose another name.");
   }
-  function reserve(name:string){
+  async function reserve(name:string){
+    // Load SQLite before reserving the directory. Publication and selection
+    // can then complete together without yielding to a session close.
+    const {DatabaseSync}=await import("node:sqlite");
     const directory=path(name);
     profileFiles(()=>{
       // A concurrent setup could claim the name during the prompts.
@@ -142,10 +145,9 @@ export function walletProfiles(root:string){
     let saved=false;
     return {
       directory,
-      async save(identity:string){
+      save(identity:string){
         // Different profile names can be importing the same account. Hold a
         // setup lock only across the duplicate check and publication.
-        const {DatabaseSync}=await import("node:sqlite");
         profileFiles(()=>{
           const lock=new DatabaseSync(join(profiles,"setup.lock"),{timeout:5000});
           try{

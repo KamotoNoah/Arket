@@ -171,11 +171,14 @@ export async function mcp(run: Run, access: Access, input: Readable = process.st
   // Bound outstanding frames, including slow writes. Replies may arrive in
   // any order. A cancelled request cannot unsend an already submitted action.
   const running = new Set<Promise<void>>();
+  let disconnect!: (error: Error) => void;
+  const disconnected = new Promise<never>((_, reject) => { disconnect = reject; });
   let writeError: Error | undefined;
   function stop(error = new Error("MCP output closed.")) {
     if (writeError) return;
     writeError = error;
     active.clear();
+    disconnect(error);
     input.destroy(error);
   }
   async function respond(line: Buffer | undefined, busy: boolean) {
@@ -183,8 +186,7 @@ export async function mcp(run: Run, access: Access, input: Readable = process.st
     if (response && !writeError) await new Promise<void>((resolve, reject) =>
       output.write(JSON.stringify(response) + "\n", error => error ? reject(error) : resolve()));
   }
-  output.on("error", stop).on("close", stop);
-  try {
+  async function serve() {
     const lines = requestLines();
     for await (const chunk of input) {
       for (const line of lines(typeof chunk === "string" ? Buffer.from(chunk) : chunk)) {
@@ -202,7 +204,13 @@ export async function mcp(run: Run, access: Access, input: Readable = process.st
     }
     // Discard a truncated final request without executing it.
     await Promise.all(running);
-    if (writeError) throw writeError;
+  }
+  if (output.destroyed) throw new Error("MCP output closed.");
+  output.on("error", stop).on("close", stop);
+  try {
+    // Ordinary EOF drains accepted work. If stdout disappears during that
+    // drain or a blocked write, release the wallet without waiting for it.
+    await Promise.race([serve(), disconnected]);
   } finally {
     active.clear();
     finishDrain();

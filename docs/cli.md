@@ -45,7 +45,7 @@ Profiles are separate from the browser and installed apps. Each deployment has i
 
 If you see `WALLET_BUSY`, the wallet is already open. The message identifies the session and its process ID when available. Release it there, then retry in the same terminal.
 
-- For MCP, disconnect the Arket server in your agent to release the wallet immediately. The server also releases the profile when the wallet locks automatically after 30 minutes.
+- For MCP, disconnect the Arket server in your agent. If the browser is still opening, the server waits for it to close and release the profile. The server also releases the profile when the wallet locks automatically after 30 minutes.
 - For the TUI, press **Ctrl+L** to lock the wallet or **q** to quit.
 - For a single command, wait for it to finish.
 
@@ -156,6 +156,11 @@ The server accepts up to 16 outstanding tool calls. Public reads run concurrentl
 Wallet calls run in order. Match replies by request ID. A busy error (`-32000`)
 means the rejected call never started. Wait for a pending call to finish before
 retrying. Discovery and cancellation remain available at the limit.
+
+Closing the input stream lets accepted requests finish while the client reads
+the replies. Losing the output stream cancels pending prompts and approvals.
+If a reply was lost, check the saved wallet or trade status before repeating
+an action. A disconnect cannot undo an action already submitted.
 
 To access one private profile, have a trusted launcher supply an inherited password pipe. For example, with a configured `pass` entry in Bash or Zsh, run `./arket-cli mcp --wallet daily --password-fd 3 3< <(pass show arket/daily | head -n 1)`. The server reads the credential once on first private use. If the wallet locks, restart with a fresh pipe. Create, import, switch, lock and unlock stay local.
 

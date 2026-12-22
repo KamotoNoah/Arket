@@ -73,10 +73,10 @@ test("simultaneous imports under distinct names publish one wallet", {timeout:15
       import {once} from "node:events";
       const profiles=walletProfiles(process.argv[1]), name=process.argv[2];
       profiles.available(name);
-      const setup=profiles.reserve(name);
+      const setup=await profiles.reserve(name);
       process.stdout.write("ready");
       await once(process.stdin,"data");
-      try{ await setup.save("a".repeat(64)); }
+      try{ setup.save("a".repeat(64)); }
       catch(error){
         setup.discardUnfinished();
         if(error.code!=="WALLET_EXISTS")throw error;

@@ -76,6 +76,8 @@ test("public browsing reuses anonymous access with a selected wallet and no Chro
       assert.ok(Array.isArray(items));
     }
     await Promise.all([book("buyer"),book("seller")]);
+    await app.run("wallet.lock",{});
+    await app.run("wallet.switch",{name:"private"});
     await assert.rejects(app.run("market.policy",{currency:"ZZZ"}),/Choose a currency/);
     await book("seller");
     assert.equal(authentications(),1);
