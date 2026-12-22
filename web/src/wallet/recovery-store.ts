@@ -1,7 +1,7 @@
 import {APP_STORAGE} from "../deployment";
 import { NETWORK } from "../protocol";
 import type { Event } from "nostr-tools/pure";
-import { recoveryDigest, decodeRecovery, recoveryBundle, terminalRecoveryRecord, type RecoveryRecord } from "./recovery";
+import { recoveryDigest, decodeRecovery, recoveryBundle, terminalRecoveryRecord, type RecoveryRecord, type RecoveryReplicas } from "./recovery";
 import {timings,type TimingSample} from "./timings";
 
 type LocalDispatch = {
@@ -414,39 +414,75 @@ export async function localRecovery(actor: string,scope?:string|readonly string[
     db.close();
   }
 }
-export async function acknowledgeRecovery(
-  actor: string,
+// A relay wait can outlive the wallet session or the event it backed up.
+// Read, check and update only the current row in one strict transaction.
+async function commitBackupProof(
+  account: string,
   entity: string,
   eventID: string,
+  guard: () => void,
+  update: (record: SavedRecord) => SavedRecord | undefined,
 ) {
-  const current = await recoveryRecord(actor, entity);
-  if (!current || current.event.id !== eventID)
-    throw new Error("Recovery record changed during acknowledgement.");
-  await saveRecovery(actor, { ...current, pending: 0 });
+  const db = await dbFor(account);
+  let committed: SavedRecord | undefined, failure: unknown;
+  try {
+    guard();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("records", "readwrite", {durability: "strict"});
+      const store = tx.objectStore("records"), read = store.get(entity);
+      read.onsuccess = () => {
+        try {
+          guard();
+          const current = read.result as SavedRecord | undefined;
+          if (!current || current.event.id !== eventID)
+            throw new Error("Recovery record changed during acknowledgement.");
+          committed = update(current);
+          if (committed) store.put(committed);
+        } catch (error) {
+          failure = error;
+          tx.abort();
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = () => reject(failure ?? new Error("Could not retain this exact backup copy."));
+    });
+  } finally {
+    db.close();
+  }
+  if (committed) for (const changed of listeners.get(account) ?? []) changed(committed);
+  return committed;
 }
 
-// A complete exact readback commits independently of slower routes. Merge only
-// replica metadata: a stale publication must never overwrite a newer record.
-export async function retainRecoveryReplica(account:string,entity:string,eventID:string,verified:readonly string[],destinations:readonly string[],guard:()=>void=()=>{}){
- const db=await dbFor(account);let committed:SavedRecord|undefined;
- try{
+// A strict checkpoint requires fresh acknowledgement and exact readback on
+// every selected relay, even when the outbox already cleared this event.
+export async function checkpointRecovery(
+  account: string,
+  {entity, event, parts}: SavedRecord,
+  {replicas, current}: {replicas: Pick<RecoveryReplicas, "checkpoint">; current: () => void},
+  retryUnavailable?: AbortSignal,
+) {
+  const eventID = event.id;
+  const guard = () => {
+    retryUnavailable?.throwIfAborted();
+    current();
+  };
   guard();
-  await new Promise<void>((resolve,reject)=>{
-   const tx=db.transaction("records","readwrite",{durability:"strict"}),store=tx.objectStore("records"),read=store.get(entity);
-   read.onsuccess=()=>{
-    try{guard();}catch{tx.abort();return;}
-    const current=read.result as SavedRecord|undefined;
-    if(!current||current.event.id!==eventID||verified.some(url=>!destinations.includes(url))){tx.abort();return;}
-    const replicated=[...new Set([...(current.replicated??[]),...verified])];
-    const pending=destinations.length&&destinations.every(url=>replicated.includes(url))?0:current.pending;
-    if(pending===current.pending&&replicated.length===(current.replicated??[]).length)return;
-    committed={...current,replicated,pending};store.put(committed);
-   };
-   tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(new Error("Could not retain this exact backup copy."));
+  await replicas.checkpoint(event, parts, retryUnavailable ? {retryUnavailable} : undefined);
+  guard();
+  // A temporary reader's routes do not replace the outbox's replica metadata.
+  await commitBackupProof(account, entity, eventID, guard, row => row.pending ? {...row, pending: 0} : undefined);
+  guard();
+}
+
+// The outbox commits each complete readback independently of slower routes.
+export function retainRecoveryReplica(account:string,entity:string,eventID:string,verified:readonly string[],destinations:readonly string[],guard:()=>void=()=>{}){
+  return commitBackupProof(account, entity, eventID, guard, current => {
+    if (verified.some(url => !destinations.includes(url))) throw new Error("Unexpected recovery replica.");
+    const replicated = [...new Set([...(current.replicated ?? []), ...verified])];
+    const pending = destinations.length && destinations.every(url => replicated.includes(url)) ? 0 : current.pending;
+    if (pending === current.pending && replicated.length === (current.replicated ?? []).length) return;
+    return {...current, replicated, pending};
   });
- }finally{db.close();}
- if(committed)for(const changed of listeners.get(account)??[])changed(committed);
- return committed;
 }
 
 // Counts use native keys only. Coverage displayed beside them comes from the

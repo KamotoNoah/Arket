@@ -16,7 +16,7 @@ import {newPhrase,deriveKeys} from "./keys";
 import {arkOnly,arkBalanceView,walletNetwork} from "./ark";
 import {swapClientFixture} from "../../test/swap-client-fixture";
 import {executeSavedExit} from "./bitcoin-recovery";
-import {localRecovery,recoveryRecord,saveRecovery,queueRecovery,acknowledgeRecovery} from "./recovery-store";
+import {localRecovery,recoveryRecord,saveRecovery,queueRecovery,checkpointRecovery} from "./recovery-store";
 import {recoveryDigest,RecoveryReplicas,recoveryHeads,decodeRecovery} from "./recovery";
 import {readExitPackage,verifyExitGraph,prepareSavedOwnedExit,type ExitMaterial} from "./exit";
 import {relayFixture} from "../../test/relay-fixture";
@@ -87,7 +87,7 @@ async function fixture(){
     const record=await store.getSwapRecord(quote.id) as CorridorSwapRecord;
     const checkpoint=async(record:CorridorSwapRecord)=>{
       const saved=await queueRecovery(account,key,`rfq:${record.id}`,{...record},false);
-      await replicas.checkpoint(saved.event,saved.parts);await acknowledgeRecovery(account,saved.entity,saved.event.id);
+      await checkpointRecovery(account,saved,{replicas,current:()=>{}});
     };
     const script=(await receiveKeys(wallet,record)).script;
     const root=new Transaction({version:2});root.addInput({txid:"01".repeat(32),index:0});root.addOutput({script:script.pkScript,amount:9900n});roots.set(root.id,root);
@@ -104,7 +104,7 @@ async function fixture(){
             {identity:keys.signer,params:{...record.lockupParams!,preimage:hex(keys.preimage)}});
           await verifyExitGraph(material);
           const saved=await queueRecovery(account,key,`exit:${material.outpoint}`,material);
-          await replicas.checkpoint(saved.event,saved.parts);await acknowledgeRecovery(account,saved.entity,saved.event.id);
+          await checkpointRecovery(account,saved,{replicas,current:()=>{}});
         }finally{keys.preimage.fill(0);}
       },
       async outgoing(){
@@ -120,7 +120,7 @@ async function fixture(){
         const send=await store.getSwapRecord(quote.id) as CorridorSwapRecord;await checkpoint(send);
         const material=await prepareSavedOwnedExit(wallet,c,new Map(),{[root.id]:root.hex},destination);await verifyExitGraph(material);
         const saved=await queueRecovery(account,key,`exit:${material.outpoint}`,material);
-        await replicas.checkpoint(saved.event,saved.parts);await acknowledgeRecovery(account,saved.entity,saved.event.id);
+        await checkpointRecovery(account,saved,{replicas,current:()=>{}});
         return send;
       },
       async restore(phraseOnly=false){
@@ -159,7 +159,7 @@ async function bitcoinSwap(f:Awaited<ReturnType<typeof fixture>>,material:ExitMa
  };
  const identity=f.wallet().identity as MnemonicIdentity,feeWallet=await OnchainWallet.create(identity,"mutinynet",provider);
  const run=(authority=async()=>{},progress:Parameters<typeof executeSavedExit>[0]["progress"]=()=>{},abort=new AbortController())=>
-  executeSavedExit({account:f.account,key:f.key,replicas:f.replicas,material,feeWallet,provider,abort,feeRate:1,maxFee:0,authority,progress,records,lightning:{identity}});
+  executeSavedExit({account:f.account,key:f.key,replicas:f.replicas,material,feeWallet,provider,abort,feeRate:1,maxFee:0,current:()=>abort.signal.throwIfAborted(),authority,progress,records,lightning:{identity}});
  return {run,records,broadcasts,spent,identity,origins,provider,feeWallet,lose:()=>{lose=true;},outage:()=>{unavailable=true;},maturity:(time:number)=>{tip=time;}};
 }
 
@@ -184,7 +184,7 @@ async function fragments(f:Awaited<ReturnType<typeof fixture>>,values=[4000,5900
     {identity:keys.signer,params:{...f.record.lockupParams!,preimage:hex(keys.preimage)}});
    await verifyExitGraph(material);materials.push(material);
    const saved=await queueRecovery(f.account,f.key,`exit:${material.outpoint}`,material);
-   await f.replicas.checkpoint(saved.event,saved.parts);await acknowledgeRecovery(f.account,saved.entity,saved.event.id);
+   await checkpointRecovery(f.account,saved,{replicas:f.replicas,current:()=>{}});
   }
  }finally{keys.preimage.fill(0);}
  const records=recoveryHeads(f.key,(await localRecovery(f.account)).flatMap(value=>[value.event,...value.parts??[]]));
@@ -201,7 +201,7 @@ test("fragmented Lightning prepares one SDK-signed atomic Bitcoin claim; origina
   assert.equal(pkg.steps.filter(step=>step.kind==="bump").length,1,"shared signed ancestor is stored once");
   const tx=Transaction.fromRaw(Uint8Array.from(Buffer.from(sweep.hex,"hex")));assert.equal(tx.inputsLength,2);assert.equal(tx.outputsLength,1);
   const saved=await queueRecovery(f.account,f.key,`exit-combined:${f.record.id}`,material);
-  await f.replicas.checkpoint(saved.event,saved.parts);await acknowledgeRecovery(f.account,saved.entity,saved.event.id);
+  await checkpointRecovery(f.account,saved,{replicas:f.replicas,current:()=>{}});
   const chain=await bitcoinSwap(f,material);await chain.run();assert.equal(chain.broadcasts.length,1);
   for(const input of material.inputs!)assert.equal(chain.spent.get(input.outpoint),tx.id);
   for(const original of before)assert.equal(JSON.stringify((await recoveryRecord(f.account,original.entity))!.event)===JSON.stringify(original.event),true);
@@ -365,7 +365,7 @@ test("Lightning backup builds a solo refund from the SDK's signed funding checkp
  const input=await prepareSavedOwnedExit(wallet,coin,new Map(),{[root.id]:root.hex},destination);
  await verifyExitGraph(input);
  const saved=await queueRecovery(keys.accountID,keys.recovery,`exit:${input.outpoint}`,input);
- await acknowledgeRecovery(keys.accountID,saved.entity,saved.event.id);
+ await saveRecovery(keys.accountID,{...saved,pending:0});
  await f.start();
  const quote=await f.client.quote({to:fixtureInvoice("ef".repeat(32),1000)});await f.client.accept(quote);
  const record=await f.record(quote.id);assert.ok(record.fundingTxid);
@@ -391,7 +391,7 @@ test("saved outgoing Lightning refund uses its original unilateral CSV after phr
   const root=new Transaction({version:2});root.addInput({txid:"06".repeat(32),index:0});root.addOutput({script:script.pkScript,amount:BigInt(fundAmount)});
   const material=await prepareSavedOwnedExit(f.wallet(),{txid:root.id,vout:0,value:fundAmount,script:hex(script.pkScript)},new Map(),{[root.id]:root.hex},f.destination,{identity:sender,params:send.lockupParams!});
   await verifyExitGraph(material);const saved=await queueRecovery(f.account,f.key,`exit:${material.outpoint}`,material);
-  await f.replicas.checkpoint(saved.event,saved.parts);await acknowledgeRecovery(f.account,saved.entity,saved.event.id);
+  await checkpointRecovery(f.account,saved,{replicas:f.replicas,current:()=>{}});
   await f.restore(true);const chain=await bitcoinSwap(f,material),before={...f.calls};
   assert.equal((await lightningExitPolicy(material,chain.records,chain.identity))?.kind,"refund");
   chain.maturity(1);const abort=new AbortController();

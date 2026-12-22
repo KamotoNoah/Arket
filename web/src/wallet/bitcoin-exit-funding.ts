@@ -105,12 +105,11 @@ export type ExitFundingSession={
 // fund another step.
 export async function prepareExitFees(o:ExitFundingSession,materials:EscrowExitMaterial[],parent:Transaction,id:string){
  const {accountID:account,recovery:key}=o.keys,feeAddress=o.feeWallet.address;
- const checkpoint={retryUnavailable:o.abort.signal};
  const walletFees=await feeRecords(account,key,feeAddress);o.current();
  const prior=walletFees.filter(f=>f.budget?.id===id);
  const feeRate=prior[0]?.feeRate??await o.provider.getFeeRate();o.current();
  if(!Number.isFinite(feeRate)||feeRate<1||feeRate>1000)throw new Error("Bitcoin fee estimate is unavailable. Try again.");
- const options={account,key,feeWallet:o.feeWallet,provider:o.provider,replicas:o.replicas,records:o.records,abort:o.abort,checkpoint,
+ const options={account,key,feeWallet:o.feeWallet,provider:o.provider,replicas:o.replicas,records:o.records,abort:o.abort,current:o.current,retryUnavailable:o.abort.signal,
   feeRate,maxFee:bitcoinExitFeeLimit,authority:async()=>o.current(),progress:()=>{}};
  const saved=new Map(prior.map(f=>[rawTx(f.parent).id,f]));
  const graph=await exitFeeParents(options,materials,saved);o.current();

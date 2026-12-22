@@ -1,6 +1,6 @@
 import {SingleKey,type Transaction,type OnchainProvider} from "@arkade-os/sdk";
 import {hex} from "../protocol";
-import {queueRecovery,recoveryRecord,acknowledgeRecovery,sameRecoveryValue,type SavedRecord} from "./recovery-store";
+import {queueRecovery,recoveryRecord,checkpointRecovery,sameRecoveryValue} from "./recovery-store";
 import {recoveryDigest,decodeRecovery,type RecoveryReplicas} from "./recovery";
 import {bitcoinDisputeTemplate,bitcoinDisputeFeeBytes,bitcoinExitTotal,verifyBitcoinDispute,verifyBitcoinAuthorization,type BitcoinDisputePackage} from "./bitcoin-dispute";
 import {details,binding,participant,payoutExecutor,checkpointTrade,rulingDigest,payouts} from "../trade/model";
@@ -50,14 +50,6 @@ const preparationReview=(p:BitcoinDisputePreparation,id:string):BitcoinDisputeRe
   awards:(["buyer","seller","arbiter"] as const).map(owner=>({owner,sats:Number(awards.find(out=>(out.owner??"arbiter")===owner)?.amount??0n)}))};
 };
 type CheckpointSession={keys:WalletKeys;replicas:RecoveryReplicas;current:()=>void};
-async function checkpoint(o:CheckpointSession,saved:SavedRecord,retryUnavailable?:AbortSignal){
- o.current();
- await o.replicas.checkpoint(saved.event,saved.parts,retryUnavailable?{retryUnavailable}:undefined);
- o.current();
- await acknowledgeRecovery(o.keys.accountID,saved.entity,saved.event.id);
- o.current();
-}
-
 async function retainedPreparation(keys:WalletKeys,trade:Trade){
  const entity=`bitcoin-preparation:${trade.id}`;
  const saved=await recoveryRecord(keys.accountID,entity);
@@ -89,7 +81,7 @@ export async function prepareBitcoinDispute(o:ExitFundingSession&{trade:Trade;ma
  const retained=await retainedPreparation(o.keys,o.trade);o.current();
  if(retained){
   await reviewedAncestors(o.keys,retained.p);o.current();
-  if(retained.saved.pending)await checkpoint(o,retained.saved,o.abort.signal);
+  if(retained.saved.pending)await checkpointRecovery(o.keys.accountID,retained.saved,o,o.abort.signal);
   return preparationReview(retained.p,retained.id);
  }
  const trade=o.trade,d=details(trade);
@@ -119,7 +111,7 @@ export async function prepareBitcoinDispute(o:ExitFundingSession&{trade:Trade;ma
  const p:BitcoinDisputePreparation={trade:checkpointTrade(trade),parent:parentPSBT,...payout,materials,ancestors,standaloneRoots};
  const id=recoveryDigest(p);
  const saved=await queueRecovery(account,key,entity,{kind:"bitcoin-dispute-preparation",id,preparation:p},false,o.current);
- await checkpoint(o,saved,o.abort.signal);
+ await checkpointRecovery(o.keys.accountID,saved,o,o.abort.signal);
  return preparationReview(p,id);
 }
 
@@ -131,15 +123,15 @@ export async function approveBitcoinDispute(o:DisputeSession&{id:string;replicas
  const reviewed=await reviewedAncestors(o.keys,p);o.current();
  const {allTransactions:transactions,ancestors}=orderExitGroups(reviewed,{parent:financialPSBT(p.parent).hex,child:p.child});
  const rate=await o.provider.getFeeRate();if(typeof rate!=="number"||!Number.isFinite(rate)||rate<1||rate>p.feeRate)throw new Error("Bitcoin fees changed or are unavailable. The saved payment was not replaced.");o.current();
- await checkpoint(o,saved);
- if(signed)await checkpoint(o,signed);
+ await checkpointRecovery(o.keys.accountID,saved,o);
+ if(signed)await checkpointRecovery(o.keys.accountID,signed,o);
  else{
   const key=escrowKey(o.keys,o.trade.id,details(o.trade).generation);
   try{peer=psbtString(await SingleKey.fromPrivateKey(key).sign(financialPSBT(p.parent)));o.current();}
   finally{key.fill(0);}
   const signature=await queueRecovery(o.keys.accountID,o.keys.recovery,`${saved.entity}:signed`,
    {kind:"bitcoin-dispute-signature",preparation:id,peer},false,o.current);
-  await checkpoint(o,signature);
+  await checkpointRecovery(o.keys.accountID,signature,o);
  }
  const inputs=new Set(transactions.flatMap(selectedRawInputs));
  const reserved=await disputeInputReservations(o,ancestors);o.current();
@@ -157,10 +149,10 @@ export async function approveBitcoinDispute(o:DisputeSession&{id:string;replicas
 }
 export async function checkpointBitcoinOutcome(o:CheckpointSession,trade:Trade,value:BitcoinDisputePackage){
  await verifyBitcoinDispute(trade,value);o.current();
- const record=await queueRecovery(o.keys.accountID,o.keys.recovery,`bitcoin-outcome:${trade.id}:${recoveryDigest(value)}`,{kind:"bitcoin-outcome",package:value},false,o.current);o.current();
- await checkpoint(o,record);
+ const record=await queueRecovery(o.keys.accountID,o.keys.recovery,`bitcoin-outcome:${trade.id}:${recoveryDigest(value)}`,{kind:"bitcoin-outcome",package:value},false,o.current);
+ await checkpointRecovery(o.keys.accountID,record,o);
  const context=await queueRecovery(o.keys.accountID,o.keys.recovery,`trade-context:${trade.id}`,{kind:"trade-context",trade:checkpointTrade(trade)},false,o.current);
- await checkpoint(o,context);
+ await checkpointRecovery(o.keys.accountID,context,o);
 }
 async function reviewedAncestors(keys:WalletKeys,p:BitcoinDisputePreparation){
  const {ancestors,feeAddress,standaloneRoots}=p;

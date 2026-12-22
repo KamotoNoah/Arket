@@ -1290,6 +1290,14 @@ distinct trade personas.
 | Relay ACK for a request or one chunk | Delivery progress only. No match, spending authority, complete-backup label or settlement claim. |
 | Exact provider/indexer outcome | Advance funding/settlement according to the existing operation policy. |
 
+Dispute preparation, exit fee sponsorship and saved sweeps use
+`checkpointRecovery` in `web/src/wallet/recovery-store.ts`. It requires fresh
+acknowledgement and exact readback from every selected relay. One IndexedDB
+transaction checks the wallet session and event ID before clearing the pending
+flag on the current row. A late acknowledgement cannot replace a newer record
+or erase concurrent replica and dispatch metadata. The session must still be
+active after the commit before the caller can proceed.
+
 `RecoveryReplicas.replicate` (`web/src/wallet/recovery.ts`) reports each complete verified
 `arket.recovery.v2` (kind `78`) bundle to `RecoveryOutbox` (`web/src/wallet/recovery-outbox.ts`),
 and `retainRecoveryReplica` (`web/src/wallet/recovery-store.ts`) atomically merges that

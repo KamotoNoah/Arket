@@ -9,7 +9,7 @@ import { requireExitCoverage,mergeExitRoots,savedExit,savedExitMaterials,exitCol
 import { arkOnly } from "./ark";
 import {psbtString,financialPSBT,parseSubmit} from "./psbt";
 import {offchainFixture} from "../../test/offchain-fixture";
-import { queueRecovery,acknowledgeRecovery,saveRecovery,recoveryRecord } from "./recovery-store";
+import { queueRecovery,saveRecovery,recoveryRecord } from "./recovery-store";
 import { recoveryDigest, recoveryBundle, recoveryHeads, RecoveryReplicas } from "./recovery";
 import { RecoveryOutbox } from "./recovery-outbox";
 import { ExitCollector, type ExitStatus } from "./exit-collector";
@@ -68,7 +68,7 @@ test("dispatch exit coverage binds original selected inputs locally and rejects 
     await assert.rejects(requireExitCoverage(account,key,sdk.request,destination),/missing/);
     const record=await queueRecovery(account,key,entity,value);
     await assert.rejects(requireExitCoverage(account,key,sdk.request,destination),/missing/);
-    await acknowledgeRecovery(account,entity,record.event.id);
+    await saveRecovery(account,{...record,pending:0});
     await requireExitCoverage(account,key,sdk.request,destination);
     await assert.rejects(requireExitCoverage(account,key,sdk.request,"another wallet"),/destination/);
     for(const change of [{value:value.value+1},{script:"5120"+"00".repeat(32)},{outpoint:`${input.txid}:1`}]){
@@ -163,7 +163,7 @@ test("exit cache invalidates changed record IDs/bindings and replacement session
   try {
     collector.update([coin]);await collector.flush();assert.equal(reads,1);assert.equal(status?.pending,1);
     assert.equal(status?.coveredSats,"0");
-    await acknowledgeRecovery(account,entity,original.event.id);
+    await saveRecovery(account,{...original,pending:0});
     reads=0;await collector.flush();assert.equal(reads,0);assert.equal(status?.backedUp,1);
     assert.equal(status?.coveredSats,String(coin.value));
     // Immutable verification never substitutes for fresh mutable eligibility.

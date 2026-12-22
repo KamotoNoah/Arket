@@ -7,7 +7,7 @@ import {EsploraProvider,OnchainWallet,Transaction,TxWeightEstimator,UnilateralEx
 import {hex,unhex} from "../protocol";
 import {CHAIN} from "../deployment";
 import {lightningExitType,readExitPackage,verifyExitGraph,verifyBitcoinRoot,exitInputs,type ExitMaterial} from "./exit";
-import {saveRecovery,queueRecovery,recoveryRecord,acknowledgeRecovery,localRecovery,sameRecoveryValue,type SavedRecord} from "./recovery-store";
+import {saveRecovery,queueRecovery,recoveryRecord,checkpointRecovery,localRecovery,sameRecoveryValue,type SavedRecord} from "./recovery-store";
 import {recoveryDigest,bitcoinOutcomeID,decodeRecovery,type RecoveryRecord,type RecoveryHead} from "./recovery";
 import type {RecoveryReplicas} from "./recovery";
 import {lightningExitPolicy} from "./lightning";
@@ -75,7 +75,7 @@ export function bitcoinRecoveryProvider(url:string,abort:AbortController,fetcher
 }
 
 type Options={account:string;key:Uint8Array;replicas:RecoveryReplicas;material:ExitMaterial;feeWallet:OnchainWallet;
- provider:OnchainProvider;abort:AbortController;feeRate:number;maxFee:number;authority:()=>Promise<void>;progress:(event:ExecutorEvent & {remainingMinutes?:number;remainingBlocks?:number})=>void;
+ provider:OnchainProvider;abort:AbortController;feeRate:number;maxFee:number;current:()=>void;authority:()=>Promise<void>;progress:(event:ExecutorEvent & {remainingMinutes?:number;remainingBlocks?:number})=>void;
  records?:Map<string,RecoveryHead>;
  boardingInput?:boolean;
  activeReader?:()=>RecoveryReplicas|undefined;
@@ -83,7 +83,7 @@ type Options={account:string;key:Uint8Array;replicas:RecoveryReplicas;material:E
  // Optional explicit scope across several saved graphs; never inferred from
  // trade state or used as a production automatic funding allowance.
  feeBudget?:{id:string;limit:number};
- checkpoint?:{retryUnavailable:AbortSignal};
+ retryUnavailable?:AbortSignal;
  plannedFee?:{inputs:string[];sign:()=>Promise<string>};
  verifyFee?:(child:string,prevouts:Record<string,string>)=>Promise<void>;
  feeReview?:string[];
@@ -193,13 +193,12 @@ export async function feeChild(o:Options,parent:string,manual=false){
  const previous=feeReservations.get(o.account)??Promise.resolve();
  const preparation=previous.catch(()=>{}).then(()=>prepareFeeChild(o,parent,manual));
  feeReservations.set(o.account,preparation);
- const {value,entity,transactions}=await preparation.finally(()=>{
+ const {value,record,transactions}=await preparation.finally(()=>{
   if(feeReservations.get(o.account)===preparation)feeReservations.delete(o.account);
  });
- const record=(await recoveryRecord(o.account,entity))!;
  await checkRetainedBitcoinInputs(o.account,o.key,o.feeWallet.address,transactions);
  o.abort.signal.throwIfAborted();
- await o.replicas.checkpoint(record.event,record.parts,o.checkpoint);await acknowledgeRecovery(o.account,record.entity,record.event.id);
+ await checkpointRecovery(o.account,record,o,o.retryUnavailable);
  await requireExitAuthority(o);
  return value;
 }
@@ -431,9 +430,9 @@ async function prepareFeeChild(o:Options,parent:string,manual=false){
  await checkBitcoinInputs(provider,tx,parentTx);
  await o.verifyFee?.(value.child,prevouts);
  const transactions=[parentTx,tx];
- if(!saved){await checkRetainedBitcoinInputs(account,key,destination,transactions);
-  o.abort.signal.throwIfAborted();await queueRecovery(account,key,entity,value,false,()=>o.abort.signal.throwIfAborted());}
- return {value,entity,transactions};
+ if(!saved)await checkRetainedBitcoinInputs(account,key,destination,transactions);
+ const record=saved??await queueRecovery(account,key,entity,value,false,o.current);
+ return {value,record,transactions};
 }
 function materialRecord(records:Map<string,RecoveryHead>|undefined,material:ExitMaterial){
  const digest=recoveryDigest(material);

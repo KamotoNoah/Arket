@@ -30,7 +30,7 @@ import {
   queueRecovery,
   localRecovery,
   saveRecovery,
-  acknowledgeRecovery,
+  checkpointRecovery,
   recoveryRecord,
   recoveryRecordKeys,
   recoveryOutput,
@@ -1427,12 +1427,11 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
         // This signature has no financial effect until broadcast. Save exactly
         // once, then ACK + exact readback on both replicas before offering it.
         const combined=!!material.claim,previous=combined?records.get(`exit-combined:${material.claim}`):retained;
-        if(previous)await saveRecovery(account,{entity:previous.record.entity,event:previous.event,parts:previous.parts,digest:recoveryDigest(previous.record.payload),pending:1},requireCurrent);
-        const saved=previous?{entity:previous.record.entity,event:previous.event,parts:previous.parts}:await queueRecovery(account,owner.recovery,combined?`exit-combined:${material.claim}`:`exit:${material.outpoint}`,material,false,requireCurrent);
-        requireCurrent();
-        await reader.checkpoint(saved.event,saved.parts);
-        requireCurrent();
-        await acknowledgeRecovery(account,saved.entity,saved.event.id);
+        const saved=previous
+          ? {entity:previous.record.entity,event:previous.event,parts:previous.parts,digest:recoveryDigest(previous.record.payload),pending:1 as const}
+          : await queueRecovery(account,owner.recovery,combined?`exit-combined:${material.claim}`:`exit:${material.outpoint}`,material,false,requireCurrent);
+        if(previous)await saveRecovery(account,saved,requireCurrent);
+        await checkpointRecovery(account,saved,{replicas:reader,current:requireCurrent});
         const prepared = savedBitcoinOutput(material, combined ? "lightning-claim" : "exit", fees.sponsorships);
         const updated = packages.map(output => output.outpoint === material.outpoint ? prepared : output);
         // Preparing the sweep uses its saved inputs without reserving fee-wallet funds.
@@ -1505,8 +1504,8 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       // SDK owns iteration/broadcast order. This is detached only to keep pause
       // and UI RPCs responsive; the same wallet lock/journal persists exact bytes.
       execution=(async()=>{
-       if(command.action==="sponsor")return prepareFeeSponsorship({account,key,replicas:reader,material,feeWallet,provider,abort,feeRate,maxFee,authority,records,progress:()=>{}},command.parent??"");
-       return executeSavedExit({account,key,replicas:reader,material,feeWallet,provider,abort,feeRate,maxFee,authority,records,sponsorships:command.sponsorships,
+       if(command.action==="sponsor")return prepareFeeSponsorship({account,key,replicas:reader,material,feeWallet,provider,abort,feeRate,maxFee,current:requireCurrent,authority,records,progress:()=>{}},command.parent??"");
+       return executeSavedExit({account,key,replicas:reader,material,feeWallet,provider,abort,feeRate,maxFee,current:requireCurrent,authority,records,sponsorships:command.sponsorships,
         boardingInput:!!original,activeReader:()=>readers.active,lightning:{identity},
         progress:event=>{if(keys!==owner)return;
           const transactions=[...(state.bitcoinRecovery?.transactions??[])];

@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import {test, type TestContext} from "node:test";
@@ -5,6 +6,7 @@ import {setImmediate as settle} from "node:timers/promises";
 import {generateSecretKey, type Event} from "nostr-tools/pure";
 import {NETWORK} from "../protocol";
 import {RecoveryReplicas, recoveryBundle} from "./recovery";
+import {checkpointRecovery, queueRecovery, recoveryRecord, retainRecoveryReplica, saveDispatch, watchRecoveryRecords} from "./recovery-store";
 import {RecoveryFailure} from "./types";
 
 function checkpointFixture(t:TestContext, bytes=0){
@@ -37,8 +39,77 @@ function checkpointFixture(t:TestContext, bytes=0){
     }};
   });
   const checkpoint=(retry=true)=>replicas.checkpoint(event,parts,retry?{retryUnavailable:abort.signal}:undefined);
-  return {event,parts,checkpoint,abort,healthy:routes[0],other:routes[1]};
+  return {key,replicas,event,parts,checkpoint,abort,healthy:routes[0],other:routes[1]};
 }
+
+test("a concurrent repeat checkpoint cannot reinstall a cleared trade context over its pending successor",async t=>{
+  const {key,replicas}=checkpointFixture(t);
+  const account=crypto.randomUUID(),entity="trade-context:fixture",session={replicas,current:()=>{}};
+  const save=(revision:string)=>queueRecovery(account,key,entity,{kind:"trade-context",trade:{id:"fixture",revision}});
+  const first=await save("1");
+  await checkpointRecovery(account,first,session);
+  const changes:string[]=[];
+  t.after(watchRecoveryRecords(account,row=>changes.push(row.event.id)));
+  // Queue the replacement's read first. A split acknowledgement would read
+  // the old event here and unconditionally write it back after the new one.
+  const [replacement,repeat]=await Promise.allSettled([save("2"),checkpointRecovery(account,first,session)]);
+  if(replacement.status==="rejected")throw replacement.reason;
+  if(repeat.status==="rejected")assert.match(repeat.reason.message,/changed during acknowledgement/);
+  const head=await recoveryRecord(account,entity);
+  assert.equal(head?.event.id,replacement.value.event.id);
+  assert.equal(head?.pending,1);
+  assert.deepEqual(changes,[replacement.value.event.id]);
+  await assert.rejects(checkpointRecovery(account,first,session),/changed during acknowledgement/);
+  assert.deepEqual(await recoveryRecord(account,entity),head);
+});
+
+test("a strict checkpoint needs fresh readback from all routes and preserves concurrent local metadata",async t=>{
+  const {key,replicas,healthy,other}=checkpointFixture(t);
+  const account=crypto.randomUUID(),entity="trade:fixture",session={replicas,current:()=>{}};
+  const saved=await queueRecovery(account,key,entity,{kind:"trade",fixture:"saved"},true);
+  const [first]=replicas.relays;
+  await retainRecoveryReplica(account,entity,saved.event.id,[first],replicas.relays);
+  await saveDispatch(account,entity,saved.event.id,{state:"attempted"});
+  const pending=await recoveryRecord(account,entity);
+  let changes=0;
+  t.after(watchRecoveryRecords(account,()=>changes++));
+  other.hide=true;
+  await assert.rejects(checkpointRecovery(account,saved,session),RecoveryFailure);
+  assert.deepEqual(await recoveryRecord(account,entity),pending);
+  assert.equal(changes,0);
+  other.hide=false;
+  t.mock.timers.tick(1200); // The failed read put this relay in cooldown.
+  await checkpointRecovery(account,saved,session);
+  assert.deepEqual(await recoveryRecord(account,entity),{...pending,pending:0});
+  other.hide=true;
+  await assert.rejects(checkpointRecovery(account,saved,session),RecoveryFailure);
+  assert.deepEqual([healthy.reads,other.reads],[3,3]);
+  assert.equal(changes,1);
+});
+
+test("session loss during the durable read aborts the checkpoint and preserves the original error",async t=>{
+  const {key,replicas}=checkpointFixture(t);
+  const account=crypto.randomUUID(),saved=await queueRecovery(account,key,"exit:fixture",{kind:"exit"});
+  const lost=new Error("Wallet session changed.");
+  let active=true,changes=0;
+  const current=()=>{if(!active)throw lost;};
+  t.after(watchRecoveryRecords(account,()=>changes++));
+  const get=IDBObjectStore.prototype.get;
+  const read=t.mock.method(IDBObjectStore.prototype,"get",function(this:IDBObjectStore,...args:Parameters<typeof get>){
+    const request=get.apply(this,args);
+    if(this.name==="records")active=false;
+    return request;
+  });
+  await assert.rejects(checkpointRecovery(account,saved,{replicas,current}),error=>error===lost);
+  read.mock.restore();
+  assert.equal(changes,0);
+  assert.equal((await recoveryRecord(account,saved.entity))?.pending,1);
+  active=true;
+  t.after(watchRecoveryRecords(account,()=>{active=false;}));
+  await assert.rejects(checkpointRecovery(account,saved,{replicas,current}),error=>error===lost);
+  assert.equal(changes,1,"a completed backup survives session loss, but cannot authorize handoff");
+  assert.equal((await recoveryRecord(account,saved.entity))?.pending,0);
+});
 
 test("fee review retries only the unacknowledged part after the relay cooldown",async t=>{
   const {event,parts,checkpoint,healthy,other}=checkpointFixture(t,40000);

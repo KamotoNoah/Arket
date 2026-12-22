@@ -154,7 +154,7 @@ test("backed-up boarding sweep resumes exact bytes after phrase restore and lost
   replicas=new RecoveryReplicas([a.url,b.url],restored.recovery);
   const records=await replicas.read(),exact=records.get(saved.entity)!;
   assert.equal(exact.event.id,saved.event.id);assert.equal(exact.record.payload.package,material.package);
-  const wallet=await OnchainWallet.create(restored.bitcoin,"mutinynet",f.provider),run=()=>executeSavedExit({account:restored.accountID,key:restored.recovery,replicas,records,material:exact.record.payload as typeof material,feeWallet:wallet,provider:f.provider,abort:new AbortController(),feeRate:2,maxFee:0,authority:async()=>{},progress:()=>{}});
+  const wallet=await OnchainWallet.create(restored.bitcoin,"mutinynet",f.provider),run=()=>executeSavedExit({account:restored.accountID,key:restored.recovery,replicas,records,material:exact.record.payload as typeof material,feeWallet:wallet,provider:f.provider,abort:new AbortController(),feeRate:2,maxFee:0,current:()=>{},authority:async()=>{},progress:()=>{}});
   b.records.delete(saved.event.id);b.rejectWrites=true;
   await assert.rejects(run());assert.equal(f.broadcasts.length,0);assert.equal(b.records.has(saved.event.id),false);
   b.rejectWrites=false;f.lose();await assert.rejects(run(),/accepted reply lost/);assert.equal(f.broadcasts.length,1);assert.deepEqual(b.records.get(saved.event.id),saved.event);await run();assert.equal(f.broadcasts.length,1);

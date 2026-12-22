@@ -57,8 +57,8 @@ async function fixture(escrow=true,unpublished:boolean|"missing"=false,anchorRoo
   const saved=await queueRecovery(account,key,`exit:${material.outpoint}`,material),record=decodeRecovery(key,saved.event,saved.parts);
   records.set(record.entity,{event:saved.event,parts:saved.parts,record:{...record,payload:material}});
  }
- const options=(accountOverride=account)=>({account:accountOverride,key,replicas,material,feeWallet,provider,abort:new AbortController(),feeRate:10,maxFee:20000,authority:async()=>{},records,progress:()=>{}});
- const run=(abort=new AbortController(),authority=async()=>{},maxFee=10000,feeRate=1)=>executeSavedExit({account,key,replicas,material,feeWallet,provider,abort,feeRate,maxFee,authority,records,progress:event=>events.push(event)});
+ const options=(accountOverride=account)=>({account:accountOverride,key,replicas,material,feeWallet,provider,abort:new AbortController(),feeRate:10,maxFee:20000,current:()=>{},authority:async()=>{},records,progress:()=>{}});
+ const run=(abort=new AbortController(),authority=async()=>{},maxFee=10000,feeRate=1)=>executeSavedExit({account,key,replicas,material,feeWallet,provider,abort,feeRate,maxFee,current:()=>abort.signal.throwIfAborted(),authority,records,progress:event=>events.push(event)});
  return {a,b,replicas,key,account,owner,material,events,run,options,spent,broadcasts,raws,status,unconfirmed,provider,feeWallet,records,source:f,get signatures(){return signatures;},
   chainTime:(value:number)=>{chainTime=value;},outage:()=>{blocked=true;},lose:()=>{lose=true;},
   async close(){key.fill(0);replicas.close();await a.close();await b.close();}};
@@ -83,7 +83,7 @@ test("replica outage and phrase archive restore retry the exact saved fee child 
   for(const [entity,{event,record,parts}]of heads)await saveRecovery(restoredAccount,{entity,event,parts,digest:recoveryDigest(record.payload),pending:1});
   // A new database/account proves this is replica-only phrase recovery; the
   // original browser's retained child must not make this test pass accidentally.
-  await executeSavedExit({account:restoredAccount,key:f.key,replicas:f.replicas,material:f.material,feeWallet:f.feeWallet,provider:f.provider,abort:new AbortController(),feeRate:1,maxFee:10000,authority:async()=>{},progress:()=>{}});
+  await executeSavedExit({account:restoredAccount,key:f.key,replicas:f.replicas,material:f.material,feeWallet:f.feeWallet,provider:f.provider,abort:new AbortController(),feeRate:1,maxFee:10000,current:()=>{},authority:async()=>{},progress:()=>{}});
   await f.run();assert.equal(f.signatures,2);assert.equal((await localRecovery(f.account)).find(r=>r.event.id===id)!.event.id,id);
  }finally{await f.close();}
 });
@@ -216,7 +216,7 @@ test("root backup failure and phrase recovery retain exact bytes, then reconcile
   validateBitcoinRecords(recovered,readExitPackage(f.material).sweepAddress);
   for(const [entity,{event,record,parts}]of recovered)await saveRecovery(account,{entity,event,parts,digest:recoveryDigest(record.payload),pending:1});
   const material=recovered.get(`exit:${f.material.outpoint}`)!.record.payload as ExitMaterial;
-  const run=()=>executeSavedExit({account,key:f.key,replicas:f.replicas,material,records:recovered,provider:f.provider,feeWallet:f.feeWallet,abort:new AbortController(),feeRate:1,maxFee:10000,authority:async()=>{},progress:()=>{}});
+  const run=()=>executeSavedExit({account,key:f.key,replicas:f.replicas,material,records:recovered,provider:f.provider,feeWallet:f.feeWallet,abort:new AbortController(),feeRate:1,maxFee:10000,current:()=>{},authority:async()=>{},progress:()=>{}});
   f.lose();await assert.rejects(run(),/response lost/);assert.deepEqual(f.broadcasts[0],[f.source.root.hex]);
   await run();assert.equal(f.broadcasts.filter(values=>tx(values[0]).id===f.source.root.id).length,1);
   assert.equal((await localRecovery(account)).find(value=>value.event.id===id)!.event.id,id);
@@ -270,6 +270,28 @@ test("SDK sponsorship previews exact fee inputs before consent and preserves roo
   assert.equal(JSON.stringify(f.material),original);assert.equal(f.signatures,3);
   const saved=(await localRecovery(f.account)).filter(value=>decodeRecovery(f.key,value.event,value.parts).payload.sponsorship);
   t.diagnostic(JSON.stringify({fixture:"SDK P2A root fee sponsorship",prepareMs:+(prepared-start).toFixed(2),executeMs:+(performance.now()-prepared).toFixed(2),fee:preview[0].fee,additionalBytesPerReplica:JSON.stringify(saved[0].event).length,preparationBroadcasts:0,coordinatorRequests:0,liveNetwork:false}));
+ }finally{await f.close();}
+});
+
+test("a fee checkpoint cannot clear pending or offer sponsorship after the wallet session changes",async()=>{
+ const f=await fixture(true,true,true);try{
+  const checkpoint=f.replicas.checkpoint.bind(f.replicas);
+  let active=true;
+  f.replicas.checkpoint=async(event,parts)=>{
+   await checkpoint(event,parts);
+   if(decodeRecovery(f.key,event,parts).payload.kind==="bitcoin-broadcast")active=false;
+  };
+  const current=()=>{if(!active)throw new Error("Wallet session changed.");};
+  await assert.rejects(prepareFeeSponsorship({...f.options(),current},f.source.root.id),/Wallet session changed/);
+  const pending=(await localRecovery(f.account)).find(row=>row.entity.startsWith("bitcoin:"));
+  assert.equal(pending?.pending,1);
+  assert.equal(f.broadcasts.length,0);
+  f.replicas.checkpoint=checkpoint;
+  await prepareFeeSponsorship(f.options(),f.source.root.id);
+  const completed=(await localRecovery(f.account)).find(row=>row.entity===pending!.entity);
+  assert.equal(completed?.event.id,pending!.event.id);
+  assert.equal(completed?.pending,0);
+  assert.equal(f.signatures,1);
  }finally{await f.close();}
 });
 

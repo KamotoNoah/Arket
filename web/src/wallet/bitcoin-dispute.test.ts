@@ -229,7 +229,7 @@ test("checkpointed signed fee children reserve sponsor inputs and cannot be repl
   const provider={...arkOnly,async getTxOutspends(){return Array.from({length:10},()=>({spent:false}));},
    async getRawTransaction(id:string){if(id===coin.id)return Uint8Array.from(Buffer.from(coin.hex,"hex"));throw new Error("unexpected prevout");}};
   const options={account:f.buyer.accountID,key:f.buyer.recovery,replicas,material,feeWallet,provider,abort:new AbortController(),feeRate:1,maxFee:10000,
-   authority:async()=>{},progress:()=>{}};
+   current:()=>{},authority:async()=>{},progress:()=>{}};
   await assert.rejects(feeChild(options,f.value.parent),/already retains a fee child/);
   await assert.rejects(feeChild(options,step.parentHex),/Insufficient funds/);
   extra=true;const prepared=await feeChild(options,step.parentHex),child=Transaction.fromRaw(Uint8Array.from(Buffer.from(prepared.child,"hex")));
@@ -279,7 +279,7 @@ test("an outcome checkpointed during SDK fee selection stops conflicting disclos
   const provider={...arkOnly,async getTxOutspends(){return Array.from({length:10},()=>({spent:false}));},
    async getRawTransaction(id:string){assert.equal(id,f.coin.id);return Uint8Array.from(Buffer.from(f.coin.hex,"hex"));}};
   await assert.rejects(feeChild({account:f.buyer.accountID,key:f.buyer.recovery,replicas,material,feeWallet,provider,abort:new AbortController(),feeRate:1,maxFee:10000,
-   authority:async()=>{},progress:()=>{}},step.parentHex),/reserved by another retained transaction/);
+   current:()=>{},authority:async()=>{},progress:()=>{}},step.parentHex),/reserved by another retained transaction/);
   assert.equal((await localRecovery(f.buyer.accountID)).filter(saved=>saved.entity.startsWith("bitcoin:")).length,0,"no conflicting attempt is retained or disclosed");
  }finally{replicas.close();await a.close();await b.close();f.close();}
 });
