@@ -237,6 +237,7 @@ jobs:
           contents="$mount/$appname.app/Contents"
           id=$(node -p "require('./native/tauri.conf.json').identifier")
           test "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" = "$id"
+          python scripts/native_apple.py macos "$contents"
           cmp "native/target/release/bundle/macos/$appname.app/Contents/Resources/arti" "$contents/Resources/arti"
           "$contents/Resources/arti" --version
           for scheme in bitcoin lightning ark; do
@@ -274,9 +275,16 @@ jobs:
           name: unsigned-android-${{ matrix.network }}
           path: ${{ runner.temp }}/unsigned
       - name: Verify the unsigned APK before opening the keystore
+        env:
+          TARGET_NETWORK: ${{ matrix.network }}
         run: |
           cd "$RUNNER_TEMP/unsigned"
           gpgv --keyring ./CI-KEY.gpg arket-arm64-unsigned.apk.asc arket-arm64-unsigned.apk
+          gpgv --keyring ./CI-KEY.gpg BUILD.json.asc BUILD.json
+          jq -e --arg sha "$(sha256sum arket-arm64-unsigned.apk | cut -d' ' -f1)" '
+            .sha256 == $sha and .package == "arket-arm64-unsigned.apk" and
+            .platform == "android" and .network == env.TARGET_NETWORK and .commit == env.GITHUB_SHA
+          ' BUILD.json
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
       - name: Sign release APK
@@ -292,18 +300,11 @@ jobs:
           printf %s "$KEYSTORE" | base64 -d > "$key"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" --ks-key-alias arket --ks-pass stdin \
             --out arket-arm64.apk "$RUNNER_TEMP/unsigned/arket-arm64-unsigned.apk" <<< "$PASSWORD"
-      - name: Verify signed package and record its digest
-        env:
-          TARGET_NETWORK: ${{ matrix.network }}
+      - name: Verify signed package
         run: |
-          mkdir "$RUNNER_TEMP/packages"
-          apk="arket-$TARGET_NETWORK-arm64.apk"
-          mv arket-arm64.apk "$RUNNER_TEMP/packages/$apk"
-          cd "$RUNNER_TEMP/packages"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
-          printf '%s\n' "$GITHUB_SHA" > COMMIT
-          sha256sum "$apk" > SHA256SUMS
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify arket-arm64.apk
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 arket-arm64.apk
+          mv arket-arm64.apk "$RUNNER_TEMP/"
       # The keystore has been deleted. Only fetch the artifact helper.
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with: &helper
@@ -311,6 +312,12 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/actions/signed-artifact
           sparse-checkout-cone-mode: false
+      - name: Bind the build manifest to the signed APK
+        env:
+          TARGET_NETWORK: ${{ matrix.network }}
+        run: |
+          python3 .github/actions/signed-artifact/native_manifest.py \
+            "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/arket-arm64.apk" "$RUNNER_TEMP/packages"
       - uses: ./.github/actions/signed-artifact
         with:
           mode: ci

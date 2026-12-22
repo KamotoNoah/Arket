@@ -34,11 +34,12 @@ test "$(plutil -extract CFBundleIdentifier raw "$share/Info.plist")" = "$id.shar
 for plist in "$packed/Info.plist" "$share/Info.plist"; do
   test "$(plutil -extract CFBundleDisplayName raw "$plist")" = "$label"
 done
-lipo -verify_arch arm64 "$packed/Arket"
-lipo -verify_arch arm64 "$share/ArketShare"
+python3 ../../scripts/native_apple.py ios "$packed"
 cmp ../notice-content.json "$packed/notice-content.json"
 test -n "$(plutil -extract NSFaceIDUsageDescription raw "$packed/Info.plist")"
 test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$share/Info.plist")" = com.apple.share-services
-test ! -e "$packed/embedded.mobileprovision"
-test ! -d "$packed/_CodeSignature"
+for bundle in "$packed" "$share"; do
+  test ! -e "$bundle/embedded.mobileprovision"
+  test ! -e "$bundle/_CodeSignature"
+done
 mv "$ipa" build/Arket-unsigned.ipa

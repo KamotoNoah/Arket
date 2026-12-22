@@ -27,17 +27,20 @@ Only open the artifact if the command succeeds and GnuPG reports a good signatur
 ## Check an entire app download
 
 Extract one `arket-<network>-<platform>` Actions ZIP per directory. Each contains
-the package, `COMMIT`, `SHA256SUMS`, `RELEASE-KEY.gpg` and a detached signature
-for each of those four files. From the repository root, use GnuPG and Python 3.11+
+the package, `BUILD.json`, `COMMIT`, `SHA256SUMS`, `RELEASE-KEY.gpg` and a detached
+signature for each of those five files. From the repository root, use GnuPG and Python 3.11+
 to verify the directory against the independently obtained fingerprint.
 
 ```sh
-python3 .github/actions/signed-artifact/signatures.py verify /path/to/download 'FULL_PRIMARY_FINGERPRINT'
-(cd /path/to/download && sha256sum --check SHA256SUMS)
+python3 .github/actions/signed-artifact/signatures.py verify /path/to/download 'FULL_PRIMARY_FINGERPRINT' &&
+  (cd /path/to/download && sha256sum --check SHA256SUMS)
 ```
 
-The verifier uses a temporary keyring. Android gets its GPG signature after APK
-signing and alignment checks. An iPhone IPA still requires Apple code signing.
+The verifier uses a temporary keyring. The checksums cover the package and
+`BUILD.json`. Check the manifest's network, target and commit against the release
+you intended to download. It also records tool versions and input hashes.
+For Android, `sha256` identifies the final signed APK and `inputs["unsigned.apk"]`
+identifies the build before signing. An iPhone IPA still requires Apple code signing.
 Any change to the package bytes requires a new signature.
 
 ## Configure signing on GitHub

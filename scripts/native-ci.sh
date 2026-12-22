@@ -15,8 +15,10 @@ case "$1" in
     # prepare_native_web changes into the per-build staging tree.
     prepare_native_web "$RUNNER_TEMP/service.json" "$RUNNER_TEMP/source"
     node scripts/native-icons.mjs ios native/icons
+    python3 -B "$repo/scripts/native-package.py" --assets
     mkdir "$RUNNER_TEMP/assets"
-    tar --owner=0 --group=0 --numeric-owner -czf "$RUNNER_TEMP/assets/assets.tgz" .local/native-web native/icons
+    tar --owner=0 --group=0 --numeric-owner -czf "$RUNNER_TEMP/assets/assets.tgz" \
+      .local/native-web native/icons .local/native-build.json
     ;;
   prepare)
     # Read from stdin so Windows drive letters are not parsed as remote hosts.
@@ -51,6 +53,7 @@ case "$1" in
     bash scripts/native-android.sh --unsigned .local/native-web/service.json
     mkdir "$RUNNER_TEMP/unsigned"
     mv "$ARKET_ARTIFACTS/native-android/arket-arm64-unsigned.apk" "$RUNNER_TEMP/unsigned/"
+    python3 -B scripts/native-package.py --unsigned-android
     ;;
   *) echo "Unknown native build step: $1" >&2; exit 2 ;;
 esac

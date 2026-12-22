@@ -1,6 +1,5 @@
 """Detached signatures for flat Actions downloads and individual release assets."""
 import argparse
-import hashlib
 import os
 import platform
 import re
@@ -199,9 +198,11 @@ def verify_directory(directory, expected=None):
 
 
 def promote(directory, output):
+    from native_manifest import checksums, validate
+
     payloads = verify_directory(directory)
     commit, sums = directory / "COMMIT", directory / "SHA256SUMS"
-    packages = [p for p in payloads if p not in (commit, sums)]
+    packages = [p for p in payloads if p not in (commit, sums, directory / "BUILD.json")]
     if len(packages) != 1 or commit.read_bytes() != (os.environ["GITHUB_SHA"] + "\n").encode():
         raise ValueError("Unexpected package count or source commit")
     package, = packages
@@ -211,10 +212,9 @@ def promote(directory, output):
     if not package.name.endswith(suffix) or not package.name.startswith(
             f"arket-{network}-" if suffix == ".apk" else f"{network}-"):
         raise ValueError("Unexpected platform or network")
-    with package.open("rb") as f:
-        digest = hashlib.file_digest(f, "sha256").hexdigest()
-    if sums.read_bytes() != f"{digest}  {package.name}\n".encode():
-        raise ValueError("Package does not match SHA256SUMS")
+    build = validate(package, os.environ["TARGET_PLATFORM"])
+    if sums.read_bytes() != checksums(build):
+        raise ValueError("Package or BUILD.json does not match SHA256SUMS")
     output.mkdir()
     for path in payloads:
         shutil.move(path, output / path.name)

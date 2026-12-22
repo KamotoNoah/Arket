@@ -1,5 +1,6 @@
 """Exercise the artifact action with disposable, offline GnuPG keyrings."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -75,9 +76,22 @@ class ArtifactSignatures(unittest.TestCase):
         self.output = Path(temp.name) / "release"
         self.package = "mainnet-Arket Mainnet_0.1.0_x64-setup.exe"
         binary = b"installer\x00\xff\r\n\x1aend"
-        digest = hashlib.sha256(binary).hexdigest()
-        self.files = {self.package: binary, "COMMIT": (SHA + "\n").encode(),
-                      "SHA256SUMS": f"{digest}  {self.package}\n".encode()}
+        self.files = {self.package: binary, "COMMIT": (SHA + "\n").encode()}
+        self.write_manifest({
+            "schema": 1, "commit": SHA, "platform": "windows", "network": "mainnet",
+            "target": "x86_64-pc-windows-msvc", "package": self.package,
+            "sha256": hashlib.sha256(binary).hexdigest(),
+            "tools": dict.fromkeys(("node", "npm", "go", "tinygo", "librsvg", "rustc", "cargo"), "1.2.3"),
+            "inputs": dict.fromkeys(("assets.tgz", "package-lock.json", "server/go.sum", "server/go.mod",
+                                     "native/Cargo.lock", "native/cli/package-lock.json"), "c" * 64),
+        })
+
+    def write_manifest(self, metadata):
+        self.files["BUILD.json"] = (json.dumps(metadata, sort_keys=True, indent=2) + "\n").encode()
+        self.files["SHA256SUMS"] = "".join(
+            f"{hashlib.sha256(self.files[name]).hexdigest()}  {name}\n"
+            for name in (self.package, "BUILD.json")
+        ).encode()
         for name, data in self.files.items():
             (self.candidate / name).write_bytes(data)
 
@@ -170,17 +184,44 @@ class ArtifactSignatures(unittest.TestCase):
         (self.output / sidecar).write_bytes((self.candidate / sidecar).read_bytes())
         self.action("verify", self.output, self.fpr, fail=True)
 
-    def test_signed_stale_manifest_cannot_be_promoted(self):
-        (self.candidate / self.package).write_bytes(b"new build with an old checksum")
+    def assert_signed_candidate_rejected(self):
         self.action("ci", self.candidate)
+        self.action("verify-ci", self.candidate)
         self.action("promote", self.candidate, self.output, fail=True)
         self.assertFalse(self.output.exists())
+
+    def test_signed_stale_package_checksum_cannot_be_promoted(self):
+        (self.candidate / self.package).write_bytes(b"new build with an old checksum")
+        self.assert_signed_candidate_rejected()
+
+    def test_signed_manifest_for_another_package_cannot_be_promoted(self):
+        metadata = json.loads(self.files["BUILD.json"])
+        metadata["sha256"] = "b" * 64
+        self.write_manifest(metadata)  # Both hashes in SHA256SUMS are correct.
+        self.assert_signed_candidate_rejected()
+
+    def test_signed_manifest_with_a_host_path_cannot_be_promoted(self):
+        metadata = json.loads(self.files["BUILD.json"])
+        metadata["tools"]["rustc"] = "1.97.0 (/private/toolchain)"
+        self.write_manifest(metadata)
+        self.assert_signed_candidate_rejected()
+
+    def test_signed_stale_manifest_checksum_cannot_be_promoted(self):
+        stale = self.files["SHA256SUMS"].splitlines(keepends=True)[0] + b"0" * 64 + b"  BUILD.json\n"
+        (self.candidate / "SHA256SUMS").write_bytes(stale)
+        self.assert_signed_candidate_rejected()
+
+    def test_signed_package_without_manifest_cannot_be_promoted(self):
+        (self.candidate / "BUILD.json").unlink()
+        (self.candidate / "SHA256SUMS").write_bytes(self.files["SHA256SUMS"].splitlines(keepends=True)[0])
+        self.assert_signed_candidate_rejected()
 
     def test_missing_swapped_or_tampered_files_fail(self):
         self.action("ci", self.candidate)
         signature = self.package + ".asc"
         for name, data in [(self.package, b"tampered"), ("COMMIT", b"wrong commit"),
                            (signature, (self.candidate / "COMMIT.asc").read_bytes()),
+                           ("BUILD.json", b"{}"), ("BUILD.json.asc", None),
                            (signature, None), ("SHA256SUMS.asc", None)]:
             with self.subTest(name=name, missing=data is None):
                 path = self.candidate / name

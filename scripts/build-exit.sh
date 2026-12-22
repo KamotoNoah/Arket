@@ -50,7 +50,7 @@ manifest=.local/exit-verifier.sha256
 tinygo="$toolchain/bin/tinygo"
 (
   cd server
-  "$tinygo" version
+  "$tinygo" version | tee ../.local/exit-toolchain.txt
   go env GOFLAGS GOEXPERIMENT
   sha256sum go.mod go.sum ../scripts/build-exit.sh "$toolchain/targets/wasm_exec.js"
   # Ask the compiler which local packages it actually uses for the wasm

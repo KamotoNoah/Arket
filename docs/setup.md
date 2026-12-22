@@ -323,7 +323,7 @@ Configure two public JSON objects under **Settings → Secrets and variables →
 
 For indexed fees, include the same public `treasuryDescriptor` from the release pin in both inputs. The runtime `/service.json` alone omits this field. For Android, configure the secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Each platform uses the verified wallet assets for its network. The package jobs use Rust 1.97.0.
 
-Download the signed `arket-<network>-<platform>` artifacts from the Actions run. Each contains the package, source commit, SHA-256 checksum, public key and a detached GPG signature for every file. Attaching files to a GitHub release is a separate step. [Configure signing and verify a download](signatures.md).
+Download the signed `arket-<network>-<platform>` artifacts from the Actions run. Each contains the package, `BUILD.json`, source commit, SHA-256 checksums, public key and a detached GPG signature for every file. Attaching files to a GitHub release is a separate step. [Configure signing and verify a download](signatures.md).
 
 For local Android builds, install both SDK platforms used by the pinned Tauri toolchain. The library uses API 36 and the generated app uses API 37.
 
