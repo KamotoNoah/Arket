@@ -42,6 +42,26 @@ function checkpointFixture(t:TestContext, bytes=0){
   return {key,replicas,event,parts,checkpoint,abort,healthy:routes[0],other:routes[1]};
 }
 
+test("payout approval checkpoints the exact trade context already saved by the observer",async t=>{
+  const {key,replicas,healthy,other}=checkpointFixture(t);
+  const account=crypto.randomUUID(),entity="trade-context:fixture",session={replicas,current:()=>{}};
+  const context=(revision:string)=>({kind:"trade-context",trade:{id:"fixture",revision}});
+  // Both writers read the empty slot before either encrypts the snapshot.
+  const retained={record:undefined};
+  const save=(revision:string)=>queueRecovery(account,key,entity,context(revision),false,session.current,retained);
+  const changes:string[]=[];
+  t.after(watchRecoveryRecords(account,row=>changes.push(row.event.id)));
+  const observed=await save("1");
+  const approved=await save("1");
+  assert.equal(approved.event.id,observed.event.id);
+  assert.deepEqual(changes,[observed.event.id]);
+  await assert.rejects(save("2"),/changed before commit/);
+  await checkpointRecovery(account,approved,session);
+  for(const route of [healthy,other])assert.ok(route.stored.has(observed.event.id));
+  assert.equal((await save("1")).pending,0);
+  assert.equal((await recoveryRecord(account,entity))?.pending,0);
+});
+
 test("a concurrent repeat checkpoint cannot reinstall a cleared trade context over its pending successor",async t=>{
   const {key,replicas}=checkpointFixture(t);
   const account=crypto.randomUUID(),entity="trade-context:fixture",session={replicas,current:()=>{}};

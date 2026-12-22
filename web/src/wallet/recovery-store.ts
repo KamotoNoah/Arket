@@ -160,9 +160,9 @@ export async function saveRecovery(
   guard: () => void = () => {},
   expected?:string|null,
   refusedSubmit?:SavedRecord,
-): Promise<void> {
+): Promise<SavedRecord> {
   const db = await dbFor(actor);
-  let committed: SavedRecord,refused:SavedRecord|undefined,failure:Error|undefined;
+  let committed: SavedRecord,reused:SavedRecord|undefined,refused:SavedRecord|undefined,failure:Error|undefined;
   try {
     guard();
     await new Promise<void>((resolve, reject) => {
@@ -176,7 +176,18 @@ export async function saveRecovery(
         // Audit/readback updates replica status, never local transport evidence.
         // No such evidence is invented when installing a phrase-only restore.
         const previous = current.result as SavedRecord | undefined;
-        try{guard();if(expected!==undefined&&(previous?.event.id??null)!==expected)throw new Error("Recovery record changed before commit.");}
+        try{
+          guard();
+          if(expected!==undefined&&(previous?.event.id??null)!==expected){
+            // Approval and the trade observer can encrypt the same snapshot
+            // concurrently. Checkpoint the winning ciphertext and its exact ID.
+            if(!refusedSubmit&&!record.dispatch&&record.entity.startsWith("trade-context:")&&previous?.digest===record.digest){
+              reused=previous;
+              return;
+            }
+            throw new Error("Recovery record changed before commit.");
+          }
+        }
         catch(error){failure=error as Error;tx.abort();return;}
         // A second tab can finish the same operation during a receipt read.
         // Check both directions in the transaction that inserts the phase.
@@ -211,10 +222,12 @@ export async function saveRecovery(
   } finally {
     db.close();
   }
+  if(reused)return reused;
   for (const changed of listeners.get(actor) ?? []){
     if(refused)changed(refused);
     changed(committed!);
   }
+  return committed!;
 }
 // Merge only display evidence into the current member record. Concurrent recovery
 // commits keep their ciphertext, transport state and financial fields intact.
@@ -294,8 +307,8 @@ export async function queueRecovery(
   };
   // Ciphertext and pending flag commit together; a crash never needs a fresh
   // signature/nonce for retry. History is never uploaded as one account blob.
-  await saveRecovery(actor, saved,current,existing?.event.id??null,refusedSubmit);current();
-  return saved;
+  const committed=await saveRecovery(actor,saved,current,existing?.event.id??null,refusedSubmit);current();
+  return committed;
 }
 export async function recoveryByOutput(actor:string,point:string):Promise<SavedRecord|undefined> {
   const db=await dbFor(actor);
