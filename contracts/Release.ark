@@ -1,3 +1,5 @@
+pragma arkade ^0.3.0;
+
 // Local co-signing policy. Never install this program as a spending leaf.
 // The same distribution applies to cooperative and renewed settlement.
 contract Release(
@@ -5,7 +7,6 @@ contract Release(
     int buyerPayout, bytes32 buyerProgram, int sellerPayout, bytes32 sellerProgram,
     int fee, bytes32 feeProgram
 ) {
-    @expect(unsigned-spend-path, "Arket checks the proposed distribution locally before signing")
     function settle() {
         require(tx.version == 3);
         @expect(offchain-locktime, "check the actual proposal before the operator rebuilds it")

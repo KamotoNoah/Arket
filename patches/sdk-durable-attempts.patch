@@ -46,6 +46,45 @@ index b1ee080a..9ca2f07e 100644
  ```typescript
  import { arkade, Arkade, ArkAddress } from '@arkade-os/sdk'
 
+diff --git a/packages/sdk/package.json b/packages/sdk/package.json
+--- a/packages/sdk/package.json
++++ b/packages/sdk/package.json
+@@ -91,14 +91,4 @@
+                 "default": "./dist/wallet/expo/background.cjs"
+             }
+-        },
+-        "./compiler": {
+-            "import": {
+-                "types": "./dist/compiler.d.ts",
+-                "default": "./dist/compiler.js"
+-            },
+-            "require": {
+-                "types": "./dist/compiler.d.cts",
+-                "default": "./dist/compiler.cjs"
+-            }
+         }
+     },
+@@ -155,6 +145,4 @@
+     },
+     "devDependencies": {
+-        "@arkade-os/compiler": "0.2.0",
+-        "@arkade-os/compiler-0.1.0": "npm:@arkade-os/compiler@0.1.0",
+         "@noble/secp256k1": "3.0.0",
+         "@vitest/coverage-v8": "4.1.12",
+@@ -164,5 +152,4 @@
+     },
+     "peerDependencies": {
+-        "@arkade-os/compiler": "^0.1.0 || ^0.2.0",
+         "@react-native-async-storage/async-storage": ">=1.0.0",
+         "expo": ">=54.0.0",
+@@ -172,7 +159,4 @@
+     },
+     "peerDependenciesMeta": {
+-        "@arkade-os/compiler": {
+-            "optional": true
+-        },
+         "expo": {
+             "optional": true
 diff --git a/packages/sdk/src/arkade/batch.ts b/packages/sdk/src/arkade/batch.ts
 index c4b1498b..80d59fba 100644
 --- a/packages/sdk/src/arkade/batch.ts
@@ -8463,6 +8502,32 @@ index 23fe26b5..f410d4d2 100644
          expect(String(failed[0]?.error)).toContain("delegate fee");
          expect(delegate).not.toHaveBeenCalled();
      });
+diff --git a/packages/sdk/tsup.config.ts b/packages/sdk/tsup.config.ts
+--- a/packages/sdk/tsup.config.ts
++++ b/packages/sdk/tsup.config.ts
+@@ -9,7 +9,6 @@ export default defineConfig({
+         "src/worker/expo/index.ts",
+         "src/wallet/expo/index.ts",
+         "src/wallet/expo/background.ts",
+-        "src/compiler.ts",
+         // Side-effects entry: keep this file at a predictable dist path
+         // so the `sideEffects` array in package.json keeps pointing at it.
+         "src/contracts/handlers/index.ts",
+@@ -17,12 +16,11 @@ export default defineConfig({
+     format: ["esm", "cjs"],
+     dts: true,
+     clean: true,
+-    sourcemap: true,
+     target: "es2022",
+     splitting: true,
+-    treeshake: true,
++    // Avoid Rollup's nondeterministic chunk order. The app bundles with Vite.
++    treeshake: false,
+     external: [
+-        "@arkade-os/compiler",
+         "expo",
+         "expo-sqlite",
+         "expo-task-manager",
 diff --git a/packages/swap/README.md b/packages/swap/README.md
 index d5db2d83..65fd93f9 100644
 --- a/packages/swap/README.md
@@ -14242,3 +14307,17 @@ index 002847b6..64541c01 100644
              expect(store.records.has(RFQ_ID)).toBe(true);
              await expect(m.waitForSwapCompletion(RFQ_ID)).resolves.toMatchObject({
                  state: "settled",
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -116,10 +116,4 @@
+         version: 1.0.5
+     devDependencies:
+-      '@arkade-os/compiler':
+-        specifier: 0.2.0
+-        version: 0.2.0
+-      '@arkade-os/compiler-0.1.0':
+-        specifier: npm:@arkade-os/compiler@0.1.0
+-        version: '@arkade-os/compiler@0.1.0'
+       '@noble/secp256k1':
+         specifier: 3.0.0

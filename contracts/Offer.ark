@@ -1,3 +1,5 @@
+pragma arkade ^0.3.0;
+
 contract Offer(pubkey maker, pubkey arbiter, int penaltyAt) {
     function spend(signature m, signature a, signature op) tapscript {
         require(checkMultisig([maker, arbiter, operator], [m, a, op]));

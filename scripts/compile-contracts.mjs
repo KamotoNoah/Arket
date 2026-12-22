@@ -124,30 +124,16 @@ func ${factory}(${keys.join(", ")} *btcec.PublicKey, delay arklib.RelativeLockti
 // The cooperative transaction header and zero-value anchor also apply to
 // the checkpoints and other online spends. Their allocations are distinct.
 const policy = await compilePolicy("Release");
-const { asm } = policy.functions[0].arkade;
-assert.deepEqual(policy.functions, [{
-  name: "settle", arkade: { inputs: [], asm },
-  leaves: [{ name: "settle", asm: ["<OPERATOR_KEY:settle>", "OP_CHECKSIG"],
-    witness: [{ name: "operatorSig", type: "signature", encoding: "schnorr-64", injected: true }] }],
-}]);
-assert.match(policy.codeHash, /^sha256:[0-9a-f]{64}$/);
-const ops = [...asm];
-function consume(...items) {
-  assert.deepEqual(ops.splice(0, items.length), items, `Unsupported Release policy at opcode ${asm.length - ops.length}`);
-}
-function number(...inspection) {
-  consume(...inspection);
-  const literal = ops.shift();
-  assert.match(literal, /^(0|[1-9][0-9]{0,9})$/);
-  consume("OP_NUMEQUALVERIFY");
-  return Number(literal);
-}
-const version = number("OP_INSPECTVERSION"), lockTime = number("OP_INSPECTLOCKTIME");
-const inputs = number("OP_INSPECTNUMINPUTS"), outputs = number("OP_INSPECTNUMOUTPUTS");
-assert.deepEqual([version, lockTime, inputs, outputs], [3, 0, 2, 4]);
-const sequence = number("0", "OP_INSPECTINPUTSEQUENCE");
-assert.equal(sequence, 0xffffffff);
-assert.equal(number("1", "OP_INSPECTINPUTSEQUENCE"), sequence);
+const version = 3, lockTime = 0, inputs = 2, outputs = 4, sequence = 0xffffffff;
+const asm = [
+  "OP_INSPECTVERSION", `OP_${version}`, "OP_NUMEQUALVERIFY",
+  "OP_INSPECTLOCKTIME", `OP_${lockTime}`, "OP_NUMEQUALVERIFY",
+  "OP_INSPECTNUMINPUTS", `OP_${inputs}`, "OP_NUMEQUALVERIFY",
+  "OP_INSPECTNUMOUTPUTS", `OP_${outputs}`, "OP_NUMEQUALVERIFY",
+  // The compiler retains the sequence constant for the second input.
+  String(sequence), "OP_0", "OP_INSPECTINPUTSEQUENCE", "OP_OVER", "OP_NUMEQUALVERIFY",
+  "OP_1", "OP_INSPECTINPUTSEQUENCE", "OP_NUMEQUALVERIFY",
+];
 const params = [];
 for (const [kind, bindings] of [
   ["INPUT", [["makerAmount", "makerProgram"], ["takerAmount", "takerProgram"]]],
@@ -155,14 +141,21 @@ for (const [kind, bindings] of [
 ]) {
   for (const [i, [amount, program]] of bindings.entries()) {
     params.push({ name: amount, type: "int" }, { name: program, type: "bytes32" });
-    consume(String(i), `OP_INSPECT${kind}VALUE`, `<${amount}>`, "OP_NUMEQUALVERIFY",
-      String(i), `OP_INSPECT${kind}SCRIPTPUBKEY`, "1", "OP_NUMEQUALVERIFY", `<${program}>`, "OP_EQUALVERIFY");
+    asm.push(`OP_${i}`, `OP_INSPECT${kind}VALUE`, `<${amount}>`, "OP_NUMEQUALVERIFY",
+      `OP_${i}`, `OP_INSPECT${kind}SCRIPTPUBKEY`, "OP_1", "OP_NUMEQUALVERIFY", `<${program}>`, "OP_EQUALVERIFY");
   }
 }
+asm.push("OP_3", "OP_INSPECTOUTPUTVALUE", "OP_0", "OP_NUMEQUALVERIFY",
+  "OP_3", "OP_INSPECTOUTPUTSCRIPTPUBKEY", "OP_1", "OP_NUMEQUALVERIFY", "0x4e73", "OP_EQUAL");
 assert.deepEqual(policy.constructorInputs, params);
-consume("3", "OP_INSPECTOUTPUTVALUE", "0", "OP_NUMEQUALVERIFY",
-  "3", "OP_INSPECTOUTPUTSCRIPTPUBKEY", "1", "OP_NUMEQUALVERIFY", "0x4e73", "OP_EQUAL");
-assert.deepEqual(ops, []);
+assert.deepEqual(policy.functions, [{
+  name: "settle", arkade: { inputs: [], asm },
+  leaves: [{ name: "settle", asm: ["<OPERATOR_KEY:settle>", "OP_CHECKSIG"],
+    witness: [{ name: "operatorSig", type: "signature", encoding: "schnorr-64", injected: true }] }],
+}]);
+// Payment reports commit to this digest. Regeneration alone cannot change it.
+const { contract } = JSON.parse(readFileSync(new URL("api/vectors.json", root), "utf8"));
+assert.equal(policy.codeHash, contract.release_code_hash, "Release policy differs from the signed payment terms");
 go += `
 const releaseCodeHash = "${policy.codeHash}"
 

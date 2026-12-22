@@ -34,6 +34,6 @@ export function offerTree(
 }
 
 export const releasePolicy = {
-  codeHash: "sha256:90e38c9a00d0d586f081ac99dc5e1a90b52fc41095253c0a95de3352e4b8c975",
+  codeHash: "sha256:300689c8fc5ca345ef544a0cdd6e2b0372a5a1138d4bb7e126a539f7856f26d0",
   version: 3, lockTime: 0, sequence: 4294967295, inputs: 2, outputs: 4,
 } as const;

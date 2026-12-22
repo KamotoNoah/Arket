@@ -1,3 +1,5 @@
+pragma arkade ^0.3.0;
+
 // Payout, renewal and Bitcoin recovery use the named paths below.
 contract Escrow(pubkey buyer, pubkey seller, pubkey arbiter) {
     function sellerRuling(signature s, signature a, signature op) tapscript {

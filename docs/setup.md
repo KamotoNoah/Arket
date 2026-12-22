@@ -30,7 +30,9 @@ npm ci
 npm run build
 ```
 
-Installation checks both patched packages against `package-lock.json` and verifies the checked-in Nostr client. Run `npm run sdk:build` to rebuild the SDK and Swap archives from the pinned upstream source and compare them byte for byte. The build checks the generated escrow code. After editing [contract sources](../contracts/), run `npm run generate:contracts` and review both the Go and TypeScript changes. Use `npm run generate` for contracts and API bindings together.
+Installation checks both patched packages against `package-lock.json` and verifies the checked-in Nostr client. Run `npm run sdk:build` to rebuild the SDK and Swap archives from the pinned upstream source and compare them byte for byte. Arket calls the compiler directly during the build, so the SDK package omits its optional compiler wrapper and source maps.
+
+After editing [contract sources](../contracts/), run `npm run generate:contracts` and review both the Go and TypeScript changes. The generator checks the release policy against the signed payment terms in the protocol vectors. Use `npm run generate` for contracts and API bindings together.
 
 The coordinator uses PostgreSQL and a separately provisioned Nostr relay. Copy [`.env.example`](../.env.example) to `.env` if you have not already done so. Uncomment the local `ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` entries. If you change the Compose port, update both the port and the database URL before starting PostgreSQL.
 

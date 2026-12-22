@@ -45,7 +45,7 @@ func offerTree(maker, arbiter, operatorKey *btcec.PublicKey, delay arklib.Relati
 	}}
 }
 
-const releaseCodeHash = "sha256:90e38c9a00d0d586f081ac99dc5e1a90b52fc41095253c0a95de3352e4b8c975"
+const releaseCodeHash = "sha256:300689c8fc5ca345ef544a0cdd6e2b0372a5a1138d4bb7e126a539f7856f26d0"
 
 func matchesCooperativeTx(tx *btcwire.MsgTx) bool {
 	if tx.Version != 3 || tx.LockTime != 0 || len(tx.TxIn) == 0 || len(tx.TxOut) < 2 {

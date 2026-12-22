@@ -8,9 +8,11 @@ Two Arkade programs define Taproot spending paths. A third defines local payout 
 | `Escrow.ark` | The taker's contribution from funding and the maker's contribution after pairing |
 | `Release.ark` | The exact two-input sale payout, including release after renewal |
 
-Run `npm run generate:contracts` after changing a policy. Commit both generated files. The build and tests run `npm run check:contracts` to verify the output. The compiler runs at build time. The application uses the native Ark libraries and the generated path names.
+Arket uses Arkade compiler 0.3.0 at build time. The application uses the native Ark libraries and generated path names. After editing a policy, run `npm run generate:contracts` and review both generated files. Builds and tests run `npm run check:contracts` to verify the output.
 
-The generator checks the compiler’s raw instructions for every named path, including key order, witness bindings and timelocks. It rejects extra leaves or instructions. For `Release.ark` the generator reads the compiler's transaction comparisons and emits a native verifier. The buyer's payment report and the seller's post-renewal release commit to the compiled policy hash. An ordinary release references the exact approved transaction and its checkpoints. This policy runs locally before signing. Its implicit leaf is never installed in either Taproot tree.
+The generator checks the compiler’s raw instructions for every named path, including key order, witness bindings and timelocks. It rejects extra leaves or instructions. For `Release.ark` it checks the exact transaction comparisons before emitting the native verifier. This policy runs locally before signing. Its implicit leaf is never installed in either Taproot tree.
+
+The buyer's payment report and the seller's post-renewal release commit to the compiled policy hash. The generator checks that hash against `contract.release_code_hash` in [the protocol vectors](../api/vectors.json) before writing either file. A compiler upgrade can change the hash even when the payout amounts and recipients stay the same. Review the emitted instructions before updating the vector. Approvals signed under a different hash cannot authorize this policy.
 
 The coordinator reuses the compiled version, locktime, sequence and zero-value anchor checks for cooperative Ark transactions and their checkpoints. Each operation checks its own inputs and allocation. The timed maker penalty has its own locktime check. The wallet rebuilds the SDK template and checks each input's value, script, spending leaf and signature flags separately because the transaction ID omits that information.
 

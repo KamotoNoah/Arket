@@ -14,6 +14,7 @@
   "signature": "678faf62f6a805fcfb687b9333379b3cd4fe6fde364e4e20fbdcc2257ab3d53139a160d113c682eeb9ac8c525d9e1e4b5595c91862a13f37c52f74533e95d200",
   "command_text": {"payload": "{\"contractDescription\":\"Wise & Revolut <reference>\u2028line\u2029\u65e5\u672c\u8a9e, literal \\\\u0026\"}", "sha256": "1b3fb10b1aaaf7dffe84fa0bf20e14ac398bfbd616216672f1921b46682916b3"},
   "contract": {
+    "release_code_hash": "sha256:300689c8fc5ca345ef544a0cdd6e2b0372a5a1138d4bb7e126a539f7856f26d0",
     "keys": [
       "1e17bdf8e4389bd826e75628999e0e9eaa8df4980fdf35e6691101592806b363",
       "1ce09977c8e4f0f451ea4d7249aca2ae6766905dbb7e34894299bd7b26a65853",
