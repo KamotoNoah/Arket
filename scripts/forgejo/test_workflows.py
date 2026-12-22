@@ -73,11 +73,19 @@ class WorkflowTests(unittest.TestCase):
 
     def test_real_check_commands_and_every_shard(self):
         self.assertIn("npm run package", shell("build"))
-        self.assertIn("./scripts/check.sh --ci-core", shell("core"))
+        checks = workflows.jobs("checks")
+        for phase in ("go", "integration"):
+            self.assertEqual(checks[phase]["needs"], "build")
+            commands = shell(phase)
+            self.assertIn("bash scripts/browser-preview.sh", commands)
+            self.assertIn("bash scripts/prepare-regtest.sh", commands)
+            self.assertIn(f"./scripts/check.sh --ci-{phase}", commands)
+            self.assertEqual(commands.count("./scripts/check.sh"), 1)
         self.assertIn("node scripts/test-web-release.mjs", shell("acceptance"))
-        original = workflows.jobs("checks")["playwright"]
+        original = checks["playwright"]
         shards = original["strategy"]["matrix"]["shard"]
-        phases = workflows.plan()["checks"][2:-1]
+        phases = [f"playwright-{n}" for n in range(1, len(shards) + 1)]
+        self.assertEqual(workflows.plan()["checks"], ["build", "go", "integration", *phases, "acceptance"])
         self.assertEqual([job(p)["strategy"]["matrix"]["shard"] for p in phases], [[s] for s in shards])
         for phase in phases:
             step = job(phase)["steps"][-1]
@@ -85,12 +93,18 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('--shard="$SHARD"', step["run"])
 
     def test_offline_keeps_tests_and_vet_without_online_audits(self):
-        online, offline = shell("core"), shell("core", True)
-        for cmd in ("npm audit", "govulncheck", "playwright install"):
-            self.assertIn(cmd, online)
-            self.assertNotIn(cmd, offline)
-        for cmd in ("go vet ./...", "check.sh --ci-core", "chromium.launch()"):
-            self.assertIn(cmd, offline)
+        for phase, audit, required in (
+            ("go", "govulncheck", "go vet ./..."),
+            ("integration", "npm audit", "bash scripts/forgejo/cross.sh"),
+        ):
+            online, offline = shell(phase), shell(phase, True)
+            self.assertIn(audit, online)
+            self.assertNotIn(audit, offline)
+            self.assertIn(required, offline)
+            self.assertIn(f"check.sh --ci-{phase}", offline)
+            self.assertIn("playwright install", online)
+            self.assertNotIn("playwright install", offline)
+            self.assertIn("chromium.launch()", offline)
         self.assertIn("node scripts/dependency-watch.mjs", shell("watch"))
         self.assertNotIn("node scripts/dependency-watch.mjs", shell("watch", True))
         self.assertIn("dependency-watch.test.mjs", shell("watch", True))
@@ -166,14 +180,15 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(cmd, android)
 
     def test_cross_uses_linux_chromium_and_no_native_artifacts(self):
-        self.assertIn("cross", workflows.plan()["all"])
-        core = workflows.jobs("checks")["core"]
+        self.assertNotIn("cross", workflows.plan()["all"])
+        integration = workflows.jobs("checks")["integration"]
         for offline in (True, False):
             cross = job("cross", offline)
             self.assertEqual(cross["runs-on"], "ubuntu-24.04")
             self.assertNotIn("strategy", cross)
-            self.assertIn(cross["steps"][-1], core["steps"])
-            self.assertNotIn("scripts/forgejo/cross.sh", shell("core", offline))
+            self.assertIn(cross["steps"][-1], integration["steps"])
+            self.assertEqual(shell("integration", offline).count("bash scripts/forgejo/cross.sh"), 1)
+            self.assertNotIn("scripts/forgejo/cross.sh", shell("go", offline))
             commands = shell("cross", offline)
             self.assertIn("npm ci", commands)
             self.assertIn("chromium.launch()", commands)
@@ -207,7 +222,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_transfer_rejects_tampering_after_a_valid_restore(self):
         upload = job("build")["steps"][-1]
-        (restore,) = [s for s in job("core")["steps"] if s.get("name") == "Restore and verify"]
+        (restore,) = [s for s in job("go")["steps"] if s.get("name") == "Restore and verify"]
+        self.assertIn(restore, job("integration")["steps"])
         self.assertEqual(upload["env"]["NAME"], restore["env"]["NAME"])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -265,12 +281,13 @@ class WorkflowTests(unittest.TestCase):
                     run.check_prerequisites("acceptance", state, rev)
             # Another build of the same revision can have identical payloads.
             (preview / "package.asc").write_bytes(b"second signature")
-            with self.assertRaises(ValueError):
-                run.check_prerequisites("core", state, rev)
+            for phase in ("go", "integration"):
+                with self.subTest(stale_build=phase), self.assertRaises(ValueError):
+                    run.check_prerequisites(phase, state, rev)
             current = run.receipt_context("build", state, rev)
             for phase in required:
                 (state / phase).write_text(f"{phase} {current}")
-            for phase in ("core", "playwright-1"):
+            for phase in ("go", "integration", "playwright-1"):
                 (state / phase).write_text(f"{phase} {context}")
                 with self.subTest(stale=phase), self.assertRaises(ValueError):
                     run.check_prerequisites("acceptance", state, rev)
@@ -304,12 +321,12 @@ class WorkflowTests(unittest.TestCase):
             patch.dict(os.environ, GH_TOKEN="token", GPG_PRIVATE_KEY="key", SSH_AUTH_SOCK="socket"),
             patch("sys.stdout", new=io.StringIO()),
         ):
-            doc = {"jobs": {"core": {"steps": [{"run": "true"}]}}}
+            doc = {"jobs": {"go": {"steps": [{"run": "true"}]}}}
             proc = popen.return_value.__enter__.return_value
             proc.wait.return_value = 0
 
             def result(**fields):
-                return json.dumps({"jobID": "core", "msg": "ok", "dryrun": False, **fields})
+                return json.dumps({"jobID": "go", "msg": "ok", "dryrun": False, **fields})
 
             success = result(jobResult="success")
             step = result(stage="Main", stepResult="success", stepNumber=0)
@@ -320,9 +337,9 @@ class WorkflowTests(unittest.TestCase):
             ):
                 proc.stdout = events
                 with self.assertRaises(RuntimeError):
-                    run.execute("core", doc, Path(tmp) / "repo", Path(tmp))
+                    run.execute("go", doc, Path(tmp) / "repo", Path(tmp))
             proc.stdout = [step, success]
-            run.execute("core", doc, Path(tmp) / "repo", Path(tmp))
+            run.execute("go", doc, Path(tmp) / "repo", Path(tmp))
             env = popen.call_args.kwargs["env"]
             self.assertEqual(env["HOME"], str(Path(tmp) / "runner"))
             self.assertIn("HOME=" + os.environ["HOME"], popen.call_args.args[0])

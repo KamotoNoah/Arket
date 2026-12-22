@@ -126,7 +126,7 @@ cd server
 go test -short -count=1 ./internal/market ./internal/ark ./internal/bitcoin ./internal/keyfile ./internal/telegram
 ```
 
-[Release checks](../.github/workflows/checks.yml) runs manually or as part of Installed apps. It runs six Playwright shards alongside the core tests. Each runner verifies the signed preview for the same commit and starts its own PostgreSQL database and relay. Shards use the verified files, including the admin helper, regardless of checkout timestamps. An incomplete preview fails the job. Standalone local runs still rebuild stale inputs and refresh the helper. The release bundle checks wait for every shard and the core tests to pass.
+[Release checks](../.github/workflows/checks.yml) runs manually or as part of Installed apps. It runs Go tests, wallet and CLI integration tests, and six Playwright shards in parallel. Each of these eight jobs verifies the same signed preview and starts PostgreSQL and a relay once for the job. Shards use the verified files, including the admin helper, regardless of checkout timestamps. An incomplete preview fails the job. Standalone local runs still rebuild stale inputs and refresh the helper. The release bundle checks require all eight jobs to pass.
 
 To reproduce a shard after preparing the archive above, replace `1/6` with the shard from the failed job. Run one shard at a time on a given host because the fixtures bind fixed ports.
 
@@ -333,7 +333,7 @@ sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'plat
 
 ### Installed app checks
 
-On publication, [Native Tor interruption](../.github/workflows/native-routes.yml) runs the Android emulator with an x86-64 debug APK. The core job runs Windows, macOS and iOS route fixtures in Linux Chromium with a mock native bridge. It checks HTTP and WebSocket traffic, the SOCKS interruption and recovery over Direct. These checks cannot detect OS WebView or simulator regressions.
+On publication, [Native Tor interruption](../.github/workflows/native-routes.yml) runs the Android emulator with an x86-64 debug APK. The integration job runs Windows, macOS and iOS route fixtures in Linux Chromium with a mock native bridge. It checks HTTP and WebSocket traffic, the SOCKS interruption and recovery over Direct. These checks cannot detect OS WebView or simulator regressions.
 
 Run **Native Tor interruption** manually to test Windows WebView2, macOS WKWebView, the iPhone simulator and the Android emulator. The Apple opt-out also applies to these manual runs. The route checks use a temporary TLS certificate and never need Android signing secrets.
 

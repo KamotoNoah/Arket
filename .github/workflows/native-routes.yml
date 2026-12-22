@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Published builds run the desktop/iPhone fixtures in the Linux core job.
+        # Published builds run the desktop/iPhone fixtures in the Linux integration job.
         # Manual runs exercise the real WebViews on all enabled platforms.
         platform: >-
           ${{ fromJSON(

@@ -66,7 +66,7 @@ jobs:
           name: ci-preview-${{ github.sha }}
           directory: ${{ runner.temp }}/preview
 
-  core:
+  go:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -86,36 +86,11 @@ jobs:
         env:
           ARKET_CI_PREVIEW: *preview
         run: bash scripts/browser-preview.sh
-      - name: Test detached signatures and release assets with disposable keys
-        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
-      - name: Verify ordinary trade consent and wallet funding
-        run: npm run check:trade-consent
-      - name: Check dependency monitor and reproduce the patched Nostr source
-        run: |
-          node --test scripts/dependency-watch.test.mjs scripts/nostr-upstream.test.mjs
-          node scripts/nostr-upstream.mjs
       - name: Verify the Go module graph and downloaded dependencies
         working-directory: server
         run: |
           go mod tidy -diff
           go mod verify
-      - &browsers
-        name: Cache Playwright browsers
-        if: github.event_name != 'workflow_dispatch'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
-      - &chromium
-        name: Install browser for acceptance
-        run: npx playwright install --with-deps chromium
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.13'
-      - name: Check Windows, macOS and iOS fixtures
-        run: bash scripts/forgejo/cross.sh
-      - name: Check production Node dependencies
-        run: npm audit --omit=dev
       - name: Vet Go code
         working-directory: server
         env:
@@ -126,6 +101,17 @@ jobs:
         run: |
           GOBIN="$RUNNER_TEMP/arket-tools" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           "$RUNNER_TEMP/arket-tools/govulncheck" ./...
+      # The HTTP API native reply recovery test launches Chromium via Node.
+      - &browsers
+        name: Cache Playwright browsers
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
+      - &chromium
+        name: Install browser for acceptance
+        run: npx playwright install --with-deps chromium
       - *strfry
       - *bitcoin
       - &regtest
@@ -134,9 +120,46 @@ jobs:
           binary=$(bash scripts/prepare-regtest.sh)
           test -x "$binary"
           echo "ARKET_BITCOIND=$binary" >> "$GITHUB_ENV"
-      - name: Run core, CLI and integration tests
+      - name: Run Go tests
         run: |
-          ./scripts/check.sh --ci-core
+          ./scripts/check.sh --ci-go
+          git diff --exit-code HEAD --
+
+  integration:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - *checkout
+      - *verifier
+      - *node
+      - *go
+      - *install
+      - *download
+      - *restore
+      - name: Test detached signatures and release assets with disposable keys
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+      - name: Verify ordinary trade consent and wallet funding
+        run: npm run check:trade-consent
+      - name: Check dependency monitor and reproduce the patched Nostr source
+        run: |
+          node --test scripts/dependency-watch.test.mjs scripts/nostr-upstream.test.mjs
+          node scripts/nostr-upstream.mjs
+      - *browsers
+      - *chromium
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Check Windows, macOS and iOS fixtures
+        run: bash scripts/forgejo/cross.sh
+      - name: Check production Node dependencies
+        run: npm audit --omit=dev
+      - *strfry
+      - *bitcoin
+      - *regtest
+      - name: Run wallet, CLI and integration tests
+        run: |
+          ./scripts/check.sh --ci-integration
           git diff --exit-code HEAD --
 
   playwright:
@@ -169,14 +192,15 @@ jobs:
           git diff --exit-code HEAD --
 
   acceptance:
-    needs: [core, playwright]
+    needs: [go, integration, playwright]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - name: Require core and every browser shard
+      - name: Require Go, integration and every browser shard
         run: |
-          test "${{ needs.core.result }}" = success
+          test "${{ needs.go.result }}" = success
+          test "${{ needs.integration.result }}" = success
           test "${{ needs.playwright.result }}" = success
       - *checkout
       - *verifier

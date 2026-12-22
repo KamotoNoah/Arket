@@ -11,6 +11,7 @@ WORKFLOWS = Path(".github/workflows")
 EDITIONS = ("mainnet", "mutinynet")
 SIGN = "python3 .github/actions/signed-artifact/signatures.py"
 CROSS_CHECK = "Check Windows, macOS and iOS fixtures"
+CHECK_JOBS = ("go", "integration")
 OFFLINE_ONLY_EXCLUSIONS = {"Check production Node dependencies", "Check Go dependencies"}
 
 
@@ -30,8 +31,8 @@ def shards():
 
 
 def plan():
-    workers = ["core", *(f"playwright-{s.split('/')[0]}" for s in shards())]
-    checks = ["build", *workers, "acceptance"]
+    browsers = [f"playwright-{s.split('/')[0]}" for s in shards()]
+    checks = ["build", *CHECK_JOBS, *browsers, "acceptance"]
 
     def builds(*platforms):
         return [f"{phase}-{network}" for network in EDITIONS for phase in ("assets", *platforms)]
@@ -55,7 +56,7 @@ def plan():
         "linux": builds("linux"),
         "android": builds("android"),
         "native": packages,
-        "all": ["fast", "routes", "cross", *checks, *packages, "watch"],
+        "all": ["fast", "routes", *checks, *packages, "watch"],
     }
 
 
@@ -147,15 +148,15 @@ def select(phase, offline):
     if phase in ("routes", "android-route"):
         return route_job(jobs("native-routes"), phase == "android-route")
     if phase == "cross":
-        core = jobs("checks")["core"]
+        integration = jobs("checks")["integration"]
         return {
             "name": "Native route fixtures in Linux Chromium",
             "timeout-minutes": 15,
             "steps": [
-                core["steps"][0],
-                find_step(core, "Install dependencies"),
-                find_step(core, "Install browser for acceptance"),
-                find_step(core, CROSS_CHECK),
+                integration["steps"][0],
+                find_step(integration, "Install dependencies"),
+                find_step(integration, "Install browser for acceptance"),
+                find_step(integration, CROSS_CHECK),
             ],
         }
     if phase == "fast":
@@ -172,23 +173,21 @@ def select(phase, offline):
         return job
     if phase == "signatures":
         # Exercise the repository's release workflow code with disposable keys and a fake API.
-        job = jobs("checks")["core"]
+        job = jobs("checks")["integration"]
         (tests,) = [s for s in job["steps"] if "unittest discover" in s.get("run", "")]
         job["steps"] = [job["steps"][0], tests]
         return job
 
     job = jobs("checks")[name]
-    if phase == "core":
-        # The standalone cross stage runs these probes in its own worker.
-        job["steps"].remove(find_step(job, CROSS_CHECK))
     if name == "playwright":
         matrix = job["strategy"]["matrix"]
         matrix["shard"] = [matrix["shard"][int(part) - 1]]
     if phase == "acceptance":
         # Standalone exec cannot receive needs.* from other processes. The
-        # driver checks receipts for core AND every shard before launching it.
+        # driver checks receipts for Go, integration and every shard first.
         gate = job["steps"].pop(0)
-        if gate["name"] != "Require core and every browser shard" or job["needs"] != ["core", "playwright"]:
+        required = [*CHECK_JOBS, "playwright"]
+        if gate["name"] != "Require Go, integration and every browser shard" or job["needs"] != required:
             raise ValueError("Review the acceptance dependencies in checks.yml")
     return job
 

@@ -28,7 +28,7 @@ python3 .github/actions/signed-artifact/signatures.py verify-ci "$out/results/ci
 | Profile | Work performed |
 | --- | --- |
 | `fast` | Verify the SDK, typecheck the wallet and run focused tests |
-| `checks` | Build a signed preview, run core, CLI, integration and every browser shard, then exercise the release bundles |
+| `checks` | Build a signed preview, run the Go tests, wallet and CLI integration checks and every browser shard, then exercise the release bundles |
 | `routes` | Test the SOCKS verifier and probe workers on Linux |
 | `cross` | Cross-compile the desktop route helpers and exercise the Windows, macOS and iOS route fixtures in Linux Chromium |
 | `linux`, `android`, `native` | Build both network editions for the selected platform or both platforms, with example service descriptors |
@@ -39,7 +39,7 @@ python3 .github/actions/signed-artifact/signatures.py verify-ci "$out/results/ci
 | `android-route` | Build the test APK, boot a real emulator, interrupt SOCKS and require recovery |
 | `signatures` | Test signing, preview restoration and the release API with disposable keys and fixtures |
 | `watch` | Run a read-only dependency scan and print findings |
-| `all` | Fast checks, `routes`, `cross`, full checks, native packages and dependency scan. Full checks include the signature suite. Run `android-route` separately on a KVM worker. |
+| `all` | Fast checks, `routes`, full checks, native packages and dependency scan. Full checks include the signature suite and desktop and iOS route fixtures. Run `android-route` separately on a KVM worker. |
 
 For packages, prepare rustup, Rust, Cargo, rsync, librsvg (`rsvg-convert`) and the [platform build dependencies](setup.md#installed-app-packages). Linux needs patchelf and development files for WebKitGTK 4.1, librsvg and Ayatana AppIndicator. Android needs unzip, JDK 21 (`JAVA_HOME_21_X64`), `ANDROID_HOME`, NDK 28.2.13676358, build tools 36.0.0, platforms 36 and 37.0, and the Rust `aarch64-linux-android` target. Put JDK tools on `PATH`. The Android route test additionally needs Rust 1.93.1 with `x86_64-linux-android`, the SDK command line tools, platform tools, emulator, `system-images;android-35;google_apis;x86_64`, free emulator port 5554 and read/write access to `/dev/kvm`.
 
@@ -87,7 +87,9 @@ The [launcher](../scripts/forgejo/run.py) adapts the GitHub checks, browser shar
 
 Forgejo selects its own [package jobs](../scripts/forgejo/workflows.py). Both runners use [the same build script](../scripts/native-ci.sh) to stage the wallet, configure an edition and build the Linux archive or unsigned Android APK. The [package collector](../scripts/native-package.py) records the source revision and digest. GitHub signs Android releases on a separate runner. Forgejo generates a disposable key for each test APK.
 
-The default is one job at a time because the fixtures use fixed loopback ports. For isolated parallel workers, use `--stage` with an ID from `--list` and `--output` for the run. Start with `build`. Copy its output into a separate directory per worker, run `core` and each `playwright-N`, then return only their success records from `.passed/` to the build directory. Run `acceptance` there. It requires the build, core and every shard for the same revision, mode and signed preview. Rebuilding the same commit with a new disposable key invalidates old records. Native builds apply the same check to `assets-NETWORK` before running any of the five platform builds for that network.
+The default is one job at a time because the fixtures use fixed loopback ports. The `go` and `integration` stages each start one PostgreSQL instance and relay. The `integration` stage includes the desktop and iOS route fixtures. Use `cross` to run just those fixtures.
+
+For isolated parallel workers, use `--stage` with an ID from `--list` and `--output` for the run. Start with `build`. Copy its output into a separate directory per worker, run `go`, `integration` and each `playwright-N`, then return only their success records from `.passed/` to the build directory. Run `acceptance` there. It requires every stage to have passed against the same revision, mode and signed preview. Rebuilding the same commit with a new disposable key invalidates old records. Native builds apply the same check to `assets-NETWORK` before running any of the five platform builds for that network.
 
 Use `--offline` inside a network-isolated worker with prepared npm, Go, browser, Bitcoin, relay and compiler caches. Native builds also need the Cargo registry and offline Gradle cache. This mode leaves out the live npm and Go vulnerability scans and uses fixtures for dependency monitoring. Network isolation belongs to the worker. A cache miss can fail the job.
 
