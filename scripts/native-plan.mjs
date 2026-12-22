@@ -38,7 +38,7 @@ appendFileSync(process.env.GITHUB_OUTPUT, [
 
 if (process.env.GITHUB_STEP_SUMMARY) {
   const lines = ["## Planned app downloads", ...include.map(({network, platform}) =>
-    `- ${network} · ${platform}` + (release && platform === "android" ? " (signing requires the Android route check)" : ""))];
+    `- ${network} · ${platform}` + (release && platform === "android" ? " (signing requires an Android route verdict)" : ""))];
   if (selected !== "all") lines.push("", `Only ${selected} was requested.`);
   if (selected === "all" && !apple) lines.push("", "macOS and iOS are disabled. Enable them only with hosted Mac access.");
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");

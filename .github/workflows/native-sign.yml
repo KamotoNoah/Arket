@@ -46,7 +46,10 @@ jobs:
             .platform == "android" and .network == env.TARGET_NETWORK and .commit == env.GITHUB_SHA
           ' BUILD.json
       - run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/zipalign" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          fi
       - name: Sign release APK
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

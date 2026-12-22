@@ -45,9 +45,25 @@ jobs:
       # Only warm public downloads on the trusted default branch. Cache
       # availability is optional and never changes the outcome of a check.
       - name: Warm the Android wrapper and buildSrc plugins on a cache miss
-        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        if: &trusted-push github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         timeout-minutes: 3
         continue-on-error: true
         uses: ./.github/actions/android-cache
         with:
           variant: plugins
+      - name: Warm Android build tools on a cache miss
+        if: *trusted-push
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: ./.github/actions/android-sdk
+        with:
+          component: build
+          warm: 'true'
+      - name: Warm Android device tools on a cache miss
+        if: *trusted-push
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: ./.github/actions/android-sdk
+        with:
+          component: device
+          warm: 'true'

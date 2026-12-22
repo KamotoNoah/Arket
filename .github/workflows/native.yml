@@ -127,7 +127,10 @@ jobs:
 
   sign-mainnet:
     needs: [android-mainnet, routes]
-    if: github.event_name == 'release' && needs.routes.result == 'success' && needs.android-mainnet.result == 'success'
+    if: >-
+      github.event_name == 'release' && needs.routes.result == 'success' &&
+      (needs.routes.outputs.android == 'passed' || needs.routes.outputs.android == 'unavailable') &&
+      needs.android-mainnet.result == 'success'
     uses: ./.github/workflows/native-sign.yml
     permissions:
       contents: write
@@ -140,7 +143,10 @@ jobs:
 
   sign-mutinynet:
     needs: [android-mutinynet, routes]
-    if: github.event_name == 'release' && needs.routes.result == 'success' && needs.android-mutinynet.result == 'success'
+    if: >-
+      github.event_name == 'release' && needs.routes.result == 'success' &&
+      (needs.routes.outputs.android == 'passed' || needs.routes.outputs.android == 'unavailable') &&
+      needs.android-mutinynet.result == 'success'
     uses: ./.github/workflows/native-sign.yml
     permissions:
       contents: write
@@ -164,12 +170,18 @@ jobs:
           QUALIFICATION: ${{ needs.qualify.result }}
           ASSETS: ${{ needs.assets.result }}
           ROUTES: ${{ needs.routes.result }}
+          VERDICT: ${{ needs.routes.outputs.android }}
           PACKAGES: ${{ needs.packages.result }}
           MAINNET_BUILD: ${{ needs.android-mainnet.result }}
           MAINNET_SIGN: ${{ needs.sign-mainnet.result }}
           MUTINYNET_BUILD: ${{ needs.android-mutinynet.result }}
           MUTINYNET_SIGN: ${{ needs.sign-mutinynet.result }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == release && "$ROUTES" == success && "$VERDICT" != passed && "$VERDICT" != unavailable ]]; then
+            echo '::error::Invalid Android route result. Signing and publication withheld.'
+            echo '**Invalid Android route result.** Signing and publication withheld.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           report_android() {
             [[ "$3" == skipped ]] || return 0
             case "$2" in

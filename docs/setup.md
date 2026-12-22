@@ -336,20 +336,23 @@ To investigate a missing download, open the **Installed apps** run summary.
 | Planning succeeded, but the pair is absent from **Planned app downloads** | The platform or network was disabled or outside the request. |
 | **Package builds not attempted** | Planning, qualification or the shared wallet assets blocked the builds. |
 | Failed or cancelled `package` job | Build, verification or transfer did not complete. Check the job steps to see how far it got. |
-| **Unsigned APK built and checked** under **Blocked packages** | The APK was built, but signing and publication were withheld. A failed emulator check leaves the run red and blocks both Android signers. The temporary `unsigned-android-<network>` transfer uses a disposable CI key and is not a release download. |
+| **Android route unavailable** | No device test ran. A confirmed emulator download or KVM outage allows signing and publication of verified APKs on releases and prereleases. |
+| **Unsigned APK built and checked** under **Blocked packages** | Signing and publication were withheld. A failed route test leaves the run red and blocks both Android signers. The temporary `unsigned-android-<network>` transfer uses a disposable CI key and is not a release download. |
 | Successful `package` job with a missing download | Check the platform and network summary for APK signing, GPG signing and publication results. A manual run never attaches files to a release. |
 
 For local Android builds, install both SDK platforms used by the pinned Tauri toolchain. The library uses API 36 and the generated app uses API 37.
-
-On a push to the default branch, **Quick checks** looks up the Gradle wrapper and `buildSrc` plugin cache. On a miss it configures the pinned Tauri template without compiling an app. This optional step lets new release tags reuse those downloads. The route and release builds save their own dependency caches after APK verification, before the emulator or artifact upload. A cold build still needs the Gradle distribution, Plugin Portal, Maven Central and Google Maven. The generated project's configuration cache stays off.
 
 ```sh
 sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
 ```
 
+On default-branch pushes, **Quick checks** warms three caches on a miss. Release tags can reuse the Gradle wrapper and `buildSrc` plugins, the pinned NDK, and the Android 35 system image with its emulator. Builds use installed SDK tools first and fetch missing packages. Each route test creates a fresh virtual device. The caches exclude device state and signing keys. Gradle configuration caching stays off.
+
 ### Installed app checks
 
 On publication, [Native Tor interruption](../.github/workflows/native-routes.yml) runs the Android emulator with an x86-64 debug APK. The integration job runs Windows, macOS and iOS route fixtures in Linux Chromium with a mock native bridge. It checks HTTP and WebSocket traffic, the SOCKS interruption and recovery over Direct. These checks cannot detect OS WebView or simulator regressions.
+
+On releases, an explicit **Android route unavailable** warning requires a verified debug APK and a recognized outage before installation. Manual and Forgejo route checks require a working device. An invalid SDK package, build failure, boot timeout, installation error, missing route observation or missing verdict still blocks Android publication.
 
 Run **Native Tor interruption** manually to test Windows WebView2, macOS WKWebView, the iPhone simulator and the Android emulator. The Apple opt-out also applies to these manual runs. The native checks also send a Nostr request over a synthetic onion WebSocket and interrupt it. Only the HTTPS and WSS fixtures use the temporary TLS certificate. No Android signing secrets are needed.
 

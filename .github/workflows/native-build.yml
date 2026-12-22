@@ -89,6 +89,10 @@ jobs:
           fi
       - if: inputs.platform == 'linux'
         run: bash scripts/native-ci.sh linux
+      - uses: ./.github/actions/android-sdk
+        if: inputs.platform == 'android'
+        with:
+          component: build
       - uses: ./.github/actions/android-cache
         if: inputs.platform == 'android'
         id: gradle
@@ -98,9 +102,6 @@ jobs:
         if: inputs.platform == 'android'
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          # The Tauri library compiles against API 36 and its generated app against API 37.
-          sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
           rustup target add aarch64-linux-android
           bash scripts/native-ci.sh android
       - uses: ./.github/actions/android-cache

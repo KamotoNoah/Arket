@@ -1,0 +1,41 @@
+name: Android SDK components
+description: Reuse installed tools and cache the NDK separately from emulator inputs
+inputs:
+  component:
+    description: build or device
+    required: true
+  warm:
+    description: Populate the default branch cache on a miss without downloading cache hits
+    default: 'false'
+outputs:
+  status:
+    description: ready or download-unavailable for a release device outage
+    value: ${{ steps.install.outputs.status }}
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        COMPONENT: ${{ inputs.component }}
+      run: python3 "$GITHUB_ACTION_PATH/sdk.py" plan "$COMPONENT"
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      id: cache
+      if: steps.plan.outputs.missing == 'true'
+      with:
+        path: ${{ steps.plan.outputs.paths }}
+        key: android-${{ runner.os }}-${{ runner.arch }}-${{ steps.plan.outputs.key }}
+        lookup-only: ${{ inputs.warm }}
+    - id: install
+      if: inputs.warm != 'true' || (steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-primary-key != '')
+      shell: bash
+      env:
+        COMPONENT: ${{ inputs.component }}
+      run: python3 "$GITHUB_ACTION_PATH/sdk.py" install "$COMPONENT"
+    # Release tags cannot share caches with one another. Save the large
+    # packages once on the default branch, never once per release.
+    - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      if: inputs.warm == 'true' && steps.install.outputs.status == 'ready'
+      with:
+        path: ${{ steps.plan.outputs.paths }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}

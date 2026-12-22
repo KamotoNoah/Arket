@@ -2,11 +2,17 @@ name: Native Tor interruption
 on:
   workflow_dispatch:
   workflow_call:
+    outputs:
+      android:
+        description: Android route verdict for release signing
+        value: ${{ jobs.route.outputs.android }}
 permissions:
   contents: read
 
 jobs:
   route:
+    outputs:
+      android: ${{ steps.verdict.outputs.android }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,6 +101,10 @@ jobs:
           printf '%s\n' "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           echo 'ROUTE_IMAGE=system-images;android-35;google_apis;x86_64' >> "$GITHUB_ENV"
+      - uses: ./.github/actions/android-sdk
+        if: matrix.platform == 'android'
+        with:
+          component: build
       - uses: ./.github/actions/android-cache
         if: matrix.platform == 'android'
         id: gradle
@@ -108,25 +118,41 @@ jobs:
           export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           sudo apt-get update
           sudo apt-get install -y acl librsvg2-bin
-          sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0' \
-            'emulator' "$ROUTE_IMAGE"
           rustup target add x86_64-linux-android
           bash tests/route/android-build.sh
       - uses: ./.github/actions/android-cache
         if: steps.gradle.outputs.save-key != ''
         with:
           save-key: ${{ steps.gradle.outputs.save-key }}
-      - name: Boot Android emulator and install test APK
+      - uses: ./.github/actions/android-sdk
         if: matrix.platform == 'android'
+        id: device
+        with:
+          component: device
+      - name: Boot Android emulator and install test APK
+        id: boot
+        if: matrix.platform == 'android' && steps.device.outputs.status == 'ready'
         timeout-minutes: 10
         run: |
-          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          if ! sudo setfacl -m "u:$(id -un):rw" /dev/kvm; then
+            if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+              echo 'status=kvm-unavailable' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            exit 1
+          fi
+          emulator_bin="$ANDROID_HOME/emulator/emulator"
+          if ! "$emulator_bin" -accel-check > "$RUNNER_TEMP/acceleration.log" 2>&1; then
+            cat "$RUNNER_TEMP/acceleration.log"
+            grep -Eiq 'KVM (is not (installed|supported|usable)|requires)|/dev/kvm.*(denied|does not exist)|CPU does not support' "$RUNNER_TEMP/acceleration.log" || exit 1
+            echo 'status=kvm-unavailable' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # avdmanager can write under XDG_CONFIG_HOME or Java's user.home
           # while the emulator searches HOME. Give both the same registry.
           ANDROID_AVD_HOME=$(mktemp -d "$RUNNER_TEMP/route-avd.XXXXXXXX")
           export ANDROID_AVD_HOME
           avdmanager create avd -n route -k "$ROUTE_IMAGE" -d pixel_6 -p "$ANDROID_AVD_HOME/route.avd"
-          emulator_bin="$ANDROID_HOME/emulator/emulator"
           if [[ ! -s "$ANDROID_AVD_HOME/route.ini" || ! -s "$ANDROID_AVD_HOME/route.avd/config.ini" ]] ||
              ! "$emulator_bin" -list-avds | grep -Fx route; then
             echo "::error::Android emulator cannot discover route in $ANDROID_AVD_HOME"
@@ -143,6 +169,7 @@ jobs:
           adb shell input keyevent 82
           adb install "$RUNNER_TEMP/route.apk"
           adb reverse tcp:19651 tcp:19651
+          echo 'status=ready' >> "$GITHUB_OUTPUT"
       - name: Build and install simulator wallet shell
         if: matrix.platform == 'ios'
         run: |
@@ -170,6 +197,8 @@ jobs:
           data=$(xcrun simctl get_app_container "$device" org.arket.wallet data)
           echo "ROUTE_ERROR_FILE=$data/tmp/route-error" >> "$GITHUB_ENV"
       - name: Exercise Direct, interrupt SOCKS, and observe both transports
+        id: exercise
+        if: matrix.platform != 'android' || steps.boot.outputs.status == 'ready'
         timeout-minutes: 4
         run: |
           # On Android the verifier owns the two process handoffs. Its exit
@@ -202,6 +231,14 @@ jobs:
             ios) xcrun simctl launch "$SIMULATOR" org.arket.wallet ;;
           esac
           wait "$server"
+      - name: Record Android route result
+        id: verdict
+        if: matrix.platform == 'android'
+        env:
+          DEVICE: ${{ steps.device.outputs.status }}
+          BOOT: ${{ steps.boot.outputs.status }}
+          EXERCISE: ${{ steps.exercise.outcome }}
+        run: bash native/tests/route/android-verdict.sh
       - name: Report iOS startup errors
         if: failure() && matrix.platform == 'ios' && env.SIMULATOR != ''
         timeout-minutes: 1

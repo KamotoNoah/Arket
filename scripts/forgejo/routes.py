@@ -54,7 +54,7 @@ def route_job(jobs, emulator):
     build = find_step(job, "Build Android emulator wallet shell")
     use_installed_tools(rust, "rustup toolchain install ")
     use_installed_tools(
-        build, "sudo apt-get update", "sudo apt-get install ", "sdkmanager ", "rustup target add "
+        build, "sudo apt-get update", "sudo apt-get install ", "rustup target add "
     )
 
     build["run"] = r"""[[ -r /dev/kvm && -w /dev/kvm ]] ||
@@ -64,19 +64,26 @@ def route_job(jobs, emulator):
 command -v rsvg-convert
 """ + build["run"]
 
+    # The preflight above is mandatory on a provisioned worker. No SDK
+    # downloads or release-only exceptions are available here.
+    steps[:] = [step for step in steps if step.get("uses") != "./.github/actions/android-sdk"]
+    boot = find_step(job, "Boot Android emulator and install test APK")
+    boot.pop("if")
+    find_step(job, "Record Android route result")["env"]["DEVICE"] = "ready"
+
     # Every adb call, including server.py's reverse removal, must target only
     # the disposable AVD. Refuse to reuse a running emulator on the same port.
     job["env"]["ANDROID_SERIAL"] = "emulator-5554"
-    boot = find_step(job, "Boot Android emulator and install test APK")
-    for marker, local in (
-        (
-            'sudo setfacl -m "u:$(id -un):rw" /dev/kvm',
-            """devices=$(adb devices)
+    acl, first, rest = boot["run"].partition('emulator_bin=')
+    if not first or not acl.startswith("if ! sudo setfacl "):
+        raise ValueError("Review Android KVM provisioning")
+    boot["run"] = """devices=$(adb devices)
 if grep -q "^${ANDROID_SERIAL}[[:space:]]" <<< "$devices"; then
   echo "$ANDROID_SERIAL is already in use" >&2
   exit 1
-fi""",
-        ),
+fi
+""" + first + rest
+    for marker, local in (
         ("-avd route ", '-avd route -port "${ANDROID_SERIAL#emulator-}" '),
         ("emulator=$!", 'emulator=$!\necho "$emulator" > "$RUNNER_TEMP/route-emulator.pid"'),
     ):

@@ -68,13 +68,60 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn("permissions", build)
             signer = native[f"sign-{network}"]
             self.assertEqual(set(signer["needs"]), {f"android-{network}", "routes"})
-            self.assertEqual(signer["if"], "github.event_name == 'release' && needs.routes.result == 'success' "
+            self.assertEqual(signer["if"], "github.event_name == 'release' && needs.routes.result == 'success' && "
+                             "(needs.routes.outputs.android == 'passed' || needs.routes.outputs.android == 'unavailable') "
                              f"&& needs.android-{network}.result == 'success'")
             self.assertEqual(signer["uses"], "./.github/workflows/native-sign.yml")
             self.assertEqual(signer["with"], build["with"])
             self.assertEqual(signer["permissions"], {"contents": "write"})
             for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE", "ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD"):
                 self.assertEqual(signer["secrets"][secret], "${{ secrets." + secret + " }}")
+
+    def test_android_acceleration_probe_does_not_excuse_unknown_emulator_errors(self):
+        steps = workflows.jobs("native-routes")["route"]["steps"]
+        boot, = [s for s in steps if s.get("id") == "boot"]
+        with tempfile.TemporaryDirectory() as tmp:
+            emulator = Path(tmp) / "emulator/emulator"
+            emulator.parent.mkdir()
+            emulator.write_text('#!/bin/bash\n[[ "$1" == -accel-check ]] || exit 2\necho "$DIAGNOSTIC"\nexit 1\n')
+            emulator.chmod(0o755)
+            output = Path(tmp) / "outputs"
+            for diagnostic, unavailable in (("KVM is not supported", True), ("Invalid option", False)):
+                env = dict(ANDROID_HOME=tmp, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output), DIAGNOSTIC=diagnostic)
+                output.write_text("")
+                run = subprocess.run(["bash", "-ec", "sudo() { :; }\n" + boot["run"]], env=env, capture_output=True)
+                self.assertEqual(run.returncode == 0, unavailable)
+                self.assertEqual(output.read_text().strip(), "status=kvm-unavailable" if unavailable else "")
+
+    def test_android_route_verdict_is_explicit_and_release_only_for_device_outages(self):
+        route = workflows.jobs("native-routes")["route"]
+        self.assertEqual(route["outputs"]["android"], "${{ steps.verdict.outputs.android }}")
+        verdict, = [s for s in route["steps"] if s.get("id") == "verdict"]
+        for device, boot, exercise, expected in (
+            ("ready", "ready", "success", "passed"),
+            ("ready", "kvm-unavailable", "skipped", "unavailable"),
+            ("download-unavailable", "", "skipped", "unavailable"),
+            ("ready", "", "skipped", None),
+            ("ready", "kvm-unavailable", "failure", None),
+            ("download-unavailable", "ready", "failure", None),
+            ("ready", "ready", "skipped", None),
+            ("ready", "ready", "failure", None),
+            ("ready", "ready", "cancelled", None),
+        ):
+            for event in ("release", "workflow_dispatch", "push"):
+                with self.subTest(event=event, boot=boot, exercise=exercise), tempfile.TemporaryDirectory() as tmp:
+                    output, summary = Path(tmp) / "output", Path(tmp) / "summary"
+                    env = dict(GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary), GITHUB_EVENT_NAME=event,
+                               DEVICE=device, BOOT=boot, EXERCISE=exercise)
+                    result = subprocess.run(["bash", "-ec", verdict["run"]], env=env, capture_output=True, text=True)
+                    if not expected or (expected == "unavailable" and event != "release"):
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(output.exists())
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(output.read_text().strip(), "android=" + expected)
+                        self.assertEqual("::warning::" in result.stdout, expected == "unavailable")
+                        self.assertEqual("No device test ran" in summary.read_text(), expected == "unavailable")
 
     def test_release_summary_distinguishes_blocked_builds_from_withheld_signing(self):
         report = workflows.jobs("native")["not-attempted"]
@@ -91,8 +138,14 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("Android mainnet — Unsigned APK built and checked. Signing and publication withheld.", text)
             self.assertIn("Android route check failure", text)
             self.assertIn("Android mutinynet — Build, verification or transfer ended in failure.", text)
+            for invalid in ("", "unexpected"):
+                summary.unlink()
+                env.update(ROUTES="success", VERDICT=invalid)
+                result = subprocess.run(["bash", "-ec", report["steps"][0]["run"]], env=env, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Invalid Android route result", summary.read_text())
             summary.unlink()
-            env.update(QUALIFICATION="failure", ASSETS="skipped", PACKAGES="skipped",
+            env.update(ROUTES="success", VERDICT="passed", QUALIFICATION="failure", ASSETS="skipped", PACKAGES="skipped",
                        MAINNET_BUILD="skipped", MUTINYNET_BUILD="skipped")
             subprocess.run(["bash", "-ec", report["steps"][0]["run"]], check=True, env=env)
             self.assertIn("Package builds not attempted", summary.read_text())
