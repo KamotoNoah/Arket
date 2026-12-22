@@ -4,9 +4,7 @@ Arket is a *peer-to-peer* bitcoin exchange built into a **non-custodial [Ark wal
 
 [Mobile and desktop apps](#take-arket-with-you) · [Your first trade](web/src/help/guides/start/first-trade.md) · [Deposits and fees](web/src/help/guides/market/deposits-fees.md)
 
-<p align="center">
-  <img src="docs/media/home.webp" width="880" alt="Arket Home with 242,500 sats available, a $100 sale awaiting a payment check and a €50 purchase due.">
-</p>
+<!-- €100 trade video -->
 
 ## Who holds the bitcoin?
 
@@ -42,6 +40,10 @@ Arket doesn’t ask for an email address or phone number to create a wallet.
 For every trade, your wallet creates automatically a [fresh name, illustrated portrait and signing key](web/src/help/guides/start/animal-names.md). You only need to keep your [recovery phrase](web/src/help/guides/wallet/backups.md) safe and you won’t need to save separate tokens or keep track of each pseudonymous identity. The app will handle everything for you!
 
 ## Self-custodial trade made simple
+
+<p align="center">
+  <img src="docs/media/home.webp" width="880" alt="Arket Home with 242,500 sats available, a $100 sale awaiting a payment check and a €50 purchase due.">
+</p>
 
 The bitcoin you receive and buy [goes always straight to your Ark wallet](web/src/help/guides/start/trade-funds.md#buying-bitcoin-on-ark).
 
