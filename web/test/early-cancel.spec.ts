@@ -3,7 +3,7 @@ import {
   reviewFundedTake,confirmFundedTake,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,
   openSavedTrade,
 } from "../../scripts/live-browser";
-import {test,expect} from "@playwright/test";
+import {test,expect,type Page} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {hex} from "../src/protocol";
 import type {components} from "../src/api.gen";
@@ -11,6 +11,17 @@ import {boardingFixture} from "./boarding-fixture";
 import {details,checkpointTrade,verifyTradeConsent} from "../src/trade/model";
 import {deriveKeys} from "../src/wallet/keys";
 import {uiCapture,uiReflow} from "./ui-review";
+
+async function publishDraft(page:Page){
+ const id=await page.locator('[data-trade-state="draft"]').getAttribute("data-trade-id");
+ if(!id)throw new Error("Missing draft trade ID");
+ await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+ // The dialog closes before funding and publication finish. Follow this draft
+ // through both steps, even when another trade is still refunding.
+ const room=page.locator(`[data-trade-id="${id}"][data-trade-state]`);
+ await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});
+ return {id,room};
+}
 
 for(const [makerRole,canceller,width,approvalRace,swept]of [["seller","taker",390,false],["seller","maker",1440,false],["buyer","taker",390,false],["seller","maker",1440,true],["buyer","taker",390,false,true]] as const)
 test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent returns and reload${swept?", swept peer":""}${approvalRace?", buyer approval race":""}`,async({browser})=>{
@@ -35,9 +46,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   });
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(maker,{role:makerRole});await confirmOffer(maker);
-  await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
-  const room=maker.locator("[data-trade-state]");await expect(room).toHaveAttribute("data-trade-state","listed");
-  const id=(await room.getAttribute("data-trade-id"))!;
+  const {id}=await publishDraft(maker);
   await taker.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(taker);
   if(canceller==="taker")await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();
@@ -117,10 +126,10 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
    await expect(cancelPage.getByRole("complementary",{name:"Trade room"})).toBeHidden();
    await cancelPage.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
    await prepareOfferReview(cancelPage,{role:"buyer"});await confirmOffer(cancelPage);
-   await confirmTradeAction(cancelPage,"Lock 5,000 sats and publish offer");
-   await expect(cancelPage.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
+   const next=await publishDraft(cancelPage);
+   expect(next.id).not.toBe(id);
    await confirmTradeAction(cancelPage,"Close offer");
-   await expect(cancelPage.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","withdrawn");
+   await expect(next.room).toHaveAttribute("data-trade-state","withdrawn");
    expect(details(await f.trade(id)).earlyCancellation?.returns[peerActor]).toBeUndefined();
    expect(f.calls.submitArk).toBe(submitted+2);submitted=f.calls.submitArk;
   }
@@ -198,10 +207,7 @@ test("the buyer can observe a complete seller pairing with the seller offline",a
   }
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);
-  await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
-  const offer=maker.locator("[data-trade-state]");
-  await expect(offer).toHaveAttribute("data-trade-state","listed");
-  const id=(await offer.getAttribute("data-trade-id"))!;
+  const {id}=await publishDraft(maker);
   await buyer.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(buyer);
   await confirmFundedTake(buyer);
