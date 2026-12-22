@@ -1,33 +1,35 @@
 # Arket · Trade bitcoin. Keep your keys.
 
-Arket is a *peer-to-peer* bitcoin exchange built into a **non-custodial [Ark wallet](web/src/help/guides/how/ark.md)**. Throughout the trade a multisig escrow protects the bitcoin and each user always own a key.
+Buy and sell bitcoin peer to peer. Pay the seller directly. **Arket can’t move the bitcoin in escrow on its own.**
 
-[Mobile and desktop apps](#take-arket-with-you) · [Your first trade](web/src/help/guides/start/first-trade.md) · [Deposits and fees](web/src/help/guides/market/deposits-fees.md)
+At its core, Arket is both a [self-custodial bitcoin wallet](web/src/help/guides/how/ark.md) built with the Arkade SDK and a [Nostr client](web/src/help/guides/how/nostr.md). The wallet handles funds and escrow on Ark. The Nostr client connects you to the market coordinator and your trading partner.
+
+[Your first trade](web/src/help/guides/start/first-trade.md) · [Deposits and fees](web/src/help/guides/market/deposits-fees.md) · [Mobile and desktop apps](#take-arket-with-you)
 
 <!-- €100 trade video -->
 
-## Who holds the bitcoin?
+## Who can move the bitcoin?
 
-The bitcoin for sale and both users' deposit sit in a [2-of-3 multisig escrow](web/src/help/guides/how/behind-a-trade.md) on Ark. The buyer, seller and arbitrator each have a key. This means that the platform can not move the bitcoin alone.
+Once the trade is funded, the bitcoin for sale and both security deposits sit in [2-of-3 multisig escrow on Ark](web/src/help/guides/how/behind-a-trade.md). The buyer, seller and Arket’s arbitrator each hold one key.
 
-This is fundamentally different from other lightning channels based P2P marketplaces where the coordinator have full custody of all the funds during trades through the HOLD invoice he issues. On Arket, the funds stay in multisig escrow throughout the trade and also throughout the [dispute](web/src/help/guides/problems/cancel-dispute.md).
-
-In a normal trade scenario, the buyer and the seller both agree on the outcome and they sign together, without ever needing the platform signature, for the Bitcoin release.
+**In a typical trade, the buyer and seller sign together.** The buyer’s wallet checks the escrow and signs the payout before the buyer sends fiat. The seller verifies that the money arrived, reviews the payouts and fees, then signs to release the bitcoin.
 
 <p align="center">
   <img src="docs/media/release.webp" width="520" alt="The seller reviews the buyer and seller signatures, payouts and fees for the $100 sale.">
 </p>
 
-In case of dispute, the platform's arbiter will review the evidence and sign the bitcoin release (or restitution) with either trader.
+**In a [dispute](web/src/help/guides/problems/cancel-dispute.md), the same two-signature rule applies.** The funds stay locked while the arbitrator reviews the evidence. The arbitrator can then sign with either trader to carry out the ruling.
 
-## The most flexible P2P platform
+The Ark provider also co-signs transfers on Ark. [Follow the sats in a $100 trade](web/src/help/guides/how/escrow-movements.md).
 
-Arket solves pain points of both slow On-chain multisig based platforms and lightning channels hold invoice based platform alike (where the duration of HOLD invoice itself needs to be capped in terms of duration) .
+## Set your price and payment window
 
-On Ark, both traders can lock their funds without waiting for the next block. Once the seller releases the bitcoin, it’s ready to spend almost instantly.
-As such instant payments, such as Revolut, Wise and Instant SEPA work perfectly well.
+Take an existing offer or [post your own](web/src/help/guides/market/create-offer.md). Set a premium or discount to the market price and choose which payment methods you accept. The rate locks in at the match. Both traders need sats for a deposit, and each sees their fee before signing.
 
-On the other hand, traders could also choose slower payment methods, such as international SWIFT transfers, or regular SEPA transfers. Arket supports payment windows of up to seven days, depending on the route. During a long trade or dispute, Arket will automatically [renew the escrow](web/src/help/guides/wallet/renewal.md#what-happens-when-escrow-renews). The full amount and both deposits stay locked under the same signing rules.
+- **Instant payments** · For a fast trade, choose SEPA Instant or Revolut. Funding escrow and spending the sats after release don’t require a new Bitcoin block.
+- **Slower transfers** · Allow time for regular SEPA or SWIFT where available. Some routes support payment windows of **up to seven days**.
+
+If you fund your wallet over Lightning, that payment settles before the trade starts. A three-day bank transfer leaves the Lightning route free. During a long trade or dispute, Arket can [renew escrow](web/src/help/guides/wallet/renewal.md#what-happens-when-escrow-renews) without changing the amounts or extending the payment deadline.
 
 ## What’s with the animals?
 
@@ -35,22 +37,26 @@ On the other hand, traders could also choose slower payment methods, such as int
   <img src="web/public/assets/help/market-persona.webp" width="520" alt="A fox in a bow tie admires a slightly different fox in the mirror.">
 </p>
 
-Arket doesn’t ask for an email address or phone number to create a wallet.
+You might buy as Herb Rabbit today and sell as Heath Otter tomorrow. Your wallet creates a [fresh name, portrait and signing key](web/src/help/guides/start/animal-names.md) for every trade. Your trading partner can’t browse your history. You don’t need an email address, phone number or separate backup for each identity.
 
-For every trade, your wallet creates automatically a [fresh name, illustrated portrait and signing key](web/src/help/guides/start/animal-names.md). You only need to keep your [recovery phrase](web/src/help/guides/wallet/backups.md) safe and you won’t need to save separate tokens or keep track of each pseudonymous identity. The app will handle everything for you!
+## What travels over Nostr?
 
-## Self-custodial trade made simple
+When you post or take an offer, Arket sends a signed, encrypted request through Nostr relays. The market coordinator reads the request and signs the reply.
+
+[Trade chat is end-to-end encrypted](web/src/help/guides/how/nostr.md). The coordinator delivers your messages but can’t read your payment details. Either trader can share the conversation with the arbitrator in a dispute.
+
+Arket sees the sender and time of each message. It can link overlapping trades and identities used in the same session. A bank transfer may reveal your real name.
+
+## From escrow straight to your wallet
 
 <p align="center">
   <img src="docs/media/home.webp" width="880" alt="Arket Home with 242,500 sats available, a $100 sale awaiting a payment check and a €50 purchase due.">
 </p>
 
-The bitcoin you receive and buy [goes always straight to your Ark wallet](web/src/help/guides/start/trade-funds.md#buying-bitcoin-on-ark).
-
-The app is designed to be as simple as possible in every stage of the trade, you don’t need an external wallet to complete any stage: the app itself is an Arkade-os SDK wallet and everything is handled smoothly while you hold the keys and you decide what to sign. You can also [send and receive bitcoin](web/src/help/guides/wallet/receive.md) easily over on-chain or over Lightning as the layers are integrated in the wallet.
+The [bitcoin you buy](web/src/help/guides/start/trade-funds.md#buying-bitcoin-on-ark) lands in your Ark wallet. There’s no exchange balance to withdraw. Use the same wallet to [send and receive bitcoin](web/src/help/guides/wallet/receive.md) over Lightning or on-chain.
 
 ## Take Arket with you
 
-The **mobile and desktop apps** are the best way to use Arket. [Tor is built in](web/src/help/guides/problems/connection.md#arket-is-waiting-for-tor) on Android, iOS, Linux, macOS and Windows. Turn it on to hide your IP address from the market.
+Arket includes [Tor](web/src/help/guides/problems/connection.md#arket-is-waiting-for-tor) on Android, iOS, Linux, macOS and Windows. Turn it on to hide your IP address from the market.
 
 [Back up your wallet](web/src/help/guides/wallet/backups.md) · [Payment help](web/src/help/guides/problems/trade-payment.md) · [Open source](LICENSE) · [Credits](web/public/licenses/)
