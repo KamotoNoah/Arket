@@ -56,9 +56,13 @@ for dir in "$out/results"/candidate-* "$out/results"/portable-*; do
 done
 ```
 
-- Windows needs the Rust `x86_64-pc-windows-gnu` target, MinGW-w64 GCC, binutils and `file`. Extract the entire ZIP together on a Windows desktop with the WebView2 runtime. The portable package omits the NSIS installer and URL registration.
+Put `llvm-readobj` on the worker's `PATH` for these three package profiles. Apple packages also require `llvm-objdump`. The checks run before the worker signs the package for transfer.
+
+- Windows needs the Rust `x86_64-pc-windows-gnu` target, MinGW-w64 GCC and binutils. The packager checks the final x64 executables and WebView2 loader, including the wallet's loader import and common unbundled MinGW runtimes. Extract the entire ZIP together on a Windows desktop with the WebView2 runtime. The portable package omits the NSIS installer and URL registration.
 - For Apple builds, use only a worker and SDKs covered by your authorization. Review [Apple’s SDK terms](https://www.apple.com/legal/sla/docs/xcode.pdf). Keep SDKs outside the checkout, runner caches and published artifacts. Provide the Rust `aarch64-apple-darwin` or `aarch64-apple-ios` target, Clang, LLVM tools including `ld64.lld`, and `ARKET_APPLE_SDK_DIR` containing the corresponding `MacOSX.sdk` and `libclang_rt.osx.a` or `iPhoneOS.sdk` and `libclang_rt.ios.a`. Include the framework re-exports and versioned library paths. The macOS package is a test app without Developer ID signing or notarization.
 - iOS also needs a compatible Swift compiler and `ARKET_SWIFT_RESOURCES` pointing to the Darwin toolchain's `usr/lib/swift`. The unsigned IPA contains the wallet and share extension, uses loose iPhone icons and needs provisioning and signing for both targets before device installation. Use the Xcode workflow for asset catalogs and distribution preparation.
+
+For each Apple app and its companion, the packager checks the ARM64 executable, target platform and minimum OS against the bundle metadata. It rejects simulator builds and library or search paths outside `/usr/lib/` and `/System/Library/`. Both iOS executables must be unsigned. The detached `.asc` signature covers the IPA as a file.
 
 To split the iOS build across trusted workers, set `RUNNER_TEMP` on the authorized Swift worker and run `bash scripts/forgejo/apple.sh ios-compile`. It tests the payment inbox on Linux and compiles both device targets. Transfer only `Arket.o`, `ArketShare.o` and `swift.sha256` from `$RUNNER_TEMP/apple/` over an authenticated connection. On the linker worker, set `ARKET_IOS_OBJECTS` to that read-only directory before running the `ios` or `all-platforms` profile at the same commit. The job checks both objects and their sources against the manifest before linking. With this option the linker worker needs the device SDK, linker and Rust toolchain but can omit Swift.
 

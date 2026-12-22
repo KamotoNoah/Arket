@@ -11,15 +11,6 @@ release="$CARGO_TARGET_DIR/$target/release"
 stage=$(mktemp -d "$RUNNER_TEMP/windows.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 cp "$release/arket-desktop.exe" "$release/WebView2Loader.dll" tools/bin/arti.exe "$stage/"
-# MinGW uses the dynamic WebView2 loader, unlike the MSVC build.
-for binary in "$stage"/*; do
-  file "$binary" | grep -E 'PE32\+ executable.*x86-64'
-  x86_64-w64-mingw32-objdump -p "$binary" > "$RUNNER_TEMP/imports"
-  if grep -Ei 'DLL Name: (libgcc|libstdc|libwinpthread)' "$RUNNER_TEMP/imports"; then
-    echo "Missing MinGW runtime dependency in $binary" >&2
-    exit 1
-  fi
-done
 x86_64-w64-mingw32-strip "$stage/arket-desktop.exe" "$stage/arti.exe"
 cd ..
-python3 -m zipfile -c windows-x64-test.zip "$stage"/*
+python3 -B scripts/forgejo/windows_package.py "$stage" windows-x64-test.zip

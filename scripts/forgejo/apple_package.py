@@ -7,40 +7,55 @@ import io
 import json
 import os
 import plistlib
+import re
 import shutil
-import struct
 import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
 
 import yaml
+from llvm import inspect_binary, readobj
 
 APP = "Payload/Arket.app"
 SHARE = f"{APP}/PlugIns/ArketShare.appex"
 WEB = Path(".local/native-web")
 
 
-def check_executable(path, platform):
-    # Apple Silicon linkers can embed an ad hoc signature. Accept it for testing.
-    with path.open("rb") as binary:
-        magic, cpu, _, kind, count, remaining, _, _ = struct.unpack("<8I", binary.read(32))
-        if (magic, cpu, kind) != (0xFEEDFACF, 0x0100000C, 2) or remaining > path.stat().st_size - 32:
-            raise ValueError(f"Expected an ARM64 Mach-O executable: {path.name}")
-        platforms = []
-        for _ in range(count):
-            start = binary.tell()
-            command, size = struct.unpack("<II", binary.read(8))
-            if not 8 <= size <= remaining or (command == 0x32 and size < 24):
-                raise ValueError(f"Invalid Mach-O load command: {path.name}")
-            if command == 0x1D and platform == "ios":
-                raise ValueError(f"Expected an unsigned executable: {path.name}")
-            if command == 0x32:  # LC_BUILD_VERSION
-                platforms.append(struct.unpack("<I", binary.read(4))[0])
-            binary.seek(start + size)
-            remaining -= size
-        if remaining or platforms != [{"macos": 1, "ios": 2}[platform]]:
-            raise ValueError(f"Expected a {platform} executable: {path.name}")
+def check_executable(path, platform, minimum):
+    report = readobj(path, "--macho-version-min", "--needed-libs")
+
+    def values(field):
+        return re.findall(rf"^ *{field}: (.+)$", report, re.MULTILINE)
+
+    if values("Format") != ["Mach-O arm64"] or values("FileType") != ["Executable (0x2)"]:
+        raise ValueError(f"Expected an ARM64 Mach-O executable: {path.name}")
+    # An ARM64 iOS simulator binary has the right CPU but the wrong platform.
+    if values("Cmd") != ["LC_BUILD_VERSION"] or values("Platform") != [platform]:
+        raise ValueError(f"Expected a {platform} executable: {path.name}")
+    versions = values("Version")
+    if versions != [minimum]:
+        actual = ", ".join(versions) or "unknown"
+        raise ValueError(f"{path.name} targets {platform} {actual}, expected {minimum} from Info.plist")
+
+    # readobj omits LC_CODE_SIGNATURE and LC_RPATH. Apple Silicon desktop
+    # binaries can be ad hoc signed, while both iPhone targets must be unsigned.
+    headers = inspect_binary(path, "llvm-objdump", "--macho", "--private-headers")
+    commands = re.findall(r"^ +cmd +(\S+)", headers, re.MULTILINE)
+    if values("NumOfLoadCommands") != [str(len(commands))] or commands.count("LC_BUILD_VERSION") != 1:
+        raise ValueError(f"Could not verify Mach-O load commands: {path.name}")
+    if platform == "ios" and "LC_CODE_SIGNATURE" in commands:
+        raise ValueError(f"Expected an unsigned executable: {path.name}")
+    libraries = re.search(r"^NeededLibraries \[\n(.*?)^\]", report, re.MULTILINE | re.DOTALL)
+    rpaths = re.findall(r"^ +path (.+) \(offset \d+\)$", headers, re.MULTILINE)
+    if not libraries or not libraries[1].strip() or len(rpaths) != commands.count("LC_RPATH"):
+        raise ValueError(f"Could not verify dynamic library paths: {path.name}")
+    # These bundles ship no private frameworks or dylibs.
+    for location in [*libraries[1].splitlines(), *rpaths]:
+        location = location.strip()
+        if not location.startswith(("/System/Library/", "/usr/lib/")) or ".." in Path(location).parts:
+            raise ValueError(f"Unexpected dynamic library path in {path.name}")
+    print(f"Verified {path.name} for {platform} {minimum} ARM64")
 
 
 def icons():
@@ -71,6 +86,7 @@ def ios_files(wallet, sidecar, bundle, label, version):
         expected = bundle if root == APP else bundle + ".share"
         if identifier != expected or info["CFBundleDisplayName"] != label:
             raise ValueError(f"Expected iOS edition {label} before packaging")
+        check_executable(binaries[f"{root}/{name}"], "ios", target["deploymentTarget"])
         info.update(
             CFBundleIdentifier=identifier,
             CFBundleName=name,
@@ -131,6 +147,8 @@ def macos_files(wallet, sidecar, identifier, name, version):
     )
     root = f"{name}.app/Contents"
     binaries = {f"{root}/MacOS/arket-desktop": wallet, f"{root}/Resources/arti": sidecar}
+    for binary in binaries.values():
+        check_executable(binary, "macos", info["LSMinimumSystemVersion"])
     resources = {
         f"{root}/Info.plist": plistlib.dumps(info),
         f"{root}/Resources/icon.icns": Path("native") / bundle["icon"][0],
@@ -145,8 +163,6 @@ def main():
     parser.add_argument("companion", type=Path, help="Arti on macOS or the share extension on iOS")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    for binary in (args.wallet, args.companion):
-        check_executable(binary, args.platform)
     version = json.loads(Path("package.json").read_text())["version"]
     network = json.loads((WEB / "service.json").read_text())["network"]
     identifier, label = {
