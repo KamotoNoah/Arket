@@ -1,24 +1,29 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
 
-test("Android project setup disables only configuration caching across regenerations", t => {
+test("Android builds resolve Kotlin from Central first and keep configuration caching off", t => {
   const dir = mkdtempSync(join(tmpdir(), "arket-gradle-"));
   t.after(() => rmSync(dir, {recursive:true, force:true}));
   const project = join(dir, "gen/android");
   const properties = join(project, "gradle.properties");
+  mkdirSync(join(project, "buildSrc"), {recursive:true});
   mkdirSync(join(project, "app/src/main/java/org/arket/wallet"), {recursive:true});
   mkdirSync(join(dir, "android"));
   writeFileSync(join(dir, "android/MainActivity.kt"), "");
+  const settings = new URL("../native/android/buildSrc.settings.gradle.kts", import.meta.url);
+  copyFileSync(settings, join(dir, "android/buildSrc.settings.gradle.kts"));
   writeFileSync(join(project, "app/build.gradle.kts"), "");
   const setup = fileURLToPath(new URL("./native-android-project.sh", import.meta.url));
   const configure = abi => {
     // Icon rendering and manifest generation have their own inputs.
     execFileSync("bash", ["-c", 'node() { :; }; source "$0"', setup, "service.json", "", abi, ""], {cwd:dir});
+    const plugins = readFileSync(join(project, "buildSrc/settings.gradle.kts"), "utf8");
+    assert.match(plugins, /pluginManagement\s*\{\s*repositories\s*\{\s*mavenCentral\s*\{[^]*includeGroup\("org\.jetbrains\.kotlin"\)[^]*gradlePluginPortal\(\)/);
     return readFileSync(properties, "utf8");
   };
   const disabled = "org.gradle.configuration-cache=false\n";

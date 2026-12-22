@@ -19,9 +19,7 @@ const include = platforms.flatMap(platform => {
   return networks.map(network => ({network, platform}));
 });
 const networks = [...new Set(include.map(pair => pair.network))];
-// Only published Android builds have a device prerequisite. Give them a
-// separate caller so a failed or skipped route job is never an ancestor of
-// the other builds, including manual Android builds.
+// Release APKs build separately so only their signing jobs wait for the emulator.
 const packages = release ? include.filter(pair => pair.platform !== "android") : include;
 
 // Reject missing or mismatched release configuration before starting costly jobs.
@@ -40,7 +38,7 @@ appendFileSync(process.env.GITHUB_OUTPUT, [
 
 if (process.env.GITHUB_STEP_SUMMARY) {
   const lines = ["## Planned app downloads", ...include.map(({network, platform}) =>
-    `- ${network} · ${platform}` + (release && platform === "android" ? " (requires the Android route check)" : ""))];
+    `- ${network} · ${platform}` + (release && platform === "android" ? " (signing requires the Android route check)" : ""))];
   if (selected !== "all") lines.push("", `Only ${selected} was requested.`);
   if (selected === "all" && !apple) lines.push("", "macOS and iOS are disabled. Enable them only with hosted Mac access.");
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");

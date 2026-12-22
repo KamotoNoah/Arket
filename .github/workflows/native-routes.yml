@@ -95,6 +95,11 @@ jobs:
           printf '%s\n' "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           echo 'ROUTE_IMAGE=system-images;android-35;google_apis;x86_64' >> "$GITHUB_ENV"
+      - uses: ./.github/actions/android-cache
+        if: matrix.platform == 'android'
+        id: gradle
+        with:
+          variant: route
       - name: Build Android emulator wallet shell
         if: matrix.platform == 'android'
         working-directory: native
@@ -107,6 +112,10 @@ jobs:
             'emulator' "$ROUTE_IMAGE"
           rustup target add x86_64-linux-android
           bash tests/route/android-build.sh
+      - uses: ./.github/actions/android-cache
+        if: steps.gradle.outputs.save-key != ''
+        with:
+          save-key: ${{ steps.gradle.outputs.save-key }}
       - name: Boot Android emulator and install test APK
         if: matrix.platform == 'android'
         timeout-minutes: 10

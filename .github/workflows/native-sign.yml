@@ -1,0 +1,171 @@
+name: Sign and publish one verified app
+on:
+  workflow_call:
+    inputs:
+      network:
+        type: string
+        required: true
+      platform:
+        type: string
+        required: true
+    secrets:
+      GPG_PRIVATE_KEY:
+        required: true
+      GPG_PASSPHRASE:
+        required: true
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  TARGET_NETWORK: ${{ inputs.network }}
+  TARGET_PLATFORM: ${{ inputs.platform }}
+
+jobs:
+  sign-android:
+    if: inputs.platform == 'android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # A fresh runner signs the APK without checking out or running project code.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-android-${{ inputs.network }}
+          path: ${{ runner.temp }}/unsigned
+      - name: Verify the unsigned APK before opening the keystore
+        run: |
+          cd "$RUNNER_TEMP/unsigned"
+          gpgv --keyring ./CI-KEY.gpg arket-arm64-unsigned.apk.asc arket-arm64-unsigned.apk
+          gpgv --keyring ./CI-KEY.gpg BUILD.json.asc BUILD.json
+          jq -e --arg sha "$(sha256sum arket-arm64-unsigned.apk | cut -d' ' -f1)" '
+            .sha256 == $sha and .package == "arket-arm64-unsigned.apk" and
+            .platform == "android" and .network == env.TARGET_NETWORK and .commit == env.GITHUB_SHA
+          ' BUILD.json
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+      - name: Sign release APK
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export -n KEYSTORE PASSWORD
+          : "${KEYSTORE:?ANDROID_KEYSTORE_BASE64 reached the job empty. Check the secret and workflow access.}"
+          : "${PASSWORD:?ANDROID_KEYSTORE_PASSWORD reached the job empty. Check the secret and workflow access.}"
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf %s "$KEYSTORE" | base64 -d > "$key"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" --ks-key-alias arket --ks-pass stdin \
+            --out arket-arm64.apk "$RUNNER_TEMP/unsigned/arket-arm64-unsigned.apk" <<< "$PASSWORD"
+      - name: Verify signed package
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify arket-arm64.apk
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 arket-arm64.apk
+          mv arket-arm64.apk "$RUNNER_TEMP/"
+      # The keystore has been deleted. Only fetch the artifact helper.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: &helper
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/actions/signed-artifact
+          sparse-checkout-cone-mode: false
+      - name: Bind the build manifest to the signed APK
+        run: |
+          python3 .github/actions/signed-artifact/native_manifest.py \
+            "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/arket-arm64.apk" "$RUNNER_TEMP/packages"
+      - uses: ./.github/actions/signed-artifact
+        with:
+          mode: ci
+          name: candidate-${{ inputs.network }}-android
+          retention-days: 1
+          directory: ${{ runner.temp }}/packages
+  sign-package:
+    needs: sign-android
+    if: >-
+      !cancelled() &&
+      ((inputs.platform == 'android' && needs.sign-android.result == 'success') ||
+       (inputs.platform != 'android' && needs.sign-android.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-signing
+    outputs:
+      fingerprint: ${{ steps.signer.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: *helper
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: candidate-${{ inputs.network }}-${{ inputs.platform }}
+          path: ${{ runner.temp }}/candidate
+      - name: Verify transfer signatures, source revision and package digest
+        run: python3 .github/actions/signed-artifact/signatures.py promote "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/packages"
+      - uses: ./.github/actions/signed-artifact
+        with:
+          mode: release
+          name: arket-${{ inputs.network }}-${{ inputs.platform }}
+          directory: ${{ runner.temp }}/packages
+          private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+          fingerprint: ${{ vars.GPG_FINGERPRINT }}
+      - name: Record the verified public fingerprint for publication
+        if: github.event_name == 'release'
+        id: signer
+        env:
+          FINGERPRINT: ${{ vars.GPG_FINGERPRINT }}
+        run: echo "fingerprint=$FINGERPRINT" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: sign-package
+    if: >-
+      !cancelled() && needs.sign-package.result == 'success' &&
+      github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: *helper
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: arket-${{ inputs.network }}-${{ inputs.platform }}
+          path: ${{ runner.temp }}/signed
+      - name: Verify and attach the app and its detached release signature
+        env:
+          RELEASE_ID: ${{ github.event.release.id }}
+          GPG_FINGERPRINT: ${{ needs.sign-package.outputs.fingerprint }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/actions/signed-artifact/releases.py "$RELEASE_ID" "$RUNNER_TEMP/signed"
+          echo "**$TARGET_PLATFORM · $TARGET_NETWORK** — Published the verified package and its .asc." >> "$GITHUB_STEP_SUMMARY"
+
+  # Matrix conclusions lose the identity of the failing pair. Report inside
+  # this call, with no checkout, write permission or release environment.
+  report:
+    name: Explain missing package
+    needs: [sign-android, sign-package, publish]
+    if: >-
+      always() && (needs.sign-package.result != 'success' ||
+      (github.event_name == 'release' && needs.publish.result != 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Report signing and publication results
+        env:
+          APK: ${{ needs.sign-android.result }}
+          SIGN: ${{ needs.sign-package.result }}
+          PUBLISH: ${{ needs.publish.result }}
+        run: |
+          {
+            echo "## $TARGET_PLATFORM · $TARGET_NETWORK"
+            echo 'Built and checked. The release process did not finish.'
+            echo
+            if [[ "$TARGET_PLATFORM" == android ]]; then echo "- APK signing — $APK"; fi
+            echo "- GPG signing and Actions upload — $SIGN"
+            if [[ "$GITHUB_EVENT_NAME" == release ]]; then echo "- Publication — $PUBLISH"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

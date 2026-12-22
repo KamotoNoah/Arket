@@ -46,13 +46,3 @@ runs:
           ~/.cache/arket-ci/android-arti-target/**/release/build
           ~/.cache/arket-ci/android-arti-target/**/release/.fingerprint
         key: arti-${{ runner.os }}-${{ runner.arch }}-${{ inputs.platform }}-${{ steps.paths.outputs.compiler }}-${{ hashFiles('scripts/build-android-arti.sh', 'scripts/native-web.sh', 'scripts/native-ci.sh') }}
-    - name: Cache Android dependency downloads
-      if: inputs.platform == 'android'
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-      with:
-        path: |
-          ~/.cache/arket-ci/native-gradle/caches/modules-2/files-*
-          ~/.cache/arket-ci/native-gradle/caches/modules-2/metadata-*
-          ~/.cache/arket-ci/native-gradle/wrapper/dists/*/*/*
-          !~/.cache/arket-ci/native-gradle/wrapper/dists/*/*/*.lck
-        key: gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/cli/package-lock.json', 'native/Cargo.lock', 'scripts/native-android-project.sh') }}

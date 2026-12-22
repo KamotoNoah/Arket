@@ -223,6 +223,7 @@ def adapt(step, offline):
         "actions/setup-go",
         "actions/setup-python",
         "actions/cache",
+        "./.github/actions/android-cache",
         "./.github/actions/native-cache",
         "./.github/actions/verifier-cache",
     ):

@@ -325,7 +325,7 @@ Configure two public JSON objects under **Settings → Secrets and variables →
 
 For indexed fees, include the same public `treasuryDescriptor` from the release pin in both inputs. The runtime `/service.json` alone omits this field. For Android, configure the secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Each platform uses the verified wallet assets for its network. The package jobs use Rust 1.97.0.
 
-After qualification and the shared wallet builds, each network and platform runs its own [build, signing and publication jobs](../.github/workflows/native-package.yml). On publication, only the two Android builds wait for the Android emulator check. Linux, Windows and enabled Apple builds can start and publish while that check is still running. Windows uses a pinned native GnuPG archive and checks the installed NSIS package and payment links on Windows.
+After qualification and the shared wallet builds, every platform and network can [build and verify its package](../.github/workflows/native-build.yml) independently. On publication, only [Android signing](../.github/workflows/native-sign.yml) waits for the shared emulator check. Each Android signer requires its own verified APK, so a failed build on one network leaves the other eligible. Linux, Windows and enabled Apple packages can publish while the emulator check is still running. Windows uses a pinned native GnuPG archive and checks the installed NSIS package and payment links on Windows.
 
 For a published release or prerelease, each successful job automatically attaches the verified app and its `.asc` to that release. A manual build only creates Actions downloads. Each `arket-<network>-<platform>` download contains the package, `BUILD.json`, source commit, SHA-256 checksums, public key and a detached GPG signature for every file. [Configure signing and verify a download](signatures.md).
 
@@ -334,11 +334,14 @@ To investigate a missing download, open the **Installed apps** run summary.
 | What the run shows | What happened |
 | --- | --- |
 | Planning succeeded, but the pair is absent from **Planned app downloads** | The platform or network was disabled or outside the request. |
-| **Package builds not attempted** | A prerequisite blocked the build. A failed Android route check blocks both Android editions and leaves the run red. |
+| **Package builds not attempted** | Planning, qualification or the shared wallet assets blocked the builds. |
 | Failed or cancelled `package` job | Build, verification or transfer did not complete. Check the job steps to see how far it got. |
+| **Unsigned APK built and checked** under **Blocked packages** | The APK was built, but signing and publication were withheld. A failed emulator check leaves the run red and blocks both Android signers. The temporary `unsigned-android-<network>` transfer uses a disposable CI key and is not a release download. |
 | Successful `package` job with a missing download | Check the platform and network summary for APK signing, GPG signing and publication results. A manual run never attaches files to a release. |
 
 For local Android builds, install both SDK platforms used by the pinned Tauri toolchain. The library uses API 36 and the generated app uses API 37.
+
+On a push to the default branch, **Quick checks** looks up the Gradle wrapper and `buildSrc` plugin cache. On a miss it configures the pinned Tauri template without compiling an app. This optional step lets new release tags reuse those downloads. The route and release builds save their own dependency caches after APK verification, before the emulator or artifact upload. A cold build still needs the Gradle distribution, Plugin Portal, Maven Central and Google Maven. The generated project's configuration cache stays off.
 
 ```sh
 sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'

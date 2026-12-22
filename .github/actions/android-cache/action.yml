@@ -1,0 +1,54 @@
+name: Android Gradle downloads
+description: Restore before the build and save as soon as the APK has passed verification
+inputs:
+  variant:
+    description: Seed plugins or restore downloads for route or package
+    required: false
+  save-key:
+    description: Save verified build inputs under the key returned by restore
+    required: false
+  paths:
+    description: Gradle wrapper, downloaded modules and resolution metadata only
+    required: false
+    default: |
+      ~/.cache/arket-ci/native-gradle/wrapper/dists/*/*/*
+      !~/.cache/arket-ci/native-gradle/wrapper/dists/*/*/*.lck
+      ~/.cache/arket-ci/native-gradle/caches/modules-2/files-*
+      ~/.cache/arket-ci/native-gradle/caches/modules-2/metadata-*
+outputs:
+  save-key:
+    description: Empty on an exact hit
+    value: ${{ steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-primary-key || '' }}
+runs:
+  using: composite
+  steps:
+    # Both variants use the same wrapper and plugins. A sibling hit is a
+    # starting point, since debug and release also have distinct dependencies.
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      id: restore
+      if: inputs.variant != ''
+      with:
+        path: ${{ inputs.paths }}
+        lookup-only: ${{ inputs.variant == 'plugins' }}
+        key: gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/cli/package-lock.json', 'native/android/buildSrc.settings.gradle.kts') }}-${{ inputs.variant }}-${{ inputs.variant != 'plugins' && hashFiles('native/Cargo.lock', 'scripts/native-android-project.sh') || 'bootstrap' }}
+        restore-keys: |
+          gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/cli/package-lock.json', 'native/android/buildSrc.settings.gradle.kts') }}-
+    # A new release tag can see default-branch caches, but not earlier tags.
+    # Configure just the plugin classpath with the actual generated wrapper.
+    - id: seed
+      if: inputs.variant == 'plugins' && steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-primary-key != ''
+      shell: bash
+      working-directory: native
+      run: |
+        export JAVA_HOME="$JAVA_HOME_21_X64"
+        export GRADLE_USER_HOME="$HOME/.cache/arket-ci/native-gradle"
+        npm ci --prefix cli --ignore-scripts --no-audit --no-fund
+        cli/node_modules/.bin/tauri android init --ci --skip-targets-install
+        install -m 644 android/buildSrc.settings.gradle.kts gen/android/buildSrc/settings.gradle.kts
+        cd gen/android
+        ./gradlew --no-daemon -p buildSrc help
+    - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      if: inputs.save-key != '' || steps.seed.outcome == 'success'
+      with:
+        path: ${{ inputs.paths }}
+        key: ${{ inputs.save-key || steps.restore.outputs.cache-primary-key }}

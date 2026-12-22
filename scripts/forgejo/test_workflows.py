@@ -47,41 +47,88 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("routes", json.dumps(packages))
         self.assertEqual(packages["strategy"]["matrix"], "${{ fromJSON(needs.validate-platform.outputs.packages) }}")
         self.assertEqual(packages["with"]["platform"], "${{ matrix.platform }}")
-        android = native["android-release"]
-        self.assertEqual(set(android["needs"]), {"validate-platform", "assets", "routes"})
-        self.assertEqual(android["if"], "github.event_name == 'release' && needs.routes.result == 'success'")
-        self.assertEqual(android["strategy"]["matrix"], native["assets"]["strategy"]["matrix"])
-        self.assertEqual(android["with"]["platform"], "android")
-        for caller in (packages, android):
-            self.assertEqual(caller["uses"], "./.github/workflows/native-package.yml")
-            self.assertFalse(caller["strategy"]["fail-fast"])
-            self.assertEqual(caller["with"]["network"], "${{ matrix.network }}")
-            for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE"):
-                self.assertEqual(caller["secrets"][secret], "${{ secrets." + secret + " }}")
-        self.assertIn("always()", native["not-attempted"]["if"])
+        self.assertEqual(packages["uses"], "./.github/workflows/native-package.yml")
+        self.assertFalse(packages["strategy"]["fail-fast"])
+        self.assertEqual(packages["with"]["network"], "${{ matrix.network }}")
+        for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE"):
+            self.assertEqual(packages["secrets"][secret], "${{ secrets." + secret + " }}")
         routes = definitions["native-routes"]["jobs"]["route"]
         self.assertIn("vars.ENABLE_APPLE_BUILDS == 'true'", routes["strategy"]["matrix"]["platform"])
 
+    def test_android_release_gates_each_signer_on_its_own_build_and_the_emulator(self):
+        native = workflows.jobs("native")
+        self.assertEqual(set(native["assets"]["needs"]), {"validate-platform", "qualify"})
+        for network in ("mainnet", "mutinynet"):
+            build = native[f"android-{network}"]
+            self.assertEqual(build["needs"], "assets")
+            self.assertEqual(build["if"], "github.event_name == 'release'")
+            self.assertEqual(build["uses"], "./.github/workflows/native-build.yml")
+            self.assertEqual(build["with"], {"platform": "android", "network": network})
+            self.assertNotIn("secrets", build)
+            self.assertNotIn("permissions", build)
+            signer = native[f"sign-{network}"]
+            self.assertEqual(set(signer["needs"]), {f"android-{network}", "routes"})
+            self.assertEqual(signer["if"], "github.event_name == 'release' && needs.routes.result == 'success' "
+                             f"&& needs.android-{network}.result == 'success'")
+            self.assertEqual(signer["uses"], "./.github/workflows/native-sign.yml")
+            self.assertEqual(signer["with"], build["with"])
+            self.assertEqual(signer["permissions"], {"contents": "write"})
+            for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE", "ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD"):
+                self.assertEqual(signer["secrets"][secret], "${{ secrets." + secret + " }}")
+
+    def test_release_summary_distinguishes_blocked_builds_from_withheld_signing(self):
+        report = workflows.jobs("native")["not-attempted"]
+        self.assertIn("always()", report["if"])
+        self.assertEqual(report["permissions"], {})
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary"
+            env = dict(GITHUB_STEP_SUMMARY=str(summary), GITHUB_EVENT_NAME="release", PLAN="success",
+                       QUALIFICATION="success", ASSETS="success", PACKAGES="success", ROUTES="failure",
+                       MAINNET_BUILD="success", MUTINYNET_BUILD="failure", MAINNET_SIGN="skipped",
+                       MUTINYNET_SIGN="skipped")
+            subprocess.run(["bash", "-ec", report["steps"][0]["run"]], check=True, env=env)
+            text = summary.read_text()
+            self.assertIn("Android mainnet — Unsigned APK built and checked. Signing and publication withheld.", text)
+            self.assertIn("Android route check failure", text)
+            self.assertIn("Android mutinynet — Build, verification or transfer ended in failure.", text)
+            summary.unlink()
+            env.update(QUALIFICATION="failure", ASSETS="skipped", PACKAGES="skipped",
+                       MAINNET_BUILD="skipped", MUTINYNET_BUILD="skipped")
+            subprocess.run(["bash", "-ec", report["steps"][0]["run"]], check=True, env=env)
+            self.assertIn("Package builds not attempted", summary.read_text())
+            self.assertNotIn("Unsigned APK built", summary.read_text())
+
     def test_qualification_fans_out_into_independent_release_jobs(self):
-        workflow = workflows.read(workflows.WORKFLOWS / "native-package.yml")
-        events = workflow.get("on", workflow.get(True))
-        self.assertEqual(set(events), {"workflow_call"})
-        for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE"):
-            self.assertTrue(events["workflow_call"]["secrets"][secret]["required"])
-        self.assertEqual(workflow["permissions"], {"contents": "read"})
-        jobs = workflow["jobs"]
-        self.assertNotIn("if", jobs["package"])
-        for name, stage in jobs.items():
+        for workflow in ("native-build", "native-package", "native-sign"):
+            doc = workflows.read(workflows.WORKFLOWS / f"{workflow}.yml")
+            events = doc.get("on", doc.get(True))
+            self.assertEqual(set(events), {"workflow_call"})
+            self.assertEqual(doc["permissions"], {"contents": "read"})
+            if workflow == "native-build":
+                self.assertNotIn("secrets", events["workflow_call"])
+                self.assertNotIn("secrets.", json.dumps(doc))
+            else:
+                for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE"):
+                    self.assertTrue(events["workflow_call"]["secrets"][secret]["required"])
+        wrapper = workflows.jobs("native-package")
+        self.assertEqual(wrapper["package"]["uses"], "./.github/workflows/native-build.yml")
+        self.assertNotIn("secrets", wrapper["package"])
+        self.assertEqual(wrapper["sign"]["needs"], "package")
+        self.assertEqual(wrapper["sign"]["uses"], "./.github/workflows/native-sign.yml")
+        self.assertEqual(wrapper["sign"]["with"], wrapper["package"]["with"])
+        self.assertEqual(wrapper["sign"]["secrets"], workflows.jobs("native")["sign-mainnet"]["secrets"])
+        build = workflows.jobs("native-build")
+        self.assertNotIn("if", build["package"])
+        jobs = workflows.jobs("native-sign")
+        for name, stage in {**build, **jobs}.items():
             self.assertGreater(stage["timeout-minutes"], 0)
             self.assertNotIn("strategy", stage)
             if name != "publish":
                 self.assertFalse(stage.get("permissions"))
-        self.assertEqual(jobs["sign-android"]["needs"], "package")
         self.assertEqual(jobs["sign-android"]["if"], "inputs.platform == 'android'")
         signing = jobs["sign-package"]
-        self.assertEqual(set(signing["needs"]), {"package", "sign-android"})
+        self.assertEqual(signing["needs"], "sign-android")
         self.assertEqual(signing["environment"], "release-signing")
-        self.assertIn("needs.package.result == 'success'", signing["if"])
         self.assertIn("inputs.platform == 'android' && needs.sign-android.result == 'success'", signing["if"])
         self.assertIn("inputs.platform != 'android' && needs.sign-android.result == 'skipped'", signing["if"])
         publish = jobs["publish"]
@@ -93,12 +140,46 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("needs.sign-package.outputs.fingerprint", json.dumps(publish))
         self.assertEqual(signing["steps"][-2]["with"]["name"], publish["steps"][1]["with"]["name"])
         report = jobs["report"]
-        self.assertEqual(set(report["needs"]), {"package", "sign-android", "sign-package", "publish"})
+        self.assertEqual(set(report["needs"]), {"sign-android", "sign-package", "publish"})
         self.assertIn("always()", report["if"])
         self.assertNotIn("secrets.", json.dumps(report))
 
+    def test_android_plugin_cache_is_seeded_only_on_default_branch_pushes(self):
+        warm, = [s for s in workflows.jobs("quick")["quick"]["steps"]
+                 if s.get("uses") == "./.github/actions/android-cache"]
+        self.assertEqual(warm["with"], {"variant": "plugins"})
+        self.assertIn("github.event_name == 'push'", warm["if"])
+        self.assertIn("github.event.repository.default_branch", warm["if"])
+        self.assertTrue(warm["continue-on-error"])
+        action = workflows.read(workflows.ACTIONS / "android-cache/action.yml")
+        restore, seed, save = action["runs"]["steps"]
+        self.assertEqual(restore["with"]["lookup-only"], "${{ inputs.variant == 'plugins' }}")
+        self.assertIn("steps.restore.outputs.cache-hit != 'true'", seed["if"])
+        self.assertIn("--no-daemon -p buildSrc help", seed["run"])
+        self.assertEqual(restore["with"]["path"], save["with"]["path"])
+        self.assertIn("inputs.variant", restore["with"]["key"])
+        self.assertIn("native/cli/package-lock.json", restore["with"]["restore-keys"])
+
+    def test_gradle_downloads_are_saved_after_verification_before_emulator_or_upload(self):
+        for workflow, job_id, variant, command in (
+            ("native-routes", "route", "route", "bash tests/route/android-build.sh"),
+            ("native-build", "package", "package", "bash scripts/native-ci.sh android"),
+        ):
+            steps = workflows.jobs(workflow)[job_id]["steps"]
+            restore, save = [s for s in steps if s.get("uses") == "./.github/actions/android-cache"]
+            build, = [s for s in steps if command in s.get("run", "")]
+            self.assertEqual(restore["if"], build["if"])
+            self.assertEqual(restore["with"], {"variant": variant})
+            self.assertLess(steps.index(restore), steps.index(build))
+            self.assertLess(steps.index(build), steps.index(save))
+            self.assertEqual(save["if"], "steps.gradle.outputs.save-key != ''")
+            self.assertEqual(save["with"], {"save-key": "${{ steps.gradle.outputs.save-key }}"})
+            if variant == "route":
+                boot, = [s for s in steps if "Boot Android emulator" in s.get("name", "")]
+                self.assertLess(steps.index(save), steps.index(boot))
+
     def test_windows_gpg_setup_is_bounded_and_precedes_verification(self):
-        steps = workflows.jobs("native-package")["package"]["steps"]
+        steps = workflows.jobs("native-build")["package"]["steps"]
         prepare, = [s for s in steps if s.get("run") == "./scripts/native-gnupg.ps1"]
         verify, = [s for s in steps if "verify-ci" in s.get("run", "")]
         self.assertEqual(prepare["if"], "runner.os == 'Windows'")

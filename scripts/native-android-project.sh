@@ -14,6 +14,8 @@ awk '!/^[[:space:]]*org\.gradle\.configuration-cache([[:space:]:=]|$)/' "$proper
 echo 'org.gradle.configuration-cache=false' >> "$properties.tmp"
 mv "$properties.tmp" "$properties"
 
+install -m 644 android/buildSrc.settings.gradle.kts gen/android/buildSrc/settings.gradle.kts
+
 node ../scripts/native-icons.mjs android "$app/src/main/res"
 node ../scripts/native-android-manifest.mjs "$app/src/main/AndroidManifest.xml" "$descriptor" "$relay_ca"
 # The private relay CA is trusted only for the configured host.
