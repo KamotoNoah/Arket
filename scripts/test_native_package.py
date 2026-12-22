@@ -82,6 +82,8 @@ class NativePackageTests(unittest.TestCase):
             ("android", False): ("aarch64-linux-android", "ndk clang jdk"),
         }[platform, cross]
         native = dict.fromkeys(["rustc", "cargo", *extra.split()], "18.1")
+        if platform == "windows" and cross:
+            native["mingw"] = "13-posix"
         wallet = dict.fromkeys(["node", "npm", "go", "tinygo", "librsvg"], "1.2.3")
         env = dict(self.env, TARGET_NETWORK=network, TARGET_PLATFORM=platform)
         with (
@@ -165,6 +167,18 @@ class NativePackageTests(unittest.TestCase):
                             "SHA256SUMS": sums.encode(),
                         },
                     )
+
+    def test_mingw_thread_model_is_specific_to_the_cross_compiler(self):
+        _, versions = self.enterContext(self.builder("windows", portable=True))
+        package_file = Path("windows-x64-test.zip")
+        package_file.write_bytes(b"windows")
+        tools = versions.return_value[1]
+        for tool, value in (("mingw", "13-posix /private/path"), ("mingw", "13-custom"), ("cargo", "13-posix")):
+            with self.subTest(tool=tool, value=value), patch.dict(tools, {tool: value}), self.assertRaisesRegex(
+                ValueError, "Invalid build tool version"
+            ):
+                package.collect("windows", test_package=True)
+        self.assertFalse(Path("packages").exists())
 
     def test_no_candidate_for_missing_ambiguous_or_empty_inputs(self):
         self.enterContext(self.builder("ios"))

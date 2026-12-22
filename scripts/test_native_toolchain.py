@@ -34,8 +34,9 @@ class NativeToolchainTest(unittest.TestCase):
     def test_native_desktop_and_mingw(self):
         self.reports["cc", "-dumpfullversion", "-dumpversion"] = "14.2.0\n"
         self.assertEqual(native_versions("linux", False), ("x86_64-unknown-linux-gnu", self.rust | {"cc": "14.2.0"}))
-        self.reports["x86_64-w64-mingw32-gcc", "-dumpfullversion", "-dumpversion"] = "13.3.0\n"
-        self.assertEqual(native_versions("windows", True), ("x86_64-pc-windows-gnu", self.rust | {"mingw": "13.3.0"}))
+        for version in ("13.3.0", "13-posix", "14-win32"):
+            self.reports["x86_64-w64-mingw32-gcc", "-dumpfullversion", "-dumpversion"] = version + "\n"
+            self.assertEqual(native_versions("windows", True), ("x86_64-pc-windows-gnu", self.rust | {"mingw": version}))
         self.host("x86_64-pc-windows-msvc")
         self.assertEqual(native_versions("windows", False), ("x86_64-pc-windows-msvc", self.rust))
 

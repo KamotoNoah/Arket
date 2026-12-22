@@ -57,8 +57,9 @@ def native_versions(platform: str, cross: bool) -> tuple[str, dict[str, str]]:
     if platform == "linux":
         tools["cc"] = _version("cc", _run("cc", "-dumpfullversion", "-dumpversion"))
     elif platform == "windows" and cross:
-        gcc = _run("x86_64-w64-mingw32-gcc", "-dumpfullversion", "-dumpversion")
-        tools["mingw"] = _version("MinGW GCC", gcc)
+        # Debian's MinGW reports its thread model in the version (e.g. 13-posix).
+        # Keep the full identifier for the manifest's MinGW-specific validation.
+        tools["mingw"] = _run("x86_64-w64-mingw32-gcc", "-dumpfullversion", "-dumpversion").strip()
     elif platform == "android":
         ndk = Path(os.environ["NDK_HOME"])
         clang = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin/clang"

@@ -59,8 +59,12 @@ def manifest(package, name, platform, target, tools, inputs, *, cross=False, uns
         raise ValueError("Unexpected native toolchain")
     if not isinstance(inputs, dict) or inputs.keys() != expected:
         raise ValueError("Unexpected native build inputs")
-    if any(not isinstance(v, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", v) for v in tools.values()):
-        raise ValueError("Invalid build tool version")
+    for tool, version in tools.items():
+        pattern = r"[0-9]+(?:\.[0-9]+)+"
+        if tool == "mingw":
+            pattern += r"|[0-9]+(?:\.[0-9]+)*-(?:posix|win32)"
+        if not isinstance(version, str) or not re.fullmatch(pattern, version):
+            raise ValueError("Invalid build tool version")
     if any(not isinstance(v, str) or not re.fullmatch("[a-f0-9]{64}", v) for v in inputs.values()):
         raise ValueError("Invalid build input digest")
     if not re.fullmatch(r"[A-Za-z0-9_.+() -]+", name):
