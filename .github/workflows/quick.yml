@@ -36,6 +36,9 @@ jobs:
       - run: npm run typecheck
       - name: Test native configuration, route probes and dependency policy
         run: node --test scripts/native-*.test.mjs scripts/dependency-watch.test.mjs scripts/nostr-upstream.test.mjs
-      - name: Test key storage and Telegram handling
+      - name: Test trade transitions, escrow, fees, settlement, key storage and Telegram
         working-directory: server
-        run: go test ./internal/keyfile ./internal/telegram
+        run: >-
+          go test -short -count=1
+          ./internal/market ./internal/ark ./internal/bitcoin
+          ./internal/keyfile ./internal/telegram

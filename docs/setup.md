@@ -117,7 +117,14 @@ See [How Arket works](README.md) for the system map, protocol and relay configur
 
 Use `npm run test:browser -- --list` to discover cases without starting the test services. For a focused run, pass a spec or title, for example `npm run test:browser -- web/test/bitcoin-recovery.spec.ts -g maturity`. The runner schedules independent cases across up to eight workers, sized to available CPU and memory. Cases using the shared coordinator run one at a time. Use `--workers=1` for a serial run. UI review captures default to one worker.
 
-[Quick checks](../.github/workflows/quick.yml) runs one Linux job for each pull request update and push to `main`. It verifies the SDK patch, runs type and boundary checks and exercises selected Node and Go tests. A newer update cancels the previous run for that ref. Use `Quick checks / quick` for branch protection if required.
+[Quick checks](../.github/workflows/quick.yml) runs one Linux job for each pull request update and push to `main`. It verifies the SDK patch, checks types and import boundaries, and runs selected Node tests. The Go tests cover trade transitions, escrow renewal, fees, settlement, key storage and Telegram handling. A newer update cancels the previous run for that ref. Use `Quick checks / quick` for branch protection if required.
+
+To run the same Go tests locally, use short mode. It leaves TypeScript wallet fixtures for full qualification even when npm dependencies are installed.
+
+```sh
+cd server
+go test -short -count=1 ./internal/market ./internal/ark ./internal/bitcoin ./internal/keyfile ./internal/telegram
+```
 
 [Release checks](../.github/workflows/checks.yml) runs manually or as part of Installed apps. It runs six Playwright shards alongside the core tests. Each runner verifies the signed preview for the same commit and starts its own PostgreSQL database and relay. Shards use the verified files, including the admin helper, regardless of checkout timestamps. An incomplete preview fails the job. Standalone local runs still rebuild stale inputs and refresh the helper. The release bundle checks wait for every shard and the core tests to pass.
 

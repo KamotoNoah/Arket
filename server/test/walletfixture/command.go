@@ -14,11 +14,17 @@ import (
 	"arket/server/internal/wire"
 )
 
-// RequireNode lets a Go-only checkout run without the frontend installation.
-// A partial installation or a failed fixture must still fail the test.
+// RequireNode keeps short runs independent of the frontend installation.
+// Qualification requires the fixtures even if short mode was requested.
 func RequireNode(t testing.TB) {
 	t.Helper()
-	if _, err := os.Lstat("../../../node_modules"); os.IsNotExist(err) && os.Getenv("ARKET_REQUIRE_INTEGRATION") != "1" {
+	if os.Getenv("ARKET_REQUIRE_INTEGRATION") == "1" {
+		return
+	}
+	if testing.Short() {
+		t.Skip("TypeScript wallet integration requires a full test run")
+	}
+	if _, err := os.Lstat("../../../node_modules"); os.IsNotExist(err) {
 		t.Skip("TypeScript integration requires npm ci at the repository root")
 	}
 }
