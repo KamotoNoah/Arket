@@ -1,6 +1,22 @@
 """Run the native workflow's portable checks, optionally followed by real Android."""
 
-from native import find_step, use_installed_tools
+
+def find_step(job, name):
+    matches = [step for step in job["steps"] if step.get("name") == name]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one step named {name!r}")
+    return matches[0]
+
+
+def use_installed_tools(step, *commands):
+    """Drop just the host installation commands from a GitHub build step."""
+    lines = step["run"].replace("\\\n", " ").splitlines(keepends=True)
+    for command in commands:
+        matches = [line for line in lines if line.startswith(command)]
+        if len(matches) != 1:
+            raise ValueError(f"Review native provisioning for {command!r}")
+        lines.remove(matches[0])
+    step["run"] = '[[ "$GITHUB_EVENT_NAME" == push ]] || exit 1\n' + "".join(lines)
 
 
 def route_job(jobs, emulator):

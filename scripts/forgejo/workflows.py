@@ -4,12 +4,11 @@ import json
 from pathlib import Path
 
 import yaml
-from routes import route_job
-
-from native import cross_job, find_step, native_job, networks
+from routes import find_step, route_job
 
 ACTIONS = Path(".github/actions")
 WORKFLOWS = Path(".github/workflows")
+EDITIONS = ("mainnet", "mutinynet")
 SIGN = "python3 .github/actions/signed-artifact/signatures.py"
 CROSS_CHECK = "Check Windows, macOS and iOS fixtures"
 OFFLINE_ONLY_EXCLUSIONS = {"Check production Node dependencies", "Check Go dependencies"}
@@ -33,10 +32,9 @@ def shards():
 def plan():
     workers = ["core", *(f"playwright-{s.split('/')[0]}" for s in shards())]
     checks = ["build", *workers, "acceptance"]
-    editions = networks(jobs("native"))
 
     def builds(*platforms):
-        return [f"{phase}-{network}" for network in editions for phase in ("assets", *platforms)]
+        return [f"{phase}-{network}" for network in EDITIONS for phase in ("assets", *platforms)]
 
     packages = builds("linux", "android")
     return {
@@ -61,19 +59,91 @@ def plan():
     }
 
 
+def fast_job():
+    wallet = read(Path(".forgejo/workflows/fast-checks.yaml"))["jobs"]["wallet"]
+    wallet.pop("container")
+    checkout = wallet["steps"][0]
+    checkout["uses"] = checkout["uses"].removeprefix("https://data.forgejo.org/")
+    return wallet
+
+
+def local_checkout():
+    return fast_job()["steps"][0]
+
+
+def native_job(phase, network):
+    # The local runner has its own platform policy and no release credentials.
+    # Only the actual build scripts are shared with the GitHub release jobs.
+    if network not in EDITIONS:
+        raise ValueError("Unknown native edition")
+    steps = [local_checkout()]
+    matrix = {"network": [network]}
+    job = {"strategy": {"matrix": matrix}, "steps": steps}
+    assets = "native-assets-${{ matrix.network }}"
+    directory = "${{ runner.temp }}/assets"
+    if phase == "assets":
+        routes = ["wss://relay.example.test/"]
+        descriptor = json.dumps(
+            {
+                network: {
+                    "network": network,
+                    "coordinator": "arket-ci",
+                    "service": "a" * 64,
+                    "relays": routes,
+                    "torRelays": routes,
+                }
+            }
+        )
+        steps.append(
+            {
+                "env": {"TARGET_NETWORK": network, "DESCRIPTOR": descriptor, "WEB_DESCRIPTOR": descriptor},
+                "run": "bash scripts/native-ci.sh assets",
+            }
+        )
+        steps.append(transfer(assets, directory, upload=True))
+        return job
+
+    platform = "macos" if phase == "macobj" else phase
+    matrix["platform"] = [platform]
+    job["env"] = {"TARGET_NETWORK": network, "TARGET_PLATFORM": platform}
+    steps.append(transfer(assets, directory, upload=False))
+    steps.append({"run": "bash scripts/native-ci.sh prepare"})
+    build = {
+        "linux": 'export CARGO_HOME="$ARKET_ARTIFACTS/native-cargo" CARGO_TARGET_DIR="$ARKET_ARTIFACTS/native-target"\n'
+        "bash scripts/native-ci.sh linux",
+        "android": "bash scripts/native-ci.sh android",
+        "macobj": "bash scripts/forgejo/macos.sh",
+        "windows": "bash scripts/forgejo/windows.sh",
+        "macos": "bash scripts/forgejo/apple.sh macos",
+        "ios": "bash scripts/forgejo/apple.sh ios",
+    }[phase]
+    steps.append({"run": build})
+    if phase == "android":
+        steps.append({"run": "bash scripts/forgejo/android.sh"})
+    if phase != "macobj":
+        record = "python3 scripts/native-package.py"
+        if phase != "linux":
+            record += " --test-package"
+        steps.append({"run": record})
+        kind = "candidate" if platform in ("linux", "android") else "portable"
+        steps.append(transfer(kind + "-${{ matrix.network }}-" + platform, "packages", upload=True))
+    return job
+
+
 def select(phase, offline):
     name, _, part = phase.partition("-")
-    if name in ("assets", "linux", "android") and part != "route":
-        return native_job(jobs("native"), name, part)
-    if name in ("windows", "macos", "macobj", "ios") and part not in ("lib", "swift"):
-        return cross_job(jobs("native"), name, part)
-    if name == "ios":
-        script = {"lib": "ios-lib.sh", "swift": "swift.sh"}[part]
+    if phase in ("ios-lib", "ios-swift"):
+        script = "swift" if phase == "ios-swift" else "ios-lib"
         return {
             "name": "iOS components on Linux",
             "timeout-minutes": 60,
-            "steps": [jobs("native")["packages"]["steps"][0], {"run": f"bash scripts/forgejo/{script}"}],
+            "steps": [local_checkout(), {"run": f"bash scripts/forgejo/{script}.sh"}],
         }
+    if (
+        name in ("assets", "linux", "android", "windows", "macos", "macobj", "ios")
+        and phase != "android-route"
+    ):
+        return native_job(name, part)
     if phase in ("routes", "android-route"):
         return route_job(jobs("native-routes"), phase == "android-route")
     if phase == "cross":
@@ -89,11 +159,7 @@ def select(phase, offline):
             ],
         }
     if phase == "fast":
-        job = read(Path(".forgejo/workflows/fast-checks.yaml"))["jobs"]["wallet"]
-        job.pop("container")
-        checkout = job["steps"][0]
-        checkout["uses"] = checkout["uses"].removeprefix("https://data.forgejo.org/")
-        return job
+        return fast_job()
     if phase == "watch":
         job = jobs("dependency-watch")["scan"]
         job.pop("outputs")
@@ -127,12 +193,9 @@ def select(phase, offline):
     return job
 
 
-def transfer(step, upload):
-    args = step["with"]
-    env = {"NAME": args["name"], "DIRECTORY": args["directory" if upload else "path"]}
+def transfer(name, directory, *, upload):
+    env = {"NAME": name, "DIRECTORY": directory}
     if upload:
-        if args.get("mode") != "ci":
-            raise ValueError("Only disposable CI signatures are allowed")
         body = f'''{SIGN} ci "$DIRECTORY"
 mkdir "$TRANSFER/$NAME"
 cp -a "$DIRECTORY/." "$TRANSFER/$NAME/"
@@ -142,7 +205,6 @@ cp -a "$DIRECTORY/." "$TRANSFER/$NAME/"
 cp -a "$TRANSFER/$NAME/." "$DIRECTORY/"
 {SIGN} verify-ci "$DIRECTORY"'''
     return {
-        **({"if": step["if"]} if "if" in step else {}),
         "name": "Sign and stage" if upload else "Restore and verify",
         "env": env,
         "shell": "bash",
@@ -167,7 +229,14 @@ def adapt(step, offline):
     ):
         return None
     if uses in ("actions/download-artifact", "./.github/actions/signed-artifact"):
-        return transfer(step, uses == "./.github/actions/signed-artifact")
+        upload = uses == "./.github/actions/signed-artifact"
+        args = step["with"]
+        if upload and args.get("mode") != "ci":
+            raise ValueError("Only disposable CI signatures are allowed")
+        local = transfer(args["name"], args["directory" if upload else "path"], upload=upload)
+        if "if" in step:
+            local["if"] = step["if"]
+        return local
     if uses:
         raise ValueError(f"Review unsupported action {uses}")
     if offline and step.get("name") in OFFLINE_ONLY_EXCLUSIONS:

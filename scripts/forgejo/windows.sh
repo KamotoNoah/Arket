@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../../native"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CARGO_TARGET_DIR="$HOME/.cache/arket-ci/windows-target"
 target=x86_64-pc-windows-gnu
+bash ../scripts/native-ci.sh arti --target "$target"
 cargo build --locked --release --target "$target" --bin arket-desktop
 release="$CARGO_TARGET_DIR/$target/release"
 stage=$(mktemp -d "$RUNNER_TEMP/windows.XXXXXXXX")
@@ -21,9 +22,4 @@ for binary in "$stage"/*; do
 done
 x86_64-w64-mingw32-strip "$stage/arket-desktop.exe" "$stage/arti.exe"
 cd ..
-mkdir packages
-zip="arket-$NETWORK-windows-x64-test.zip"
-python3 -m zipfile -c "packages/$zip" "$stage"/*
-cd packages
-printf '%s\n' "$GITHUB_SHA" > COMMIT
-sha256sum "$zip" > SHA256SUMS
+python3 -m zipfile -c windows-x64-test.zip "$stage"/*

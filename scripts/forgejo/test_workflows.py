@@ -95,27 +95,60 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("node scripts/dependency-watch.mjs", shell("watch", True))
         self.assertIn("dependency-watch.test.mjs", shell("watch", True))
 
-    def test_linux_and_android_use_the_selected_network_and_signed_assets(self):
+    def test_package_plans_do_not_read_github_packaging_steps(self):
+        # A display-name edit, a new step or a reflowed shell command in
+        # native.yml must have no bearing on the local build plan.
+        read = workflows.read
+
+        def independent(path):
+            self.assertNotEqual(path, workflows.WORKFLOWS / "native.yml")
+            return read(path)
+
+        with patch.object(workflows, "read", independent):
+            for phase in workflows.plan()["all-platforms"]:
+                with self.subTest(phase=phase):
+                    job(phase)
+
+    def test_each_package_uses_the_right_verified_wallet_and_signs_its_result(self):
         for network in ("mainnet", "mutinynet"):
             preparation = job(f"assets-{network}")
             self.assertEqual(preparation["strategy"]["matrix"], {"network": [network]})
             assets = preparation["steps"][-1]
-            for platform, build in (("linux", "build_linux_desktop"), ("android", "native-android.sh")):
-                phase = f"{platform}-{network}"
-                package = job(phase)
-                self.assertEqual(
-                    package["strategy"]["matrix"], {"network": [network], "platform": [platform]}
-                )
-                (restore,) = [s for s in package["steps"] if s.get("name") == "Restore and verify"]
-                self.assertEqual(restore["env"]["NAME"], assets["env"]["NAME"])
-                (compile_step,) = [s for s in package["steps"] if build in s.get("run", "")]
-                self.assertNotIn("Install pinned Rust", [s.get("name") for s in package["steps"]])
-                if platform == "android":
-                    self.assertEqual(compile_step["env"]["ARKET_NATIVE_PREBUILT"], "1")
-                    self.assertEqual(compile_step["env"]["TARGET_NETWORK"], "${{ matrix.network }}")
-                    self.assertIn("test-signing.p12", compile_step["run"])
-                    self.assertNotRegex(compile_step["run"], r"npm ci|sdkmanager |rustup target add")
-                self.assertIn("verify-ci", package["steps"][-1]["run"])
+            self.assertIn("verify-ci", assets["run"])
+            for platform, build in (
+                ("linux", "scripts/native-ci.sh linux"),
+                ("android", "scripts/native-ci.sh android"),
+                ("windows", "scripts/forgejo/windows.sh"),
+                ("macos", "scripts/forgejo/apple.sh macos"),
+                ("ios", "scripts/forgejo/apple.sh ios"),
+            ):
+                with self.subTest(network=network, platform=platform):
+                    package = job(f"{platform}-{network}")
+                    self.assertEqual(
+                        package["strategy"]["matrix"], {"network": [network], "platform": [platform]}
+                    )
+                    self.assertEqual(package["env"], {"TARGET_NETWORK": network, "TARGET_PLATFORM": platform})
+                    steps = package["steps"]
+                    (restore,) = [s for s in steps if s.get("name") == "Restore and verify"]
+                    self.assertEqual(restore["env"]["NAME"], assets["env"]["NAME"])
+                    self.assertIn("verify-ci", restore["run"])
+                    commands = [s.get("run", "") for s in steps]
+                    ordered = ["scripts/native-ci.sh prepare", build]
+                    if platform == "android":
+                        ordered.append("scripts/forgejo/android.sh")
+                    ordered.append("scripts/native-package.py")
+                    previous = steps.index(restore)
+                    for command in ordered:
+                        (index,) = [i for i, line in enumerate(commands) if command in line]
+                        self.assertLess(previous, index)
+                        previous = index
+                    self.assertLess(previous, len(steps) - 1)
+                    kind = "candidate" if platform in ("linux", "android") else "portable"
+                    self.assertEqual(steps[-1]["env"]["NAME"], kind + "-${{ matrix.network }}-" + platform)
+                    self.assertIn("verify-ci", steps[-1]["run"])
+                    self.assertNotRegex(
+                        "\n".join(commands), r"Start-Process|hdiutil|xcodebuild|sdkmanager |rustup target add"
+                    )
 
     def test_portable_routes_do_not_claim_an_emulator(self):
         portable = shell("routes")
@@ -148,7 +181,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("bash scripts/forgejo/cross.sh", commands)
             self.assertNotIn("signatures.py", commands)
 
-    def test_cross_compilers_are_opt_in_and_use_verified_inputs(self):
+    def test_cross_compilers_are_opt_in(self):
         profiles = workflows.plan()
         manual = workflows.read(Path(".forgejo/workflows/linux.yml"))
         options = manual[True]["workflow_dispatch"]["inputs"]["profile"]["options"]
@@ -164,27 +197,6 @@ class WorkflowTests(unittest.TestCase):
         for profile in ("windows", "macos", "ios", "macos-objects", "ios-lib", "ios-swift"):
             self.assertNotIn(profiles[profile][-1], profiles["all"])
         for network in ("mainnet", "mutinynet"):
-            assets = job(f"assets-{network}")["steps"][-1]["env"]["NAME"]
-            for platform in ("windows", "macos", "ios"):
-                phase = f"{platform}-{network}"
-                self.assertIn(phase, profiles["all-platforms"])
-                stage = job(phase, True)
-                self.assertEqual(stage["strategy"]["matrix"], {"network": [network], "platform": [platform]})
-                restore = next(s for s in stage["steps"] if s.get("name") == "Restore and verify")
-                self.assertEqual(restore["env"]["NAME"], assets)
-                self.assertIn("verify-ci", restore["run"])
-                commands = shell(phase, True)
-                self.assertIn("native-edition.mjs", commands)
-                self.assertNotRegex(commands, r"Start-Process|hdiutil|xcodebuild|tauri build")
-                if platform == "windows":
-                    self.assertIn("scripts/forgejo/windows.sh", commands)
-                    self.assertIn("cargo install arti ", commands)
-                    self.assertIn("--target x86_64-pc-windows-gnu", commands)
-                else:
-                    self.assertIn(f"scripts/forgejo/apple.sh {platform}", commands)
-                upload = stage["steps"][-1]
-                self.assertEqual(upload["env"]["NAME"], "portable-${{ matrix.network }}-" + platform)
-                self.assertIn("verify-ci", upload["run"])
             obj = shell(f"macobj-{network}", True)
             self.assertIn("scripts/forgejo/macos.sh", obj)
             self.assertNotIn("signatures.py ci ", obj)

@@ -25,13 +25,10 @@ exec clang -target arm64-apple-macos14.0 -isysroot "$SDKROOT" -fuse-ld=lld "$@" 
 LINK
     chmod +x "$out/mac-link"
     target=aarch64-apple-darwin
-    # Forward the stock Arti version and features selected in native.yml.
-    shift
-    (cd native && cargo install arti "$@" --target "$target")
+    bash scripts/native-ci.sh arti --target "$target"
     cargo build --locked --release --manifest-path native/Cargo.toml --target "$target" --bin arket-desktop
-    mkdir packages
     python3 -B scripts/forgejo/apple_package.py macos "$CARGO_TARGET_DIR/$target/release/arket-desktop" \
-      native/tools/bin/arti "packages/arket-$NETWORK-macos-arm64-test.zip"
+      native/tools/bin/arti macos-arm64-test.zip
     ;;
   ios|ios-compile)
     export SDKROOT="$sdk/iPhoneOS.sdk" IPHONEOS_DEPLOYMENT_TARGET=17.0
@@ -65,11 +62,7 @@ LINK
       -framework Security -framework Network -framework SystemConfiguration -lz -lresolv -lSystem -lobjc
     ld64.lld "${link[@]}" -o "$out/ArketShare" "$out/ArketShare.o" -application_extension \
       -e _NSExtensionMain -framework Foundation -framework UIKit -lSystem -lobjc "$sdk/libclang_rt.ios.a"
-    mkdir packages
-    python3 -B scripts/forgejo/apple_package.py ios "$out/Arket" "$out/ArketShare" "packages/arket-$NETWORK-unsigned.ipa"
+    python3 -B scripts/forgejo/apple_package.py ios "$out/Arket" "$out/ArketShare" unsigned.ipa
     ;;
   *) echo 'Expected macos, ios or ios-compile' >&2; exit 2 ;;
 esac
-cd packages
-printf '%s\n' "$GITHUB_SHA" > COMMIT
-sha256sum arket-* > SHA256SUMS

@@ -153,7 +153,7 @@ def main():
         "mainnet": ("org.arket.mainnet", "Arket Mainnet"),
         "mutinynet": ("org.arket.wallet", "Arket"),
     }[network]
-    if network != os.environ["NETWORK"]:
+    if network != os.environ["TARGET_NETWORK"]:
         raise ValueError("The web assets belong to another network")
     prepare = ios_files if args.platform == "ios" else macos_files
     binaries, resources = prepare(args.wallet, args.companion, identifier, label, version)

@@ -33,7 +33,7 @@ runs:
         cache-bin: 'false'
         cache-workspace-crates: 'false'
         cache-all-crates: ${{ inputs.build == 'package' && (inputs.platform == 'android' || inputs.platform == 'macos' || inputs.platform == 'windows') }}
-        save-if: ${{ github.event_name == 'push' }}
+        save-if: ${{ github.event_name == 'release' }}
     - name: Cache Arti compiler intermediates
       if: inputs.build == 'package' && (inputs.platform == 'android' || inputs.platform == 'macos' || inputs.platform == 'windows')
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -45,7 +45,7 @@ runs:
           ~/.cache/arket-ci/android-arti-target/**/release/deps
           ~/.cache/arket-ci/android-arti-target/**/release/build
           ~/.cache/arket-ci/android-arti-target/**/release/.fingerprint
-        key: arti-${{ runner.os }}-${{ runner.arch }}-${{ inputs.platform }}-${{ steps.paths.outputs.compiler }}-${{ hashFiles('scripts/build-android-arti.sh', 'scripts/native-web.sh', '.github/workflows/native.yml') }}
+        key: arti-${{ runner.os }}-${{ runner.arch }}-${{ inputs.platform }}-${{ steps.paths.outputs.compiler }}-${{ hashFiles('scripts/build-android-arti.sh', 'scripts/native-web.sh', 'scripts/native-ci.sh') }}
     - name: Cache Android dependency downloads
       if: inputs.platform == 'android'
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0

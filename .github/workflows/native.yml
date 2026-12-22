@@ -73,35 +73,15 @@ jobs:
             server/go.mod
             server/go.sum
             scripts/build-exit.sh
-      - env:
-          NETWORK: ${{ matrix.network }}
-          WEB_DESCRIPTOR: *web
-          DESCRIPTOR: *native
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            # Only the local Forgejo adapter runs this step as a push.
-            DESCRIPTOR=$(node -e 'const route=["wss://relay.example.test/"]; console.log(JSON.stringify({network:process.env.NETWORK,coordinator:"arket-ci",service:"a".repeat(64),relays:route,torRelays:route}))')
-            WEB_DESCRIPTOR=$DESCRIPTOR
-          else
-            DESCRIPTOR=$(jq -ce --arg n "$NETWORK" '.[$n] | select(.network==$n)' <<< "$DESCRIPTOR")
-            WEB_DESCRIPTOR=$(jq -ce --arg n "$NETWORK" '.[$n] | select(.network==$n)' <<< "$WEB_DESCRIPTOR")
-          fi
-          printf '%s' "$DESCRIPTOR" > "$RUNNER_TEMP/service.json"
-          printf '%s' "$WEB_DESCRIPTOR" > "$RUNNER_TEMP/web.json"
-          node scripts/native-bootstrap.mjs --check-installed "$RUNNER_TEMP/web.json" "$RUNNER_TEMP/service.json"
+      - run: |
           sudo apt-get update
           sudo apt-get install -y librsvg2-bin
-          npm ci
-          # Matrix jobs can share dependency caches. Each descriptor and
-          # its generated wallet must stay in the job's own staging tree.
-          export ARKET_NATIVE_NODE_MODULES="$PWD/node_modules"
-          repo=$PWD
-          artifacts=$ARKET_ARTIFACTS
-          source scripts/native-web.sh
-          prepare_native_web "$RUNNER_TEMP/service.json" "$RUNNER_TEMP/source"
-          node scripts/native-icons.mjs ios native/icons
-          mkdir "$RUNNER_TEMP/assets"
-          tar --owner=0 --group=0 --numeric-owner -czf "$RUNNER_TEMP/assets/assets.tgz" .local/native-web native/icons
+      - name: Build wallet assets
+        env:
+          TARGET_NETWORK: ${{ matrix.network }}
+          WEB_DESCRIPTOR: *web
+          DESCRIPTOR: *native
+        run: bash scripts/native-ci.sh assets
       - uses: ./.github/actions/signed-artifact
         with:
           mode: ci
@@ -118,6 +98,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate-platform.outputs.packages) }}
     runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || (matrix.platform == 'android' || matrix.platform == 'linux') && 'ubuntu-24.04' || 'macos-15' }}
+    env:
+      TARGET_NETWORK: ${{ matrix.network }}
+      TARGET_PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -160,7 +143,6 @@ jobs:
             brew install gnupg || { echo "macOS requires GnuPG for artifact verification and signing." >&2; exit 1; }
           fi
           python .github/actions/signed-artifact/signatures.py verify-ci "$RUNNER_TEMP/assets"
-          tar xzf - < "$RUNNER_TEMP/assets/assets.tgz"
       - uses: ./.github/actions/verifier-cache
         if: matrix.platform == 'android'
       - name: Match the Android build's Cargo registry
@@ -178,21 +160,20 @@ jobs:
           rustup toolchain install "$version" --profile minimal --no-self-update
           rustc +"$version" --version
           echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/native-cache
+        if: github.event_name == 'release'
+        with:
+          platform: ${{ matrix.platform }}
+          build: package
       - name: Configure native edition
-        if: matrix.platform != 'android'
         shell: bash
-        env:
-          TARGET_NETWORK: ${{ matrix.network }}
-          TARGET_PLATFORM: ${{ matrix.platform }}
-        run: node scripts/native-edition.mjs "$TARGET_NETWORK" "$TARGET_PLATFORM"
+        run: bash scripts/native-ci.sh prepare
       - if: matrix.platform == 'windows' || matrix.platform == 'macos'
-        working-directory: native
         shell: bash
         run: |
           export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
-          cargo install arti --version '=2.7.0' --locked --no-default-features --features tokio,rustls-ring,static-sqlite,compression,onion-service-client,hsc --root tools --target-dir "$HOME/.cache/arket-ci/arti-target"
-          npm ci --prefix cli --ignore-scripts --no-audit --no-fund
-          cli/node_modules/.bin/tauri icon icons/icon.png -o generated-icons
+          bash scripts/native-ci.sh arti
+          cd native
           # NSIS would otherwise embed a patched binary and restore the
           # original on disk before we compare it with the installed file.
           cli/node_modules/.bin/tauri build --no-binary-patching
@@ -205,39 +186,17 @@ jobs:
           else
             sudo apt-get install -y librsvg2-bin
           fi
-        env:
-          TARGET_PLATFORM: ${{ matrix.platform }}
       - if: matrix.platform == 'linux'
-        run: |
-          source scripts/native-web.sh
-          build_linux_desktop
-          tar --owner=0 --group=0 --numeric-owner -czf arket-linux.tar.gz -C native/target/release arket-desktop arket-icon.png install-links.sh
+        run: bash scripts/native-ci.sh linux
       - name: Build and check Android APK
         if: matrix.platform == 'android'
-        env:
-          ARKET_NATIVE_PREBUILT: '1'
-          TARGET_NETWORK: ${{ matrix.network }}
         run: |
-          export JAVA_HOME="$JAVA_HOME_21_X64" NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           # The Tauri library compiles against API 36 and its generated app against API 37.
           sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
           rustup target add aarch64-linux-android
-          bash scripts/build-android-arti.sh
-          export ARKET_ANDROID_ARTI="$ARKET_ARTIFACTS/native-android/arti"
-          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
-            bash scripts/native-android.sh --unsigned .local/native-web/service.json
-            mkdir "$RUNNER_TEMP/unsigned"
-            mv "$ARKET_ARTIFACTS/native-android/arket-arm64-unsigned.apk" "$RUNNER_TEMP/unsigned/"
-          else
-            # Exercise signing with a disposable key in the local Forgejo job.
-            key="$RUNNER_TEMP/test-signing.p12"
-            umask 077
-            trap 'rm -f "$key"' EXIT
-            PASSWORD=$(openssl rand -hex 24)
-            PASSWORD="$PASSWORD" keytool -genkeypair -keystore "$key" -storetype PKCS12 -alias arket -storepass:env PASSWORD -keypass:env PASSWORD -keyalg RSA -dname CN=CI
-            bash scripts/native-android.sh .local/native-web/service.json "$key" <<< "$PASSWORD"
-          fi
+          bash scripts/native-ci.sh android
       - if: matrix.platform == 'android'
         uses: ./.github/actions/signed-artifact
         with:
@@ -290,26 +249,7 @@ jobs:
       - name: Record the qualified source and installed package digest
         if: matrix.platform != 'android'
         shell: bash
-        env:
-          TARGET_PLATFORM: ${{ matrix.platform }}
-          TARGET_NETWORK: ${{ matrix.network }}
-        run: |
-          python - <<'PYTHON'
-          import hashlib, os
-          from pathlib import Path
-          glob = {"windows":"native/target/release/bundle/nsis/*.exe","macos":"native/target/release/bundle/dmg/*.dmg","ios":"native/ios/build/*.ipa","linux":"arket-linux.tar.gz"}[os.environ["TARGET_PLATFORM"]]
-          packages = list(Path(".").glob(glob))
-          if len(packages) != 1:
-              raise SystemExit("Expected one installed package")
-          package, = packages
-          with package.open("rb") as file:
-              digest = hashlib.file_digest(file, "sha256").hexdigest()
-          out = Path("packages")
-          out.mkdir()
-          package = package.rename(out / (os.environ["TARGET_NETWORK"] + "-" + package.name))
-          (package.parent / "COMMIT").write_bytes((os.environ["GITHUB_SHA"] + "\n").encode())
-          (package.parent / "SHA256SUMS").write_bytes(f"{digest}  {package.name}\n".encode())
-          PYTHON
+        run: python scripts/native-package.py
       - if: matrix.platform != 'android'
         uses: ./.github/actions/signed-artifact
         with:
