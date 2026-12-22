@@ -1,12 +1,9 @@
-import { parseRelayURL } from "./relay-url";
+import { onionWebSocket, parseRelayURL } from "./relay-url";
 import { nativeTor } from "./tor-capability";
 
 export type RelayPurpose = "coordinator" | "recovery";
 export type OnionRequest = {op:"send";text:string} | {op:"receive"} | {op:"close"};
 export type OnionReply = {op:"open"} | {op:"sent"} | {op:"messages";messages:string[]} | {op:"close"};
-
-export const onionWebSocket = (url: URL) =>
-  url.protocol === "ws:" && /^[a-z2-7]{56}\.onion$/.test(url.hostname);
 
 const maxMessage = 256 * 1024; // strfry's WebSocket payload limit
 type Write = {text:string; bytes:number; signal?:AbortSignal; resolve:()=>void; reject:(error:Error)=>void};

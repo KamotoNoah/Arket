@@ -1,7 +1,7 @@
 import { installed } from "./installed";
 import { nativeTor } from "./tor-capability";
-import { onionWebSocket, type OnionReply, type OnionRequest, type RelayPurpose } from "./onion-socket";
-import { parseRelayURL } from "./relay-url";
+import type { OnionReply, OnionRequest, RelayPurpose } from "./onion-socket";
+import { onionWebSocket, parseRelayURL } from "./relay-url";
 
 // Only the admitted Tor wallet page can own sockets. The worker supplies
 // neither native command names nor IDs, proxy addresses, headers or credentials.

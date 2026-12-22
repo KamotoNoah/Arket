@@ -19,6 +19,9 @@ export function relayKey(url: URL): string {
 }
 
 export const onionHost = (host: string) => /\.onion\.?$/.test(host);
+// Shared by the startup bridge and worker without loading the socket implementation.
+export const onionWebSocket = (url: URL) =>
+  url.protocol === "ws:" && /^[a-z2-7]{56}\.onion$/.test(url.hostname);
 export const loopbackHost = (host: string) => /(?:^|\.)localhost\.?$|^127\.(?:\d+\.){2}\d+$|^\[::(?:1|ffff:7f[0-9a-f]{2}:[0-9a-f]+)\]$/.test(host);
 
 // Packaging knows the public descriptor before it necessarily knows the

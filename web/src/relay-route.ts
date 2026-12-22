@@ -1,6 +1,6 @@
 import { nativeTor } from "./tor-capability";
-import { onionHost } from "./relay-url";
-import { OnionSocket, onionWebSocket, type RelayPurpose } from "./onion-socket";
+import { onionHost, onionWebSocket } from "./relay-url";
+import { OnionSocket, type RelayPurpose } from "./onion-socket";
 import { AbstractSimplePool } from "nostr-tools/pool";
 import type { AbstractRelay } from "nostr-tools/abstract-relay";
 import { verifyEvent } from "nostr-tools/pure";
