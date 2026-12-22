@@ -325,9 +325,18 @@ Configure two public JSON objects under **Settings → Secrets and variables →
 
 For indexed fees, include the same public `treasuryDescriptor` from the release pin in both inputs. The runtime `/service.json` alone omits this field. For Android, configure the secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Each platform uses the verified wallet assets for its network. The package jobs use Rust 1.97.0.
 
-After qualification and the shared wallet builds, each network and platform runs its own [build, signing and publication jobs](../.github/workflows/native-package.yml). The Android emulator check gates both Android packages on publication. Failed jobs stay visible while successful packages publish independently. Windows uses a pinned native GnuPG archive and checks the installed NSIS package and payment links on Windows.
+After qualification and the shared wallet builds, each network and platform runs its own [build, signing and publication jobs](../.github/workflows/native-package.yml). On publication, only the two Android builds wait for the Android emulator check. Linux, Windows and enabled Apple builds can start and publish while that check is still running. Windows uses a pinned native GnuPG archive and checks the installed NSIS package and payment links on Windows.
 
 For a published release or prerelease, each successful job automatically attaches the verified app and its `.asc` to that release. A manual build only creates Actions downloads. Each `arket-<network>-<platform>` download contains the package, `BUILD.json`, source commit, SHA-256 checksums, public key and a detached GPG signature for every file. [Configure signing and verify a download](signatures.md).
+
+To investigate a missing download, open the **Installed apps** run summary.
+
+| What the run shows | What happened |
+| --- | --- |
+| Planning succeeded, but the pair is absent from **Planned app downloads** | The platform or network was disabled or outside the request. |
+| **Package builds not attempted** | A prerequisite blocked the build. A failed Android route check blocks both Android editions and leaves the run red. |
+| Failed or cancelled `package` job | Build, verification or transfer did not complete. Check the job steps to see how far it got. |
+| Successful `package` job with a missing download | Check the platform and network summary for APK signing, GPG signing and publication results. A manual run never attaches files to a release. |
 
 For local Android builds, install both SDK platforms used by the pinned Tauri toolchain. The library uses API 36 and the generated app uses API 37.
 

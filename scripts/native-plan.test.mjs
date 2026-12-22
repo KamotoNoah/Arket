@@ -19,7 +19,7 @@ function plan(platform, options = {}, failure) {
     const result = spawnSync(process.execPath, ["scripts/native-plan.mjs"], {
       encoding: "utf8",
       env: {...process.env, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, "summary"),
-        PLATFORM: platform, ENABLE_APPLE_BUILDS: "",
+        GITHUB_EVENT_NAME: "workflow_dispatch", PLATFORM: platform, ENABLE_APPLE_BUILDS: "",
         WEB_DESCRIPTOR: both, DESCRIPTOR: both, ...options},
     });
     if (failure) {
@@ -65,6 +65,17 @@ test("manual selection only requests the assets and signers it needs", () => {
     assert.deepEqual(plan(platform), {
       networks, packages: {include: networks.map(network => ({network, platform}))},
     });
+  }
+});
+
+test("only a published release moves Android out of the independent matrix", () => {
+  for (const apple of ["false", "true"]) {
+    const options = {ENABLE_APPLE_BUILDS: apple};
+    const requested = plan("all", options).packages.include;
+    const {networks, packages} = plan("all", {...options, GITHUB_EVENT_NAME: "release"});
+    assert.deepEqual(packages.include, requested.filter(p => p.platform !== "android"));
+    assert.deepEqual(networks.map(network => ({network, platform: "android"})),
+      requested.filter(p => p.platform === "android"));
   }
 });
 

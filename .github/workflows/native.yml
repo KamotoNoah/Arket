@@ -89,8 +89,7 @@ jobs:
           directory: ${{ runner.temp }}/assets
   packages:
     name: ${{ matrix.platform }} · ${{ matrix.network }}
-    needs: [validate-platform, assets, routes]
-    if: "!cancelled() && needs.assets.result == 'success'"
+    needs: [validate-platform, assets]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate-platform.outputs.packages) }}
@@ -101,13 +100,64 @@ jobs:
     with:
       network: ${{ matrix.network }}
       platform: ${{ matrix.platform }}
-      # Only Android runs a device route check on publication.
-      android-routes-ok: >-
-        ${{ needs.routes.result == 'success' ||
-            (github.event_name == 'workflow_dispatch' && needs.routes.result == 'skipped') }}
     secrets:
       # Environment-only credentials also need a named pass-through.
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
       GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
       ANDROID_KEYSTORE_BASE64: ${{ matrix.platform == 'android' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
       ANDROID_KEYSTORE_PASSWORD: ${{ matrix.platform == 'android' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+
+  # One emulator check gates both Android editions on publication.
+  # Dispatch builds use the independent matrix above and never publish.
+  android-release:
+    name: android · ${{ matrix.network }}
+    needs: [validate-platform, assets, routes]
+    if: github.event_name == 'release' && needs.routes.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        network: ${{ fromJSON(needs.validate-platform.outputs.networks) }}
+    uses: ./.github/workflows/native-package.yml
+    permissions:
+      contents: write
+    with:
+      network: ${{ matrix.network }}
+      platform: android
+    secrets:
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+
+  not-attempted:
+    name: Explain skipped package builds
+    needs: [validate-platform, qualify, assets, routes, packages, android-release]
+    if: >-
+      always() && (needs.packages.result == 'skipped' ||
+      (github.event_name == 'release' && needs.android-release.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Report prerequisites for builds that never started
+        env:
+          PLAN: ${{ needs.validate-platform.result }}
+          QUALIFICATION: ${{ needs.qualify.result }}
+          ASSETS: ${{ needs.assets.result }}
+          ROUTES: ${{ needs.routes.result }}
+          PACKAGES: ${{ needs.packages.result }}
+          ANDROID: ${{ needs.android-release.result }}
+        run: |
+          {
+            echo '## Package builds not attempted'
+            if [[ "$PLAN" != success || "$QUALIFICATION" != success || "$ASSETS" != success ]]; then
+              echo "All requested builds blocked. Plan $PLAN, qualification $QUALIFICATION, wallet assets $ASSETS."
+            else
+              if [[ "$PACKAGES" == skipped ]]; then
+                echo "The independent package matrix was skipped after assets succeeded."
+              fi
+              if [[ "$GITHUB_EVENT_NAME" == release && "$ANDROID" == skipped ]]; then
+                echo "Android mainnet and mutinynet were skipped. Android route check $ROUTES."
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

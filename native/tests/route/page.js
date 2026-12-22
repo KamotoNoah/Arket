@@ -38,6 +38,11 @@ function interruptionResult(action) {
 }
 
 let stage = "connection";
+function progress(next) {
+  stage = next;
+  // Survives a dead proxy and a blocked IPC call on the emulator.
+  if (window.arketAndroidShell) document.title = "ARKET_ROUTE_STAGE " + next;
+}
 // The worker's own deadline starts only after the page, bridge, storage
 // and worker script are all ready. Surface stalls before then as well.
 const deadline = setTimeout(() => {
@@ -46,7 +51,7 @@ const deadline = setTimeout(() => {
 (async () => {
   const invoke = window.__TAURI__.core.invoke;
   const select = choice => {
-    stage = "switch to " + choice;
+    progress("switch to " + choice);
     return invoke("set_connection", {choice, retry: false});
   };
   const {saved, status, processRoute} = await invoke("connection_choice");
@@ -63,7 +68,7 @@ const deadline = setTimeout(() => {
   }
   let worker;
   function check(phase) {
-    stage = phase;
+    progress(phase);
     return new Promise((resolve, reject) => {
       worker ??= new Worker("probe.js");
       worker.onerror = event => reject(new Error(event.message || "Worker failed to load"));
@@ -88,37 +93,40 @@ const deadline = setTimeout(() => {
   }
   let route;
   if (native) {
-    stage = "onion descriptor";
+    progress("onion descriptor");
     const {torRelays} = await (await fetch("/service.json")).json();
     route = {url: torRelays[0], purpose: "coordinator"};
   }
   if (tor) {
     if (native) {
-      stage = "native onion";
+      progress("native onion");
       await relay("open", route);
       await relay("send", {text: '["REQ","probe",{}]'});
       const batch = await relay("receive");
       if (batch?.length !== 1 || batch[0] !== '["EOSE","probe"]') throw new Error("Wrong onion relay reply");
-      await Promise.all([refused(relay("receive"), "Onion relay closed."), check("proxied")]);
-      stage = "onion after cut";
+      await Promise.all([
+        refused(relay("receive"), "Onion relay closed.").then(() => progress("waiting for worker after cut")),
+        check("proxied").then(() => progress("waiting for onion EOF")),
+      ]);
+      progress("onion after cut");
       await relay("close");
       await refused(relay("open", route), "Tor connection failed.");
     } else {
       await check("proxied");
     }
     await check("interrupted");
-    stage = "save interruption";
+    progress("save interruption");
     await interruptionResult("record");
     await select("direct");
   } else {
     if (native) {
-      stage = "Direct onion guard";
+      progress("Direct onion guard");
       await refused(relay("open", route), "Open the Tor wallet first.");
     }
-    stage = "read interruption";
+    progress("read interruption");
     if (await interruptionResult("consume")) {
       await check("recovered");
-      stage = "finished";
+      progress("finished");
       await fetch("https://route.arket.test:19650/finished", {cache: "no-store"});
     } else {
       await check("direct");

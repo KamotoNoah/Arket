@@ -163,12 +163,17 @@ jobs:
       - name: Exercise Direct, interrupt SOCKS, and observe both transports
         timeout-minutes: 4
         run: |
+          # On Android the verifier owns the two process handoffs. Its exit
+          # status and diagnostics are the verdict, even mid-launch.
+          if [[ "$TARGET_PLATFORM" == android ]]; then
+            exec python -u native/tests/route/server.py android
+          fi
           python -u native/tests/route/server.py "$TARGET_PLATFORM" &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in {1..30}; do
             [[ -f "$RUNNER_TEMP/route-ready" ]] && break
-            kill -0 "$server" || exit 1
+            if ! kill -0 "$server" 2>/dev/null; then wait "$server"; exit 1; fi
             sleep 1
           done
           test -f "$RUNNER_TEMP/route-ready"
@@ -186,19 +191,6 @@ jobs:
               ;;
             macos) open native/target/debug/bundle/macos/Arket.app ;;
             ios) xcrun simctl launch "$SIMULATOR" org.arket.wallet ;;
-            android)
-              # Android closes its process on every route change. Reopen
-              # after each exit, keeping the saved choice and WebView data.
-              for phase in direct tor finished; do
-                adb shell am start -W -n org.arket.wallet/.MainActivity
-                if [[ "$phase" != finished ]]; then
-                  while adb shell pidof org.arket.wallet >/dev/null; do
-                    kill -0 "$server" || exit 1
-                    sleep 1
-                  done
-                fi
-              done
-              ;;
           esac
           wait "$server"
       - name: Report iOS startup errors
@@ -225,5 +217,6 @@ jobs:
         run: |
           if [[ -f "$RUNNER_TEMP/emulator.log" ]]; then tail -100 "$RUNNER_TEMP/emulator.log"; fi
           if adb get-state 2>/dev/null | grep -Fx device; then
-            adb logcat -d -t 100 AndroidRuntime:E chromium:W RustStdoutStderr:V '*:S'
+            adb reverse --list
+            adb logcat -d AndroidRuntime:E chromium:W RustStdoutStderr:V ActivityTaskManager:W '*:S' | tail -100
           fi

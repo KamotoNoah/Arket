@@ -109,6 +109,9 @@ class RouteServerTest(unittest.IsolatedAsyncioTestCase):
     async def live_pair(self, *, webview_only=False):
         await self.start(webview_only=webview_only)
         await self.direct_pair("direct")
+        return await self.proxied_pair(webview_only=webview_only)
+
+    async def proxied_pair(self, *, webview_only=False):
         if not webview_only:
             self.onion, self.onion_writer = await self.native_onion()
         http, _ = await self.request("/proxied/http", proxy=True)
@@ -194,6 +197,81 @@ class RouteServerTest(unittest.IsolatedAsyncioTestCase):
         failure.write_text("ARKET_ROUTE_ERROR interrupted: transport deadline exceeded")
         self.assertFalse(await asyncio.wait_for(self.verdict, 3))
         self.assertIn("WebView: ARKET_ROUTE_ERROR interrupted:", self.log.getvalue())
+
+    async def android_through_cut(self):
+        launches = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def start(phase):
+            state.return_value = {
+                "direct": ("101", "direct", "unset", ""),
+                "tor": ("102", "tor", "101", ""),
+                "recovered": ("103", "direct", "102", ""),
+            }[phase]
+            loop.call_soon_threadsafe(launches.put_nowait, phase)
+
+        self.enterContext(patch.object(server, "ANDROID", True))
+        launch = self.enterContext(patch.object(server, "start_android", side_effect=start))
+        state = self.enterContext(patch.object(server, "android_state"))
+        remove = self.enterContext(patch.object(server, "remove_android_proxy"))
+        await self.start()
+        self.assertEqual(await asyncio.wait_for(launches.get(), 3), "direct")
+        await self.direct_pair("direct")
+        state.return_value = ("stopped", "tor", "101", "")
+        self.assertEqual(await asyncio.wait_for(launches.get(), 3), "tor")
+        await self.proxied_pair()
+        ack, _ = await self.request("/cut", proxy=True)
+        self.assertTrue((await ack.read()).endswith(b"\r\n\r\ncut"))
+        remove.assert_called_once_with()
+        return state, launch, launches
+
+    async def test_android_switches_after_observed_traffic_and_persisted_choices(self):
+        state, launch, launches = await self.android_through_cut()
+        # A replacement PID is already present. A boolean pidof loop
+        # never observes the gap and would wait until the server died.
+        state.return_value = ("103", "direct", "102", "")
+        self.assertEqual(await asyncio.wait_for(launches.get(), 3), "recovered")
+        self.assertEqual(launch.call_count, 3)
+        await self.direct_pair("recovered")
+        self.assertFalse(self.verdict.done())
+        await self.request("/finished")
+        self.assertTrue(await self.verdict, self.log.getvalue())
+
+    async def test_android_early_exit_adb_error_and_webview_error_are_distinct(self):
+        for result, message in [
+            (("stopped", "tor", "unset", ""), "Unexpected Android exit during direct"),
+            (("stopped", "tor", "101", ""), "Unexpected Android handoff during direct"),
+            (("101", "tor", "101", ""), "Android app did not exit during direct"),
+            (subprocess.CalledProcessError(1, ["adb", "shell"]), "non-zero exit status"),
+            (("101", "direct", "unset", "ARKET_ROUTE_ERROR direct: HTTP failed"), "WebView: ARKET_ROUTE_ERROR direct: HTTP failed"),
+        ]:
+            with self.subTest(message=message), patch.object(server, "ANDROID", True), \
+                    patch.object(server, "ANDROID_EXIT_TIMEOUT", 0), \
+                    patch.object(server, "start_android") as launch, patch.object(server, "android_state", side_effect=[result]):
+                await self.start()
+                self.assertFalse(await asyncio.wait_for(self.verdict, 3))
+                launch.assert_called_once_with("direct")
+                self.assertIn(message, self.log.getvalue())
+                self.assertIn("Missing observations:", self.log.getvalue())
+
+    async def test_android_cut_alone_cannot_start_recovery(self):
+        # Replay the first six observations. Even a saved Direct preference
+        # cannot stand in for the Tor process actually exiting.
+        with patch.object(server, "ANDROID_EXIT_TIMEOUT", 2):
+            state, launch, _ = await self.android_through_cut()
+            state.return_value = ("102", "direct", "102", "ARKET_ROUTE_STAGE switch to direct")
+            self.assertFalse(await asyncio.wait_for(self.verdict, 4))
+            self.assertEqual(launch.call_count, 2)
+            self.assertIn("Android app did not exit during tor: pid=102, saved=direct", self.log.getvalue())
+            self.assertIn("Missing observations: [('direct', '/finished'), ('direct', '/recovered/http'), "
+                          "('direct', '/recovered/ws')]", self.log.getvalue())
+
+    async def test_android_server_failure_while_app_is_running_prevents_reopen(self):
+        _, launch, _ = await self.android_through_cut()
+        await self.request("/finished")
+        self.assertFalse(await asyncio.wait_for(self.verdict, 3))
+        self.assertEqual(launch.call_count, 2)
+        self.assertIn("Unexpected request: direct GET /finished", self.log.getvalue())
 
     def test_android_reverse_must_disappear(self):
         with patch.object(subprocess, "run") as run, patch.object(subprocess, "check_output") as listing:

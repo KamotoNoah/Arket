@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 ANDROID = sys.argv[1:2] == ["android"]
+ANDROID_EXIT_TIMEOUT = 45  # The page has its own 35s watchdog.
 HOST = "10.0.2.2" if ANDROID else "route.arket.test"
 ADDRESS = socket.inet_aton(HOST if ANDROID else "127.0.0.1")
 ONION = "aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion"
@@ -41,12 +42,39 @@ def remove_android_proxy():
         raise RuntimeError("Android SOCKS reverse mapping is still active")
 
 
+def start_android(phase):
+    print("Android launch:", phase, flush=True)
+    result = subprocess.run(
+        ["adb", "shell", "am", "start", "-W", "-n", "org.arket.wallet/.MainActivity"],
+        check=True, timeout=25, stdout=subprocess.PIPE, text=True)
+    if "Status: ok" not in result.stdout.splitlines():
+        raise RuntimeError(f"Android launch failed during {phase}: {result.stdout[:500]}")
+
+
+def android_state():
+    # One device shell per sample. An adb or run-as error is never an exit.
+    # The debug APK records the PID immediately before closeProcess kills it.
+    command = """if pid=$(pidof org.arket.wallet); then echo "$pid"
+elif [ "$?" = 1 ]; then echo stopped
+else exit 2; fi
+run-as org.arket.wallet sh -ec '
+    for file in connection route-exit; do
+        if [ -f "$file" ]; then value=$(cat "$file"); echo "$value"; else echo unset; fi
+    done
+    if [ -f route-error ]; then cat route-error
+    elif [ -f route-stage ]; then cat route-stage; fi'"""
+    result = subprocess.run(["adb", "shell", command], check=True, timeout=4,
+                            stdout=subprocess.PIPE, text=True, errors="replace")
+    lines = result.stdout.splitlines()
+    if len(lines) not in (3, 4):
+        raise RuntimeError(f"Invalid Android status: {result.stdout[:500]}")
+    pid, saved, closing = lines[:3]
+    if not (pid.isdecimal() or pid == "stopped") or saved not in ("unset", "direct", "tor"):
+        raise RuntimeError(f"Invalid Android process or route: {result.stdout[:500]}")
+    return pid, saved, closing, lines[3] if len(lines) == 4 else ""
+
+
 def route_error(root):
-    if ANDROID:
-        result = subprocess.run(
-            ["adb", "exec-out", "run-as", "org.arket.wallet", "cat", "route-error"],
-            capture_output=True, timeout=4, text=True, errors="replace")
-        return result.stdout
     file = Path(os.environ.get("ROUTE_ERROR_FILE", root / "route-error"))
     return file.read_text(encoding="utf-8") if file.is_file() else ""
 
@@ -68,18 +96,60 @@ async def run(root, timeout=120, *, webview_only=False):
     def phase():
         return next((p for p in phases if not p <= seen), set())
 
+    async def wait_for_observation():
+        try:
+            await asyncio.wait_for(finished.wait(), 1)
+        except TimeoutError:
+            pass
+
     async def wait_for_result():
         while not finished.is_set():
             detail = await asyncio.to_thread(route_error, root)
             if detail.startswith("ARKET_ROUTE_ERROR "):
-                print("WebView:", " ".join(detail[:800].splitlines()), flush=True)
-                unexpected.append("WebView failure")
-                finished.set()
+                raise RuntimeError("WebView: " + " ".join(detail[:800].splitlines()))
+            await wait_for_observation()
+
+    async def exercise_android():
+        # Each switch must come from the page. In particular /cut precedes
+        # the negative probes and is never permission to force a restart.
+        previous_exit = None
+        for launch, choice, required in (
+            ("direct", "tor", PHASES[0]),
+            ("tor", "direct", {("proxy", "/cut")}),
+            ("recovered", None, set()),
+        ):
+            if finished.is_set():
                 return
-            try:
-                await asyncio.wait_for(finished.wait(), 1)
-            except TimeoutError:
-                pass
+            await asyncio.to_thread(start_android, launch)
+            deadline = asyncio.get_running_loop().time() + ANDROID_EXIT_TIMEOUT
+            last = None
+            while not unexpected:
+                if not choice and finished.is_set():
+                    return
+                complete = finished.is_set()
+                state = await asyncio.to_thread(android_state)
+                pid, saved, closing, detail = state
+                if state != last:
+                    print(f"Android {launch}: pid={pid}, saved={saved}, last exit={closing}, {detail}", flush=True)
+                    last = state
+                if detail.startswith("ARKET_ROUTE_ERROR "):
+                    raise RuntimeError("WebView: " + detail[:800])
+                # A replacement may already exist. Wait for the closing PID
+                # to disappear, not for a sample with no wallet processes.
+                if closing.isdecimal() and closing != previous_exit and closing != pid:
+                    if not choice or saved != choice or not required <= seen:
+                        raise RuntimeError(f"Unexpected Android handoff during {launch}, saved route {saved!r}")
+                    previous_exit = closing
+                    break
+                if pid == "stopped":
+                    raise RuntimeError(f"Unexpected Android exit during {launch}, saved route {saved!r}")
+                # A completion during the adb call can race its PID sample.
+                # Only reject completion already observed before that sample.
+                if choice and complete:
+                    raise RuntimeError(f"Android finished without a verified handoff from {launch}")
+                if choice and asyncio.get_running_loop().time() >= deadline:
+                    raise RuntimeError(f"Android app did not exit during {launch}: pid={pid}, saved={saved}, {detail}")
+                await wait_for_observation()
 
     async def interrupt(current):
         # Match each unfinished origin response to its own live SOCKS relay.
@@ -240,9 +310,13 @@ async def run(root, timeout=120, *, webview_only=False):
     servers = (direct, behind, proxy)
     try:
         (root / "route-ready").touch()
-        await asyncio.wait_for(wait_for_result(), timeout)
+        await asyncio.wait_for(exercise_android() if ANDROID else wait_for_result(), timeout)
     except TimeoutError:
-        print("Timed out waiting for route observations", flush=True)
+        unexpected.append("Deadline exceeded")
+        print("Timed out waiting for route observations. Next expected:", sorted(phase() - seen), flush=True)
+    except (RuntimeError, subprocess.SubprocessError) as error:
+        print("Route exercise failed:", error, flush=True)
+        unexpected.append(str(error))
     finally:
         print("Missing observations:", sorted(expected - seen), flush=True)
         # Server.__aexit__ waits for every accepted socket, including idle

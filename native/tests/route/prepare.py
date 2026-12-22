@@ -59,12 +59,17 @@ else:
     # Android's app-private data directory is readable via run-as on a debug
     # APK. Desktop restarts through LaunchServices may drop runtime env vars.
     android = platform == "android"
+    if android:
+        # The OS can start a new process before adb ever sees an empty
+        # pidof result. Identify the process that actually requested exit.
+        insert_before(native / "android/ConnectionPlugin.kt", "        Process.killProcess(Process.myPid())",
+                      '        File(activity.dataDir, "route-exit").writeText(Process.myPid().toString())\n')
     source = native / ("src/android.rs" if android else "src/linux.rs")
     directory = ('_window.state::<Connection>().directory' if android
                  else 'std::path::Path::new(env!("RUNNER_TEMP"))')
     insert_before(source, "        .on_navigation(move |url| {", f'''        .on_document_title_changed(|_window, title| {{
-            if title.starts_with("ARKET_ROUTE_ERROR ") {{
-                let file = {directory}.join("route-error");
+            if title.starts_with("ARKET_ROUTE_ERROR ") || title.starts_with("ARKET_ROUTE_STAGE ") {{
+                let file = {directory}.join(if title.starts_with("ARKET_ROUTE_ERROR ") {{ "route-error" }} else {{ "route-stage" }});
                 let pending = file.with_extension("pending");
                 if std::fs::write(&pending, title).is_ok() {{
                     let _ = std::fs::rename(pending, file);

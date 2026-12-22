@@ -8,9 +8,6 @@ on:
       platform:
         type: string
         required: true
-      android-routes-ok:
-        type: boolean
-        required: true
     secrets:
       GPG_PRIVATE_KEY:
         required: true
@@ -30,7 +27,6 @@ env:
 
 jobs:
   package:
-    if: inputs.platform != 'android' || inputs.android-routes-ok
     timeout-minutes: 60
     runs-on: ${{ inputs.platform == 'windows' && 'windows-2022' || (inputs.platform == 'android' || inputs.platform == 'linux') && 'ubuntu-24.04' || 'macos-15' }}
     steps:
@@ -287,4 +283,38 @@ jobs:
           RELEASE_ID: ${{ github.event.release.id }}
           GPG_FINGERPRINT: ${{ needs.sign-package.outputs.fingerprint }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/actions/signed-artifact/releases.py "$RELEASE_ID" "$RUNNER_TEMP/signed"
+        run: |
+          python3 .github/actions/signed-artifact/releases.py "$RELEASE_ID" "$RUNNER_TEMP/signed"
+          echo "**$TARGET_PLATFORM · $TARGET_NETWORK** — Published the verified package and its .asc." >> "$GITHUB_STEP_SUMMARY"
+
+  # Matrix conclusions lose the identity of the failing pair. Report inside
+  # this call, with no checkout, write permission or release environment.
+  report:
+    name: Explain missing package
+    needs: [package, sign-android, sign-package, publish]
+    if: >-
+      always() && (needs.sign-package.result != 'success' ||
+      (github.event_name == 'release' && needs.publish.result != 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Report build, signing and publication results
+        env:
+          BUILD: ${{ needs.package.result }}
+          APK: ${{ needs.sign-android.result }}
+          SIGN: ${{ needs.sign-package.result }}
+          PUBLISH: ${{ needs.publish.result }}
+        run: |
+          {
+            echo "## $TARGET_PLATFORM · $TARGET_NETWORK"
+            case "$BUILD" in
+              skipped) echo 'Build not attempted.' ;;
+              success) echo 'Built and checked. The release process did not finish.' ;;
+              *) echo "Build, verification or transfer ended in $BUILD." ;;
+            esac
+            echo
+            if [[ "$TARGET_PLATFORM" == android ]]; then echo "- APK signing — $APK"; fi
+            echo "- GPG signing and Actions upload — $SIGN"
+            if [[ "$GITHUB_EVENT_NAME" == release ]]; then echo "- Publication — $PUBLISH"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

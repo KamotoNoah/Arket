@@ -42,17 +42,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(native["routes"]["uses"], "./.github/workflows/native-routes.yml")
         self.assertIn("qualify", native["assets"]["needs"])
         packages = native["packages"]
-        self.assertEqual(set(packages["needs"]), {"validate-platform", "assets", "routes"})
-        self.assertIn("needs.assets.result == 'success'", packages["if"])
-        self.assertEqual(packages["uses"], "./.github/workflows/native-package.yml")
-        self.assertFalse(packages["strategy"]["fail-fast"])
+        self.assertEqual(set(packages["needs"]), {"validate-platform", "assets"})
+        self.assertNotIn("if", packages)
+        self.assertNotIn("routes", json.dumps(packages))
         self.assertEqual(packages["strategy"]["matrix"], "${{ fromJSON(needs.validate-platform.outputs.packages) }}")
-        self.assertEqual(packages["with"]["network"], "${{ matrix.network }}")
         self.assertEqual(packages["with"]["platform"], "${{ matrix.platform }}")
-        self.assertIn("needs.routes.result == 'success'", packages["with"]["android-routes-ok"])
-        self.assertIn("github.event_name == 'workflow_dispatch'", packages["with"]["android-routes-ok"])
-        for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE"):
-            self.assertEqual(packages["secrets"][secret], "${{ secrets." + secret + " }}")
+        android = native["android-release"]
+        self.assertEqual(set(android["needs"]), {"validate-platform", "assets", "routes"})
+        self.assertEqual(android["if"], "github.event_name == 'release' && needs.routes.result == 'success'")
+        self.assertEqual(android["strategy"]["matrix"], native["assets"]["strategy"]["matrix"])
+        self.assertEqual(android["with"]["platform"], "android")
+        for caller in (packages, android):
+            self.assertEqual(caller["uses"], "./.github/workflows/native-package.yml")
+            self.assertFalse(caller["strategy"]["fail-fast"])
+            self.assertEqual(caller["with"]["network"], "${{ matrix.network }}")
+            for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE"):
+                self.assertEqual(caller["secrets"][secret], "${{ secrets." + secret + " }}")
+        self.assertIn("always()", native["not-attempted"]["if"])
         routes = definitions["native-routes"]["jobs"]["route"]
         self.assertIn("vars.ENABLE_APPLE_BUILDS == 'true'", routes["strategy"]["matrix"]["platform"])
 
@@ -64,12 +70,12 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(events["workflow_call"]["secrets"][secret]["required"])
         self.assertEqual(workflow["permissions"], {"contents": "read"})
         jobs = workflow["jobs"]
-        self.assertEqual(jobs["package"]["if"], "inputs.platform != 'android' || inputs.android-routes-ok")
+        self.assertNotIn("if", jobs["package"])
         for name, stage in jobs.items():
             self.assertGreater(stage["timeout-minutes"], 0)
             self.assertNotIn("strategy", stage)
             if name != "publish":
-                self.assertNotIn("permissions", stage)
+                self.assertFalse(stage.get("permissions"))
         self.assertEqual(jobs["sign-android"]["needs"], "package")
         self.assertEqual(jobs["sign-android"]["if"], "inputs.platform == 'android'")
         signing = jobs["sign-package"]
@@ -86,6 +92,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("secrets.", json.dumps(publish))
         self.assertIn("needs.sign-package.outputs.fingerprint", json.dumps(publish))
         self.assertEqual(signing["steps"][-2]["with"]["name"], publish["steps"][1]["with"]["name"])
+        report = jobs["report"]
+        self.assertEqual(set(report["needs"]), {"package", "sign-android", "sign-package", "publish"})
+        self.assertIn("always()", report["if"])
+        self.assertNotIn("secrets.", json.dumps(report))
 
     def test_windows_gpg_setup_is_bounded_and_precedes_verification(self):
         steps = workflows.jobs("native-package")["package"]["steps"]
