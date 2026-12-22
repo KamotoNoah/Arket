@@ -22,6 +22,31 @@ def shell(phase, offline=False):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_github_automatic_jobs_and_release_matrices(self):
+        definitions = {p.stem: workflows.read(p) for p in workflows.WORKFLOWS.glob("*.y*ml")}
+        # PyYAML reads an unquoted 'on' as True.
+        events = {name: doc.get("on", doc.get(True)) for name, doc in definitions.items()}
+        for event in ("push", "pull_request"):
+            self.assertEqual([name for name, triggers in events.items() if event in triggers], ["quick"])
+        quick = definitions["quick"]
+        self.assertEqual(list(quick["jobs"]), ["quick"])
+        self.assertNotIn("strategy", quick["jobs"]["quick"])
+        self.assertTrue(quick["concurrency"]["cancel-in-progress"])
+        self.assertIn("github.ref", quick["concurrency"]["group"])
+
+        self.assertEqual(events["native"]["release"]["types"], ["published"])
+        for name in ("checks", "native-routes"):
+            self.assertEqual(set(events[name]), {"workflow_call", "workflow_dispatch"})
+        native = definitions["native"]["jobs"]
+        self.assertEqual(native["qualify"]["uses"], "./.github/workflows/checks.yml")
+        self.assertEqual(native["routes"]["uses"], "./.github/workflows/native-routes.yml")
+        for stage in ("packages", "sign-packages"):
+            self.assertIn("validate-platform", native[stage]["needs"])
+            self.assertEqual(
+                native[stage]["strategy"]["matrix"],
+                "${{ fromJSON(needs.validate-platform.outputs.packages) }}",
+            )
+
     def test_only_checkout_runs_as_an_action(self):
         for phase in sorted({p for phases in workflows.plan().values() for p in phases}):
             with self.subTest(phase=phase):
@@ -72,7 +97,9 @@ class WorkflowTests(unittest.TestCase):
 
     def test_linux_and_android_use_the_selected_network_and_signed_assets(self):
         for network in ("mainnet", "mutinynet"):
-            assets = job(f"assets-{network}")["steps"][-1]
+            preparation = job(f"assets-{network}")
+            self.assertEqual(preparation["strategy"]["matrix"], {"network": [network]})
+            assets = preparation["steps"][-1]
             for platform, build in (("linux", "build_linux_desktop"), ("android", "native-android.sh")):
                 phase = f"{platform}-{network}"
                 package = job(phase)
@@ -81,7 +108,13 @@ class WorkflowTests(unittest.TestCase):
                 )
                 (restore,) = [s for s in package["steps"] if s.get("name") == "Restore and verify"]
                 self.assertEqual(restore["env"]["NAME"], assets["env"]["NAME"])
-                self.assertIn(build, shell(phase))
+                (compile_step,) = [s for s in package["steps"] if build in s.get("run", "")]
+                self.assertNotIn("Install pinned Rust", [s.get("name") for s in package["steps"]])
+                if platform == "android":
+                    self.assertEqual(compile_step["env"]["ARKET_NATIVE_PREBUILT"], "1")
+                    self.assertEqual(compile_step["env"]["TARGET_NETWORK"], "${{ matrix.network }}")
+                    self.assertIn("test-signing.p12", compile_step["run"])
+                    self.assertNotRegex(compile_step["run"], r"npm ci|sdkmanager |rustup target add")
                 self.assertIn("verify-ci", package["steps"][-1]["run"])
 
     def test_portable_routes_do_not_claim_an_emulator(self):
@@ -101,10 +134,13 @@ class WorkflowTests(unittest.TestCase):
 
     def test_cross_uses_linux_chromium_and_no_native_artifacts(self):
         self.assertIn("cross", workflows.plan()["all"])
+        core = workflows.jobs("checks")["core"]
         for offline in (True, False):
             cross = job("cross", offline)
             self.assertEqual(cross["runs-on"], "ubuntu-24.04")
             self.assertNotIn("strategy", cross)
+            self.assertIn(cross["steps"][-1], core["steps"])
+            self.assertNotIn("scripts/forgejo/cross.sh", shell("core", offline))
             commands = shell("cross", offline)
             self.assertIn("npm ci", commands)
             self.assertIn("chromium.launch()", commands)

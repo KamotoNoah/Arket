@@ -89,6 +89,56 @@ function run(...args) {
   return spawnSync(process.execPath, [script, ...args], { env, encoding: "utf8" });
 }
 
+test("Android stages only matching prebuilt wallets and rebuilds locally by default", t => {
+  if (process.platform !== "linux" || spawnSync("rsync", ["--version"]).error)
+    return t.skip("Android staging requires Linux and rsync");
+  const root = mkdtempSync(join(tmpdir(), "arket-android-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  const stage = join(root, "native-android-source");
+  function put(path, contents) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, contents);
+  }
+  for (const file of [".gitignore", "package.json", "scripts/native-android.sh", "scripts/native-web.sh",
+    "scripts/artifact-root.mjs", "scripts/native-edition.mjs", "scripts/native-bootstrap.mjs",
+    "web/src/relay-url.ts", "web/src/treasury-pin.ts", "native/tauri.conf.json",
+    "native/cli/package.json", "native/cli/package-lock.json"])
+    put(join(repo, file), readFileSync(new URL("../" + file, import.meta.url)));
+  const wallet = join(repo, ".local/native-web");
+  for (const file of ["index.html", "connection.html", "assets/app.js", "exit-verify.wasm", "wasm_exec.js",
+    "licenses/AGPL-3.0-only.txt", "licenses/JS-NOTICES.txt"]) put(join(wallet, file), "wallet");
+  put(join(repo, "native/icons/icon.png"), "icon");
+  put(join(stage, ".local/native-web/assets/stale.js"), "stale");
+  const service = { ...identity, relays: android.relays };
+  const descriptor = write(join(repo, "descriptor.json"), service);
+  const prepared = run(descriptor, join(wallet, "service.json"));
+  assert.equal(prepared.status, 0, prepared.stderr);
+
+  // Stop at the first npm command, before installing the CLI or rebuilding the wallet.
+  function build(options, status = 42) {
+    const result = spawnSync("bash", ["-c", 'npm() { echo "$1 $2"; exit 42; }; source "$0"',
+      "scripts/native-android.sh", "--unsigned", descriptor], {
+      cwd: repo, encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: root, ARKET_ARTIFACTS: root, ANDROID_HOME: root, NDK_HOME: root, ...options },
+    });
+    assert.equal(result.status, status, result.stderr);
+    return result;
+  }
+  const ci = { ARKET_NATIVE_PREBUILT: "1", TARGET_NETWORK: identity.network };
+  assert.match(build(ci).stdout, /ci --prefix/);
+  assert.equal(readFileSync(join(stage, ".local/native-web/assets/app.js"), "utf8"), "wallet");
+  assert.equal(readFileSync(join(stage, "native/icons/icon.png"), "utf8"), "icon");
+  assert.equal(existsSync(join(stage, ".local/native-web/assets/stale.js")), false);
+  assert.match(build({ ...ci, TARGET_NETWORK: "mainnet" }, 1).stderr, /another Android network/);
+  write(descriptor, { ...service, coordinator: "other" });
+  assert.match(build(ci, 1).stderr, /does not match the Android service descriptor/);
+  write(descriptor, service);
+  rmSync(join(wallet, "wasm_exec.js"));
+  assert.match(build(ci, 1).stderr, /Missing prebuilt wallet file/);
+  assert.match(build().stdout, /run check:trade-consent/);
+});
+
 test("coordinated builds require aligned Mutinynet identity and usable route options", t => {
   const directory = mkdtempSync(join(tmpdir(), "arket-descriptors-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

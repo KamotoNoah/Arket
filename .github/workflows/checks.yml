@@ -1,9 +1,6 @@
 name: Release checks
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_call:
   workflow_dispatch:
 
@@ -112,6 +109,11 @@ jobs:
       - &chromium
         name: Install browser for acceptance
         run: npx playwright install --with-deps chromium
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Check Windows, macOS and iOS fixtures
+        run: bash scripts/forgejo/cross.sh
       - name: Check production Node dependencies
         run: npm audit --omit=dev
       - name: Vet Go code

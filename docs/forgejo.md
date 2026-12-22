@@ -45,7 +45,7 @@ For packages, prepare rustup, Rust, Cargo, rsync, librsvg (`rsvg-convert`) and t
 
 ## Windows, macOS and iOS
 
-These package profiles are opt-in. Run `python3 -B scripts/forgejo/run.py all-platforms --list` to see each stage. For a complete run, put the worker home, compiler caches, temporary directory and results on the build disk. Use a clean, single-use worker. The launcher runs one job at a time. For offline Windows and Apple jobs, prepare the public Cargo dependencies in the worker's `$HOME/.cargo`, including the pinned Arti sources for desktop builds. The launcher filters out the caller's `CARGO_HOME`.
+These Forgejo package profiles are opt-in. Both network editions remain available locally on all five platforms. The [GitHub release plan](setup.md#installed-app-packages) builds Windows, macOS and iOS for mainnet only. Run `python3 -B scripts/forgejo/run.py all-platforms --list` to see each stage. For a complete run, put the worker home, compiler caches, temporary directory and results on the build disk. Use a clean, single-use worker. The launcher runs one job at a time. For offline Windows and Apple jobs, prepare the public Cargo dependencies in the worker's `$HOME/.cargo`, including the pinned Arti sources for desktop builds. The launcher filters out the caller's `CARGO_HOME`.
 
 ```sh
 out=$(mktemp -d)
@@ -71,7 +71,7 @@ Keep the [native route](../.github/workflows/native-routes.yml) and [packaging](
 | Target | Where to verify it |
 | --- | --- |
 | Windows | A Windows desktop session with WebView2 for the shell, installer and registry checks. [Dockur Windows](https://github.com/dockur/windows) runs a Windows VM using KVM. Keep management ports private and the Docker socket outside jobs. |
-| macOS and iOS | One compatible Mac with [Xcode and the iOS Simulator](https://developer.apple.com/xcode/system-requirements/) can run both jobs in sequence. Check the mounted DMG and both WKWebViews there. Set `ENABLE_APPLE_BUILDS=true` in GitHub repository variables to include both platforms. |
+| macOS and iOS | One compatible Mac with [Xcode and the iOS Simulator](https://developer.apple.com/xcode/system-requirements/) can run both jobs in sequence. Check the mounted DMG and both WKWebViews there. GitHub enables both by default. Set `ENABLE_APPLE_BUILDS=false` to opt out. |
 
 For a small Windows worker, keep one offline, credential-free base disk on the HDD and use a disposable [QEMU overlay](https://www.qemu.org/docs/master/tools/qemu-img.html) per run. The overlay records changed blocks. A personal VM still exposes its files to the guest even with an overlay. Keep it separate from CI.
 

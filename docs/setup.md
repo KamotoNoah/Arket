@@ -117,7 +117,9 @@ See [How Arket works](README.md) for the system map, protocol and relay configur
 
 Use `npm run test:browser -- --list` to discover cases without starting the test services. For a focused run, pass a spec or title, for example `npm run test:browser -- web/test/bitcoin-recovery.spec.ts -g maturity`. The runner schedules independent cases across up to eight workers, sized to available CPU and memory. Cases using the shared coordinator run one at a time. Use `--workers=1` for a serial run. UI review captures default to one worker.
 
-The [Release checks workflow](../.github/workflows/checks.yml) runs six Playwright shards alongside the core tests. Each runner verifies the signed preview for the same commit and starts its own PostgreSQL database and relay. Shards use the verified files, including the admin helper, regardless of checkout timestamps. An incomplete preview fails the job. Standalone local runs still rebuild stale inputs and refresh the helper. The release bundle checks wait for every shard and the core tests to pass.
+[Quick checks](../.github/workflows/quick.yml) runs one Linux job for each pull request update and push to `main`. It verifies the SDK patch, runs type and boundary checks and exercises selected Node and Go tests. A newer update cancels the previous run for that ref. Use `Quick checks / quick` for branch protection if required.
+
+[Release checks](../.github/workflows/checks.yml) runs manually or as part of Installed apps. It runs six Playwright shards alongside the core tests. Each runner verifies the signed preview for the same commit and starts its own PostgreSQL database and relay. Shards use the verified files, including the admin helper, regardless of checkout timestamps. An incomplete preview fails the job. Standalone local runs still rebuild stale inputs and refresh the helper. The release bundle checks wait for every shard and the core tests to pass.
 
 To reproduce a shard after preparing the archive above, replace `1/6` with the shard from the failed job. Run one shard at a time on a given host because the fixtures bind fixed ports.
 
@@ -293,13 +295,28 @@ Monitor `/healthz` for process liveness and `/readyz` for a recent signed relay 
 
 ## Installed app packages
 
-Open the [Installed apps workflow](../.github/workflows/native.yml) in GitHub Actions, select **Run workflow** and choose one platform or `all`. By default, `all` builds the arm64 Android APK, Linux x86-64 executable tarball and Windows installer.
+Publishing a [release or prerelease](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release) starts [Installed apps](../.github/workflows/native.yml) for its tag. Editing release notes leaves the builds alone. To build before publication, or to build just one platform, select **Run workflow** and choose the ref and platform. The full release checks must pass before packaging.
 
-To include the macOS disk image and unsigned iPhone IPA (iOS 17+, requires signing), set the repository variable `ENABLE_APPLE_BUILDS` to `true` under **Settings → Secrets and variables → Actions → Variables**. This enables both Apple platforms for pull requests, pushes and manual runs. With Apple builds disabled, selecting `macos` or `ios` individually stops the run before qualification.
+| Platform | Download | Networks |
+| --- | --- | --- |
+| Linux x86-64 | Executable tarball | Mainnet and Mutinynet |
+| Android arm64 | Signed APK | Mainnet and Mutinynet |
+| Windows | NSIS installer | Mainnet |
+| macOS | Disk image | Mainnet |
+| iOS 17+ | Unsigned IPA, requires Apple signing | Mainnet |
 
-Each selected platform produces separate Mainnet and Mutinynet downloads. Each download includes the source commit, SHA-256 checksum, public key and a detached GPG signature for every file. [Configure signing and verify a download](signatures.md).
+All five platforms are enabled by default. Set the repository variable `ENABLE_APPLE_BUILDS=false` to omit both Apple builds. An explicit request for a disabled platform fails before qualification.
 
-Supply both workflow inputs as JSON objects keyed by `mainnet` and `mutinynet`. In `web_descriptor`, each value is that network’s public web service descriptor. In `descriptor`, each value is its native descriptor with the matching network, coordinator ID and service public key, externally reachable WSS Direct relays, and WSS Tor routes. For indexed fees, add the same public `treasuryDescriptor` from the release pin to both inputs. The runtime `/service.json` alone omits this field. For Android, configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Pull requests use disposable fixture keys and endpoints.
+Configure two public JSON objects under **Settings → Secrets and variables → Actions → Variables** for automatic publication. Manual runs take the equivalent inputs. Key each object by `mainnet` and `mutinynet`. A single-platform run for Windows, macOS or iOS only needs `mainnet`.
+
+| Repository variable | Manual input | Contents per network |
+| --- | --- | --- |
+| `ARKET_WEB_DESCRIPTORS` | `web_descriptor` | Public web service descriptor |
+| `ARKET_NATIVE_DESCRIPTORS` | `descriptor` | Matching network, coordinator ID and service public key, with externally reachable WSS Direct relays and WSS Tor routes |
+
+For indexed fees, include the same public `treasuryDescriptor` from the release pin in both inputs. The runtime `/service.json` alone omits this field. For Android, configure the secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Each platform uses the verified wallet assets for its network. The package jobs use Rust 1.97.0.
+
+Download the signed `arket-<network>-<platform>` artifacts from the Actions run. Each contains the package, source commit, SHA-256 checksum, public key and a detached GPG signature for every file. Attaching files to a GitHub release is a separate step. [Configure signing and verify a download](signatures.md).
 
 For local Android builds, install both SDK platforms used by the pinned Tauri toolchain. The library uses API 36 and the generated app uses API 37.
 
@@ -309,13 +326,9 @@ sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'plat
 
 ### Installed app checks
 
-The [Native Tor interruption workflow](../.github/workflows/native-routes.yml)
-runs the wallet shell on Windows and an Android emulator. Setting
-`ENABLE_APPLE_BUILDS` to `true` adds macOS and an iPhone simulator.
-It checks HTTPS and WebSocket traffic before and after cutting a
-local SOCKS proxy. Both must fail until the app switches back to Direct.
-The Android test uses an x86-64 debug APK and a temporary TLS certificate.
-Only the separate Installed apps release job needs the Android signing secrets.
+On publication, [Native Tor interruption](../.github/workflows/native-routes.yml) runs the Android emulator with an x86-64 debug APK. The core job runs Windows, macOS and iOS route fixtures in Linux Chromium with a mock native bridge. It checks HTTP and WebSocket traffic, the SOCKS interruption and recovery over Direct. These checks cannot detect OS WebView or simulator regressions.
+
+Run **Native Tor interruption** manually to test Windows WebView2, macOS WKWebView, the iPhone simulator and the Android emulator. The Apple opt-out also applies to these manual runs. The route checks use a temporary TLS certificate and never need Android signing secrets.
 
 For the Linux archive, keep `arket-desktop`, `arket-icon.png` and
 `install-links.sh` together. Run `bash install-links.sh` to register the

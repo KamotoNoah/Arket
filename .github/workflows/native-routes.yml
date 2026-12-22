@@ -1,19 +1,7 @@
 name: Native Tor interruption
 on:
   workflow_dispatch:
-  pull_request:
-    paths: &paths
-      - 'native/**'
-      - 'web/src/wallet/**'
-      - 'web/src/ConnectionChoice.tsx'
-      - 'web/public/assets/brand/fox.svg'
-      - 'scripts/native-*'
-      - 'server/go.mod'
-      - '.github/workflows/native*.yml'
-      - '.github/actions/native-cache/**'
-  push:
-    branches: [main]
-    paths: *paths
+  workflow_call:
 permissions:
   contents: read
 
@@ -22,7 +10,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(vars.ENABLE_APPLE_BUILDS == 'true' && '["windows","macos","ios","android"]' || '["windows","android"]') }}
+        # Published builds run the desktop/iPhone fixtures in the Linux core job.
+        # Manual runs exercise the real WebViews on all enabled platforms.
+        platform: >-
+          ${{ fromJSON(
+            github.event_name == 'release' && '["android"]' ||
+            vars.ENABLE_APPLE_BUILDS == 'false' && '["windows","android"]' ||
+            '["windows","macos","ios","android"]'
+          ) }}
     runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || matrix.platform == 'android' && 'ubuntu-24.04' || 'macos-15' }}
     timeout-minutes: 50
     env:

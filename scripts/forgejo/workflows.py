@@ -6,11 +6,12 @@ from pathlib import Path
 import yaml
 from routes import route_job
 
-from native import cross_job, find_step, native_job
+from native import cross_job, find_step, native_job, networks
 
 ACTIONS = Path(".github/actions")
 WORKFLOWS = Path(".github/workflows")
 SIGN = "python3 .github/actions/signed-artifact/signatures.py"
+CROSS_CHECK = "Check Windows, macOS and iOS fixtures"
 OFFLINE_ONLY_EXCLUSIONS = {"Check production Node dependencies", "Check Go dependencies"}
 
 
@@ -32,10 +33,10 @@ def shards():
 def plan():
     workers = ["core", *(f"playwright-{s.split('/')[0]}" for s in shards())]
     checks = ["build", *workers, "acceptance"]
-    native = jobs("native")["assets"]["strategy"]["matrix"]["network"]
+    editions = networks(jobs("native"))
 
     def builds(*platforms):
-        return [f"{phase}-{network}" for network in native for phase in ("assets", *platforms)]
+        return [f"{phase}-{network}" for network in editions for phase in ("assets", *platforms)]
 
     packages = builds("linux", "android")
     return {
@@ -84,7 +85,7 @@ def select(phase, offline):
                 core["steps"][0],
                 find_step(core, "Install dependencies"),
                 find_step(core, "Install browser for acceptance"),
-                {"name": "Check Windows, macOS and iOS fixtures", "run": "bash scripts/forgejo/cross.sh"},
+                find_step(core, CROSS_CHECK),
             ],
         }
     if phase == "fast":
@@ -111,6 +112,9 @@ def select(phase, offline):
         return job
 
     job = jobs("checks")[name]
+    if phase == "core":
+        # The standalone cross stage runs these probes in its own worker.
+        job["steps"].remove(find_step(job, CROSS_CHECK))
     if name == "playwright":
         matrix = job["strategy"]["matrix"]
         matrix["shard"] = [matrix["shard"][int(part) - 1]]

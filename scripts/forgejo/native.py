@@ -1,6 +1,15 @@
 """Select one Linux-hosted native.yml build, using only its disposable credentials."""
 
 
+def networks(jobs):
+    # The GitHub release matrix filters editions per platform. Forgejo builds
+    # every edition that the Android signer supports, on every platform.
+    names = jobs["sign-android"]["strategy"]["matrix"]["network"]
+    if not isinstance(names, list) or sorted(names) != ["mainnet", "mutinynet"]:
+        raise ValueError("Review the native.yml signing networks")
+    return names
+
+
 def find_step(job, marker):
     matches = [step for step in job["steps"] if step.get("name") == marker or marker in step.get("run", "")]
     if len(matches) != 1:
@@ -24,19 +33,19 @@ def native_job(jobs, phase, network):
     if phase not in ("assets", "linux", "android"):
         raise ValueError(f"Unsupported native phase: {phase}")
     job = jobs["assets" if phase == "assets" else "packages"]
-    matrix = job["strategy"]["matrix"]
-    if network not in matrix["network"]:
+    if network not in networks(jobs):
         raise ValueError(f"Unsupported native network: {network}")
-    matrix["network"] = [network]
+    job["strategy"]["matrix"] = {"network": [network]}
     if phase == "assets":
         build = find_step(job, "prepare_native_web ")
         del build["env"]["WEB_DESCRIPTOR"], build["env"]["DESCRIPTOR"]
         use_installed_tools(build, "sudo apt-get update", "sudo apt-get install ")
     else:
-        matrix["platform"] = [phase]
+        job["strategy"]["matrix"]["platform"] = [phase]
         steps = job["steps"]
+        steps.remove(find_step(job, "Install pinned Rust"))
         steps.remove(find_step(job, "Prepare Linux build dependencies"))
-        # The manual unsigned-APK transfer has no place in a push build.
+        # The unsigned APK belongs only to the release signer.
         steps[:] = [
             step
             for step in steps
@@ -47,18 +56,18 @@ def native_job(jobs, phase, network):
                 "matrix.platform == 'windows'",
                 "matrix.platform == 'macos'",
                 "matrix.platform == 'windows' || matrix.platform == 'macos'",
-                "github.event_name == 'workflow_dispatch' && matrix.platform == 'android'",
             }
+            and not (
+                step.get("uses") == "./.github/actions/signed-artifact"
+                and step["with"]["name"].startswith("unsigned-android-")
+            )
         ]
         linux = find_step(job, "build_linux_desktop")
         android = find_step(job, "Build and check Android APK")
         # Retain the GitHub digest and signature steps for local CI candidates.
         record, publish = steps[-2:]
         for step in (record, publish):
-            if (
-                step.pop("if", None)
-                != "github.event_name == 'workflow_dispatch' && matrix.platform != 'android'"
-            ):
+            if step.pop("if", None) != "matrix.platform != 'android'":
                 raise ValueError("Review native.yml package collection")
         if phase == "linux":
             steps.remove(android)
@@ -90,7 +99,7 @@ def native_job(jobs, phase, network):
 
 def cross_job(jobs, phase, network):
     """Share the signed wallet and edition setup, then cross-compile on Linux."""
-    if network not in jobs["assets"]["strategy"]["matrix"]["network"]:
+    if network not in networks(jobs):
         raise ValueError(f"Unsupported native network: {network}")
     platform = "macos" if phase == "macobj" else phase
     job = jobs["packages"]

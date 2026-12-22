@@ -21,18 +21,23 @@ copy_build_source() {
     --exclude='.*' --include='/web/src/**.mts' --exclude-from="$source/.gitignore" "$source/" "$stage/"
 }
 
-# Source from a native build. Installed apps ship the same validated frontend.
-prepare_native_web() {
+# Both a local build and a verified CI wallet need a clean native project.
+stage_native_source() {
   local bootstrap=$1 source_dir=$2
   mkdir -p "$source_dir/.local/native-web" "$artifacts/native-cargo" "$artifacts/native-target" "$artifacts/tmp"
   export TMPDIR="$artifacts/tmp" GOTMPDIR="$artifacts/tmp" GOCACHE="$artifacts/go-build-cache" GOMODCACHE="$artifacts/go-mod-cache"
   export npm_config_cache="$artifacts/npm-cache" CARGO_HOME="$artifacts/native-cargo" CARGO_TARGET_DIR="$artifacts/native-target"
   copy_build_source "$repo" "$source_dir"
+  cd "$source_dir"
+  node scripts/native-bootstrap.mjs "$bootstrap" .local/native-service.json
+}
+
+prepare_native_web() {
+  local source_dir=$2
+  stage_native_source "$1" "$source_dir"
   local modules="$artifacts/node_modules"
   if [[ ! -d "$modules" ]]; then modules="$repo/node_modules"; fi
   ln -sfn "${ARKET_NATIVE_NODE_MODULES:-$modules}" "$source_dir/node_modules"
-  cd "$source_dir"
-  node scripts/native-bootstrap.mjs "$bootstrap" .local/native-service.json
   npm run check:trade-consent
   bash scripts/build-exit.sh
   local backup_auth_relays

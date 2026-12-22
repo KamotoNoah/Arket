@@ -1,89 +1,59 @@
 name: Installed apps
 on:
-  pull_request:
-    paths: &packaging
-      - 'native/**'
-      - '!native/tests/**'
-      - '.gitignore'
-      - 'patches/*.tgz'
-      - 'scripts/native-*'
-      - 'scripts/artifact-root.mjs'
-      - 'scripts/package-js-notices.mjs'
-      - 'server/cmd/exitverify/**'
-      - 'server/internal/bitcoin/**'
-      - 'server/internal/deployment/**'
-      - 'server/go.mod'
-      - 'server/go.sum'
-      - 'scripts/build-exit.sh'
-      - 'scripts/build-android-arti.sh'
-      - 'package*.json'
-      - 'web/vite.config.ts'
-      - 'web/module-workers.ts'
-      - 'web/public/assets/brand/fox.svg'
-      - 'web/src/connection.tsx'
-      - 'web/src/ConnectionChoice.tsx'
-      - 'web/src/deployment.ts'
-      - 'web/src/installed*.ts'
-      - 'web/src/relay-*.ts'
-      - 'web/src/release.ts'
-      - 'web/src/tor-capability.ts'
-      - 'web/src/treasury-pin.ts'
-      - '.github/workflows/native.yml'
-      - '.github/actions/signed-artifact/**'
-      - '.github/actions/verifier-cache/**'
-      - '.github/actions/native-cache/**'
-  push:
-    branches: [main]
-    paths: *packaging
+  # Published covers stable releases and prereleases, including drafts made public.
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       platform:
-        description: Choose an enabled platform or all enabled platforms. macOS and iOS require ENABLE_APPLE_BUILDS=true.
+        description: Build one platform or all enabled platforms. Windows, macOS and iOS are mainnet only.
         type: choice
         options: [all, android, linux, windows, macos, ios]
         default: all
       web_descriptor:
-        description: JSON object keyed by mainnet and mutinynet with public web service descriptors and any treasuryDescriptor
+        description: Public web descriptors keyed by the selected networks, including any treasuryDescriptor
         required: true
       descriptor:
-        description: JSON object keyed by mainnet and mutinynet containing each native descriptor
+        description: Native descriptors keyed by the selected networks
         required: true
 permissions:
   contents: read
 
 jobs:
   validate-platform:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    outputs:
+      networks: ${{ steps.plan.outputs.networks }}
+      packages: ${{ steps.plan.outputs.packages }}
+      android: ${{ steps.plan.outputs.android }}
     steps:
-      - name: Check the selected platform before qualification
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.22.1'
+      - name: Check release descriptors and select packages before qualification
+        id: plan
         env:
-          PLATFORM: ${{ inputs.platform }}
-          APPLE_ENABLED: ${{ vars.ENABLE_APPLE_BUILDS == 'true' }}
-        run: |
-          case "$PLATFORM" in
-            all|android|linux|windows) ;;
-            macos|ios)
-              if [[ "$APPLE_ENABLED" != true ]]; then
-                echo "::error::Set the repository variable ENABLE_APPLE_BUILDS to true to build $PLATFORM."
-                exit 1
-              fi
-              ;;
-            *)
-              echo "::error::Unknown platform"
-              exit 1
-              ;;
-          esac
+          PLATFORM: ${{ inputs.platform || 'all' }}
+          ENABLE_APPLE_BUILDS: ${{ vars.ENABLE_APPLE_BUILDS }}
+          WEB_DESCRIPTOR: &web ${{ inputs.web_descriptor || vars.ARKET_WEB_DESCRIPTORS }}
+          DESCRIPTOR: &native ${{ inputs.descriptor || vars.ARKET_NATIVE_DESCRIPTORS }}
+        run: node scripts/native-plan.mjs
+  routes:
+    needs: validate-platform
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/native-routes.yml
   qualify:
     needs: validate-platform
     uses: ./.github/workflows/checks.yml
   assets:
-    needs: qualify
-    if: always() && !cancelled() && (needs.qualify.result == 'success' || github.event_name != 'workflow_dispatch')
+    needs: [validate-platform, qualify]
     strategy:
       fail-fast: false
       matrix:
-        network: [mainnet, mutinynet]
+        network: ${{ fromJSON(needs.validate-platform.outputs.networks) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -98,18 +68,18 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: server/go.mod
-          cache: ${{ github.event_name != 'workflow_dispatch' }}
+          cache: false
           cache-dependency-path: |
             server/go.mod
             server/go.sum
             scripts/build-exit.sh
       - env:
           NETWORK: ${{ matrix.network }}
-          WEB_DESCRIPTOR: ${{ inputs.web_descriptor }}
-          DESCRIPTOR: ${{ inputs.descriptor }}
+          WEB_DESCRIPTOR: *web
+          DESCRIPTOR: *native
         run: |
-          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
-            # Disposable descriptor for build verification on pull requests and main.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # Only the local Forgejo adapter runs this step as a push.
             DESCRIPTOR=$(node -e 'const route=["wss://relay.example.test/"]; console.log(JSON.stringify({network:process.env.NETWORK,coordinator:"arket-ci",service:"a".repeat(64),relays:route,torRelays:route}))')
             WEB_DESCRIPTOR=$DESCRIPTOR
           else
@@ -139,19 +109,14 @@ jobs:
           retention-days: 1
           directory: ${{ runner.temp }}/assets
   packages:
-    needs: assets
-    # Pushes and pull requests intentionally skip the upstream release qualification.
-    if: ${{ !cancelled() && needs.assets.result == 'success' }}
+    needs: [validate-platform, assets, routes]
+    if: >-
+      !cancelled() && needs.assets.result == 'success' &&
+      (needs.routes.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && needs.routes.result == 'skipped'))
     strategy:
       fail-fast: false
-      matrix:
-        network: [mainnet, mutinynet]
-        platform: &platforms >-
-          ${{ fromJSON(
-            github.event_name == 'workflow_dispatch' && inputs.platform != 'all' && format('["{0}"]', inputs.platform) ||
-            vars.ENABLE_APPLE_BUILDS == 'true' && '["windows","macos","ios","android","linux"]' ||
-            '["windows","android","linux"]'
-          ) }}
+      matrix: ${{ fromJSON(needs.validate-platform.outputs.packages) }}
     runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || (matrix.platform == 'android' || matrix.platform == 'linux') && 'ubuntu-24.04' || 'macos-15' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -205,12 +170,14 @@ jobs:
         with:
           node-version: '24.22.1'
           cache: ${{ (matrix.platform == 'windows' || matrix.platform == 'macos' || matrix.platform == 'android') && 'npm' || '' }}
-          cache-dependency-path: ${{ matrix.platform == 'android' && '**/package-lock.json' || 'native/cli/package-lock.json' }}
-      - uses: ./.github/actions/native-cache
-        if: github.event_name != 'workflow_dispatch'
-        with:
-          platform: ${{ matrix.platform }}
-          build: package
+          cache-dependency-path: native/cli/package-lock.json
+      - name: Install pinned Rust
+        shell: bash
+        run: |
+          version=1.97.0
+          rustup toolchain install "$version" --profile minimal --no-self-update
+          rustc +"$version" --version
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
       - name: Configure native edition
         if: matrix.platform != 'android'
         shell: bash
@@ -245,33 +212,25 @@ jobs:
           source scripts/native-web.sh
           build_linux_desktop
           tar --owner=0 --group=0 --numeric-owner -czf arket-linux.tar.gz -C native/target/release arket-desktop arket-icon.png install-links.sh
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        if: matrix.platform == 'android'
-        with:
-          go-version-file: server/go.mod
-          cache: ${{ github.event_name != 'workflow_dispatch' }}
-          cache-dependency-path: |
-            server/go.mod
-            server/go.sum
-            scripts/build-exit.sh
       - name: Build and check Android APK
         if: matrix.platform == 'android'
+        env:
+          ARKET_NATIVE_PREBUILT: '1'
+          TARGET_NETWORK: ${{ matrix.network }}
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64" NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           # The Tauri library compiles against API 36 and its generated app against API 37.
           sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
           rustup target add aarch64-linux-android
-          npm ci
-          export ARKET_NATIVE_NODE_MODULES="$PWD/node_modules"
           bash scripts/build-android-arti.sh
           export ARKET_ANDROID_ARTI="$ARKET_ARTIFACTS/native-android/arti"
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
             bash scripts/native-android.sh --unsigned .local/native-web/service.json
             mkdir "$RUNNER_TEMP/unsigned"
             mv "$ARKET_ARTIFACTS/native-android/arket-arm64-unsigned.apk" "$RUNNER_TEMP/unsigned/"
           else
-            # Exercise signing with a disposable key on pull requests and pushes.
+            # Exercise signing with a disposable key in the local Forgejo job.
             key="$RUNNER_TEMP/test-signing.p12"
             umask 077
             trap 'rm -f "$key"' EXIT
@@ -279,7 +238,7 @@ jobs:
             PASSWORD="$PASSWORD" keytool -genkeypair -keystore "$key" -storetype PKCS12 -alias arket -storepass:env PASSWORD -keypass:env PASSWORD -keyalg RSA -dname CN=CI
             bash scripts/native-android.sh .local/native-web/service.json "$key" <<< "$PASSWORD"
           fi
-      - if: github.event_name == 'workflow_dispatch' && matrix.platform == 'android'
+      - if: matrix.platform == 'android'
         uses: ./.github/actions/signed-artifact
         with:
           mode: ci
@@ -329,7 +288,7 @@ jobs:
       - if: matrix.platform == 'ios'
         run: bash scripts/native-ios.sh
       - name: Record the qualified source and installed package digest
-        if: github.event_name == 'workflow_dispatch' && matrix.platform != 'android'
+        if: matrix.platform != 'android'
         shell: bash
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
@@ -351,7 +310,7 @@ jobs:
           (package.parent / "COMMIT").write_bytes((os.environ["GITHUB_SHA"] + "\n").encode())
           (package.parent / "SHA256SUMS").write_bytes(f"{digest}  {package.name}\n".encode())
           PYTHON
-      - if: github.event_name == 'workflow_dispatch' && matrix.platform != 'android'
+      - if: matrix.platform != 'android'
         uses: ./.github/actions/signed-artifact
         with:
           mode: ci
@@ -359,8 +318,10 @@ jobs:
           retention-days: 1
           directory: packages
   sign-android:
-    needs: packages
-    if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android')
+    needs: [validate-platform, packages]
+    if: >-
+      !cancelled() && needs.packages.result == 'success' &&
+      needs.validate-platform.outputs.android == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -417,18 +378,16 @@ jobs:
           retention-days: 1
           directory: ${{ runner.temp }}/packages
   sign-packages:
-    needs: [packages, sign-android]
+    needs: [validate-platform, packages, sign-android]
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && needs.packages.result == 'success' &&
+      !cancelled() && needs.packages.result == 'success' &&
       (needs.sign-android.result == 'success' ||
-       (inputs.platform != 'all' && inputs.platform != 'android' && needs.sign-android.result == 'skipped'))
+       (needs.validate-platform.outputs.android == 'false' && needs.sign-android.result == 'skipped'))
     runs-on: ubuntu-24.04
     environment: release-signing
     strategy:
       fail-fast: false
-      matrix:
-        network: [mainnet, mutinynet]
-        platform: *platforms
+      matrix: ${{ fromJSON(needs.validate-platform.outputs.packages) }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with: *helper

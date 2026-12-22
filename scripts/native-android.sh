@@ -28,8 +28,30 @@ if [[ -n "$arti" ]] && ! verify_native_paths "$arti" "$artifacts/android-arti-so
   echo 'Rebuild ARKET_ANDROID_ARTI with bash scripts/build-android-arti.sh.' >&2
   exit 1
 fi
-prepare_native_web "$bootstrap" "$source_dir"
+if [[ ${ARKET_NATIVE_PREBUILT:-} == 1 ]]; then
+  # The workflow verifies the signed archive before extracting it. These
+  # ignored directories must replace even same-size files from a prior build.
+  stage_native_source "$bootstrap" "$source_dir"
+  for tree in .local/native-web native/icons; do
+    if [[ -L $tree || -n $(find "$repo/$tree" -type l -print -quit) ]]; then
+      echo "Unexpected symlink in prebuilt $tree." >&2; exit 1
+    fi
+    rsync -ac --delete "$repo/$tree/" "$tree/"
+  done
+  cmp -s .local/native-service.json .local/native-web/service.json || {
+    echo 'Prebuilt wallet does not match the Android service descriptor.' >&2; exit 1
+  }
+  for file in .local/native-web/{index.html,connection.html,exit-verify.wasm,wasm_exec.js,licenses/AGPL-3.0-only.txt,licenses/JS-NOTICES.txt} native/icons/icon.png; do
+    [[ -s $file ]] || { echo "Missing prebuilt wallet file: $file" >&2; exit 1; }
+  done
+  test ! -e .local/native-web/trade-lab.html
+else
+  prepare_native_web "$bootstrap" "$source_dir"
+fi
 network=$(node -p 'require("./.local/native-service.json").network')
+if [[ ${ARKET_NATIVE_PREBUILT:-} == 1 && ${TARGET_NETWORK:-$network} != "$network" ]]; then
+  echo 'Prebuilt wallet belongs to another Android network.' >&2; exit 1
+fi
 node scripts/native-edition.mjs "$network" android
 if [[ -z "$arti" ]] && node -e 'process.exit(require("./.local/native-service.json").torRelays?.length ? 0 : 1)'; then
   echo 'Installed Tor routes require the bundled Arti executable.' >&2; exit 1
