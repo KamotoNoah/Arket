@@ -5,6 +5,8 @@ import sys
 import zlib
 from pathlib import Path
 
+from server import ONION
+
 platform = sys.argv[1]
 native = Path("native")
 fixture = native / "tests/route"
@@ -12,9 +14,9 @@ fixture = native / "tests/route"
 host = "10.0.2.2" if platform == "android" else "route.arket.test"
 web = native / "ios/WebApp" if platform == "ios" else Path(".local/native-web")
 web.mkdir(parents=True, exist_ok=True)
-if platform == "android":
-    routes = [f"wss://{host}:19650/"]
-    (web / "service.json").write_text(json.dumps({"relays": routes, "torRelays": routes}))
+(web / "service.json").write_text(json.dumps({
+    "relays": [f"wss://{host}:19650/"], "torRelays": [f"ws://{ONION}/relay"],
+}))
 for name in ["connection.html", "index.html"]:
     (web / name).write_text(
         '<!doctype html><title>Arket route regression</title>'
@@ -23,7 +25,7 @@ for name in ["connection.html", "index.html"]:
 for name in ["diagnostics.js", "page.js", "probe.js"]:
     script = (fixture / name).read_text(encoding="utf-8").replace("route.arket.test", host)
     (web / name).write_text(script, encoding="utf-8")
-config = native / ("tauri.linux.conf.json" if platform == "linux" else "tauri.conf.json")
+config = native / "tauri.conf.json"
 doc = json.loads(config.read_text())
 csp = doc["app"]["security"]["csp"].replace("connect-src ", f"connect-src https://{host}:19650 ")
 if platform == "ios":

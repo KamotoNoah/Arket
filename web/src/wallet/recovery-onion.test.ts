@@ -2,12 +2,11 @@ import assert from "node:assert/strict";
 import {registerHooks} from "node:module";
 import {test} from "node:test";
 import {setImmediate as settle} from "node:timers/promises";
-import {SimplePool} from "nostr-tools/pool";
+import {AbstractSimplePool} from "nostr-tools/pool";
 import {generateSecretKey} from "nostr-tools/pure";
 import {RecoveryFailure} from "./types";
 
-// Model the native build flag and Android shell signal in this test realm.
-// Android permits WSS onions over Tor but has no plain WS capability.
+// Model the native build flag and the proxied shell signal in this test realm.
 const native=registerHooks({load(url,context,next){
   const loaded=next(url,context);
   if(url.endsWith("/tor-capability.ts"))
@@ -20,7 +19,7 @@ const {onionRelayRoundTrip}=await import("../relay-route");
 native.deregister();
 Reflect.deleteProperty(globalThis,"arketTorRoute");
 
-test("Android WSS onion backups get the onion dial, ACK and read budgets without enabling plain WS",async t=>{
+test("WSS onion backups get the onion dial, ACK and read budgets",async t=>{
   t.mock.timers.enable({apis:["Date","setTimeout"],now:10000});
   const onion="wss://"+"b".repeat(56)+".onion/relay",direct="wss://direct.invalid/relay";
   const key=generateSecretKey();
@@ -28,7 +27,7 @@ test("Android WSS onion backups get the onion dial, ACK and read budgets without
   const onionOnly=new RecoveryReplicas([onion,onion.replace("bbbb","cccc")],key);
   t.after(()=>{replicas.close();onionOnly.close();key.fill(0);});
   const opened=new Map<string,{connectionTimeout?:number;publishTimeout:number}>();
-  t.mock.method(SimplePool.prototype,"ensureRelay",async(url:string,options?:{connectionTimeout?:number})=>{
+  t.mock.method(AbstractSimplePool.prototype,"ensureRelay",async(url:string,options?:{connectionTimeout?:number})=>{
     const relay={connectionTimeout:options?.connectionTimeout,publishTimeout:4400,
       subscribe:(_filters:unknown,handlers:{oneose:()=>void})=>{
         const delayed=setTimeout(handlers.oneose,6000);
@@ -37,8 +36,6 @@ test("Android WSS onion backups get the onion dial, ACK and read budgets without
     opened.set(url,relay);
     return relay;
   });
-  await assert.rejects(replicas.pool.ensureRelay(onion.replace("wss:","ws:")),/requires Tor mode/);
-  assert.equal(opened.size,0);
   const slow=onionOnly.readHead("fixture");
   const normal=assert.rejects(replicas.readHead("fixture"),RecoveryFailure);
   await settle();

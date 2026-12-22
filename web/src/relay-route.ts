@@ -1,15 +1,42 @@
-import { nativeOnionWebSocket, nativeTor } from "./tor-capability";
+import { nativeTor } from "./tor-capability";
 import { onionHost } from "./relay-url";
-import { SimplePool } from "nostr-tools/pool";
+import { OnionSocket, onionWebSocket, type RelayPurpose } from "./onion-socket";
+import { AbstractSimplePool } from "nostr-tools/pool";
+import type { AbstractRelay } from "nostr-tools/abstract-relay";
+import { verifyEvent } from "nostr-tools/pure";
 import { normalizeURL } from "nostr-tools/utils";
 
-export const onionWebSocket = (url: URL) => url.protocol === "ws:" && /^[a-z2-7]{56}\.onion$/.test(url.hostname);
 export const onionRelayRoundTrip = 15000;
 
-export class WalletRelayPool extends SimplePool {
+// Key by relay instance, since the coordinator and authenticated backups may
+// intentionally use separate sockets to the same URL.
+const sockets = new WeakMap<AbstractRelay,OnionSocket>();
+export function sendRelayFrame(relay:AbstractRelay, text:string, signal?:AbortSignal) {
+  return sockets.get(relay)?.write(text,signal) ?? relay.send(text);
+}
+
+export class WalletRelayPool extends AbstractSimplePool {
   private retired = new WeakSet<object>();
 
-  override async ensureRelay(url: string, options?: Parameters<SimplePool["ensureRelay"]>[1]) {
+  constructor(purpose: RelayPurpose = "coordinator", socket = WebSocket) {
+    super({
+      verifyEvent, maxWaitForConnection:3000, enablePing:false, enableReconnect:false,
+      websocketImplementation: nativeTor ? new Proxy(socket, {
+        construct: (target, args) => {
+          const address = args[0];
+          if (new URL(address).protocol === "wss:") return Reflect.construct(target,args);
+          // nostr-tools registers the normalized relay before dialing it.
+          const relay = this.relays.get(address);
+          if (!relay) throw new Error("Missing onion relay.");
+          const connection = new OnionSocket(address,purpose);
+          sockets.set(relay,connection);
+          return connection;
+        },
+      }) : socket,
+    });
+  }
+
+  override async ensureRelay(url: string, options?: Parameters<AbstractSimplePool["ensureRelay"]>[1]) {
     const address = normalizeURL(url);
     const route = new URL(address);
     const onion = onionHost(route.hostname);
@@ -20,8 +47,8 @@ export class WalletRelayPool extends SimplePool {
       if (!nativeTor && !onionHost(origin?.hostname ?? ""))
         throw new Error("This onion relay requires Tor mode.");
       const sameOnionSite = origin?.protocol === "http:" && origin.host === route.host;
-      if (route.protocol === "ws:" && !nativeOnionWebSocket && !sameOnionSite)
-        throw new Error("This onion relay requires Tor mode in the Linux app.");
+      if (route.protocol === "ws:" && !sameOnionSite && !(nativeTor && onionWebSocket(route)))
+        throw new Error("This onion relay requires Tor mode in the installed app.");
       options = { ...options, connectionTimeout: Math.max(options?.connectionTimeout ?? 0, 20000) };
     }
 

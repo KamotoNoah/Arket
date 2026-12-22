@@ -6,9 +6,10 @@ import {finalizeEvent,generateSecretKey,getPublicKey,verifyEvent,type Event} fro
 import {createRumor,createSeal} from "nostr-tools/nip59";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
 import type {SimplePool} from "nostr-tools/pool";
-import {nativeOnionWebSocket,nativeTor} from "./tor-capability";
-import {onionHost} from "./relay-url";
-import {onionWebSocket,WalletRelayPool} from "./relay-route";
+import {nativeTor} from "./tor-capability";
+import {loopbackHost,onionHost,parseRelayURL,relayKey} from "./relay-url";
+import {onionWebSocket} from "./onion-socket";
+import {sendRelayFrame,WalletRelayPool} from "./relay-route";
 import {normalizeURL} from "nostr-tools/utils";
 import {sha256} from "@noble/hashes/sha2.js";
 import {gzipSync} from "fflate";
@@ -363,7 +364,7 @@ export class CoordinatorChannel{
  private writeBytes=0;
  private pendingBytes=0;
  private assembly=new ServiceAssembly();private stop?:ReturnType<typeof relayHints>;private closed=false;session?:string;
- constructor(readonly connection:ServiceConnection,readonly pool:SimplePool=new WalletRelayPool({enablePing:false,enableReconnect:false}),private readonly ownsPool=true,torRoute?:(ready:boolean)=>void){
+ constructor(readonly connection:ServiceConnection,readonly pool:SimplePool=new WalletRelayPool(),private readonly ownsPool=true,torRoute?:(ready:boolean)=>void){
   if(releaseIdentity)requireReleaseIdentity(connection,releaseIdentity);
   if(connection.network!==NETWORK||connection.coordinator!==COORDINATOR||!/^[0-9a-f]{64}$/.test(connection.service)||connection.relays.length<1||connection.relays.length>3)throw new Error("Invalid service connection.");
   for(const url of connection.relays){
@@ -510,7 +511,7 @@ export class CoordinatorChannel{
   route.frames++;this.writeBytes+=bytes;
   const started=performance.now();
   let submitted:Promise<void>;
-  try{signal.throwIfAborted();submitted=relay.send(encoded);}catch(error){submitted=Promise.reject(error);}
+  try{signal.throwIfAborted();submitted=sendRelayFrame(relay,encoded,signal);}catch(error){submitted=Promise.reject(error);}
   const write=submitted.finally(()=>{
    timings.serviceWriteMs+=performance.now()-started;
    route.frames--;this.writeBytes-=bytes;
@@ -675,14 +676,13 @@ export class CoordinatorChannel{
 
  close(){this.closed=true;noteServiceRelayActivity(this.connection.relays,0);for(const stop of this.hints.values())stop();this.hints.clear();this.stop?.();this.secret.fill(0);for(const p of this.pending.values()){this.finish(p.probe,"closed");p.abort.abort();p.reject(new Error("Service session closed."));}this.pending.clear();this.assembly.clear();if(this.ownsPool)this.pool.destroy();}
 }
-export async function fetchServiceConnection(base:string,proxiedTor=false,allowOnion=nativeOnionWebSocket,signal?:AbortSignal):Promise<ServiceConnection>{
+export async function fetchServiceConnection(base:string,proxiedTor=false,signal?:AbortSignal):Promise<ServiceConnection>{
  const descriptor=new URL("/service.json",base);
  const data=await (webRelease?releaseDescriptor(base,webRelease,signal):readServiceMetadata(descriptor,signal));
  if(!data||!Array.isArray(data.relays)||data.relays.length>3||data.relays.some((url:unknown)=>typeof url!=="string"))
    throw new Error("The coordinator has invalid relay routes.");
  const {torRelays,...config}=data as ServiceConnection&{torRelays?:string[]};
  const onionOrigin=onionHost(descriptor.hostname);
- const tor=proxiedTor||onionOrigin;
  const localRelay=descriptor.protocol==="https:"||descriptor.protocol==="http:"?new URL("/relay",descriptor.origin.replace(/^http/,"ws")).href:undefined;
  const routes=config.relays.map(relay=>{
    if(!relay.startsWith("/"))return relay;
@@ -690,22 +690,24 @@ export async function fetchServiceConnection(base:string,proxiedTor=false,allowO
    return new URL(relay,localRelay).href;
  });
  if(config.expirationRelays)config.expirationRelays=config.expirationRelays.map(url=>url==="/relay"&&localRelay?localRelay:new URL(url).href);
- if(proxiedTor&&torRelays?.length){
-   if(torRelays.length>3)throw new Error("Too many installed Tor relays.");
+ if(proxiedTor){
+   if(!Array.isArray(torRelays)||!torRelays.length||torRelays.length>3)
+     throw new Error("Configure one to three installed Tor relays.");
+   const seen=new Set<string>();
    config.relays=torRelays.map(value=>{
-     const route=new URL(value);
-     if(!(route.protocol==="wss:"||allowOnion&&onionWebSocket(route))||route.username||route.password||route.search||route.hash)
-       throw new Error("Use WSS or an onion WebSocket supported by this Tor app for coordinator relays.");
+     const route=parseRelayURL(value),key=relayKey(route);
+     if(seen.has(key)||loopbackHost(route.hostname)||!(route.protocol==="wss:"||onionWebSocket(route)))
+       throw new Error("Use distinct WSS or v3 onion WebSocket addresses for installed Tor relays.");
+     seen.add(key);
      return route.href;
    });
    return config;
  }
  const isOnion=(route:string)=>onionHost(new URL(route).hostname);
- if(tor){
+ if(onionOrigin){
    // An onion origin does not prove that the browser proxies clearnet too.
-   // Only a shell that has committed its proxy can mix both route types.
-   const priority=(route:string)=>onionOrigin&&route===localRelay?0:isOnion(route)?1:2;
-   config.relays=[...new Set(routes.filter(route=>proxiedTor||isOnion(route)))].sort((a,b)=>priority(a)-priority(b));
+   const priority=(route:string)=>route===localRelay?0:1;
+   config.relays=[...new Set(routes.filter(isOnion))].sort((a,b)=>priority(a)-priority(b));
  }else{
    config.relays=routes.filter(route=>!isOnion(route));
  }
@@ -716,13 +718,13 @@ export async function fetchServiceConnection(base:string,proxiedTor=false,allowO
 // supply recovery routes or prevent a retry from reading corrected metadata.
 let active: {abort:AbortController; ready:Promise<CoordinatorChannel>; channel?:CoordinatorChannel} | undefined;
 let currentPool:SimplePool|undefined;
-export function coordinatorPool(){return currentPool??=new WalletRelayPool({enablePing:false,enableReconnect:false});}
+export function coordinatorPool(){return currentPool??=new WalletRelayPool();}
 export const defaultCoordinatorRelay=()=>active?.channel?.connection.relays[0];
 export function coordinator(torRoute?:(ready:boolean)=>void):Promise<CoordinatorChannel>{
  if(active)return active.ready;
  const abort=new AbortController();
  // WebViews with custom protocols can serialize their origin as "null".
- const ready=fetchServiceConnection(globalThis.location.href,nativeTor,nativeOnionWebSocket,abort.signal).then(config=>{
+ const ready=fetchServiceConnection(globalThis.location.href,nativeTor,abort.signal).then(config=>{
    if(active?.abort!==abort)throw new Error("Service session closed.");
    const pool=coordinatorPool();
    const channel=new CoordinatorChannel(config,pool,false,torRoute&&(up=>{if(active?.abort===abort)torRoute(up);}));

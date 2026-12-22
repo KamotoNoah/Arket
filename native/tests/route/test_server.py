@@ -28,11 +28,11 @@ class RouteServerTest(unittest.IsolatedAsyncioTestCase):
         ], check=True, capture_output=True)
         cls.tls = ssl.create_default_context(cafile=str(cert))
 
-    async def start(self, timeout=10):
+    async def start(self, timeout=10, *, webview_only=False):
         ready = self.root / "route-ready"
         ready.unlink(missing_ok=True)
         self.log = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.verdict = asyncio.create_task(server.run(self.root, timeout=timeout))
+        self.verdict = asyncio.create_task(server.run(self.root, timeout=timeout, webview_only=webview_only))
         self.addAsyncCleanup(self.stop, self.verdict)
         while not ready.exists():
             if self.verdict.done():
@@ -43,14 +43,18 @@ class RouteServerTest(unittest.IsolatedAsyncioTestCase):
         verdict.cancel()
         await asyncio.gather(verdict, return_exceptions=True)
 
+    async def socks(self, hostname, port):
+        reader, writer = await asyncio.open_connection("127.0.0.1", 19651)
+        self.addCleanup(writer.close)
+        writer.write(b"\x05\x01\x00")
+        self.assertEqual(await reader.readexactly(2), b"\x05\x00")
+        host = hostname.encode()
+        writer.write(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + port.to_bytes(2, "big"))
+        return reader, writer
+
     async def request(self, path, *, proxy=False, method="GET"):
         if proxy:
-            reader, writer = await asyncio.open_connection("127.0.0.1", 19651)
-            self.addCleanup(writer.close)
-            writer.write(b"\x05\x01\x00")
-            self.assertEqual(await reader.readexactly(2), b"\x05\x00")
-            host = server.HOST.encode()
-            writer.write(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + (19650).to_bytes(2, "big"))
+            reader, writer = await self.socks(server.HOST, 19650)
             self.assertEqual((await reader.readexactly(10))[:2], b"\x05\x00")
             await writer.start_tls(self.tls, server_hostname=server.HOST)
         else:
@@ -88,9 +92,25 @@ class RouteServerTest(unittest.IsolatedAsyncioTestCase):
             await reader.readuntil(b"\r\n\r\n")
             self.assertEqual(await reader.readexactly(len(body)), body)
 
-    async def live_pair(self):
-        await self.start()
+    async def native_onion(self):
+        reader, writer = await self.socks(server.ONION, 80)
+        self.assertEqual((await reader.readexactly(10))[:2], b"\x05\x00")
+        writer.write(f"GET /relay HTTP/1.1\r\nHost: {server.ONION}\r\nUpgrade: websocket\r\n"
+                     "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n".encode())
+        self.assertIn(b"101 Switching Protocols", await reader.readuntil(b"\r\n\r\n"))
+        request = b'["REQ","probe",{}]'
+        mask = b"mask"
+        writer.write(bytes([0x81, 0x80 | len(request)]) + mask
+                     + bytes(b ^ mask[i % 4] for i, b in enumerate(request)))
+        reply = b'\x81\x10["EOSE","probe"]'
+        self.assertEqual(await reader.readexactly(len(reply)), reply)
+        return reader, writer
+
+    async def live_pair(self, *, webview_only=False):
+        await self.start(webview_only=webview_only)
         await self.direct_pair("direct")
+        if not webview_only:
+            self.onion, self.onion_writer = await self.native_onion()
         http, _ = await self.request("/proxied/http", proxy=True)
         self.assertIn(b"Content-Length: 32768", await http.readuntil(b"\r\n\r\n"))
         self.assertEqual(await http.readexactly(16384), b"x" * 16384)
@@ -99,18 +119,53 @@ class RouteServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await ws.readexactly(4), b"\x81\x02ok")
         return http, ws, client
 
-    async def test_cut_drops_both_live_tunnels_and_allows_direct_recovery(self):
+    async def test_cut_drops_all_live_tunnels_and_allows_direct_recovery(self):
         async with asyncio.timeout(5):
             http, ws, _ = await self.live_pair()
             ack, _ = await self.request("/cut", proxy=True)
             self.assertTrue((await ack.read()).endswith(b"\r\n\r\ncut"))
-            for reader in (http, ws):
+            for reader in (http, ws, self.onion):
                 self.assertEqual(await reader.read(), b"")
             with self.assertRaises(ConnectionRefusedError):
                 await asyncio.open_connection("127.0.0.1", 19651)
             await self.direct_pair("recovered")
             await self.request("/finished")
             self.assertTrue(await self.verdict, self.log.getvalue())
+
+    async def test_webview_only_requires_explicit_opt_in(self):
+        async with asyncio.timeout(5):
+            await self.start()
+            await self.direct_pair("direct")
+            await self.request("/proxied/http", proxy=True)
+            self.assertFalse(await self.verdict)
+            self.assertIn("Missing observations:", self.log.getvalue())
+            self.assertIn("/relay", self.log.getvalue())
+            await self.live_pair(webview_only=True)
+            ack, _ = await self.request("/cut", proxy=True)
+            self.assertTrue((await ack.read()).endswith(b"\r\n\r\ncut"))
+            await self.direct_pair("recovered")
+            await self.request("/finished")
+            self.assertTrue(await self.verdict, self.log.getvalue())
+
+    async def test_onion_cannot_use_tls_port_or_open_in_direct_phase(self):
+        for direct in (True, False):
+            with self.subTest(direct=direct):
+                await self.start()
+                if not direct:
+                    await self.direct_pair("direct")
+                await self.socks(server.ONION, 80 if direct else 443)
+                self.assertFalse(await asyncio.wait_for(self.verdict, 3))
+                message = "Unexpected onion connection" if direct else "Expected onion port 80"
+                self.assertIn(message, self.log.getvalue())
+
+    async def test_cut_requires_the_native_socket_to_remain_open(self):
+        async with asyncio.timeout(5):
+            await self.live_pair()
+            self.onion_writer.close()
+            await self.onion_writer.wait_closed()
+            await self.request("/cut", proxy=True)
+            self.assertFalse(await self.verdict)
+            self.assertIn("Expected a live native onion WebSocket", self.log.getvalue())
 
     async def test_cut_after_one_tunnel_closed_is_invalid(self):
         async with asyncio.timeout(5):

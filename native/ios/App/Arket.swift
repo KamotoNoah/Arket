@@ -25,6 +25,8 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
         NotificationCenter.default.post(name: payment, object: nil)
     }
     private var page: WKWebView?
+    private var torPort: UInt16?
+    private var onionRelay: OnionRelay?
     private let vault = DeviceVault()
     private let monitor = NWPathMonitor()
     private var lastPath: NWPath?
@@ -39,7 +41,11 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
     private let press = UIImpactFeedbackGenerator(style: .light)
     private let outcome = UINotificationFeedbackGenerator()
     private let preference = "connection"
-    private var choice: String? { UserDefaults.standard.string(forKey: preference) }
+    private var choice: String? {
+        guard let saved = UserDefaults.standard.string(forKey: preference),
+              InstalledRoutes.choices.contains(saved) else { return nil }
+        return saved
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -115,11 +121,18 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard page === webView else { return }
+        onionRelay = nil
         vault.cancel()
         webView.reload()
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if page === webView { onionRelay = nil }
+    }
+
     private func open(wallet: Bool, port: UInt16? = nil) {
+        onionRelay = nil
+        torPort = port
         vault.cancel()
         protectedScreen = false
         page?.configuration.userContentController.removeScriptMessageHandler(forName: "arket", contentWorld: .page)
@@ -171,6 +184,14 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
         let args = body["args"] as? [String: Any] ?? [:]
         let active = wallet && !starting && view.window?.windowScene?.activationState == .foregroundActive
         switch body["command"] as? String {
+        case "onion_relay" where wallet && !starting:
+            guard let port = torPort, let request = args["request"] as? [String: Any] else {
+                replyHandler(nil, "Open the Tor wallet first.")
+                return
+            }
+            if onionRelay == nil { onionRelay = OnionRelay(port: port) }
+            guard let relay = onionRelay else { replyHandler(nil, "Onion relay unavailable"); return }
+            relay.invoke(request, reply: replyHandler)
         case "take_payment_request" where wallet && !starting:
             let current = [Self.incoming, PaymentInbox.shared.take()].compactMap { $0 }.filter { $0.current }
                 .min { $0.received < $1.received }
@@ -237,7 +258,9 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
             let status = wallet ? "running" : failed ? "offline" : saved == "tor" ? "starting" : "first"
             let route: Any = saved ?? NSNull()
             replyHandler([
-                "saved": route, "status": status, "torAvailable": true, "directAvailable": true,
+                "saved": route, "status": status,
+                "torAvailable": InstalledRoutes.choices.contains("tor"),
+                "directAvailable": InstalledRoutes.choices.contains("direct"),
                 "processRoute": wallet ? route : NSNull()
             ], nil)
         case "tor_progress":
@@ -253,7 +276,7 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
             arti_mobile_destroy()
         case "set_connection" where !starting:
             guard let args = body["args"] as? [String: Any], let route = args["choice"] as? String,
-                  ["direct","tor"].contains(route) else { replyHandler(nil, "Invalid connection"); return }
+                  InstalledRoutes.choices.contains(route) else { replyHandler(nil, "Invalid connection"); return }
             UserDefaults.standard.set(route, forKey: preference)
             failed = false
             if route == "direct" {

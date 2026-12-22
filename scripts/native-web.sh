@@ -85,14 +85,27 @@ verify_native_paths() {
   fi
 }
 
+install_native_arti() {
+  cargo install arti --version '=2.7.0' --locked --no-default-features \
+    --features tokio,rustls-ring,static-sqlite,compression,onion-service-client,hsc \
+    --root tools --target-dir "$HOME/.cache/arket-ci/arti-target" "$@"
+}
+
 build_linux_desktop() {
-  local flags
+  local flags arti_flags arti_target="$HOME/.cache/arket-ci/arti-target"
   flags=$(native_path_flags) || return
+  arti_flags=$(CARGO_TARGET_DIR="$arti_target" native_path_flags) || return
   local cargo=(cargo --config "target.'cfg(target_os = \"linux\")'.rustflags=$flags")
   local profile=(--locked --release --manifest-path native/Cargo.toml)
+  (cd native && CARGO_ENCODED_RUSTFLAGS=$(node -p 'JSON.parse(process.argv[1]).join("\x1f")' "$arti_flags") \
+    CARGO_PROFILE_RELEASE_STRIP=symbols install_native_arti) || return
   build_native_release "${cargo[@]}" build "${profile[@]}" || return
   build_native_release "${cargo[@]}" test "${profile[@]}" --bins || return
+  "${cargo[@]}" test "${profile[@]}" -p arket-onion || return
   local dest="${CARGO_TARGET_DIR:-native/target}/release"
+  install -m 755 native/tools/bin/arti "$dest/arti"
+  CARGO_TARGET_DIR="$arti_target" verify_native_paths "$dest/arti" "$PWD" || return
+  "$dest/arti" --version | grep -F '2.7.0' || return
   verify_native_paths "$dest/arket-desktop" "$PWD" || return
   install -m 755 native/install-links.sh "$dest/install-links.sh"
   install -m 644 native/icons/icon.png "$dest/arket-icon.png"

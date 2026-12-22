@@ -1,4 +1,5 @@
 // From RoboSats Exp., ios/tor-native, revision 28c0bf8 (AGPL-3.0).
+use crate::runtime;
 use anyhow::Result;
 use arti_client::config::TorClientConfigBuilder;
 use arti_client::TorClient;
@@ -7,13 +8,11 @@ use std::ffi::{c_char, CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::{Arc, Mutex, Once};
 use tor_rtcompat::PreferredRuntime;
 
 static ARTI_CLIENT: Mutex<Option<Arc<TorClient<PreferredRuntime>>>> = Mutex::new(None);
-static TOKIO_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static SOCKS_TASK: Mutex<Option<tokio::task::JoinHandle<()>>> = Mutex::new(None);
-static HANDLER_TASKS: Mutex<Vec<tokio::task::JoinHandle<()>>> = Mutex::new(Vec::new());
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 static BOOTSTRAP_STATUS: Mutex<String> = Mutex::new(String::new());
 static BOOTSTRAP_PROGRESS: AtomicU8 = AtomicU8::new(0);
@@ -55,6 +54,9 @@ pub unsafe extern "C" fn arti_mobile_initialize(data_directory: *const c_char) -
         Ok(value) => value,
         Err(error) => return fail(-1, error),
     };
+    CRYPTO_PROVIDER.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
     let runtime = match runtime() {
         Ok(value) => value,
         Err(error) => return fail(-2, error),
@@ -156,16 +158,17 @@ pub extern "C" fn arti_mobile_start_socks_proxy(requested_port: u16) -> i32 {
     };
 
     let task = runtime.spawn(async move {
+        // Cancelling this listener also drops all its handlers, including a
+        // connection accepted concurrently with shutdown or a proxy restart.
+        let mut handlers = tokio::task::JoinSet::new();
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
                     let client = Arc::clone(&client);
-                    let handler = tokio::spawn(async move {
+                    while handlers.try_join_next().is_some() {}
+                    handlers.spawn(async move {
                         let _ = handle_socks_connection(stream, client).await;
                     });
-                    let mut handlers = HANDLER_TASKS.lock().expect("Handler task lock poisoned");
-                    handlers.retain(|task| !task.is_finished());
-                    handlers.push(handler);
                 }
                 Err(error) => {
                     set_error(error.to_string());
@@ -189,10 +192,6 @@ pub extern "C" fn arti_mobile_stop_socks_proxy() -> i32 {
 #[no_mangle]
 pub extern "C" fn arti_mobile_destroy() -> i32 {
     arti_mobile_stop_socks_proxy();
-    let handlers = std::mem::take(&mut *HANDLER_TASKS.lock().expect("Handler task lock poisoned"));
-    for task in handlers {
-        task.abort();
-    }
     *ARTI_CLIENT.lock().expect("Arti client lock poisoned") = None;
     BOOTSTRAP_PROGRESS.store(0, Ordering::Relaxed);
     set_status("Tor stopped");
@@ -207,22 +206,6 @@ pub extern "C" fn arti_mobile_last_error() -> *mut c_char {
         .as_ref()
         .map(|value| into_c_string(value.clone()))
         .unwrap_or(ptr::null_mut())
-}
-
-fn runtime() -> Result<&'static tokio::runtime::Runtime> {
-    CRYPTO_PROVIDER.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-    if let Some(runtime) = TOKIO_RUNTIME.get() {
-        return Ok(runtime);
-    }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    let _ = TOKIO_RUNTIME.set(runtime);
-    TOKIO_RUNTIME
-        .get()
-        .ok_or_else(|| anyhow::anyhow!("Tokio runtime is unavailable"))
 }
 
 unsafe fn c_string(value: *const c_char) -> Result<String> {

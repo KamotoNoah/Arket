@@ -31,7 +31,6 @@ cp -- "$web" "$stage/web.json"
 node "$snapshot/scripts/native-bootstrap.mjs" "$linux" "$stage/linux.json"
 node "$snapshot/scripts/native-bootstrap.mjs" "$android" "$stage/android.json"
 node "$snapshot/scripts/native-bootstrap.mjs" --check-alignment "$stage/web.json" "$stage/linux.json" "$stage/android.json"
-unset ARKET_NATIVE_TOR_RELAY
 
 # The untagged archive is the local development build. Verify the binary too.
 version=$(node -p 'require(process.argv[1]).version' "$snapshot/package.json")
@@ -45,7 +44,6 @@ expected=$(node -p 'const {network, coordinator} = require(process.argv[1]); net
   exit 1
 }
 
-test -x /usr/bin/arti || { echo 'Linux Tor requires /usr/bin/arti.' >&2; exit 1; }
 [[ -x "${ARKET_ANDROID_ARTI:-}" ]] || { echo 'Set ARKET_ANDROID_ARTI to the bundled Android Arti executable.' >&2; exit 1; }
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}" "${NDK_HOME:?Set NDK_HOME to the installed Android NDK}"
 

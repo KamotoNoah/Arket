@@ -1,24 +1,24 @@
 import { loopbackHost, onionHost, parseRelayURL, relayKey, webRelayURLs } from "../web/src/relay-url.ts";
 import { validateTreasuryPin } from "../web/src/treasury-pin.ts";
 import { readFileSync, writeFileSync } from "node:fs";
+import { v3Onion } from "./native-onion.mjs";
 
-const onion = host => /^[a-z2-7]{56}\.onion$/.test(host);
 const readDescriptor = path => JSON.parse(readFileSync(path, "utf8"));
 const supported = ({ network, service, coordinator }) => ["mutinynet","mainnet"].includes(network) && typeof coordinator === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(coordinator) && typeof service === "string" && /^[0-9a-f]{64}$/.test(service);
 
 function nativeRoute(value, allowOnion = false) {
-  if (typeof value !== "string" || value.length > 512) throw new Error("Invalid native relay URL.");
   const route = parseRelayURL(value);
+  if (route.href.length > 512) throw new Error("Invalid native relay URL.");
   // A loopback relay is the coordinator's own machine: no TLS is needed there.
   const localWS = route.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(route.hostname);
-  const onionWS = allowOnion && route.protocol === "ws:" && onion(route.hostname);
+  const onionWS = allowOnion && route.protocol === "ws:" && v3Onion(route.hostname);
   if (!(localWS || onionWS || route.protocol === "wss:"))
     throw new Error("Invalid native relay. Use WSS, loopback WS for Direct, or a v3 onion WebSocket for Tor.");
   return route;
 }
 
-function nativeDescriptor(descriptor, torOverride) {
-  const { network, coordinator, service, relays, torRelays: configuredTor = [] } = descriptor;
+function nativeDescriptor(descriptor) {
+  const { network, coordinator, service, relays, torRelays: torRoutes = [] } = descriptor;
   if (!supported(descriptor) || !Array.isArray(relays) || relays.length > 3) {
     throw new Error("Expected a public Mainnet or Mutinynet service key, coordinator ID and at most three Direct relay URLs.");
   }
@@ -31,14 +31,10 @@ function nativeDescriptor(descriptor, torOverride) {
     return route.href;
   });
   if (new Set(routes.map(route => relayKey(new URL(route)))).size !== routes.length) throw new Error("Duplicate native relay URL.");
-  const torRoutes = torOverride ?? configuredTor;
   if (!Array.isArray(torRoutes)) throw new Error("Expected an array of Tor relays.");
   const torRelays = torRoutes.map(value => {
     const route = nativeRoute(value, true);
     if (loopbackHost(route.hostname)) throw new Error("A Tor relay cannot use a loopback address.");
-    if (route.protocol !== "wss:" && !onion(route.hostname)) {
-      throw new Error("Tor routes must use WSS or a v3 onion WebSocket.");
-    }
     return route.href;
   });
   if (torRelays.length > 3 || new Set(torRelays.map(route => relayKey(new URL(route)))).size !== torRelays.length) throw new Error("Expected up to three distinct Tor relays.");
@@ -74,8 +70,6 @@ function checkAlignment(web, platforms, options) {
       throw new Error(`${platform} Direct routes must use non-loopback WSS addresses.`);
     if (!torRelays?.length)
       throw new Error(`${platform} requires Tor relay routes for a coordinated build.`);
-    if (platform !== "Linux" && torRelays.some(route => new URL(route).protocol !== "wss:"))
-      throw new Error(`${platform} requires WSS for its Tor relay routes.`);
   }
 }
 
@@ -91,8 +85,7 @@ if (args[0] === "--check-alignment" && args.length === 4) {
 } else if (args.length === 2 && !args[0].startsWith("--")) {
   // Only public, build-trusted routing data enters the installed app.
   const [source, destination] = args;
-  const override = process.env.ARKET_NATIVE_TOR_RELAY?.split(",").filter(Boolean);
-  const descriptor = nativeDescriptor(readDescriptor(source), override);
+  const descriptor = nativeDescriptor(readDescriptor(source));
   writeFileSync(destination, JSON.stringify(descriptor) + "\n");
 } else {
   throw new Error("Usage: native-bootstrap.mjs SOURCE DESTINATION | --check-alignment WEB LINUX ANDROID | --check-installed WEB NATIVE");

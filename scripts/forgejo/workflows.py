@@ -91,7 +91,7 @@ def native_job(phase, network):
                     "coordinator": "arket-ci",
                     "service": "a" * 64,
                     "relays": routes,
-                    "torRelays": routes,
+                    "torRelays": ["ws://aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion/relay"],
                 }
             }
         )

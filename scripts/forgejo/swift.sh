@@ -13,6 +13,11 @@ swiftc -swift-version 5 -module-cache-path "$work/modules" \
 "$work/test-inbox"
 echo "Swift payment inbox tests passed on the host"
 
+# The relay bridge only needs Foundation, so check its C imports and reply
+# callback types on the host even when the iPhone SDK isn't installed.
+swiftc -swift-version 5 -module-cache-path "$work/modules" -typecheck \
+  -import-objc-header App/arti_mobile.h App/OnionRelay.swift
+
 # Mirror the two source groups from project.yml, including shared files in each.
 shopt -s globstar
 for target in App Share; do

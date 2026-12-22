@@ -9,7 +9,7 @@ entry="$apps/$id.desktop"
 case "${1:-install}" in
   remove) rm -f -- "$entry" ;;
   install)
-    [[ -x "$dir/arket-desktop" && -f "$dir/arket-icon.png" ]] || { echo "Keep this script next to Arket and its icon." >&2; exit 1; }
+    [[ -x "$dir/arket-desktop" && -x "$dir/arti" && -f "$dir/arket-icon.png" ]] || { echo "Keep this script next to Arket, Arti and the icon." >&2; exit 1; }
     # Keep the Exec field a single literal path, followed only by the URI.
     case "$dir" in *['"\$`%']*|*$'\n'*|*$'\r'*|*$'\t'*) echo "Move Arket to a folder without special characters first." >&2; exit 1;; esac
     mkdir -p -- "$apps"

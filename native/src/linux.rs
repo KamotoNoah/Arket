@@ -20,7 +20,7 @@ use connection::Choice;
 use platform::restart;
 use std::{
     fs::{self, File},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Mutex,
 };
 use tauri::{
@@ -31,7 +31,9 @@ use tor::TorProxy;
 
 struct Connection {
     directory: PathBuf,
+    routes: connection::Routes,
     runtime: Mutex<Runtime>,
+    onion: tor::OnionRelay,
     instance: File,
 }
 
@@ -144,21 +146,17 @@ fn open_connection(app: &AppHandle) -> tauri::Result<()> {
 fn open_wallet(
     app: &AppHandle,
     choice: Choice,
-    directory: &Path,
+    state: &Connection,
 ) -> Result<Option<TorProxy>, Box<dyn std::error::Error>> {
     let proxy = if choice == Choice::Tor {
         #[cfg(target_os = "linux")]
-        let binary = PathBuf::from("/usr/bin/arti");
+        let binary = std::env::current_exe()?.with_file_name("arti");
         #[cfg(not(target_os = "linux"))]
         let binary =
             app.path()
                 .resource_dir()?
                 .join(if cfg!(windows) { "arti.exe" } else { "arti" });
-        Some(TorProxy::start(
-            &binary,
-            &directory.join("tor"),
-            Default::default(),
-        )?)
+        Some(TorProxy::start(&binary, &state.directory.join("tor"))?)
     } else {
         None
     };
@@ -186,18 +184,36 @@ fn open_wallet(
             .proxy_url(format!("socks5://{endpoint}").parse()?)
             .initialization_script(
                 "Object.defineProperty(window, 'arketTorRoute', { value: true });",
-            );
-        #[cfg(target_os = "linux")]
-        {
-            builder = builder.initialization_script(
-                "Object.defineProperty(window, 'arketTorOnions', { value: true });",
-            );
-        }
+            )
+            .on_page_load(|window, page| {
+                if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
+                    window.state::<Connection>().onion.reset();
+                }
+            });
+        state.onion.admit(*endpoint)?;
     }
-    let _wallet = builder.build()?;
+    let _wallet = builder.build().inspect_err(|_| state.onion.revoke())?;
     #[cfg(windows)]
     platform::watch(&_wallet);
     Ok(proxy.map(|(process, _)| process))
+}
+
+#[tauri::command]
+async fn onion_relay(
+    request: serde_json::Value,
+    window: WebviewWindow,
+    state: State<'_, Connection>,
+) -> Result<serde_json::Value, &'static str> {
+    workspace::wallet_only(&window)?;
+    let session = {
+        let mut runtime = state.runtime.lock().unwrap();
+        if runtime.choice != Some(Choice::Tor) {
+            return Err(tor::UNAVAILABLE);
+        }
+        let proxy = runtime.tor.as_mut().ok_or(tor::UNAVAILABLE)?;
+        state.onion.session(proxy)?
+    };
+    session.invoke(request).await
 }
 
 #[cfg_attr(windows, tauri::command(async))]
@@ -214,8 +230,8 @@ fn connection_choice(state: State<'_, Connection>, app: AppHandle) -> connection
         } else {
             "first"
         },
-        tor_available: true,
-        direct_available: true,
+        tor_available: state.routes.tor,
+        direct_available: state.routes.direct,
         process_route: if running { saved } else { None },
     }
 }
@@ -226,7 +242,7 @@ fn connection_choice(state: State<'_, Connection>, app: AppHandle) -> connection
 fn tor_progress(state: State<'_, Connection>) -> (u8, String, bool) {
     let runtime = state.runtime.lock().unwrap();
     match &runtime.tor {
-        Some(proxy) => proxy.progress().get(),
+        Some(proxy) => proxy.progress(),
         None => (0, String::new(), false),
     }
 }
@@ -254,6 +270,7 @@ async fn leave_wallet(
     let mut runtime = state.runtime.lock().unwrap();
     #[cfg(not(windows))]
     open_connection(window.app_handle()).map_err(|_| "Could not open Connection settings.")?;
+    state.onion.revoke();
     runtime.tor.take();
     #[cfg(not(windows))]
     if let Some(main) = window.app_handle().get_webview_window("main") {
@@ -274,7 +291,7 @@ fn set_connection(
     state: State<'_, Connection>,
     retry: bool,
 ) -> Result<(), &'static str> {
-    let choice = Choice::parse(&choice)?;
+    let choice = state.routes.select(&choice)?;
     let app = window.app_handle().clone();
     let mut runtime = state.runtime.lock().unwrap();
     if app.get_webview_window("main").is_some() {
@@ -284,11 +301,11 @@ fn set_connection(
         if runtime.choice != Some(choice) {
             connection::save_choice(&state.directory, choice)
                 .map_err(|_| "Could not save the connection preference.")?;
-            restart(&window)?;
-        } else if retry && choice == Choice::Tor {
-            restart(&window)?;
+        } else if !retry || choice != Choice::Tor {
+            return Ok(());
         }
-        return Ok(());
+        state.onion.revoke();
+        return restart(&window);
     }
     connection::save_choice(&state.directory, choice)
         .map_err(|_| "Could not save the connection preference.")?;
@@ -298,7 +315,7 @@ fn set_connection(
     if cfg!(windows) {
         return restart(&window);
     }
-    runtime.tor = open_wallet(&app, choice, &state.directory).map_err(|_| {
+    runtime.tor = open_wallet(&app, choice, &state).map_err(|_| {
         if choice == Choice::Tor {
             "Could not start Arti. Arket has not switched to Direct."
         } else {
@@ -330,6 +347,7 @@ pub fn run() {
             connection_choice,
             set_connection,
             tor_progress,
+            onion_relay,
             leave_wallet,
             open_telegram,
             desktop_notice::trade_notification,
@@ -340,7 +358,12 @@ pub fn run() {
             payment_request::take_payment_request
         ])
         .on_menu_event(workspace::menu_event)
-        .on_window_event(workspace::window_event)
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<Connection>().onion.revoke();
+            }
+            workspace::window_event(window, event);
+        })
         .setup(|app| {
             let directory = app.path().app_config_dir()?;
             let mut builder = fs::DirBuilder::new();
@@ -372,10 +395,19 @@ pub fn run() {
                     .skip(1)
                     .map(|s| s.into_string().unwrap_or_default()),
             );
-            let choice = connection::saved_choice(&directory)?;
-            let mut runtime = Runtime { choice, tor: None };
+            let routes = connection::Routes::from_descriptor(tor::DESCRIPTOR)?;
+            let choice = routes.saved_choice(&directory)?;
+            app.manage(Connection {
+                directory,
+                routes,
+                runtime: Mutex::new(Runtime { choice, tor: None }),
+                onion: tor::OnionRelay::default(),
+                instance: lock,
+            });
             if let Some(choice) = choice {
-                match open_wallet(app.handle(), choice, &directory) {
+                let state = app.state::<Connection>();
+                let mut runtime = state.runtime.lock().unwrap();
+                match open_wallet(app.handle(), choice, &state) {
                     Ok(process) => runtime.tor = process,
                     Err(_) if choice == Choice::Tor => open_connection(app.handle())?,
                     Err(err) => return Err(err),
@@ -383,11 +415,6 @@ pub fn run() {
             } else {
                 open_connection(app.handle())?;
             }
-            app.manage(Connection {
-                directory,
-                runtime: Mutex::new(runtime),
-                instance: lock,
-            });
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -404,6 +431,7 @@ pub fn run() {
             }
             if matches!(event, RunEvent::Exit) {
                 let state = app.state::<Connection>();
+                state.onion.revoke();
                 state.runtime.lock().unwrap().tor.take();
                 // Tauri spawns the next process as soon as this exit handler returns.
                 let _ = state.instance.unlock();

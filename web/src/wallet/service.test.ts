@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import {gunzipSync} from "node:zlib";
 import {gzipSync} from "fflate";
 import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
-import {SimplePool,useWebSocketImplementation} from "nostr-tools/pool";
+import {SimplePool} from "nostr-tools/pool";
 import {relayFixture} from "../../test/relay-fixture";
 import {RecoveryReplicas,recoveryBundle} from "./recovery";
 import {WalletRelayPool} from "../relay-route";
@@ -105,16 +105,15 @@ test("a Tor-only installed descriptor has no Direct route",async t=>{
  await assert.rejects(fetchServiceConnection("https://tauri.localhost/"),/No coordinator relay/);
 });
 
-test("certificate-free onion coordinator routes require the installed Tor capability",async t=>{
+test("every installed Tor shell can select a certificate-free onion coordinator",async t=>{
  const onion=`ws://${"a".repeat(56)}.onion/relay`;
  const base="tauri://localhost/",relays=["wss://relay.example/"];
  let torRelays=[onion];
  t.mock.method(globalThis,"fetch",async()=>Response.json({network:NETWORK,coordinator:COORDINATOR,service:"0".repeat(64),relays,torRelays}));
- assert.deepEqual((await fetchServiceConnection(base,true,true)).relays,[onion]);
- await assert.rejects(fetchServiceConnection(base,true),/Tor app/);
- assert.deepEqual((await fetchServiceConnection(base,false,true)).relays,relays);
+ assert.deepEqual((await fetchServiceConnection(base,true)).relays,[onion]);
+ assert.deepEqual((await fetchServiceConnection(base,false)).relays,relays);
  torRelays=["ws://relay.example/"];
- await assert.rejects(fetchServiceConnection(base,true,true),/Tor app/);
+ await assert.rejects(fetchServiceConnection(base,true),/v3 onion/);
 });
 
 test("a saved onion backup never opens a socket outside Tor",async ()=>{
@@ -123,13 +122,10 @@ test("a saved onion backup never opens a socket outside Tor",async ()=>{
  class UnexpectedSocket {
   constructor(){opened=true;throw new Error("Unexpected socket");}
  }
- useWebSocketImplementation(UnexpectedSocket as unknown as typeof WebSocket);
- try{
-  const pool=new WalletRelayPool();
-  for(const route of [onion,onion.replace("ws:", "wss:"),onion.replace("ws:", "wss:").replace(".onion/", ".onion./")])
-   await assert.rejects(pool.ensureRelay(route),/requires Tor mode/);
-  assert.equal(opened,false);
- }finally{useWebSocketImplementation(WebSocket);}
+ const pool=new WalletRelayPool("recovery",UnexpectedSocket as unknown as typeof WebSocket);
+ for(const route of [onion,onion.replace("ws:", "wss:"),onion.replace("ws:", "wss:").replace(".onion/", ".onion./")])
+  await assert.rejects(pool.ensureRelay(route),/requires Tor mode/);
+ assert.equal(opened,false);
 });
 
 test("an onion site prefers its advertised same-origin relay without platform metadata",async t=>{
@@ -140,14 +136,19 @@ test("an onion site prefers its advertised same-origin relay without platform me
  assert.deepEqual((await fetchServiceConnection(`http://${host}/market`)).relays,[`ws://${host}/relay`,onion]);
  assert.deepEqual((await fetchServiceConnection("https://app.example/")).relays,[ordinary,"wss://app.example/relay"]);
  relays=[ordinary];
- assert.deepEqual((await fetchServiceConnection(`https://${host}/market`,true)).relays,[ordinary]);
+ await assert.rejects(fetchServiceConnection(`https://${host}/market`,true),/installed Tor/);
  relays=[`//${host}/relay`];
  await assert.rejects(fetchServiceConnection("https://app.example/"),/Invalid same-origin service relay route/);
 });
 
-test("a proxied client without an onion route keeps the advertised WSS relay",async t=>{
+test("a missing or malformed installed Tor set never selects the public Direct list",async t=>{
  const relays=["wss://relay.example/"];
- t.mock.method(globalThis,"fetch",async()=>Response.json({network:NETWORK,coordinator:COORDINATOR,service:"0".repeat(64),relays}));
+ let torRelays:unknown;
+ t.mock.method(globalThis,"fetch",async()=>Response.json({network:NETWORK,coordinator:COORDINATOR,service:"0".repeat(64),relays,torRelays}));
+ for(torRelays of [undefined,null,[],{},relays[0],[relays[0],relays[0]],[relays[0],"ws://unsafe.example"],
+     ["wss://127.0.0.1/"],["ws://bad.onion/"],[relays[0]+"?"],["wss://relay.example:0/"]])
+   await assert.rejects(fetchServiceConnection("https://tauri.localhost/",true));
+ torRelays=relays;
  assert.deepEqual((await fetchServiceConnection("https://tauri.localhost/",true)).relays,relays);
 });
 
@@ -159,17 +160,14 @@ test("the wallet pool retires a shared timed-out socket once before retry",async
   constructor(){sockets.push(this);}
   close(){this.closed++;this.readyState=HeldSocket.CLOSED;}
  }
- useWebSocketImplementation(HeldSocket);
- try {
-  const pool=new WalletRelayPool({enablePing:false,enableReconnect:false});
-  const url="wss://fixture.invalid";
-  await Promise.all([10,10].map(async connectionTimeout=>{
-   await assert.rejects(pool.ensureRelay(url,{connectionTimeout}));
-  }));
-  assert.deepEqual(sockets.map(s=>s.closed),[1]);
-  await assert.rejects(pool.ensureRelay(url,{connectionTimeout:10}));
-  assert.deepEqual(sockets.map(s=>s.closed),[1,1]);
- } finally {useWebSocketImplementation(WebSocket);}
+ const pool=new WalletRelayPool("coordinator",HeldSocket as unknown as typeof WebSocket);
+ const url="wss://fixture.invalid";
+ await Promise.all([10,10].map(async connectionTimeout=>{
+  await assert.rejects(pool.ensureRelay(url,{connectionTimeout}));
+ }));
+ assert.deepEqual(sockets.map(s=>s.closed),[1]);
+ await assert.rejects(pool.ensureRelay(url,{connectionTimeout:10}));
+ assert.deepEqual(sockets.map(s=>s.closed),[1,1]);
 });
 
 test("Tor preconnection is read-only and reports readiness only after live EOSE",async()=>{

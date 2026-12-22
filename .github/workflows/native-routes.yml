@@ -51,14 +51,12 @@ jobs:
           python -B native/tests/route/test_server.py
           node --test scripts/native-route-*.test.mjs
       - name: Install Rust for the wallet shell
-        if: matrix.platform != 'ios'
         run: |
           version=1.93.1
           rustup toolchain install "$version" --profile minimal --no-self-update
           rustc +"$version" --version
           echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
       - uses: ./.github/actions/native-cache
-        if: matrix.platform != 'ios'
         with:
           platform: ${{ matrix.platform }}
           build: route
@@ -145,11 +143,20 @@ jobs:
           xcrun simctl keychain "$device" add-root-cert "$RUNNER_TEMP/route.crt"
           echo "SIMULATOR=$device" >> "$GITHUB_ENV"
           cd native/ios
-          xcrun --sdk iphonesimulator clang -arch "$(uname -m)" -mios-simulator-version-min=17.0 -c ../tests/route/arti.c -o "$RUNNER_TEMP/arti.o"
-          xcrun ar rcs "$RUNNER_TEMP/libarti_mobile.a" "$RUNNER_TEMP/arti.o"
+          # Only Arti is a test double. Run the actual Rust WebSocket bridge
+          # and Swift IPC against the fixture's SOCKS listener.
+          case "$(uname -m)" in
+            arm64) target=aarch64-apple-ios-sim ;;
+            x86_64) target=x86_64-apple-ios ;;
+            *) echo 'Unsupported iOS simulator architecture' >&2; exit 1 ;;
+          esac
+          rustup target add "$target"
+          IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --locked --manifest-path tor-native/Cargo.toml \
+            --target-dir tor-native/target --target "$target" --lib --no-default-features
+          cp ../tests/route/arti.c App/
           xcodegen generate
           xcodebuild -scheme Arket -configuration Debug -sdk iphonesimulator -destination "id=$device" -derivedDataPath build \
-            LIBRARY_SEARCH_PATHS="$RUNNER_TEMP" CODE_SIGNING_ALLOWED=NO build
+            LIBRARY_SEARCH_PATHS="$PWD/tor-native/target/$target/debug" CODE_SIGNING_ALLOWED=NO build
           xcrun simctl install "$device" build/Build/Products/Debug-iphonesimulator/Arket.app
           data=$(xcrun simctl get_app_container "$device" org.arket.wallet data)
           echo "ROUTE_ERROR_FILE=$data/tmp/route-error" >> "$GITHUB_ENV"

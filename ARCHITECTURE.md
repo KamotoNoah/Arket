@@ -35,25 +35,34 @@ The shell alone owns the installation's connection choice. It is asked on first 
 and again after every logout, which clears the saved choice, closes the wallet
 (keeping Arti's process-wide rule on Android) and opens nothing until the choice
 is made. On Linux the shell
-starts an app-owned Arti SOCKS listener before opening the wallet WebView in Tor
+starts an app-owned SOCKS listener using the packaged Arti executable before opening the wallet WebView in Tor
 mode, with no automatic Direct fallback. The Linux menu opens connection settings in the wallet window so route changes and
 Tor reset can use its current worker. Deliberate changes refuse while wallet effects
 are active, then lock and remove both saved-session halves before restarting or
 closing. Ordinary process exit and eviction do not take this path; exact pending
-operations are retained. The Linux Tor worker opens
+operations are retained. The Tor worker opens
 its existing coordinator channel in the background after that choice, while local
 unlock stays independent. Its SOCKS-to-WebSocket opening attempt is bounded at 30
 seconds; the live `EOSE` budget, 20-second service request deadline and exact financial
 recovery are unchanged. Live wallet configuration and coordinator reads wait for the
 first `EOSE`. A relay `EOSE` is transport readiness, not authentication or recovery.
 
-The shared coordinator loader handles routes for all clients. An onion web origin
-uses advertised onion relays, putting its same-origin `/relay` first if present, without
-inferring that the browser will proxy clearnet destinations. An installed shell may mark
-its wallet as proxied only after setting the real proxy; onion routes then come first and
-ordinary WSS routes remain eligible through that proxy. Without either signal, use ordinary
-advertised routes. The native build may set `ARKET_NATIVE_TOR_RELAY` to the complete
-Tor route list for the same pinned coordinator.
+An onion web origin uses advertised onion relays, putting its same-origin
+`/relay` first if present. An installed shell marks the wallet as proxied only
+after it applies its own Tor proxy. Every installed platform uses the complete
+`torRelays` list in Tor mode and `relays` in Direct mode. Parallel routes carry
+the same encrypted coordinator messages. An onion-only coordinator deployment
+lists only onion routes in `torRelays`. Explicit public WSS routes use Tor exits.
+
+Installed v3 onion WS sockets use the shared Rust transport. The worker retains
+Nostr verification, authentication, retries and readiness. A separate message
+port per socket connects it to the bundled page's session-scoped command.
+Only the shell supplies the live SOCKS address. Arti receives the hostname,
+and the WebSocket handshake uses that stream without resolving DNS locally.
+The native client checks the onion checksum, coordinator allowlist, frame and
+queue bounds. Recovery sockets can use user-selected v3 onion destinations.
+Reset and logout cancel pending handshakes and reads. The WebView retains
+normal TLS checks for all WSS sockets and has no plain onion WS exception.
 
 The Android app reaches the Arket relay through Direct WSS or the onion service.
 On activity launch, AndroidX WebKit prepares the browser engine asynchronously

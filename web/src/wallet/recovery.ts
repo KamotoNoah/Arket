@@ -1,6 +1,7 @@
 import type { SimplePool } from "nostr-tools/pool";
 import { onionHost } from "../relay-url";
-import { onionRelayRoundTrip, onionWebSocket, WalletRelayPool } from "../relay-route";
+import { onionRelayRoundTrip, WalletRelayPool } from "../relay-route";
+import { onionWebSocket } from "../onion-socket";
 import {recordRecoveryCheck,timings} from "./timings";
 import {RecoveryFailure} from "./types";
 import { normalizeURL } from "nostr-tools/utils";
@@ -396,7 +397,7 @@ export class RecoveryReplicas {
     this.author = getPublicKey(backupKey);
     this.relays = validateReplicas(relays);
     // NIP-42 authenticates the socket. Coordinator traffic has its own pool.
-    this.pool = new WalletRelayPool({enablePing:false,enableReconnect:false});
+    this.pool = new WalletRelayPool("recovery");
     this.signBackup = async event => {
       if (this.closed || event.kind !== 22242) throw new Error("Invalid recovery authentication request.");
       return finalizeEvent({...event,tags:backupAuthTags(event.tags)}, this.#key);

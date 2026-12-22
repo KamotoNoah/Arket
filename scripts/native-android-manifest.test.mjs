@@ -6,6 +6,29 @@ import {join} from "node:path";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
 
+test("native onion routes never grant Android WebView cleartext or private CA access", t => {
+  const dir = mkdtempSync(join(tmpdir(), "arket-android-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  mkdirSync(join(dir, "res/xml"), {recursive:true});
+  const manifest = join(dir, "AndroidManifest.xml");
+  const descriptor = join(dir, "service.json");
+  const onion = "aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion";
+  const direct = "wss://relay.example.test/relay";
+  const generate = (route, tor, host = "relay.example.test") => {
+    writeFileSync(descriptor, JSON.stringify({relays:[route], torRelays:[tor]}));
+    writeFileSync(manifest, '<manifest><application android:usesCleartextTraffic="${usesCleartextTraffic}"><activity android:name=".MainActivity"></activity></application></manifest>');
+    execFileSync(process.execPath, [fileURLToPath(new URL("./native-android-manifest.mjs", import.meta.url)), manifest, descriptor, "ca"],
+      {env:{...process.env, ARKET_RELAY_HOST:host}, stdio:"pipe"});
+    return readFileSync(join(dir,"res/xml/arket_network_security.xml"), "utf8");
+  };
+  const security = generate(direct, `ws://${onion}/relay`);
+  assert.match(security, />relay\.example\.test<\/domain>/);
+  assert.doesNotMatch(security, /\.onion|cleartextTrafficPermitted="true"/);
+  assert.throws(() => generate(direct, `ws://${onion}/relay`, onion), /private relay CA/);
+  assert.throws(() => generate(direct, "ws://relay.example.test/relay"), /requires WSS/);
+  assert.throws(() => generate(`wss://${onion}/relay`, direct), /requires WSS/);
+});
+
 test("Android trade sync stays private and stops with the wallet task", t => {
   const dir = mkdtempSync(join(tmpdir(), "arket-android-"));
   t.after(() => rmSync(dir, {recursive:true, force:true}));

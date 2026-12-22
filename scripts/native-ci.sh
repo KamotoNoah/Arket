@@ -37,14 +37,12 @@ case "$1" in
     # Cross builds set the SDK and linker before installing this same sidecar.
     cd native
     shift
-    cargo install arti --version '=2.7.0' --locked --no-default-features \
-      --features tokio,rustls-ring,static-sqlite,compression,onion-service-client,hsc \
-      --root tools --target-dir "$HOME/.cache/arket-ci/arti-target" "$@"
+    install_native_arti "$@"
     ;;
   linux)
     build_linux_desktop
     tar --owner=0 --group=0 --numeric-owner -czf arket-linux.tar.gz \
-      -C "${CARGO_TARGET_DIR:-native/target}/release" arket-desktop arket-icon.png install-links.sh
+      -C "${CARGO_TARGET_DIR:-native/target}/release" arket-desktop arti arket-icon.png install-links.sh
     ;;
   android)
     export JAVA_HOME="${JAVA_HOME_21_X64:?}" NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"

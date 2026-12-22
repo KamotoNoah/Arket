@@ -6,7 +6,7 @@ work=$(mktemp -d "$RUNNER_TEMP/macos.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/native"
 cp package.json "$work/"
-cp -r native/{Cargo.toml,Cargo.lock,build.rs,src,tauri*.json,Info.plist,notice-content.json,icons,generated-icons} "$work/native/"
+cp -r native/{Cargo.toml,Cargo.lock,build.rs,src,onion,tauri*.json,Info.plist,notice-content.json,icons,generated-icons} "$work/native/"
 ln -s "$PWD/.local" "$work/.local"
 cd "$work/native"
 # The extra cdylib/staticlib outputs are for mobile. Linking a cdylib would

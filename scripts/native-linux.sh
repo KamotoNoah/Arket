@@ -18,6 +18,7 @@ verify_coordinated_descriptor "$bootstrap" "$source_dir"
 out="$CARGO_TARGET_DIR/release/arket-desktop"
 if [[ -n "${ARKET_NATIVE_OUTPUT_DIR:-}" ]]; then
   install -m 755 "$out" "$ARKET_NATIVE_OUTPUT_DIR/arket-desktop"
+  install -m 755 "$CARGO_TARGET_DIR/release/arti" "$ARKET_NATIVE_OUTPUT_DIR/arti"
   install -m 755 native/install-links.sh "$ARKET_NATIVE_OUTPUT_DIR/install-links.sh"
   install -m 644 native/icons/icon.png "$ARKET_NATIVE_OUTPUT_DIR/arket-icon.png"
   out="$ARKET_NATIVE_OUTPUT_DIR/arket-desktop"

@@ -100,41 +100,43 @@ packages, back it up consistently, monitor free disk and verify recovery after r
 Public hosting still needs tested capacity and abuse controls. No retention SLA is
 implied by this local setup or by a public relay answering a query.
 
-The installed Linux app can reach a v3 onion relay over WebSocket in Tor mode.
-Point onion port 80 at the existing loopback relay or its WebSocket reverse
-proxy. Keep the onion service keys outside the package and reuse the same
-hidden service directory when adding the port. Tor authenticates the onion
-address and encrypts traffic to the onion service. A `ws://…onion` address
-requires no certificate install. Regular `wss://` addresses use the WebView's
-TLS validation. For onion clients that require WSS, route onion port 443
-to the operator’s TLS proxy.
+### Serve the relay over Tor
+
+All installed apps can use the same v3 onion WebSocket. Forward onion port 80 to
+a loopback WebSocket proxy serving `/relay`. Reuse the existing hidden service
+directory and keep its keys out of the app. For example, with the proxy on port 8180, use this mapping.
 
 ```text
-HiddenServicePort 80 127.0.0.1:8190
+HiddenServicePort 80 127.0.0.1:8180
 ```
 
-Build the Linux app with its default Tor route:
+Use the same routes in the installed descriptor for every platform. Replace the
+example hostnames with your public DNS name and full v3 onion hostname.
 
-```sh
-ARKET_NATIVE_TOR_RELAY='ws://<v3-onion-host>/relay,wss://relay-b.example.org,wss://relay-c.example.org' \
-  bash scripts/native-linux.sh /path/to/trusted-service.json
+```json
+{
+  "relays": ["wss://relay.example.org/relay"],
+  "torRelays": ["ws://<v3-onion-host>/relay"]
+}
 ```
 
-Replace `<v3-onion-host>` with the full `.onion` hostname. The base descriptor
-retains its pinned public service key and Direct routes. `ARKET_NATIVE_TOR_RELAY`
-can list up to three comma-separated routes. The installed Linux wallet only
-dials these onion WebSockets after its Tor proxy has been applied. If Tor stops
-working, Arket keeps trying Tor. This setting is read at build time. Use WSS
-for Tor relay routes in the Android and shared installed-app builds.
+Arket sends the onion hostname through its own Arti proxy. Tor authenticates the
+onion service and encrypts traffic up to that service. The local hop to the
+relay stays on loopback. No certificate is needed there. A `wss://` destination,
+including an onion address, always requires working TLS for that hostname.
 
-To select your own backup onion in the Linux app, open
-**Settings → Recovery & access → Advanced recovery service addresses** in Tor
-mode and enter the complete `ws://…onion/relay` URL supplied by the relay
-operator. Keep another original recovery address available while replacing a
-relay. **Check recovery backups** copies the signed records and reads them back
-before saving the addresses. This leaves the coordinator key pinned to the
-installed release. If you reopen the wallet in Direct mode, saved onion
-destinations stay configured and pause until you return to Tor.
+Each list supports up to three distinct routes. All entries in the selected list
+may be contacted concurrently. To keep coordinator traffic entirely on onion
+services, put only onion URLs in `torRelays`. A public WSS entry there uses a Tor
+exit. Other wallet services may also use exits. A failed Tor connection stays
+on Tor until the user chooses Direct.
+
+For a user-selected backup onion, enter the complete `ws://…onion/relay`
+address in **Settings → Recovery & access → Advanced recovery service addresses**
+while connected through Tor. Keep another original recovery address available
+while replacing a relay. **Check recovery backups** copies the signed records
+and reads them back before saving the addresses. In Direct mode saved onion
+destinations stay configured and pause until the user returns to Tor.
 
 When Direct and Tor reach the same backup relay through different addresses,
 the installed descriptor can include a `backupAuthRelays` map. Map each
@@ -180,8 +182,10 @@ proxy, first-run Tor is unavailable. An existing Tor choice never silently becom
 An installed build uses the public coordinator key and an absolute relay route in
 its bundled descriptor. For new native backups, a coordinator-advertised `/relay`
 means the preferred installed relay for the selected mode, not the local assets
-origin. Retained backup routes are unchanged. Android offers Direct when the
-descriptor lists Direct routes and Tor when the bundled proxy is available.
+origin. Retained backup routes are unchanged. The trading relay alone does
+not supply a set of independent recovery addresses. Standalone apps offer
+only the routes listed in their descriptor. Android also requires the bundled
+proxy for Tor.
 An Arket deployment can serve browser and installed clients through the same relay.
 All configured relays may carry encrypted coordinator messages and recovery records.
 

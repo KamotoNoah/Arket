@@ -861,6 +861,10 @@ export function WalletPanel({
             <div className="help-label"><Button disabled={!!pending.services||!relayAddresses[0]||!relayAddresses[1]} onClick={()=>void run("services","Reading saved unilateral exit records…",()=>wallet.exportExits(selectedRelays))}>Download unilateral exit records</Button><HelpTip label="Unilateral exit records download">Download a compressed copy of your verified unilateral exit records, including past outputs. Extract the JSON to inspect it. When you start a unilateral exit, the wallet checks which outputs you can spend and the current Bitcoin fees.</HelpTip></div>
           </div>
           <Disclosure title="Advanced recovery service addresses">
+          {!state.relays?.length&&<p className="caption" role="status">
+            No backup addresses are available yet. The trading relay alone cannot provide two independent backups.
+            To restore a wallet, enter the original backup addresses you saved with your recovery phrase.
+          </p>}
           <form
             className="form-stack"
             onSubmit={(event) => {
@@ -878,8 +882,7 @@ export function WalletPanel({
               </Field>)}
             </div>
             <p className="caption">
-              These locations are selected automatically for a new wallet. Saved addresses stay selected when you reopen this wallet. Keep them with your recovery phrase.
-              Use the original addresses to restore a backup. To replace a service, keep at least one original
+              Keep your saved addresses with your recovery phrase. To replace a service, keep at least one original
               service selected. Arket copies and checks the records at every selected service before saving
               the new addresses. Replacing a service does not confirm an unfinished payment.
             </p>

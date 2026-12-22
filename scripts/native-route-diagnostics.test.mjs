@@ -26,16 +26,25 @@ test("a broken native bridge reports the phase without fetching a diagnostic URL
 
 test("the page reports a silent worker even before its own timer can start", async () => {
   const {window, document} = fixture();
-  let expire;
+  let expire, posted;
   window.arketMobileShell = true;
-  window.__TAURI__ = {core: {invoke: async () => ({status: "running", processRoute: "direct"})}};
+  window.__TAURI__ = {core: {async invoke(name) {
+    if (name === "connection_choice") return {status: "running", processRoute: "direct"};
+    assert.equal(name, "onion_relay");
+    throw new Error("Open the Tor wallet first.");
+  }}};
   runInNewContext(source("page.js"), {
     window, document, location: {pathname: "/index.html"},
+    fetch: async url => {
+      assert.equal(url, "/service.json");
+      return {json: async () => ({torRelays: ["ws://fixture.onion/relay"]})};
+    },
     localStorage: {getItem: () => null, removeItem() {}},
     setTimeout: callback => { expire = callback; }, clearTimeout() {},
-    Worker: class { postMessage() {} },
+    Worker: class { postMessage(phase) { posted = phase; } },
   });
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(posted, "direct");
   expire();
   assert.equal(document.title, "ARKET_ROUTE_ERROR direct: Page deadline exceeded");
 });

@@ -1,4 +1,4 @@
-"""A loopback TLS origin and a SOCKS listener restricted to that origin."""
+"""Loopback TLS origin and a SOCKS listener with one synthetic v3 onion."""
 import asyncio
 import base64
 import hashlib
@@ -9,9 +9,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-ANDROID = sys.argv[1:] == ["android"]
+ANDROID = sys.argv[1:2] == ["android"]
 HOST = "10.0.2.2" if ANDROID else "route.arket.test"
 ADDRESS = socket.inet_aton(HOST if ANDROID else "127.0.0.1")
+ONION = "aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion"
+ONION_EVENT = ("proxy", "/relay")
 # The two worker requests can arrive in either order within each phase.
 PHASES = (
     {("direct", "/direct/http"), ("direct", "/direct/ws")},
@@ -20,7 +22,13 @@ PHASES = (
     {("direct", "/recovered/http"), ("direct", "/recovered/ws")},
     {("direct", "/finished")},
 )
-EXPECTED = set().union(*PHASES)
+
+
+def websocket_upgrade(headers):
+    key = headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    accept = base64.b64encode(hashlib.sha1(key.encode()).digest())
+    return (b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
 
 
 def remove_android_proxy():
@@ -43,14 +51,22 @@ def route_error(root):
     return file.read_text(encoding="utf-8") if file.is_file() else ""
 
 
-async def run(root, timeout=120):
+async def run(root, timeout=120, *, webview_only=False):
+    phases = list(PHASES)
+    if not webview_only:
+        phases.insert(1, {ONION_EVENT})
+    expected = set().union(*phases)
     seen = set()
     unexpected = []
     finished = asyncio.Event()
     tunnels = {}
     pending = {}
+    onion = None
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(root / "route.crt", root / "route.key")
+
+    def phase():
+        return next((p for p in phases if not p <= seen), set())
 
     async def wait_for_result():
         while not finished.is_set():
@@ -72,6 +88,8 @@ async def run(root, timeout=120):
         live = {peer for tunnel, peer in tunnels.items() if peer and not tunnel.is_closing()}
         if len(peers) != 3 or not peers <= live:
             raise RuntimeError("Expected live HTTP, WebSocket and /cut SOCKS tunnels")
+        if not webview_only and (onion not in tunnels or onion.is_closing()):
+            raise RuntimeError("Expected a live native onion WebSocket at /cut")
         proxy.close()
         for tunnel, peer in list(tunnels.items()):
             if peer != current:
@@ -86,13 +104,12 @@ async def run(root, timeout=120):
             headers = {k.lower(): v.strip() for k, v in (line.split(":", 1) for line in raw[1:] if line)}
             cors = b"Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Private-Network: true\r\n"
             event = (route, path)
-            phase = next((p for p in PHASES if not p <= seen), set())
             websocket = headers.get("upgrade", "").lower() == "websocket"
             # Even a preflight on the wrong route is a leak. A preflight on
             # the right route is harmless, but never counts as a successful probe.
             valid_probe = (method == "GET" and websocket == path.endswith("/ws")
                            and (not websocket or "sec-websocket-key" in headers))
-            if event not in phase or (method != "OPTIONS" and not valid_probe):
+            if event not in phase() or (method != "OPTIONS" and not valid_probe):
                 print("Unexpected request:", route, method, path, flush=True)
                 unexpected.append(event)
                 finished.set()
@@ -108,9 +125,7 @@ async def run(root, timeout=120):
                 await interrupt(peer)
             seen.add(event)
             if websocket:
-                key = headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-                accept = base64.b64encode(hashlib.sha1(key.encode()).digest())
-                writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n\x81\x02ok")
+                writer.write(websocket_upgrade(headers) + b"\x81\x02ok")
             else:
                 # Send enough data to flush WebView buffers, but promise
                 # twice the length so even an EOF exposes the truncation.
@@ -140,6 +155,35 @@ async def run(root, timeout=120):
         finally:
             writer.close()
 
+    async def onion_relay(reader, writer):
+        # Terminate this exact domain locally. Never dial an onion or resolve DNS.
+        nonlocal onion
+        if onion is not None or ONION_EVENT not in phase():
+            raise ValueError("Unexpected onion connection")
+        onion = writer
+        writer.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+        raw = (await reader.readuntil(b"\r\n\r\n")).decode("latin1").split("\r\n")
+        headers = {k.lower(): v.strip() for k, v in (line.split(":", 1) for line in raw[1:] if line)}
+        if (raw[0] != "GET /relay HTTP/1.1" or headers.get("host") != ONION
+                or headers.get("upgrade", "").lower() != "websocket"):
+            raise ValueError("Invalid onion WebSocket upgrade")
+        writer.write(websocket_upgrade(headers))
+        # One short masked text frame from the native client, one unmasked reply.
+        request = b'["REQ","probe",{}]'
+        if await reader.readexactly(2) != bytes([0x81, 0x80 | len(request)]):
+            raise ValueError("Invalid onion WebSocket frame")
+        mask = await reader.readexactly(4)
+        data = await reader.readexactly(len(request))
+        if bytes(b ^ mask[i % 4] for i, b in enumerate(data)) != request:
+            raise ValueError("Invalid onion relay request")
+        reply = b'["EOSE","probe"]'
+        writer.write(bytes([0x81, len(reply)]) + reply)
+        await writer.drain()
+        print(*ONION_EVENT, flush=True)
+        seen.add(ONION_EVENT)
+        if await reader.read(1):
+            raise ValueError("Unexpected second onion frame")
+
     async def socks(reader, writer):
         upstream = None
         # Include handshakes still in progress when the proxy is cut.
@@ -153,7 +197,13 @@ async def run(root, timeout=120):
             if (version, cmd) != (5, 1): return
             if kind == 3:
                 size = (await reader.readexactly(1))[0]
-                if (await reader.readexactly(size)).decode() != HOST: return
+                host = (await reader.readexactly(size)).decode()
+                if host == ONION:
+                    if await reader.readexactly(2) != b"\x00\x50":
+                        raise ValueError("Expected onion port 80")
+                    await onion_relay(reader, writer)
+                    return
+                if host != HOST: return
             elif kind == 1:
                 if await reader.readexactly(4) != ADDRESS: return
             else: return
@@ -174,6 +224,10 @@ async def run(root, timeout=120):
                 await asyncio.gather(*tasks, return_exceptions=True)
         except (asyncio.IncompleteReadError, ConnectionError):
             return
+        except Exception as error:
+            print("SOCKS failed:", error, flush=True)
+            unexpected.append(str(error))
+            finished.set()
         finally:
             tunnels.pop(writer, None)
             writer.close()
@@ -190,17 +244,18 @@ async def run(root, timeout=120):
     except TimeoutError:
         print("Timed out waiting for route observations", flush=True)
     finally:
-        print("Missing observations:", sorted(EXPECTED - seen), flush=True)
+        print("Missing observations:", sorted(expected - seen), flush=True)
         # Server.__aexit__ waits for every accepted socket, including idle
         # WebView preconnects. Close listeners first, then drop their clients.
         for server in servers:
             server.close()
             server.abort_clients()
         await asyncio.wait_for(asyncio.gather(*(s.wait_closed() for s in servers)), 5)
-    return finished.is_set() and not unexpected and seen == EXPECTED
+    return finished.is_set() and not unexpected and seen == expected
 
 if __name__ == "__main__":
     # This fixture needs sockets only. Windows' proactor can raise WinError
     # 10054 during transport shutdown before detaching the client from its server.
-    success = asyncio.run(run(Path(os.environ["RUNNER_TEMP"])), loop_factory=asyncio.SelectorEventLoop)
+    success = asyncio.run(run(Path(os.environ["RUNNER_TEMP"]), webview_only="--webview-only" in sys.argv),
+                          loop_factory=asyncio.SelectorEventLoop)
     sys.exit(0 if success else 1)

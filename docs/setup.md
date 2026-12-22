@@ -321,7 +321,7 @@ Configure two public JSON objects under **Settings → Secrets and variables →
 | Repository variable | Manual input | Contents per network |
 | --- | --- | --- |
 | `ARKET_WEB_DESCRIPTORS` | `web_descriptor` | Public web service descriptor |
-| `ARKET_NATIVE_DESCRIPTORS` | `descriptor` | Matching network, coordinator ID and service public key, with externally reachable WSS Direct relays and WSS Tor routes |
+| `ARKET_NATIVE_DESCRIPTORS` | `descriptor` | Matching network, coordinator ID and service public key, with non-loopback Direct WSS routes and explicit [Tor relay routes](README.md#serve-the-relay-over-tor) (v3 onion WS or WSS) |
 
 For indexed fees, include the same public `treasuryDescriptor` from the release pin in both inputs. The runtime `/service.json` alone omits this field. For Android, configure the secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Each platform uses the verified wallet assets for its network. The package jobs use Rust 1.97.0.
 
@@ -339,9 +339,9 @@ sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'plat
 
 On publication, [Native Tor interruption](../.github/workflows/native-routes.yml) runs the Android emulator with an x86-64 debug APK. The integration job runs Windows, macOS and iOS route fixtures in Linux Chromium with a mock native bridge. It checks HTTP and WebSocket traffic, the SOCKS interruption and recovery over Direct. These checks cannot detect OS WebView or simulator regressions.
 
-Run **Native Tor interruption** manually to test Windows WebView2, macOS WKWebView, the iPhone simulator and the Android emulator. The Apple opt-out also applies to these manual runs. The route checks use a temporary TLS certificate and never need Android signing secrets.
+Run **Native Tor interruption** manually to test Windows WebView2, macOS WKWebView, the iPhone simulator and the Android emulator. The Apple opt-out also applies to these manual runs. The native checks also send a Nostr request over a synthetic onion WebSocket and interrupt it. Only the HTTPS and WSS fixtures use the temporary TLS certificate. No Android signing secrets are needed.
 
-For the Linux archive, keep `arket-desktop`, `arket-icon.png` and
+For the Linux archive, keep `arket-desktop`, `arti`, `arket-icon.png` and
 `install-links.sh` together. Run `bash install-links.sh` to register the
 per-user launcher and the three payment schemes. Use `bash install-links.sh remove`
 before moving or removing it. Choose a default handler in your desktop settings.

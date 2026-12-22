@@ -1,5 +1,5 @@
 // A route change can kill the WebView process immediately. Commit the result
-// of both negative probes before switching, and consume it on the next Direct
+// of all negative probes before switching, and consume it on the next Direct
 // launch. The server seeing /cut alone cannot prove the probes finished.
 function interruptionResult(action) {
   // iOS replaces WKWebViews in the same app and website data store. Use
@@ -73,13 +73,48 @@ const deadline = setTimeout(() => {
       worker.postMessage(phase);
     });
   }
+  // Only real shells issue native commands. The Linux Chromium preflight
+  // has a mock bridge and a separate server expectation for HTTPS/WSS only.
+  const native = window.routeWebViewOnly !== true;
+  const relay = (op, fields) => invoke("onion_relay", {request: {id: "fixture", op, ...fields}});
+  async function refused(attempt, expected) {
+    try {
+      await attempt;
+    } catch (error) {
+      if (String(error?.message ?? error).endsWith(expected)) return;
+      throw error;
+    }
+    throw new Error("Native onion relay unexpectedly available");
+  }
+  let route;
+  if (native) {
+    stage = "onion descriptor";
+    const {torRelays} = await (await fetch("/service.json")).json();
+    route = {url: torRelays[0], purpose: "coordinator"};
+  }
   if (tor) {
-    await check("proxied");
+    if (native) {
+      stage = "native onion";
+      await relay("open", route);
+      await relay("send", {text: '["REQ","probe",{}]'});
+      const batch = await relay("receive");
+      if (batch?.length !== 1 || batch[0] !== '["EOSE","probe"]') throw new Error("Wrong onion relay reply");
+      await Promise.all([refused(relay("receive"), "Onion relay closed."), check("proxied")]);
+      stage = "onion after cut";
+      await relay("close");
+      await refused(relay("open", route), "Tor connection failed.");
+    } else {
+      await check("proxied");
+    }
     await check("interrupted");
     stage = "save interruption";
     await interruptionResult("record");
     await select("direct");
   } else {
+    if (native) {
+      stage = "Direct onion guard";
+      await refused(relay("open", route), "Open the Tor wallet first.");
+    }
     stage = "read interruption";
     if (await interruptionResult("consume")) {
       await check("recovered");

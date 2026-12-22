@@ -6,13 +6,20 @@ publish = false
 
 [lib]
 name = "arti_mobile"
+path = "src/mobile.rs"
 crate-type = ["staticlib", "rlib"]
 
 [workspace]
 
+# The simulator route test links its own Arti stub and the real WebSocket bridge.
+[features]
+default = ["embedded-arti"]
+embedded-arti = ["dep:arti-client", "dep:futures", "dep:rustls", "dep:tor-rtcompat"]
+
 [dependencies]
 anyhow = "1"
-arti-client = { version = "0.44", default-features = false, features = [
+arket-onion = { path = "../../onion" }
+arti-client = { version = "0.44", optional = true, default-features = false, features = [
     "tokio",
     "rustls",
     "compression",
@@ -21,10 +28,11 @@ arti-client = { version = "0.44", default-features = false, features = [
     "static",
     "static-sqlite",
 ] }
-futures = "0.3"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+futures = { version = "0.3", optional = true }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
+serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros"] }
-tor-rtcompat = { version = "0.44", default-features = false, features = ["tokio", "rustls", "static"] }
+tor-rtcompat = { version = "0.44", optional = true, default-features = false, features = ["tokio", "rustls", "static"] }
 
 [profile.release]
 opt-level = "z"

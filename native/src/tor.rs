@@ -3,7 +3,8 @@ use std::os::unix::process::CommandExt;
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::{
-    fs, io::{self, BufRead, BufReader},
+    fs,
+    io::{self, BufRead, BufReader},
     net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -15,10 +16,54 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const DESCRIPTOR: &[u8] = include_bytes!("../../.local/native-web/service.json");
+pub const UNAVAILABLE: &str = "Open the Tor wallet first.";
+
+// The proxy can outlive a wallet on Android. Give each admission a new session,
+// and let the synchronous WebView lifecycle hooks cancel it independently.
+#[derive(Default)]
+pub struct OnionRelay(Mutex<Option<arket_onion::Session>>);
+
+impl OnionRelay {
+    pub fn admit(&self, endpoint: SocketAddrV4) -> Result<(), &'static str> {
+        let session = arket_onion::Session::new(endpoint, DESCRIPTOR)?;
+        if let Some(previous) = self.0.lock().unwrap().replace(session) {
+            previous.revoke();
+        }
+        Ok(())
+    }
+
+    pub fn session(&self, proxy: &mut TorProxy) -> Result<arket_onion::Session, &'static str> {
+        if !matches!(proxy.child.try_wait(), Ok(None)) {
+            self.revoke();
+            return Err(UNAVAILABLE);
+        }
+        self.0.lock().unwrap().clone().ok_or(UNAVAILABLE)
+    }
+
+    pub fn reset(&self) {
+        if let Some(session) = self.0.lock().unwrap().as_mut() {
+            session.reset();
+        }
+    }
+
+    pub fn revoke(&self) {
+        if let Some(session) = self.0.lock().unwrap().take() {
+            session.revoke();
+        }
+    }
+}
+
+impl Drop for OnionRelay {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
 /// Arti's own bootstrap report, read from its `arti_client::status` lines.
 /// Nothing here is estimated: the percent is the one Arti emits.
 #[derive(Default)]
-pub struct Progress {
+struct Progress {
     percent: AtomicU8,
     stage: Mutex<String>,
     functional: AtomicBool,
@@ -36,7 +81,7 @@ impl Progress {
         }
     }
 
-    pub fn get(&self) -> (u8, String, bool) {
+    fn get(&self) -> (u8, String, bool) {
         (
             self.percent.load(Ordering::Acquire),
             self.stage.lock().unwrap().clone(),
@@ -87,17 +132,13 @@ impl Drop for TorProxy {
 }
 
 impl TorProxy {
-    pub fn progress(&self) -> Arc<Progress> {
-        Arc::clone(&self.progress)
+    pub fn progress(&self) -> (u8, String, bool) {
+        self.progress.get()
     }
 
     /// Debug output is read for status lines only. Every other line, including
     /// relay and connection details, is dropped unread and never leaves this process.
-    pub fn start(
-        executable: &Path,
-        directory: &Path,
-        progress: Arc<Progress>,
-    ) -> io::Result<(Self, SocketAddrV4)> {
+    pub fn start(executable: &Path, directory: &Path) -> io::Result<(Self, SocketAddrV4)> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);
@@ -122,10 +163,7 @@ impl TorProxy {
                 "-c",
             ])
             .arg(config)
-            .args(["-o", "proxy.socks_listen=\"127.0.0.1:auto\""]);
-        #[cfg(target_os = "linux")]
-        command.args(["-d", "0"]);
-        command
+            .args(["-o", "proxy.socks_listen=\"127.0.0.1:auto\"", "-d", "0"])
             .arg("-o")
             .arg(format!(
                 "storage.cache_dir={}",
@@ -160,10 +198,10 @@ impl TorProxy {
         let mut proxy = Self {
             child: command.spawn()?,
             port_info,
-            progress,
+            progress: Default::default(),
         };
         if let Some(stderr) = proxy.child.stderr.take() {
-            let progress = proxy.progress();
+            let progress = Arc::clone(&proxy.progress);
             // The pipe must keep draining for Arti to run; its lifetime is the child's.
             let _ = thread::Builder::new().name("arket-tor-status".into()).spawn(move || {
                 for line in BufReader::new(stderr).lines() {
@@ -207,6 +245,50 @@ fn socks_endpoint(raw: &[u8]) -> Option<SocketAddrV4> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn onion_sessions_end_on_logout_or_proxy_exit() {
+        // Keep a child alive until its stdin closes. A no-op close exercises
+        // session admission without opening a network connection.
+        let mut proxy = TorProxy {
+            child: Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+            port_info: PathBuf::new(),
+            progress: Default::default(),
+        };
+        let usable = |session: &arket_onion::Session| {
+            tauri::async_runtime::block_on(
+                session.invoke(serde_json::json!({"op":"close", "id":"unused"})),
+            )
+            .is_ok()
+        };
+        let endpoint = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8400);
+        let relay = OnionRelay::default();
+        assert!(relay.session(&mut proxy).is_err());
+        relay.admit(endpoint).unwrap();
+        let first = relay.session(&mut proxy).unwrap();
+        relay.reset();
+        assert!(!usable(&first));
+        let reloaded = relay.session(&mut proxy).unwrap();
+        assert!(usable(&reloaded));
+        relay.revoke();
+        assert!(!usable(&reloaded));
+        assert!(relay.session(&mut proxy).is_err());
+
+        // A phone can re-admit Tor after logout using the same proxy.
+        relay.admit(endpoint).unwrap();
+        let second = relay.session(&mut proxy).unwrap();
+        assert!(!usable(&first));
+        assert!(usable(&second));
+        drop(proxy.child.stdin.take());
+        proxy.child.wait().unwrap();
+        assert!(relay.session(&mut proxy).is_err());
+        assert!(!usable(&second));
+    }
 
     #[test]
     fn reads_only_arti_bootstrap_status_lines() {

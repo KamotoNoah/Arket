@@ -17,6 +17,7 @@ fn main() {
             "protect_screen",
             "desktop_status",
             "tor_progress",
+            "onion_relay",
             "leave_wallet",
         ]),
     ))

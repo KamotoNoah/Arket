@@ -73,12 +73,11 @@ test("local configuration and signing files stay out of Git and native staging",
   }
 });
 const identity = { network: "mutinynet", coordinator: "arket-local-v1", service: "a".repeat(64) };
-const tor = `wss://${"b".repeat(56)}.onion/relay`;
+const tor = "wss://aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion/relay";
 const web = { ...identity, relays: ["/relay"] };
 const linux = { ...identity, relays: ["ws://127.0.0.1:8196/"], torRelays: [tor] };
 const android = { ...identity, relays: ["wss://relay.example.test/relay"], torRelays: [tor] };
 const env = { ...process.env };
-delete env.ARKET_NATIVE_TOR_RELAY;
 
 function write(path, value) {
   writeFileSync(path, JSON.stringify(value));
@@ -101,7 +100,7 @@ test("Android stages only matching prebuilt wallets and rebuilds locally by defa
     writeFileSync(path, contents);
   }
   for (const file of [".gitignore", "package.json", "scripts/native-android.sh", "scripts/native-web.sh",
-    "scripts/artifact-root.mjs", "scripts/native-edition.mjs", "scripts/native-bootstrap.mjs",
+    "scripts/artifact-root.mjs", "scripts/native-onion.mjs", "scripts/native-edition.mjs", "scripts/native-bootstrap.mjs",
     "web/src/relay-url.ts", "web/src/treasury-pin.ts", "native/tauri.conf.json",
     "native/cli/package.json", "native/cli/package-lock.json"])
     put(join(repo, file), readFileSync(new URL("../" + file, import.meta.url)));
@@ -260,15 +259,18 @@ test("backup authentication aliases are bundled only for installed routes", t =>
   assert.match(unknown.stderr,/installed relay routes/);
 });
 
-test("a v3 onion WebSocket is an installed Linux Tor route and backup alias", t => {
+test("a v3 onion WebSocket is a shared installed Tor route and backup alias", t => {
   const directory = mkdtempSync(join(tmpdir(), "arket-descriptors-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const onion = tor.replace("wss:", "ws:");
   const canonical = "ws://127.0.0.1:8195/relay";
-  const descriptor = { ...linux, torRelays: [onion], backupAuthRelays: { [onion]: canonical } };
+  const descriptor = { ...android, torRelays: [onion], backupAuthRelays: { [onion]: canonical } };
   const input = join(directory, "input.json");
   const output = join(directory, "bundled.json");
-  const result = run(write(input, descriptor), output);
+  write(input, descriptor);
+  const shared = run("--check-installed", write(join(directory, "web.json"), web), input);
+  assert.equal(shared.status, 0, shared.stderr);
+  const result = run(input, output);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), descriptor);
 
@@ -276,9 +278,15 @@ test("a v3 onion WebSocket is an installed Linux Tor route and backup alias", t 
     { ...descriptor, relays: [onion] },
     { ...descriptor, relays: [tor] },
     { ...descriptor, relays: [tor.replace(".onion/",".onion./")] },
+    { ...descriptor, torRelays: [onion.replace("aea37ead", "aea37eaa")] },
+    { ...descriptor, torRelays: [onion.replace("aea37ead", "aea37fad")] },
     { ...descriptor, torRelays: ["ws://relay.example.test/relay"] },
     { ...descriptor, torRelays: [`${onion}?secret=invalid`] },
-  ]) assert.notEqual(run(write(input, invalid), output).status, 0);
+    { ...descriptor, torRelays: [onion + "€".repeat(60)] },
+  ]) {
+    delete invalid.backupAuthRelays; // Reject the route even without an alias to cross-check.
+    assert.notEqual(run(write(input, invalid), output).status, 0);
+  }
 });
 
 test("both installed Tor wallets can read bootstrap progress", () => {
@@ -295,7 +303,7 @@ test("both installed Tor wallets can read bootstrap progress", () => {
 });
 
 for (const permission of ["allow-trade-notification", "allow-open-telegram", "allow-sync-reminders",
-  "allow-take-payment-request", "allow-copy-private", "allow-protect-screen", "allow-leave-wallet"])
+  "allow-take-payment-request", "allow-copy-private", "allow-protect-screen", "allow-onion-relay", "allow-leave-wallet"])
 test(`${permission} is limited to the installed wallet windows`, () => {
   const config = JSON.parse(readFileSync(new URL("../native/tauri.conf.json", import.meta.url), "utf8"));
   const windows = platform => config.app.security.capabilities
@@ -309,14 +317,13 @@ test(`${permission} is limited to the installed wallet windows`, () => {
 });
 
 test("native wallets can reach the operator, explorer and renewal executor on each network", () => {
-  for (const name of ["tauri.conf.json", "tauri.linux.conf.json"]) {
-    const config = JSON.parse(readFileSync(new URL("../native/" + name, import.meta.url), "utf8"));
-    const sources = config.app.security.csp.split(";").map(rule => rule.trim().split(/\s+/))
+  const config = JSON.parse(readFileSync(new URL("../native/tauri.conf.json", import.meta.url), "utf8"));
+  const sources = config.app.security.csp.split(";").map(rule => rule.trim().split(/\s+/))
       .find(([directive]) => directive === "connect-src");
-    for (const host of ["arkade.computer", "mempool.arkade.sh", "executor.arkade.sh",
+  assert.ok(!sources.some(source => source.startsWith("ws:")));
+  for (const host of ["arkade.computer", "mempool.arkade.sh", "executor.arkade.sh",
       "mutinynet.arkade.sh", "mempool.mutinynet.arkade.sh", "executor.mutinynet.arkade.sh"]) {
-      assert.ok(sources.includes("https://" + host), name + " must permit " + host);
-    }
+    assert.ok(sources.includes("https://" + host), "CSP must permit " + host);
   }
 });
 

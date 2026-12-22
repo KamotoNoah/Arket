@@ -6,10 +6,11 @@ mod tor;
 use connection::Choice;
 use std::{
     fs, io,
+    net::SocketAddrV4,
     path::PathBuf,
     sync::{
         atomic::{AtomicU8, Ordering},
-        mpsc, Arc,
+        mpsc,
     },
 };
 use tauri::{
@@ -27,18 +28,24 @@ const TOR: u8 = Choice::Tor as u8;
 struct Proxy(PluginHandle<Wry>);
 struct Connection {
     directory: PathBuf,
-    direct_available: bool,
+    routes: connection::Routes,
     admitted: AtomicU8,
     // Set by logout: the process keeps its proxy, but no wallet page may open
     // until the connection choice is made again.
     closed: std::sync::atomic::AtomicBool,
     runtime: Mutex<Runtime>,
+    onion: tor::OnionRelay,
 }
 struct Runtime {
     saved: Option<Choice>,
     process_route: Option<Choice>,
-    child: Option<mpsc::Sender<()>>,
-    progress: Option<Arc<tor::Progress>>,
+    tor: Option<AndroidTor>,
+}
+struct AndroidTor {
+    proxy: tor::TorProxy,
+    endpoint: SocketAddrV4,
+    // Drop the child before letting its spawning thread exit.
+    _owner: mpsc::Sender<()>,
 }
 
 async fn arti(plugin: &Proxy) -> Option<PathBuf> {
@@ -56,7 +63,7 @@ async fn connection_choice(
     state: State<'_, Connection>,
     plugin: State<'_, Proxy>,
 ) -> Result<connection::ConnectionStatus, &'static str> {
-    let tor_available = arti(&plugin).await.is_some();
+    let tor_available = state.routes.tor && arti(&plugin).await.is_some();
     let runtime = state.runtime.lock().await;
     let closed = state.closed.load(Ordering::Acquire);
     let admitted = state.admitted.load(Ordering::Acquire);
@@ -73,43 +80,37 @@ async fn connection_choice(
         saved: runtime.saved,
         status,
         tor_available,
-        direct_available: state.direct_available,
+        direct_available: state.routes.direct,
         process_route: runtime.process_route,
     })
 }
 
-fn start_arti(
-    binary: PathBuf,
-    directory: PathBuf,
-) -> io::Result<(mpsc::Sender<()>, u16, Arc<tor::Progress>)> {
+fn start_arti(binary: PathBuf, directory: PathBuf) -> io::Result<AndroidTor> {
     let (owner, closed) = mpsc::channel();
     let (ready, result) = mpsc::sync_channel(1);
-    let progress = Arc::new(tor::Progress::default());
-    let reported = Arc::clone(&progress);
     // Linux/Android parent-death signals follow the spawning thread. Keep
     // this one alive for the child rather than borrowing a runtime thread.
-    std::thread::Builder::new().name("arket-tor".into()).spawn(
-        move || match tor::TorProxy::start(&binary, &directory, reported) {
-            Ok((child, endpoint)) => {
-                if ready.send(Ok(endpoint.port())).is_ok() {
-                    let _ = closed.recv();
-                }
-                drop(child);
+    std::thread::Builder::new()
+        .name("arket-tor".into())
+        .spawn(move || {
+            let started = tor::TorProxy::start(&binary, &directory);
+            if ready.send(started).is_ok() {
+                let _ = closed.recv();
             }
-            Err(error) => {
-                let _ = ready.send(Err(error));
-            }
-        },
-    )?;
-    let port = result.recv().map_err(io::Error::other)??;
-    Ok((owner, port, progress))
+        })?;
+    let (proxy, endpoint) = result.recv().map_err(io::Error::other)??;
+    Ok(AndroidTor {
+        proxy,
+        endpoint,
+        _owner: owner,
+    })
 }
 
 async fn start_proxy(
     plugin: &Proxy,
     binary: PathBuf,
     directory: PathBuf,
-) -> Result<(mpsc::Sender<()>, Arc<tor::Progress>), &'static str> {
+) -> Result<AndroidTor, &'static str> {
     let started = spawn_blocking(move || start_arti(binary, directory))
         .await
         .ok()
@@ -117,10 +118,33 @@ async fn start_proxy(
         .ok_or("Could not start Arti. Arket has not switched to Direct.")?;
     plugin
         .0
-        .run_mobile_plugin_async::<()>("applyProxy", serde_json::json!({"port":started.1}))
+        .run_mobile_plugin_async::<()>(
+            "applyProxy",
+            serde_json::json!({"port":started.endpoint.port()}),
+        )
         .await
         .map_err(|_| "Could not apply Tor. Arket has not switched to Direct.")?;
-    Ok((started.0, started.2))
+    Ok(started)
+}
+
+#[tauri::command]
+async fn onion_relay(
+    request: serde_json::Value,
+    window: WebviewWindow,
+    state: State<'_, Connection>,
+) -> Result<serde_json::Value, &'static str> {
+    let session = {
+        let mut runtime = state.runtime.lock().await;
+        if state.admitted.load(Ordering::Acquire) != TOR
+            || runtime.process_route != Some(Choice::Tor)
+            || !active_wallet(&window, &state)
+        {
+            return Err(tor::UNAVAILABLE);
+        }
+        let tor = runtime.tor.as_mut().ok_or(tor::UNAVAILABLE)?;
+        state.onion.session(&mut tor.proxy)?
+    };
+    session.invoke(request).await
 }
 
 // The startup screen's only source: Arti's report, or nothing without Tor.
@@ -136,8 +160,8 @@ async fn tor_progress(
     {
         return Err("Open the Tor wallet first.");
     }
-    Ok(match &runtime.progress {
-        Some(progress) => progress.get(),
+    Ok(match &runtime.tor {
+        Some(tor) => tor.proxy.progress(),
         None => (0, String::new(), false),
     })
 }
@@ -171,6 +195,7 @@ async fn leave_wallet(
         return Err("Open the wallet first.");
     }
     state.closed.store(true, Ordering::Release);
+    state.onion.revoke();
     let cleanup = reset_notifications(&plugin, true).await;
     connection::clear_choice(&state.directory)?;
     runtime.saved = None;
@@ -200,10 +225,7 @@ async fn set_connection(
     state: State<'_, Connection>,
     plugin: State<'_, Proxy>,
 ) -> Result<(), &'static str> {
-    let choice = Choice::parse(&choice)?;
-    if choice == Choice::Direct && !state.direct_available {
-        return Err("Invalid connection choice.");
-    }
+    let choice = state.routes.select(&choice)?;
     let mut runtime = state.runtime.lock().await;
     let admitted = state.admitted.load(Ordering::Acquire);
     let closed = state.closed.load(Ordering::Acquire);
@@ -236,8 +258,9 @@ async fn set_connection(
         runtime.saved = Some(choice);
     }
     if restart {
+        state.onion.revoke();
         let _ = reset_notifications(&plugin, false).await;
-        runtime.child.take();
+        runtime.tor.take();
         return plugin
             .0
             .run_mobile_plugin_async("closeProcess", ())
@@ -246,9 +269,10 @@ async fn set_connection(
     }
     runtime.process_route = Some(choice);
     if let Some(binary) = binary.filter(|_| admitted != TOR) {
-        let (child, progress) = start_proxy(&plugin, binary, state.directory.join("tor")).await?;
-        runtime.child = Some(child);
-        runtime.progress = Some(progress);
+        runtime.tor = Some(start_proxy(&plugin, binary, state.directory.join("tor")).await?);
+    }
+    if choice == Choice::Tor {
+        state.onion.admit(runtime.tor.as_ref().ok_or(tor::UNAVAILABLE)?.endpoint)?;
     }
     state.closed.store(false, Ordering::Release);
     state.admitted.store(choice as u8, Ordering::Release);
@@ -259,6 +283,7 @@ async fn set_connection(
     };
     window
         .navigate(route.parse().unwrap())
+        .inspect_err(|_| state.onion.revoke())
         .map_err(|_| "Could not open the wallet.")
 }
 
@@ -481,6 +506,11 @@ async fn open_window(app: &tauri::AppHandle, saved: Option<Choice>) -> tauri::Re
     let window=WebviewWindowBuilder::new(app,"connection",page)
         .use_https_scheme(true)
         .initialization_script("Object.defineProperty(window,'arketAndroidShell',{value:true}); if (location.search === '?tor=1') Object.defineProperty(window,'arketTorRoute',{value:true});")
+        .on_page_load(|window, page| {
+            if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
+                window.state::<Connection>().onion.reset();
+            }
+        })
         .on_navigation(move |url| {
             let state=handle.state::<Connection>();
             let admitted=state.admitted.load(Ordering::Acquire);
@@ -498,9 +528,8 @@ async fn open_window(app: &tauri::AppHandle, saved: Option<Choice>) -> tauri::Re
                 .ok()
         }
         .await;
-        if let Some((child, progress)) = started {
-            runtime.child = Some(child);
-            runtime.progress = Some(progress);
+        if let Some(tor) = started.filter(|tor| state.onion.admit(tor.endpoint).is_ok()) {
+            runtime.tor = Some(tor);
             state.admitted.store(TOR, Ordering::Release);
             if window
                 .navigate(format!("{ORIGIN}/?{TOR_QUERY}").parse().unwrap())
@@ -509,7 +538,8 @@ async fn open_window(app: &tauri::AppHandle, saved: Option<Choice>) -> tauri::Re
                 return Ok(());
             }
             state.admitted.store(0, Ordering::Release);
-            runtime.child.take();
+            state.onion.revoke();
+            runtime.tor.take();
         }
         window.navigate(format!("{ORIGIN}{SETUP}").parse().unwrap())?;
     }
@@ -542,30 +572,31 @@ pub fn run() {
             protect_screen,
             device_vault,
             tor_progress,
+            onion_relay,
             leave_wallet
         ])
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<Connection>().onion.revoke();
+            }
+        })
         .setup(|app| {
             let directory = app.path().app_config_dir()?;
             fs::create_dir_all(&directory)?;
-            let descriptor: serde_json::Value =
-                serde_json::from_str(include_str!("../../.local/native-web/service.json"))?;
-            let direct_available = descriptor["relays"]
-                .as_array()
-                .is_some_and(|routes| !routes.is_empty());
-            let saved = connection::saved_choice(&directory)?
-                .filter(|choice| *choice == Choice::Tor || direct_available);
+            let routes = connection::Routes::from_descriptor(tor::DESCRIPTOR)?;
+            let saved = routes.saved_choice(&directory)?;
             let initial = saved.filter(|choice| *choice == Choice::Direct);
             app.manage(Connection {
                 directory,
-                direct_available,
+                routes,
                 admitted: AtomicU8::new(initial.map_or(0, |route| route as u8)),
                 closed: std::sync::atomic::AtomicBool::new(false),
+                onion: tor::OnionRelay::default(),
                 runtime: Mutex::new(Runtime {
                     saved,
                     // A saved Tor route is attempted before the setup page can load.
                     process_route: saved,
-                    child: None,
-                    progress: None,
+                    tor: None,
                 }),
             });
             let startup = app.handle().clone();

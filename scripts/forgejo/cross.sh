@@ -39,7 +39,7 @@ for platform in windows macos ios; do
   python3 -B native/tests/route/prepare.py "$platform"
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -sha256 -config native/tests/route/cert.cnf \
     -keyout route.key -out route.crt 2>openssl.log || { cat openssl.log >&2; exit 1; }
-  timeout -k 5s 140s python3 -Bu native/tests/route/server.py "$platform" &
+  timeout -k 5s 140s python3 -Bu native/tests/route/server.py "$platform" --webview-only &
   server=$!
   for _ in {1..100}; do
     [[ -f route-ready ]] && break

@@ -1,7 +1,8 @@
 import {fromBase64,toBase64} from "../protocol";
 import {DEPLOYMENT} from "../deployment";
 import {installed as shell,mobileShell,appVisible as visible} from "../installed";
-import {nativeOnionWebSocket,nativeTor} from "../tor-capability";
+import {nativeTor} from "../tor-capability";
+import {bindOnionRelays} from "../onion-bridge";
 import { useSyncExternalStore } from "react";
 import {handoverAdmission} from "./command-admission";
 import {loadVault,removeVault,walletLockName,walletLockWaitMs,vaultDeviceBinding} from "./vault";
@@ -16,6 +17,7 @@ function download(name:string,blob:Blob){
 export {nativeTor};
 let torRoute:TorRoute|undefined=nativeTor?"idle":undefined;
 let worker: Worker | undefined;
+let releaseOnionRelays: (()=>void) | undefined;
 // Optional local diagnostics observes the existing worker; it never starts a wallet.
 let workerDiagnosticObserver:((worker:Worker|undefined)=>void)|undefined;
 export function observeWalletWorker(observer:(worker:Worker|undefined)=>void) {
@@ -154,6 +156,8 @@ function lockWorker(message:string,next?:WalletState,terminate=false,yielded=fal
   const active=worker;
   if(terminate){
     worker=undefined;
+    releaseOnionRelays?.();
+    releaseOnionRelays=undefined;
     if(nativeTor)torRoute="idle";
     workerDiagnosticObserver?.(undefined);
     active?.terminate();
@@ -281,8 +285,9 @@ function start(): Worker {
   if(nativeTor)torRoute="connecting";
   const instance = new Worker(new URL("./worker.ts", import.meta.url), {
     type: "module",
-    name: nativeTor ? (nativeOnionWebSocket ? "arket-wallet-tor-onion" : "arket-wallet-tor") : new URLSearchParams(globalThis.location?.search).get('diagnostics')==='1' ? "arket-wallet-diagnostics" : "arket-wallet",
+    name: nativeTor ? "arket-wallet-tor" : new URLSearchParams(globalThis.location?.search).get('diagnostics')==='1' ? "arket-wallet-diagnostics" : "arket-wallet",
   });
+  if(nativeTor)releaseOnionRelays=bindOnionRelays(instance);
   workerDiagnosticObserver?.(instance);
   instance.onmessage = (event) => {
     if(worker!==instance)return; // Ignore queued replies from a locked/failed worker.

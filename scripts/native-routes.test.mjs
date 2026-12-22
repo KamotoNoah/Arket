@@ -16,11 +16,15 @@ function fixture({ios = false} = {}) {
     setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key),
   } : {getItem: () => "tor", setItem() {}};
-  return async (route, {status = "running", fail, marker = route === "tor"} = {}) => {
+  return async (route, {status = "running", fail, marker = route === "tor", onion} = {}) => {
     const calls = [];
     const invoke = async (command, args) => {
       if (command === "connection_choice")
         return {saved: route, status, processRoute: status === "running" ? route : null};
+      if (command === "onion_relay") {
+        calls.push("onion " + args.request.op);
+        return onion(args.request);
+      }
       assert.equal(command, "set_connection");
       calls.push("switch " + args.choice);
     };
@@ -28,6 +32,7 @@ function fixture({ios = false} = {}) {
       indexedDB, localStorage, setTimeout, clearTimeout, document: {},
       location: {pathname: status === "running" ? (ios ? "/index.html" : "/") : "/connection.html"},
       window: {__TAURI__: {core: {invoke}}, arketTorRoute: marker, arketMobileShell: ios,
+        routeWebViewOnly: !onion,
         reportRouteError: (error, stage) => calls.push("failed " + stage + " " + error.message)},
       console: {error() {}},
       Worker: class {
@@ -37,12 +42,52 @@ function fixture({ios = false} = {}) {
         }
       },
       fetch: async url => {
+        if (url === "/service.json") return {json: async () => ({torRelays: ["ws://fixture.onion/relay"]})};
         calls.push(new URL(url).pathname);
       }
     });
     return calls;
   };
 }
+
+test("native shells require a real onion exchange and both post-cut refusals", async () => {
+  for (const ios of [false, true]) {
+    const launch = fixture({ios});
+    const direct = {onion: () => { throw new Error("Open the Tor wallet first."); }};
+    assert.deepEqual(await launch("direct", direct), ["onion open", "direct", "switch tor"]);
+    for (const fault of ["frame", "still open", "reopen", "unrelated", undefined]) {
+      let opened = false, received = false;
+      const calls = await launch("tor", {onion: ({op, id, url, purpose, text}) => {
+        assert.equal(id, "fixture");
+        if (op === "open") {
+          assert.equal(url, "ws://fixture.onion/relay");
+          assert.equal(purpose, "coordinator");
+          if (opened && fault !== "reopen") throw "Tor connection failed.";
+          opened = true;
+        } else if (op === "send") {
+          assert.equal(text, '["REQ","probe",{}]');
+        } else if (op === "receive") {
+          if (received && fault !== "still open") {
+            throw new Error(fault === "unrelated" ? "bridge unavailable" : "Onion relay closed.");
+          }
+          received = true;
+          return [fault === "frame" ? "wrong" : '["EOSE","probe"]'];
+        } else assert.equal(op, "close");
+      }});
+      if (fault) {
+        assert.match(calls.at(-1), /^failed /);
+        assert.deepEqual(await launch("direct", direct), ["onion open", "direct", "switch tor"]);
+      } else {
+        assert.deepEqual(calls, ["onion open", "onion send", "onion receive", "onion receive",
+          "proxied", "onion close", "onion open", "interrupted", "switch direct"]);
+        assert.deepEqual(await launch("direct", direct), ["onion open", "recovered", "/finished"]);
+      }
+    }
+    for (const onion of [() => {}, () => { throw new Error("bridge unavailable"); }]) {
+      assert.match((await launch("direct", {onion})).at(-1), /^failed Direct onion guard/);
+    }
+  }
+});
 
 test("the native route drives probes and only the post-interruption Direct launch finishes", async () => {
   const launch = fixture();

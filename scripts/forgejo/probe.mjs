@@ -39,6 +39,9 @@ async function launch(profile, mode, expected) {
     const page = context.pages()[0] ?? await context.newPage();
     page.setDefaultTimeout(40_000); // Let the page report its own 35-second deadline first.
     await page.addInitScript(({mode, platform}) => {
+      // Chromium has no Rust command bridge. Its fixture covers WebView
+      // HTTPS/WSS and the SOCKS interruption, never native onion traffic.
+      window.routeWebViewOnly = true;
       window.arketTorRoute = mode === "tor";
       window.arketMobileShell = platform === "ios";
       window.__TAURI__ = {core: {async invoke(name, args) {

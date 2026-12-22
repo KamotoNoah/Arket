@@ -769,7 +769,7 @@ function publishFinancialRecovery() {
   self.postMessage({state});
   if(summary.observed)trading?.reconcile();
 }
-// Only Linux's already-proxied wallet window gives its worker this name.
+// Only an already-proxied installed wallet gives its worker this name.
 const reportTorRoute=nativeTor?(ready:boolean)=>self.postMessage({torReady:ready}):undefined;
 async function coordinator(){
  const channel=await rawCoordinator(reportTorRoute),owner=keys,session=state.sessionActor,signer=observer;
