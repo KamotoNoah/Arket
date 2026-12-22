@@ -6,6 +6,29 @@ import {join} from "node:path";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
 
+test("Android project setup disables only configuration caching across regenerations", t => {
+  const dir = mkdtempSync(join(tmpdir(), "arket-gradle-"));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const project = join(dir, "gen/android");
+  const properties = join(project, "gradle.properties");
+  mkdirSync(join(project, "app/src/main/java/org/arket/wallet"), {recursive:true});
+  mkdirSync(join(dir, "android"));
+  writeFileSync(join(dir, "android/MainActivity.kt"), "");
+  writeFileSync(join(project, "app/build.gradle.kts"), "");
+  const setup = fileURLToPath(new URL("./native-android-project.sh", import.meta.url));
+  const configure = abi => {
+    // Icon rendering and manifest generation have their own inputs.
+    execFileSync("bash", ["-c", 'node() { :; }; source "$0"', setup, "service.json", "", abi, ""], {cwd:dir});
+    return readFileSync(properties, "utf8");
+  };
+  const disabled = "org.gradle.configuration-cache=false\n";
+  assert.equal(configure("x86_64"), disabled);
+  const retained = "org.gradle.jvmargs=-Xmx2048m\norg.gradle.caching=true\nandroid.useAndroidX=true";
+  writeFileSync(properties, "org.gradle.configuration-cache=true\n  org.gradle.configuration-cache = true\n" + retained);
+  assert.equal(configure("arm64-v8a"), retained + "\n" + disabled);
+  assert.equal(configure("arm64-v8a"), retained + "\n" + disabled);
+});
+
 test("native onion routes never grant Android WebView cleartext or private CA access", t => {
   const dir = mkdtempSync(join(tmpdir(), "arket-android-"));
   t.after(() => rmSync(dir, {recursive:true, force:true}));

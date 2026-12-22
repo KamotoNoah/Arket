@@ -6,6 +6,14 @@ descriptor=$1
 relay_ca=$2
 abi=$3
 arti=$4
+# Tauri enables Gradle's configuration cache. Each build starts from a fresh
+# project, and serializing lintVital's classpath can fail before lint runs.
+properties=gen/android/gradle.properties
+touch "$properties"
+awk '!/^[[:space:]]*org\.gradle\.configuration-cache([[:space:]:=]|$)/' "$properties" > "$properties.tmp"
+echo 'org.gradle.configuration-cache=false' >> "$properties.tmp"
+mv "$properties.tmp" "$properties"
+
 node ../scripts/native-icons.mjs android "$app/src/main/res"
 node ../scripts/native-android-manifest.mjs "$app/src/main/AndroidManifest.xml" "$descriptor" "$relay_ca"
 # The private relay CA is trusted only for the configured host.
