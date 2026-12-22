@@ -352,7 +352,7 @@ On default-branch pushes, **Quick checks** warms three caches on a miss. Release
 
 On publication, [Native Tor interruption](../.github/workflows/native-routes.yml) runs the Android emulator with an x86-64 debug APK. The integration job runs Windows, macOS and iOS route fixtures in Linux Chromium with a mock native bridge. It checks HTTP and WebSocket traffic, the SOCKS interruption and recovery over Direct. These checks cannot detect OS WebView or simulator regressions.
 
-On releases, an explicit **Android route unavailable** warning requires a verified debug APK and a recognized outage before installation. Manual and Forgejo route checks require a working device. An invalid SDK package, build failure, boot timeout, installation error, missing route observation or missing verdict still blocks Android publication.
+After verifying the debug APK, the runner checks whether it can create an empty KVM virtual machine before fetching the emulator image. On releases, unavailable KVM or an emulator download outage produces an **Android route unavailable** warning. Verified APKs can still be signed and published. Manual and Forgejo route checks require a working device. An invalid SDK package, build failure, boot timeout, installation error, missing route observation or missing verdict still blocks Android publication.
 
 Run **Native Tor interruption** manually to test Windows WebView2, macOS WKWebView, the iPhone simulator and the Android emulator. The Apple opt-out also applies to these manual runs. The native checks also send a Nostr request over a synthetic onion WebSocket and interrupt it. Only the HTTPS and WSS fixtures use the temporary TLS certificate. No Android signing secrets are needed.
 

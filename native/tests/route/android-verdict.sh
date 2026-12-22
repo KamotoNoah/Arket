@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # A release can proceed without a device only before the app was launched.
 set -euo pipefail
-case "$DEVICE/$BOOT/$EXERCISE" in
-  ready/ready/success)
+case "$KVM/$DEVICE/$BOOT/$EXERCISE" in
+  ready/ready/ready/success)
     echo 'android=passed' >> "$GITHUB_OUTPUT"
     echo 'Android routing passed on the emulator.' >> "$GITHUB_STEP_SUMMARY"
     exit 0 ;;
-  download-unavailable//skipped) reason='Android emulator download service unavailable' ;;
-  ready/kvm-unavailable/skipped) reason='KVM acceleration unavailable on the runner' ;;
-  *) echo "::error::Incomplete Android route check (device=$DEVICE, boot=$BOOT, exercise=$EXERCISE)"; exit 1 ;;
+  ready/download-unavailable//skipped) reason='Android emulator download service unavailable' ;;
+  kvm-unavailable///skipped|ready/ready/kvm-unavailable/skipped) reason='KVM acceleration unavailable on the runner' ;;
+  *) echo "::error::Incomplete Android route check (kvm=$KVM, device=$DEVICE, boot=$BOOT, exercise=$EXERCISE)"; exit 1 ;;
 esac
 
 if [[ "$GITHUB_EVENT_NAME" != release ]]; then

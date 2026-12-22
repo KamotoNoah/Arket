@@ -1,8 +1,10 @@
 """Exercise the standalone plans against the checked-in workflows."""
 
+import errno
 import io
 import json
 import os
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -77,42 +79,84 @@ class WorkflowTests(unittest.TestCase):
             for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE", "ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD"):
                 self.assertEqual(signer["secrets"][secret], "${{ secrets." + secret + " }}")
 
+    def test_android_kvm_requires_vm_creation_and_propagates_unexpected_errors(self):
+        probe = runpy.run_path("native/tests/route/android-kvm.py")["probe"]
+        with patch("builtins.open"), patch("fcntl.ioctl", side_effect=[12, 42]), patch("os.close") as close:
+            self.assertIsNone(probe())
+            close.assert_called_once_with(42)
+        with patch("builtins.open", side_effect=FileNotFoundError(errno.ENOENT, "missing")):
+            self.assertEqual(probe(), "missing")
+        with patch("builtins.open"), patch("fcntl.ioctl", side_effect=[12, PermissionError(errno.EPERM, "denied")]):
+            self.assertEqual(probe(), "denied")
+        with patch("builtins.open"), patch("fcntl.ioctl", side_effect=OSError(errno.EIO, "I/O error")):
+            with self.assertRaises(OSError):
+                probe()
+
     def test_android_acceleration_probe_does_not_excuse_unknown_emulator_errors(self):
         steps = workflows.jobs("native-routes")["route"]["steps"]
         boot, = [s for s in steps if s.get("id") == "boot"]
         with tempfile.TemporaryDirectory() as tmp:
             emulator = Path(tmp) / "emulator/emulator"
             emulator.parent.mkdir()
-            emulator.write_text('#!/bin/bash\n[[ "$1" == -accel-check ]] || exit 2\necho "$DIAGNOSTIC"\nexit 1\n')
+            emulator.write_text("""#!/bin/bash
+case "$1" in
+    -accel-check) echo "$DIAGNOSTIC"; exit "$RC" ;;
+    -list-avds) echo route ;;
+    -avd) echo "$START_ERROR"; exit 1 ;;
+    *) exit 2 ;;
+esac
+""")
             emulator.chmod(0o755)
+            tools = """
+avdmanager() {
+    mkdir -p "$ANDROID_AVD_HOME/route.avd"
+    echo test > "$ANDROID_AVD_HOME/route.avd/config.ini"
+    echo test > "$ANDROID_AVD_HOME/route.ini"
+}
+adb() { return 1; }
+sleep() { command sleep 0.01; }
+"""
             output = Path(tmp) / "outputs"
-            for diagnostic, unavailable in (("KVM is not supported", True), ("Invalid option", False)):
-                env = dict(ANDROID_HOME=tmp, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output), DIAGNOSTIC=diagnostic)
-                output.write_text("")
-                run = subprocess.run(["bash", "-ec", "sudo() { :; }\n" + boot["run"]], env=env, capture_output=True)
-                self.assertEqual(run.returncode == 0, unavailable)
-                self.assertEqual(output.read_text().strip(), "status=kvm-unavailable" if unavailable else "")
+            for diagnostic, rc, start, unavailable in (
+                ("KVM is not supported", 1, "", True),
+                ("This user doesn't have permissions to use KVM (/dev/kvm)", 0, "", True),
+                ("Invalid option", 1, "", False),
+                ("KVM is installed and usable", 0, "x86_64 emulation currently requires hardware acceleration!", True),
+                ("KVM is installed and usable", 0, "GPU crash", False),
+            ):
+                with self.subTest(diagnostic=diagnostic, start=start):
+                    env = dict(ANDROID_HOME=tmp, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output), ROUTE_IMAGE="image",
+                               DIAGNOSTIC=diagnostic, RC=str(rc), START_ERROR=start)
+                    output.write_text("")
+                    run = subprocess.run(["bash", "-eo", "pipefail", "-c", tools + boot["run"]],
+                                         env=env, capture_output=True, timeout=5)
+                    self.assertEqual(run.returncode == 0, unavailable, run.stderr)
+                    self.assertEqual(output.read_text().strip(), "status=kvm-unavailable" if unavailable else "")
 
     def test_android_route_verdict_is_explicit_and_release_only_for_device_outages(self):
         route = workflows.jobs("native-routes")["route"]
         self.assertEqual(route["outputs"]["android"], "${{ steps.verdict.outputs.android }}")
         verdict, = [s for s in route["steps"] if s.get("id") == "verdict"]
-        for device, boot, exercise, expected in (
-            ("ready", "ready", "success", "passed"),
-            ("ready", "kvm-unavailable", "skipped", "unavailable"),
-            ("download-unavailable", "", "skipped", "unavailable"),
-            ("ready", "", "skipped", None),
-            ("ready", "kvm-unavailable", "failure", None),
-            ("download-unavailable", "ready", "failure", None),
-            ("ready", "ready", "skipped", None),
-            ("ready", "ready", "failure", None),
-            ("ready", "ready", "cancelled", None),
+        for kvm, device, boot, exercise, expected in (
+            ("ready", "ready", "ready", "success", "passed"),
+            ("kvm-unavailable", "", "", "skipped", "unavailable"),
+            ("ready", "ready", "kvm-unavailable", "skipped", "unavailable"),
+            ("ready", "download-unavailable", "", "skipped", "unavailable"),
+            ("", "", "", "skipped", None),
+            ("kvm-unavailable", "ready", "ready", "success", None),
+            ("ready", "ready", "", "skipped", None),
+            ("ready", "ready", "kvm-unavailable", "failure", None),
+            ("ready", "download-unavailable", "ready", "failure", None),
+            ("ready", "ready", "ready", "skipped", None),
+            ("ready", "ready", "ready", "failure", None),
+            ("ready", "ready", "ready", "cancelled", None),
         ):
             for event in ("release", "workflow_dispatch", "push"):
-                with self.subTest(event=event, boot=boot, exercise=exercise), tempfile.TemporaryDirectory() as tmp:
+                with self.subTest(event=event, kvm=kvm, device=device, boot=boot, exercise=exercise), \
+                        tempfile.TemporaryDirectory() as tmp:
                     output, summary = Path(tmp) / "output", Path(tmp) / "summary"
                     env = dict(GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary), GITHUB_EVENT_NAME=event,
-                               DEVICE=device, BOOT=boot, EXERCISE=exercise)
+                               KVM=kvm, DEVICE=device, BOOT=boot, EXERCISE=exercise)
                     result = subprocess.run(["bash", "-ec", verdict["run"]], env=env, capture_output=True, text=True)
                     if not expected or (expected == "unavailable" and event != "release"):
                         self.assertNotEqual(result.returncode, 0)
@@ -228,8 +272,11 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(save["if"], "steps.gradle.outputs.save-key != ''")
             self.assertEqual(save["with"], {"save-key": "${{ steps.gradle.outputs.save-key }}"})
             if variant == "route":
-                boot, = [s for s in steps if "Boot Android emulator" in s.get("name", "")]
-                self.assertLess(steps.index(save), steps.index(boot))
+                kvm, device, boot = [s for s in steps if s.get("id") in ("kvm", "device", "boot")]
+                self.assertEqual(kvm["id"], "kvm")
+                self.assertLess(steps.index(save), steps.index(kvm))
+                self.assertIn("steps.kvm.outputs.status == 'ready'", device["if"])
+                self.assertIn("steps.device.outputs.status == 'ready'", boot["if"])
 
     def test_windows_gpg_setup_is_bounded_and_precedes_verification(self):
         steps = workflows.jobs("native-build")["package"]["steps"]
