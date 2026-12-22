@@ -499,6 +499,11 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       loseArkSubmitReply(){dropArkSubmit=true;},loseArkFinalizeReply(){dropArkFinalize=true;},
       hideArkPending(value:boolean){hideArkPending=value;},
       deposit,
+      reverseDeposits(address:string){
+        const list=deposits.get(address.replace(/^bitcoin:/,""));
+        if(!list||list.length<2)throw new Error("Expected at least two deposits to reorder");
+        list.reverse();
+      },
       indexBitcoinPayout(address:string,txid:string){
         const encoded=raw.get(txid);if(!encoded)throw new Error("Bitcoin payout is not published");
         const tx=Transaction.fromRaw(Uint8Array.from(Buffer.from(encoded,"hex"))),script=withdrawalScript(address);
