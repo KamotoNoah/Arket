@@ -35,7 +35,7 @@ def gpg_tool(name):
     return os.path.abspath(tool)
 
 
-def gpg(home, *args, data=None, stdin=None):
+def gpg(home, *args, data=None, stdin=None, stderr=None):
     # Native Python and Git Bash's GnuPG can disagree about drive-letter
     # paths. Let the OS set the working directory and GnuPG resolve its home.
     try:
@@ -43,7 +43,7 @@ def gpg(home, *args, data=None, stdin=None):
             [gpg_tool("gpg"), "--no-options", "--homedir", ".", "--batch", "--quiet", "--no-tty",
              "--no-default-keyring", "--keyring", "./pubring.kbx",
              "--no-auto-key-retrieve", *map(str, args)],
-            cwd=home, input=data, stdin=stdin, stdout=subprocess.PIPE, check=True,
+            cwd=home, input=data, stdin=stdin, stdout=subprocess.PIPE, stderr=stderr, check=True,
         ).stdout
     except OSError as error:
         raise ValueError(f"Cannot run gpg in the isolated keyring directory. {error}") from None
@@ -145,14 +145,22 @@ class Signer(Verifier):
 @contextmanager
 def release_signer():
     # Keep key material off the command line and out of child environments.
-    key = os.environ.pop("GPG_PRIVATE_KEY", "")
-    password = os.environ.pop("GPG_PASSPHRASE", "")
-    expected = fingerprint(os.environ["GPG_FINGERPRINT"])
-    if not key or not password:
-        raise ValueError("Missing GPG_PRIVATE_KEY or GPG_PASSPHRASE")
+    credentials = {name: os.environ.pop(name, None)
+                   for name in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE", "GPG_FINGERPRINT")}
+    problems = [f"{name} is {'unset' if value is None else 'empty'}"
+                for name, value in credentials.items() if not value]
+    if problems:
+        raise ValueError(". ".join(problems) + ". Check the release-signing environment and workflow inputs. "
+                         "GitHub Actions can also pass an empty value when a secret or variable is unavailable.")
+    expected = fingerprint(credentials["GPG_FINGERPRINT"])
     with keyring(signing=True) as home, keyring() as verifier:
-        gpg(home, "--import", data=key.encode())
-        yield Signer(home, verifier, expected, password.encode())
+        # GnuPG can quote malformed armor in its diagnostics.
+        try:
+            gpg(home, "--import", data=credentials["GPG_PRIVATE_KEY"].encode(), stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"Could not import GPG_PRIVATE_KEY (exit {error.returncode}). "
+                             "Check the armored private key and its line breaks.") from None
+        yield Signer(home, verifier, expected, credentials["GPG_PASSPHRASE"].encode())
 
 
 @contextmanager
@@ -197,10 +205,9 @@ def verify_directory(directory, expected=None):
     return [p for p in payloads if p != key]
 
 
-def promote(directory, output):
+def validate_package(directory, payloads):
     from native_manifest import checksums, validate
 
-    payloads = verify_directory(directory)
     commit, sums = directory / "COMMIT", directory / "SHA256SUMS"
     packages = [p for p in payloads if p not in (commit, sums, directory / "BUILD.json")]
     if len(packages) != 1 or commit.read_bytes() != (os.environ["GITHUB_SHA"] + "\n").encode():
@@ -215,6 +222,12 @@ def promote(directory, output):
     build = validate(package, os.environ["TARGET_PLATFORM"])
     if sums.read_bytes() != checksums(build):
         raise ValueError("Package or BUILD.json does not match SHA256SUMS")
+    return package
+
+
+def promote(directory, output):
+    payloads = verify_directory(directory)
+    validate_package(directory, payloads)
     output.mkdir()
     for path in payloads:
         shutil.move(path, output / path.name)

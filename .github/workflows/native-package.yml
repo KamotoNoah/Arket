@@ -1,0 +1,290 @@
+name: Build and sign one app
+on:
+  workflow_call:
+    inputs:
+      network:
+        type: string
+        required: true
+      platform:
+        type: string
+        required: true
+      android-routes-ok:
+        type: boolean
+        required: true
+    secrets:
+      GPG_PRIVATE_KEY:
+        required: true
+      GPG_PASSPHRASE:
+        required: true
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  TARGET_NETWORK: ${{ inputs.network }}
+  TARGET_PLATFORM: ${{ inputs.platform }}
+
+jobs:
+  package:
+    if: inputs.platform != 'android' || inputs.android-routes-ok
+    timeout-minutes: 60
+    runs-on: ${{ inputs.platform == 'windows' && 'windows-2022' || (inputs.platform == 'android' || inputs.platform == 'linux') && 'ubuntu-24.04' || 'macos-15' }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-assets-${{ inputs.network }}
+          path: ${{ runner.temp }}/assets
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Prepare pinned native GnuPG on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./scripts/native-gnupg.ps1
+      - name: Verify the build inputs before extraction
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]] && ! (command -v gpg && command -v gpgconf); then
+            brew install gnupg || { echo "macOS requires GnuPG for artifact verification and signing." >&2; exit 1; }
+          fi
+          python .github/actions/signed-artifact/signatures.py verify-ci "$RUNNER_TEMP/assets"
+      - uses: ./.github/actions/verifier-cache
+        if: inputs.platform == 'android'
+      - name: Match the Android build's Cargo registry
+        if: inputs.platform == 'android'
+        run: echo "CARGO_HOME=$ARKET_ARTIFACTS/native-cargo" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.22.1'
+          cache: ${{ (inputs.platform == 'windows' || inputs.platform == 'macos' || inputs.platform == 'android') && 'npm' || '' }}
+          cache-dependency-path: native/cli/package-lock.json
+      - name: Install pinned Rust
+        shell: bash
+        run: |
+          version=1.97.0
+          rustup toolchain install "$version" --profile minimal --no-self-update
+          rustc +"$version" --version
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/native-cache
+        if: github.event_name == 'release'
+        with:
+          platform: ${{ inputs.platform }}
+          build: package
+      - name: Configure native edition
+        shell: bash
+        run: bash scripts/native-ci.sh prepare
+      - if: inputs.platform == 'windows' || inputs.platform == 'macos'
+        shell: bash
+        run: |
+          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
+          bash scripts/native-ci.sh arti
+          cd native
+          # NSIS would otherwise embed a patched binary and restore the
+          # original on disk before we compare it with the installed file.
+          cli/node_modules/.bin/tauri build --no-binary-patching
+      - name: Prepare Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          if [[ "$TARGET_PLATFORM" == linux ]]; then
+            sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          else
+            sudo apt-get install -y librsvg2-bin
+          fi
+      - if: inputs.platform == 'linux'
+        run: bash scripts/native-ci.sh linux
+      - name: Build and check Android APK
+        if: inputs.platform == 'android'
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          # The Tauri library compiles against API 36 and its generated app against API 37.
+          sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
+          rustup target add aarch64-linux-android
+          bash scripts/native-ci.sh android
+      - if: inputs.platform == 'android'
+        uses: ./.github/actions/signed-artifact
+        with:
+          mode: ci
+          name: unsigned-android-${{ inputs.network }}
+          retention-days: 1
+          directory: ${{ runner.temp }}/unsigned
+      - name: Verify installed Windows package
+        timeout-minutes: 5
+        if: inputs.platform == 'windows'
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem native/target/release/bundle/nsis/*.exe)
+          if ($packages.Count -ne 1) { throw "Expected one Windows installer" }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Arket'
+          $process = Start-Process $packages[0].FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
+          $id = (Get-Content -Raw native/tauri.conf.json | ConvertFrom-Json).identifier
+          $links = Get-ItemProperty -Path "HKCU:\Software\$id\Capabilities\URLAssociations" -ErrorAction Stop
+          foreach ($scheme in @('bitcoin','lightning','ark')) {
+            if ($links.$scheme -ne "$id.Payment") { throw "Missing payment handler for $scheme" }
+          }
+          foreach ($file in @('arti.exe', 'arket-desktop.exe')) {
+            $installed = Get-FileHash (Join-Path $installDir $file) -ErrorAction Stop
+            $built = Get-FileHash (Join-Path native/target/release $file) -ErrorAction Stop
+            if ($installed.Hash -ne $built.Hash) { throw "Installed $file differs from build" }
+          }
+          & "$installDir/arti.exe" --version
+      - name: Verify macOS disk image
+        if: inputs.platform == 'macos'
+        shell: bash
+        run: |
+          images=(native/target/release/bundle/dmg/*.dmg)
+          [[ ${#images[@]} == 1 && -f "${images[0]}" ]]
+          mount=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${images[0]}"
+          trap 'hdiutil detach "$mount"' EXIT
+          appname=$(node -p "require('./native/tauri.conf.json').productName")
+          contents="$mount/$appname.app/Contents"
+          id=$(node -p "require('./native/tauri.conf.json').identifier")
+          test "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" = "$id"
+          python scripts/native_apple.py macos "$contents"
+          cmp "native/target/release/bundle/macos/$appname.app/Contents/Resources/arti" "$contents/Resources/arti"
+          "$contents/Resources/arti" --version
+          for scheme in bitcoin lightning ark; do
+            /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes" "$contents/Info.plist" | grep -w "$scheme"
+          done
+          executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$contents/Info.plist")
+          cmp "native/target/release/bundle/macos/$appname.app/Contents/MacOS/$executable" "$contents/MacOS/$executable"
+      - if: inputs.platform == 'ios'
+        run: bash scripts/native-ios.sh
+      - name: Record the qualified source and installed package digest
+        if: inputs.platform != 'android'
+        shell: bash
+        run: python scripts/native-package.py
+      - if: inputs.platform != 'android'
+        uses: ./.github/actions/signed-artifact
+        with:
+          mode: ci
+          name: candidate-${{ inputs.network }}-${{ inputs.platform }}
+          retention-days: 1
+          directory: packages
+  sign-android:
+    needs: package
+    if: inputs.platform == 'android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # A fresh runner signs the APK without checking out or running project code.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-android-${{ inputs.network }}
+          path: ${{ runner.temp }}/unsigned
+      - name: Verify the unsigned APK before opening the keystore
+        run: |
+          cd "$RUNNER_TEMP/unsigned"
+          gpgv --keyring ./CI-KEY.gpg arket-arm64-unsigned.apk.asc arket-arm64-unsigned.apk
+          gpgv --keyring ./CI-KEY.gpg BUILD.json.asc BUILD.json
+          jq -e --arg sha "$(sha256sum arket-arm64-unsigned.apk | cut -d' ' -f1)" '
+            .sha256 == $sha and .package == "arket-arm64-unsigned.apk" and
+            .platform == "android" and .network == env.TARGET_NETWORK and .commit == env.GITHUB_SHA
+          ' BUILD.json
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+      - name: Sign release APK
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export -n KEYSTORE PASSWORD
+          : "${KEYSTORE:?ANDROID_KEYSTORE_BASE64 reached the job empty. Check the secret and workflow access.}"
+          : "${PASSWORD:?ANDROID_KEYSTORE_PASSWORD reached the job empty. Check the secret and workflow access.}"
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf %s "$KEYSTORE" | base64 -d > "$key"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" --ks-key-alias arket --ks-pass stdin \
+            --out arket-arm64.apk "$RUNNER_TEMP/unsigned/arket-arm64-unsigned.apk" <<< "$PASSWORD"
+      - name: Verify signed package
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify arket-arm64.apk
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 arket-arm64.apk
+          mv arket-arm64.apk "$RUNNER_TEMP/"
+      # The keystore has been deleted. Only fetch the artifact helper.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: &helper
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/actions/signed-artifact
+          sparse-checkout-cone-mode: false
+      - name: Bind the build manifest to the signed APK
+        run: |
+          python3 .github/actions/signed-artifact/native_manifest.py \
+            "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/arket-arm64.apk" "$RUNNER_TEMP/packages"
+      - uses: ./.github/actions/signed-artifact
+        with:
+          mode: ci
+          name: candidate-${{ inputs.network }}-android
+          retention-days: 1
+          directory: ${{ runner.temp }}/packages
+  sign-package:
+    needs: [package, sign-android]
+    if: >-
+      !cancelled() && needs.package.result == 'success' &&
+      ((inputs.platform == 'android' && needs.sign-android.result == 'success') ||
+       (inputs.platform != 'android' && needs.sign-android.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-signing
+    outputs:
+      fingerprint: ${{ steps.signer.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: *helper
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: candidate-${{ inputs.network }}-${{ inputs.platform }}
+          path: ${{ runner.temp }}/candidate
+      - name: Verify transfer signatures, source revision and package digest
+        run: python3 .github/actions/signed-artifact/signatures.py promote "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/packages"
+      - uses: ./.github/actions/signed-artifact
+        with:
+          mode: release
+          name: arket-${{ inputs.network }}-${{ inputs.platform }}
+          directory: ${{ runner.temp }}/packages
+          private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+          fingerprint: ${{ vars.GPG_FINGERPRINT }}
+      - name: Record the verified public fingerprint for publication
+        if: github.event_name == 'release'
+        id: signer
+        env:
+          FINGERPRINT: ${{ vars.GPG_FINGERPRINT }}
+        run: echo "fingerprint=$FINGERPRINT" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: sign-package
+    if: >-
+      !cancelled() && needs.sign-package.result == 'success' &&
+      github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with: *helper
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: arket-${{ inputs.network }}-${{ inputs.platform }}
+          path: ${{ runner.temp }}/signed
+      - name: Verify and attach the app and its detached release signature
+        env:
+          RELEASE_ID: ${{ github.event.release.id }}
+          GPG_FINGERPRINT: ${{ needs.sign-package.outputs.fingerprint }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/actions/signed-artifact/releases.py "$RELEASE_ID" "$RUNNER_TEMP/signed"

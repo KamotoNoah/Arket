@@ -18,7 +18,8 @@ function plan(platform, options = {}, failure) {
   try {
     const result = spawnSync(process.execPath, ["scripts/native-plan.mjs"], {
       encoding: "utf8",
-      env: {...process.env, GITHUB_OUTPUT: output, PLATFORM: platform, ENABLE_APPLE_BUILDS: "",
+      env: {...process.env, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, "summary"),
+        PLATFORM: platform, ENABLE_APPLE_BUILDS: "",
         WEB_DESCRIPTOR: both, DESCRIPTOR: both, ...options},
     });
     if (failure) {
@@ -38,35 +39,38 @@ function plan(platform, options = {}, failure) {
   }
 }
 
-test("release and signing share seven packages by default", () => {
+test("the default plan needs no Apple machines", () => {
   const result = plan("all");
   assert.deepEqual(result.networks, ["mainnet", "mutinynet"]);
-  assert.equal(result.android, true);
   assert.deepEqual(result.packages.include.map(p => p.platform + "-" + p.network).sort(), [
-    "android-mainnet", "android-mutinynet", "ios-mainnet", "linux-mainnet", "linux-mutinynet",
-    "macos-mainnet", "windows-mainnet",
+    "android-mainnet", "android-mutinynet", "linux-mainnet", "linux-mutinynet", "windows-mainnet",
   ]);
-  const disabled = plan("all", {ENABLE_APPLE_BUILDS: "false"});
-  assert.deepEqual(disabled.packages.include, result.packages.include.filter(p => !["ios", "macos"].includes(p.platform)));
+  for (const value of ["false", "1", "yes"]) {
+    assert.deepEqual(plan("all", {ENABLE_APPLE_BUILDS: value}), result);
+  }
+  assert.deepEqual(plan("all", {ENABLE_APPLE_BUILDS: "true"}).packages.include, [
+    ...result.packages.include, {network: "mainnet", platform: "macos"}, {network: "mainnet", platform: "ios"},
+  ]);
 });
 
 test("manual selection only requests the assets and signers it needs", () => {
   const one = JSON.stringify({mainnet});
   for (const platform of ["windows", "macos", "ios"]) {
-    assert.deepEqual(plan(platform, {WEB_DESCRIPTOR: one, DESCRIPTOR: one}), {
-      networks: ["mainnet"], packages: {include: [{network: "mainnet", platform}]}, android: false,
+    assert.deepEqual(plan(platform, {WEB_DESCRIPTOR: one, DESCRIPTOR: one, ENABLE_APPLE_BUILDS: "TRUE"}), {
+      networks: ["mainnet"], packages: {include: [{network: "mainnet", platform}]},
     });
   }
   for (const platform of ["linux", "android"]) {
     const networks = ["mainnet", "mutinynet"];
     assert.deepEqual(plan(platform), {
-      networks, packages: {include: networks.map(network => ({network, platform}))}, android: platform === "android",
+      networks, packages: {include: networks.map(network => ({network, platform}))},
     });
   }
 });
 
 test("invalid platform or descriptor fails before publishing a matrix", () => {
   plan("ios", {ENABLE_APPLE_BUILDS: "false"}, /disabled platform/);
+  plan("macos", {}, /ENABLE_APPLE_BUILDS=true/);
   plan("unknown", {}, /Unknown/);
   plan("all", {DESCRIPTOR: ""}, /ARKET_NATIVE_DESCRIPTORS/);
   plan("android", {WEB_DESCRIPTOR: JSON.stringify({mainnet})}, /mutinynet/);

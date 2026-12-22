@@ -25,7 +25,6 @@ jobs:
     outputs:
       networks: ${{ steps.plan.outputs.networks }}
       packages: ${{ steps.plan.outputs.packages }}
-      android: ${{ steps.plan.outputs.android }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -89,269 +88,26 @@ jobs:
           retention-days: 1
           directory: ${{ runner.temp }}/assets
   packages:
+    name: ${{ matrix.platform }} · ${{ matrix.network }}
     needs: [validate-platform, assets, routes]
-    if: >-
-      !cancelled() && needs.assets.result == 'success' &&
-      (needs.routes.result == 'success' ||
-       (github.event_name == 'workflow_dispatch' && needs.routes.result == 'skipped'))
+    if: "!cancelled() && needs.assets.result == 'success'"
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate-platform.outputs.packages) }}
-    runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || (matrix.platform == 'android' || matrix.platform == 'linux') && 'ubuntu-24.04' || 'macos-15' }}
-    env:
-      TARGET_NETWORK: ${{ matrix.network }}
-      TARGET_PLATFORM: ${{ matrix.platform }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: native-assets-${{ matrix.network }}
-          path: ${{ runner.temp }}/assets
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: '3.13'
-      - name: Select native GnuPG for Windows verification and signing
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          # Git Bash can put its MSYS tools ahead of native tools on PATH.
-          function Find-NativeGnuPG {
-            foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
-              if (!$root) { continue }
-              $bin = Join-Path $root 'GnuPG\bin'
-              if ((Test-Path "$bin\gpg.exe" -PathType Leaf) -and (Test-Path "$bin\gpgconf.exe" -PathType Leaf)) {
-                return $bin
-              }
-            }
-          }
-          $bin = Find-NativeGnuPG
-          if (!$bin) {
-            choco install gnupg --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { throw "Windows requires native GnuPG for artifact verification and signing. Installation failed." }
-            $bin = Find-NativeGnuPG
-          }
-          if (!$bin) { throw "Windows requires native gpg.exe and gpgconf.exe in the same GnuPG installation." }
-          "ARKET_GNUPG_BIN=$bin" >> $env:GITHUB_ENV
-          & "$bin\gpg.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw "Windows cannot start native gpg.exe for artifact verification." }
-      - name: Verify the build inputs before extraction
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == macOS ]] && ! (command -v gpg && command -v gpgconf); then
-            brew install gnupg || { echo "macOS requires GnuPG for artifact verification and signing." >&2; exit 1; }
-          fi
-          python .github/actions/signed-artifact/signatures.py verify-ci "$RUNNER_TEMP/assets"
-      - uses: ./.github/actions/verifier-cache
-        if: matrix.platform == 'android'
-      - name: Match the Android build's Cargo registry
-        if: matrix.platform == 'android'
-        run: echo "CARGO_HOME=$ARKET_ARTIFACTS/native-cargo" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version: '24.22.1'
-          cache: ${{ (matrix.platform == 'windows' || matrix.platform == 'macos' || matrix.platform == 'android') && 'npm' || '' }}
-          cache-dependency-path: native/cli/package-lock.json
-      - name: Install pinned Rust
-        shell: bash
-        run: |
-          version=1.97.0
-          rustup toolchain install "$version" --profile minimal --no-self-update
-          rustc +"$version" --version
-          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/native-cache
-        if: github.event_name == 'release'
-        with:
-          platform: ${{ matrix.platform }}
-          build: package
-      - name: Configure native edition
-        shell: bash
-        run: bash scripts/native-ci.sh prepare
-      - if: matrix.platform == 'windows' || matrix.platform == 'macos'
-        shell: bash
-        run: |
-          export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
-          bash scripts/native-ci.sh arti
-          cd native
-          # NSIS would otherwise embed a patched binary and restore the
-          # original on disk before we compare it with the installed file.
-          cli/node_modules/.bin/tauri build --no-binary-patching
-      - name: Prepare Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          if [[ "$TARGET_PLATFORM" == linux ]]; then
-            sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-          else
-            sudo apt-get install -y librsvg2-bin
-          fi
-      - if: matrix.platform == 'linux'
-        run: bash scripts/native-ci.sh linux
-      - name: Build and check Android APK
-        if: matrix.platform == 'android'
-        run: |
-          export JAVA_HOME="$JAVA_HOME_21_X64"
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-          # The Tauri library compiles against API 36 and its generated app against API 37.
-          sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
-          rustup target add aarch64-linux-android
-          bash scripts/native-ci.sh android
-      - if: matrix.platform == 'android'
-        uses: ./.github/actions/signed-artifact
-        with:
-          mode: ci
-          name: unsigned-android-${{ matrix.network }}
-          retention-days: 1
-          directory: ${{ runner.temp }}/unsigned
-      - name: Verify installed Windows package
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        run: |
-          $packages = @(Get-ChildItem native/target/release/bundle/nsis/*.exe)
-          if ($packages.Count -ne 1) { throw "Expected one Windows installer" }
-          $installDir = Join-Path $env:RUNNER_TEMP 'Arket'
-          $process = Start-Process $packages[0].FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
-          $id = (Get-Content -Raw native/tauri.conf.json | ConvertFrom-Json).identifier
-          $links = Get-ItemProperty -Path "HKCU:\Software\$id\Capabilities\URLAssociations" -ErrorAction Stop
-          foreach ($scheme in @('bitcoin','lightning','ark')) {
-            if ($links.$scheme -ne "$id.Payment") { throw "Missing payment handler for $scheme" }
-          }
-          foreach ($file in @('arti.exe', 'arket-desktop.exe')) {
-            $installed = Get-FileHash (Join-Path $installDir $file) -ErrorAction Stop
-            $built = Get-FileHash (Join-Path native/target/release $file) -ErrorAction Stop
-            if ($installed.Hash -ne $built.Hash) { throw "Installed $file differs from build" }
-          }
-          & "$installDir/arti.exe" --version
-      - name: Verify macOS disk image
-        if: matrix.platform == 'macos'
-        shell: bash
-        run: |
-          images=(native/target/release/bundle/dmg/*.dmg)
-          [[ ${#images[@]} == 1 && -f "${images[0]}" ]]
-          mount=$(mktemp -d)
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${images[0]}"
-          trap 'hdiutil detach "$mount"' EXIT
-          appname=$(node -p "require('./native/tauri.conf.json').productName")
-          contents="$mount/$appname.app/Contents"
-          id=$(node -p "require('./native/tauri.conf.json').identifier")
-          test "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" = "$id"
-          python scripts/native_apple.py macos "$contents"
-          cmp "native/target/release/bundle/macos/$appname.app/Contents/Resources/arti" "$contents/Resources/arti"
-          "$contents/Resources/arti" --version
-          for scheme in bitcoin lightning ark; do
-            /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes" "$contents/Info.plist" | grep -w "$scheme"
-          done
-          executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$contents/Info.plist")
-          cmp "native/target/release/bundle/macos/$appname.app/Contents/MacOS/$executable" "$contents/MacOS/$executable"
-      - if: matrix.platform == 'ios'
-        run: bash scripts/native-ios.sh
-      - name: Record the qualified source and installed package digest
-        if: matrix.platform != 'android'
-        shell: bash
-        run: python scripts/native-package.py
-      - if: matrix.platform != 'android'
-        uses: ./.github/actions/signed-artifact
-        with:
-          mode: ci
-          name: candidate-${{ matrix.network }}-${{ matrix.platform }}
-          retention-days: 1
-          directory: packages
-  sign-android:
-    needs: [validate-platform, packages]
-    if: >-
-      !cancelled() && needs.packages.result == 'success' &&
-      needs.validate-platform.outputs.android == 'true'
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        network: [mainnet, mutinynet]
-    steps:
-      # A fresh runner signs the APK without checking out or running project code.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: unsigned-android-${{ matrix.network }}
-          path: ${{ runner.temp }}/unsigned
-      - name: Verify the unsigned APK before opening the keystore
-        env:
-          TARGET_NETWORK: ${{ matrix.network }}
-        run: |
-          cd "$RUNNER_TEMP/unsigned"
-          gpgv --keyring ./CI-KEY.gpg arket-arm64-unsigned.apk.asc arket-arm64-unsigned.apk
-          gpgv --keyring ./CI-KEY.gpg BUILD.json.asc BUILD.json
-          jq -e --arg sha "$(sha256sum arket-arm64-unsigned.apk | cut -d' ' -f1)" '
-            .sha256 == $sha and .package == "arket-arm64-unsigned.apk" and
-            .platform == "android" and .network == env.TARGET_NETWORK and .commit == env.GITHUB_SHA
-          ' BUILD.json
-      - run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
-      - name: Sign release APK
-        env:
-          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          export -n KEYSTORE PASSWORD
-          : "${KEYSTORE:?Missing Android keystore}" "${PASSWORD:?Missing Android password}"
-          umask 077
-          key=$(mktemp "$RUNNER_TEMP/signing.XXXXXXXX")
-          trap 'rm -f -- "$key"' EXIT
-          printf %s "$KEYSTORE" | base64 -d > "$key"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" --ks-key-alias arket --ks-pass stdin \
-            --out arket-arm64.apk "$RUNNER_TEMP/unsigned/arket-arm64-unsigned.apk" <<< "$PASSWORD"
-      - name: Verify signed package
-        run: |
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify arket-arm64.apk
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 arket-arm64.apk
-          mv arket-arm64.apk "$RUNNER_TEMP/"
-      # The keystore has been deleted. Only fetch the artifact helper.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with: &helper
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-          sparse-checkout: .github/actions/signed-artifact
-          sparse-checkout-cone-mode: false
-      - name: Bind the build manifest to the signed APK
-        env:
-          TARGET_NETWORK: ${{ matrix.network }}
-        run: |
-          python3 .github/actions/signed-artifact/native_manifest.py \
-            "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/arket-arm64.apk" "$RUNNER_TEMP/packages"
-      - uses: ./.github/actions/signed-artifact
-        with:
-          mode: ci
-          name: candidate-${{ matrix.network }}-android
-          retention-days: 1
-          directory: ${{ runner.temp }}/packages
-  sign-packages:
-    needs: [validate-platform, packages, sign-android]
-    if: >-
-      !cancelled() && needs.packages.result == 'success' &&
-      (needs.sign-android.result == 'success' ||
-       (needs.validate-platform.outputs.android == 'false' && needs.sign-android.result == 'skipped'))
-    runs-on: ubuntu-24.04
-    environment: release-signing
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.validate-platform.outputs.packages) }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with: *helper
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: candidate-${{ matrix.network }}-${{ matrix.platform }}
-          path: ${{ runner.temp }}/candidate
-      - name: Verify transfer signatures, source revision and package digest
-        env:
-          TARGET_NETWORK: ${{ matrix.network }}
-          TARGET_PLATFORM: ${{ matrix.platform }}
-        run: python3 .github/actions/signed-artifact/signatures.py promote "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/packages"
-      - uses: ./.github/actions/signed-artifact
-        with:
-          mode: release
-          name: arket-${{ matrix.network }}-${{ matrix.platform }}
-          directory: ${{ runner.temp }}/packages
-          private-key: ${{ secrets.GPG_PRIVATE_KEY }}
-          passphrase: ${{ secrets.GPG_PASSPHRASE }}
-          fingerprint: ${{ vars.GPG_FINGERPRINT }}
+    # Each pair can finish and publish while a sibling is still building.
+    uses: ./.github/workflows/native-package.yml
+    permissions:
+      contents: write
+    with:
+      network: ${{ matrix.network }}
+      platform: ${{ matrix.platform }}
+      # Only Android runs a device route check on publication.
+      android-routes-ok: >-
+        ${{ needs.routes.result == 'success' ||
+            (github.event_name == 'workflow_dispatch' && needs.routes.result == 'skipped') }}
+    secrets:
+      # Environment-only credentials also need a named pass-through.
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+      ANDROID_KEYSTORE_BASE64: ${{ matrix.platform == 'android' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ matrix.platform == 'android' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}

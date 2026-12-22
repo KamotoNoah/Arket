@@ -77,7 +77,7 @@ Keep the [native route](../.github/workflows/native-routes.yml) and [packaging](
 | Target | Where to verify it |
 | --- | --- |
 | Windows | A Windows desktop session with WebView2 for the shell, installer and registry checks. [Dockur Windows](https://github.com/dockur/windows) runs a Windows VM using KVM. Keep management ports private and the Docker socket outside jobs. |
-| macOS and iOS | One compatible Mac with [Xcode and the iOS Simulator](https://developer.apple.com/xcode/system-requirements/) can run both jobs in sequence. Check the mounted DMG and both WKWebViews there. GitHub enables both by default. Set `ENABLE_APPLE_BUILDS=false` to opt out. |
+| macOS and iOS | One compatible Mac with [Xcode and the iOS Simulator](https://developer.apple.com/xcode/system-requirements/) can run both jobs in sequence. Check the mounted DMG and both WKWebViews there. Set `ENABLE_APPLE_BUILDS=true` on GitHub only when hosted Mac runners are available. |
 
 For a small Windows worker, keep one offline, credential-free base disk on the HDD and use a disposable [QEMU overlay](https://www.qemu.org/docs/master/tools/qemu-img.html) per run. The overlay records changed blocks. A personal VM still exposes its files to the guest even with an overlay. Keep it separate from CI.
 

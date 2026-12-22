@@ -15,8 +15,8 @@ jobs:
         platform: >-
           ${{ fromJSON(
             github.event_name == 'release' && '["android"]' ||
-            vars.ENABLE_APPLE_BUILDS == 'false' && '["windows","android"]' ||
-            '["windows","macos","ios","android"]'
+            vars.ENABLE_APPLE_BUILDS == 'true' && '["windows","macos","ios","android"]' ||
+            '["windows","android"]'
           ) }}
     runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || matrix.platform == 'android' && 'ubuntu-24.04' || 'macos-15' }}
     timeout-minutes: 50

@@ -1,6 +1,7 @@
 """Exercise the GitHub release path with real GPG and an offline gh transport."""
 import hashlib
 import json
+import os
 from contextlib import nullcontext
 from pathlib import Path
 import subprocess
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/actions/signed-artifact"))
+import native_manifest
 import releases
 import signatures
 
@@ -22,7 +24,8 @@ class ReleaseAssets(unittest.TestCase):
 
     def setUp(self):
         self.base = "repos/owner/project/releases"
-        self.release = {"id": 42, "draft": False, "prerelease": True}
+        self.release = {"id": 42, "draft": False, "prerelease": True, "tag_name": "apps/v1"}
+        self.tag_sha = "a" * 40
         self.assets = {}
         self.uploads = []
         self.downloads = []
@@ -34,6 +37,29 @@ class ReleaseAssets(unittest.TestCase):
         with patch.dict("os.environ", GITHUB_REPOSITORY="owner/project", GH_TOKEN="fixture",
                         GPG_PRIVATE_KEY="private", GPG_PASSPHRASE="secret"):
             releases.main(target)
+
+    def signed_package(self):
+        self.env = {
+            "HOME": os.environ["HOME"], "PATH": os.environ["PATH"], "GITHUB_REPOSITORY": "owner/project",
+            "GITHUB_SHA": self.tag_sha, "GITHUB_REF_NAME": self.release["tag_name"], "GH_TOKEN": "fixture",
+            "GPG_FINGERPRINT": self.signer.fingerprint, "TARGET_NETWORK": "mainnet", "TARGET_PLATFORM": "linux",
+        }
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.directory = root / "signed"
+        package = root / "mainnet-arket-linux.tar.gz"
+        package.write_bytes(b"fixture\x00\xff")
+        tools = dict.fromkeys(native_manifest.WALLET_TOOLS | {"cargo", "rustc", "cc"}, "1.2.3")
+        inputs = dict.fromkeys(native_manifest.lockfiles("linux") | {"assets.tgz"}, "b" * 64)
+        with patch.dict(os.environ, self.env, clear=True):
+            build = native_manifest.manifest(package, package.name, "linux", "x86_64-unknown-linux-gnu", tools, inputs)
+            native_manifest.publish(package, self.directory, build)
+            signatures.sign_directory(self.directory, release=True)
+        return package.name
+
+    def publish(self, **env):
+        with (patch.dict(os.environ, self.env | env, clear=True),
+              patch.object(signatures, "release_signer", side_effect=AssertionError("must not open a private key"))):
+            releases.main("42", str(self.directory))
 
     def add(self, name, data):
         asset = {"id": len(self.assets) + 1, "name": name, "size": len(data),
@@ -52,6 +78,8 @@ class ReleaseAssets(unittest.TestCase):
             result = [[asset] for asset, _ in self.assets.values()]
         elif endpoint == self.base + "/42":
             result = self.release
+        elif endpoint == "repos/owner/project/commits/tags%2Fapps%2Fv1":
+            result = {"sha": self.tag_sha}
         elif endpoint.startswith(self.base + "/assets/"):
             self.assertIn("Accept: application/octet-stream", args)
             asset, data = self.assets[int(endpoint.split("/")[-1])]
@@ -64,9 +92,67 @@ class ReleaseAssets(unittest.TestCase):
             name, = parse_qs(urlsplit(endpoint).query)["name"]
             self.uploads.append(name)
             data = Path(args[args.index("--input") + 1]).read_bytes()
-            self.assertTrue(data.startswith(b"-----BEGIN PGP SIGNATURE-----"))
+            if name.endswith(".asc"):
+                self.assertIn("Content-Type: application/pgp-signature", args)
+                self.assertTrue(data.startswith(b"-----BEGIN PGP SIGNATURE-----"))
+            else:
+                self.assertIn("Content-Type: application/octet-stream", args)
             result = self.add(name, b"broken" if self.corrupt_upload else data)
         return subprocess.CompletedProcess(command, 0, json.dumps(result).encode())
+
+    def test_publish_only_the_verified_pair_signature_first_and_resume(self):
+        name = self.signed_package()
+        self.add("another-platform.apk.asc", b"unrelated upload in progress")
+        self.publish()
+        self.assertEqual(self.uploads, [name + ".asc", name])
+        self.assertEqual(self.downloads, self.uploads)
+        self.release.update(immutable=True, prerelease=False)
+        self.publish()
+        self.assertEqual(self.uploads, [name + ".asc", name])
+        self.assertEqual(self.downloads[-2:], [name, name + ".asc"])
+
+    def test_resume_after_only_one_file_reached_the_release(self):
+        name = self.signed_package()
+        for present, missing in ((name, name + ".asc"), (name + ".asc", name)):
+            with self.subTest(present=present):
+                self.assets.clear()
+                self.uploads.clear()
+                self.add(present, (self.directory / present).read_bytes())
+                self.publish()
+                self.assertEqual(self.uploads, [missing])
+
+    def test_reject_replaced_assets_and_a_bad_signature_before_uploading_package(self):
+        name = self.signed_package()
+        for present in (name, name + ".asc"):
+            self.assets.clear()
+            self.add(present, b"unexpected")
+            with self.assertRaises(ValueError):
+                self.publish()
+            self.assertEqual(self.uploads, [])
+        self.assets.clear()
+        self.corrupt_upload = True
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.assertEqual(self.uploads, [name + ".asc"])
+
+    def test_publication_requires_the_exact_build_and_release(self):
+        name = self.signed_package()
+        for changes in ({"GITHUB_SHA": "b" * 40}, {"GPG_FINGERPRINT": "0" * 40},
+                        {"TARGET_NETWORK": "mutinynet"}, {"TARGET_PLATFORM": "windows"},
+                        {"GITHUB_REF_NAME": "other"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.publish(**changes)
+        for changes in ({"draft": True}, {"id": 43}, {"immutable": True}):
+            with self.subTest(changes=changes), patch.dict(self.release, changes), self.assertRaises(ValueError):
+                self.publish()
+        self.tag_sha = "b" * 40
+        with self.assertRaisesRegex(ValueError, "qualified commit"):
+            self.publish()
+        self.tag_sha = self.env["GITHUB_SHA"]
+        (self.directory / name).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Verification"):
+            self.publish()
+        self.assertEqual(self.uploads, [])
 
     def test_published_prerelease_and_late_assets(self):
         name = "Arket Mainnet +1&2.dmg"

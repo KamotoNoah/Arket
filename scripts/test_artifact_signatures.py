@@ -233,11 +233,45 @@ class ArtifactSignatures(unittest.TestCase):
                 self.action("verify-ci", self.candidate, fail=True)
                 path.write_bytes(original)
 
-    def test_release_requires_matching_credentials(self):
-        for overrides in ({"GPG_PRIVATE_KEY": ""}, {"GPG_PASSPHRASE": ""},
-                          {"GPG_FINGERPRINT": "0" * 40}):
-            self.action("release", self.candidate, fail=True, **{**self.release, **overrides})
+    def test_release_reports_each_unset_or_empty_input(self):
+        for name in self.release:
+            for state in ("unset", "empty"):
+                with self.subTest(name=name, state=state):
+                    credentials = self.release.copy()
+                    if state == "unset":
+                        del credentials[name]
+                    else:
+                        credentials[name] = ""
+                    result = self.action("release", self.candidate, fail=True, **credentials)
+                    self.assertIn(f"{name} is {state}", result.stderr)
+                    self.assertIn("release-signing", result.stderr)
+                    for other in self.release.keys() - {name}:
+                        self.assertNotIn(other, result.stderr)
+                    self.assertNotIn("PRIVATE KEY BLOCK", result.stdout + result.stderr)
+                    self.assertNotIn(self.release["GPG_PASSPHRASE"], result.stdout + result.stderr)
+                    self.assertEqual({p.name for p in self.candidate.iterdir()}, set(self.files))
+
+    def test_release_rejects_invalid_keys_without_quoting_them(self):
+        malformed = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nprivate-fixture-line\n"
+        for overrides, reason in (({"GPG_PRIVATE_KEY": malformed}, "Could not import GPG_PRIVATE_KEY"),
+                                  ({"GPG_FINGERPRINT": "0" * 40}, "does not match GPG_FINGERPRINT")):
+            result = self.action("release", self.candidate, fail=True, **{**self.release, **overrides})
+            self.assertIn(reason, result.stderr)
+            self.assertNotIn("private-fixture-line", result.stdout + result.stderr)
+            self.assertNotIn(self.release["GPG_PASSPHRASE"], result.stdout + result.stderr)
             self.assertEqual({p.name for p in self.candidate.iterdir()}, set(self.files))
+
+    def test_release_credentials_do_not_reach_child_environments(self):
+        run = subprocess.run
+
+        def check_child(command, **kwargs):
+            self.assertTrue(self.release.keys().isdisjoint(kwargs.get("env", os.environ)))
+            return run(command, **kwargs)
+
+        with (patch.dict(os.environ, self.env | self.release, clear=True),
+              patch.object(subprocess, "run", check_child),
+              signatures.release_signer() as signer):
+            self.assertEqual(signer.fingerprint, self.fpr)
 
 
 if __name__ == "__main__":

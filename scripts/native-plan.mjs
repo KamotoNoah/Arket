@@ -1,4 +1,4 @@
-// GitHub builds and promotes exactly the same list of network/platform pairs.
+// Every pair gets an independent build, signature and publication.
 import {stageDescriptors} from "./native-descriptors.mjs";
 import {appendFileSync, mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -6,9 +6,10 @@ import {join} from "node:path";
 
 const selected = process.env.PLATFORM;
 const enabled = ["linux", "android", "windows"];
-if (process.env.ENABLE_APPLE_BUILDS?.toLowerCase() !== "false") enabled.push("macos", "ios");
+const apple = process.env.ENABLE_APPLE_BUILDS?.toLowerCase() === "true";
+if (apple) enabled.push("macos", "ios");
 if (selected !== "all" && !enabled.includes(selected)) {
-  throw new Error("Unknown or disabled platform. Check ENABLE_APPLE_BUILDS for macOS and iOS.");
+  throw new Error("Unknown or disabled platform. Set ENABLE_APPLE_BUILDS=true for macOS and iOS on a Mac-enabled account.");
 }
 
 const platforms = selected === "all" ? enabled : [selected];
@@ -29,6 +30,11 @@ try {
 appendFileSync(process.env.GITHUB_OUTPUT, [
   "networks=" + JSON.stringify(networks),
   "packages=" + JSON.stringify({include}),
-  "android=" + platforms.includes("android"),
   "",
 ].join("\n"));
+
+if (process.env.GITHUB_STEP_SUMMARY) {
+  const lines = ["## Planned app downloads", ...include.map(({network, platform}) => `- ${network} · ${platform}`)];
+  if (selected === "all" && !apple) lines.push("", "macOS and iOS are disabled. Enable them only with hosted Mac access.");
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+}

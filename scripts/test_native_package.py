@@ -153,7 +153,7 @@ class NativePackageTests(unittest.TestCase):
                         expected["inputs"]["unsigned.apk"] = sha256(b"unsigned")
                     package.collect(platform, test_package=portable)
                     versions.assert_called_once_with(platform, portable and platform != "android")
-                    name = ("arket-" if portable else "") + network + "-" + src.name
+                    name = ("arket-" if portable else "") + network + "-" + src.name.replace(" ", "-")
                     out = Path("packages")
                     build = (out / "BUILD.json").read_bytes()
                     self.assertEqual(json.loads(build), {**expected, "package": name, "sha256": sha256(payload)})

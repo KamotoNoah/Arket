@@ -40,12 +40,61 @@ class WorkflowTests(unittest.TestCase):
         native = definitions["native"]["jobs"]
         self.assertEqual(native["qualify"]["uses"], "./.github/workflows/checks.yml")
         self.assertEqual(native["routes"]["uses"], "./.github/workflows/native-routes.yml")
-        for stage in ("packages", "sign-packages"):
-            self.assertIn("validate-platform", native[stage]["needs"])
-            self.assertEqual(
-                native[stage]["strategy"]["matrix"],
-                "${{ fromJSON(needs.validate-platform.outputs.packages) }}",
-            )
+        self.assertIn("qualify", native["assets"]["needs"])
+        packages = native["packages"]
+        self.assertEqual(set(packages["needs"]), {"validate-platform", "assets", "routes"})
+        self.assertIn("needs.assets.result == 'success'", packages["if"])
+        self.assertEqual(packages["uses"], "./.github/workflows/native-package.yml")
+        self.assertFalse(packages["strategy"]["fail-fast"])
+        self.assertEqual(packages["strategy"]["matrix"], "${{ fromJSON(needs.validate-platform.outputs.packages) }}")
+        self.assertEqual(packages["with"]["network"], "${{ matrix.network }}")
+        self.assertEqual(packages["with"]["platform"], "${{ matrix.platform }}")
+        self.assertIn("needs.routes.result == 'success'", packages["with"]["android-routes-ok"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", packages["with"]["android-routes-ok"])
+        for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE"):
+            self.assertEqual(packages["secrets"][secret], "${{ secrets." + secret + " }}")
+        routes = definitions["native-routes"]["jobs"]["route"]
+        self.assertIn("vars.ENABLE_APPLE_BUILDS == 'true'", routes["strategy"]["matrix"]["platform"])
+
+    def test_qualification_fans_out_into_independent_release_jobs(self):
+        workflow = workflows.read(workflows.WORKFLOWS / "native-package.yml")
+        events = workflow.get("on", workflow.get(True))
+        self.assertEqual(set(events), {"workflow_call"})
+        for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE"):
+            self.assertTrue(events["workflow_call"]["secrets"][secret]["required"])
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        jobs = workflow["jobs"]
+        self.assertEqual(jobs["package"]["if"], "inputs.platform != 'android' || inputs.android-routes-ok")
+        for name, stage in jobs.items():
+            self.assertGreater(stage["timeout-minutes"], 0)
+            self.assertNotIn("strategy", stage)
+            if name != "publish":
+                self.assertNotIn("permissions", stage)
+        self.assertEqual(jobs["sign-android"]["needs"], "package")
+        self.assertEqual(jobs["sign-android"]["if"], "inputs.platform == 'android'")
+        signing = jobs["sign-package"]
+        self.assertEqual(set(signing["needs"]), {"package", "sign-android"})
+        self.assertEqual(signing["environment"], "release-signing")
+        self.assertIn("needs.package.result == 'success'", signing["if"])
+        self.assertIn("inputs.platform == 'android' && needs.sign-android.result == 'success'", signing["if"])
+        self.assertIn("inputs.platform != 'android' && needs.sign-android.result == 'skipped'", signing["if"])
+        publish = jobs["publish"]
+        self.assertEqual(publish["needs"], "sign-package")
+        self.assertIn("needs.sign-package.result == 'success'", publish["if"])
+        self.assertIn("github.event_name == 'release'", publish["if"])
+        self.assertEqual(publish["permissions"], {"contents": "write"})
+        self.assertNotIn("secrets.", json.dumps(publish))
+        self.assertIn("needs.sign-package.outputs.fingerprint", json.dumps(publish))
+        self.assertEqual(signing["steps"][-2]["with"]["name"], publish["steps"][1]["with"]["name"])
+
+    def test_windows_gpg_setup_is_bounded_and_precedes_verification(self):
+        steps = workflows.jobs("native-package")["package"]["steps"]
+        prepare, = [s for s in steps if s.get("run") == "./scripts/native-gnupg.ps1"]
+        verify, = [s for s in steps if "verify-ci" in s.get("run", "")]
+        self.assertEqual(prepare["if"], "runner.os == 'Windows'")
+        self.assertLessEqual(prepare["timeout-minutes"], 5)
+        self.assertLess(steps.index(prepare), steps.index(verify))
+        self.assertNotIn("choco install", json.dumps(steps))
 
     def test_only_checkout_runs_as_an_action(self):
         for phase in sorted({p for phases in workflows.plan().values() for p in phases}):

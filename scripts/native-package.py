@@ -65,7 +65,8 @@ def collect(platform, test_package=False):
         if len(packages) != 1:
             raise ValueError("Expected one installed package")
         package = packages[0]
-        name = f"{network}-{package.name}"
+        # Keep the signed filename stable when GitHub stores the release asset.
+        name = f"{network}-{package.name}".replace(" ", "-")
     publish(package, out, describe(package, name, platform, cross=test_package))
 
 

@@ -56,7 +56,27 @@ branches and tags to trusted release sources. Set these values in that environme
 
 Keep the primary private key offline when using a signing subkey. Publish the
 public key and fingerprint through a trusted channel. Keep private exports
-outside the checkout. A missing secret or mismatched fingerprint stops signing.
+outside the checkout. Missing or empty values and a mismatched fingerprint stop
+signing. The helper identifies each input that arrived unset or empty. GitHub
+[also supplies an empty string](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
+when a secret is unavailable. Check the saved value and the environment's access
+rules. Keep the named secret mappings in the calling workflow.
+
+## Automatic release downloads
+
+Merge the workflows and signing helper into the default branch before tagging.
+The signing and publishing jobs check out only that branch's trusted helper.
+For a published release or prerelease, **Installed apps** signs each successful
+package on a fresh Linux runner. A separate job with release write access checks
+the public fingerprint, tag, commit, network, platform, manifest and checksums.
+It uploads the detached signature first, verifies it, then attaches the app and
+checks the downloaded bytes. An identical pair can be verified again. A retry
+can complete a missing file. Conflicting assets are never replaced.
+
+Manual builds keep their signed downloads in Actions. For a failed platform,
+rerun its failed jobs on the same release run. Other platforms can already be
+available on the release. A public package and its signature have the same
+filenames as in the corresponding Actions download.
 
 The [release workflow](../.github/workflows/release-signatures.yml) runs when
 a release or prerelease is published, edited or released. It verifies existing
@@ -67,7 +87,8 @@ For late uploads or releases created using `GITHUB_TOKEN`, run **Verify and
 sign release assets** with the numeric release ID after uploading the files.
 
 For [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases),
-upload the assets to a draft first. Run **Verify and sign release assets** with
+GitHub prevents new uploads after publication. Build manually and attach the
+verified packages and signatures to a draft first. Run **Verify and sign release assets** with
 the numeric release ID and wait for success before publishing. To find the ID,
 run `gh api repos/OWNER/REPO/releases --paginate --jq '.[] | [.id, .tag_name, .draft] | @tsv'`.
 

@@ -314,7 +314,7 @@ Publishing a [release or prerelease](https://docs.github.com/en/actions/referenc
 | macOS | Disk image | Mainnet |
 | iOS 17+ | Unsigned IPA, requires Apple signing | Mainnet |
 
-All five platforms are enabled by default. Set the repository variable `ENABLE_APPLE_BUILDS=false` to omit both Apple builds. An explicit request for a disabled platform fails before qualification.
+The default plan builds five packages across Linux, Android and Windows. On an account with hosted Mac access, set the repository variable `ENABLE_APPLE_BUILDS=true` to include macOS and iOS packages and their manual route checks. An explicit request for a disabled platform stops before qualification. The iOS build uses the device SDK and omits Apple code signing. Its detached GPG signature covers the downloadable IPA.
 
 Configure two public JSON objects under **Settings → Secrets and variables → Actions → Variables** for automatic publication. Manual runs take the equivalent inputs. Key each object by `mainnet` and `mutinynet`. A single-platform run for Windows, macOS or iOS only needs `mainnet`.
 
@@ -325,7 +325,9 @@ Configure two public JSON objects under **Settings → Secrets and variables →
 
 For indexed fees, include the same public `treasuryDescriptor` from the release pin in both inputs. The runtime `/service.json` alone omits this field. For Android, configure the secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Each platform uses the verified wallet assets for its network. The package jobs use Rust 1.97.0.
 
-Download the signed `arket-<network>-<platform>` artifacts from the Actions run. Each contains the package, `BUILD.json`, source commit, SHA-256 checksums, public key and a detached GPG signature for every file. Attaching files to a GitHub release is a separate step. [Configure signing and verify a download](signatures.md).
+After qualification and the shared wallet builds, each network and platform runs its own [build, signing and publication jobs](../.github/workflows/native-package.yml). The Android emulator check gates both Android packages on publication. Failed jobs stay visible while successful packages publish independently. Windows uses a pinned native GnuPG archive and checks the installed NSIS package and payment links on Windows.
+
+For a published release or prerelease, each successful job automatically attaches the verified app and its `.asc` to that release. A manual build only creates Actions downloads. Each `arket-<network>-<platform>` download contains the package, `BUILD.json`, source commit, SHA-256 checksums, public key and a detached GPG signature for every file. [Configure signing and verify a download](signatures.md).
 
 For local Android builds, install both SDK platforms used by the pinned Tauri toolchain. The library uses API 36 and the generated app uses API 37.
 
