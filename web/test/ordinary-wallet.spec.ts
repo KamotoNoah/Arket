@@ -231,6 +231,10 @@ test("ordinary send keeps feedback and navigation usable while exact output obse
 for(const first of ["empty","error"] as const)test(`SDK events converge an ordinary receipt after an initial ${first} lookup`,async({browser})=>{
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}});
  let outputReads=0,release!:()=>void,entered!:()=>void;
+ // The send can itself deliver an SDK hint. Hold the first response until
+ // we've observed that lookup, before the worker can start its follow-up.
+ let answerFirst!:()=>void;
+ const initial=new Promise<void>(resolve=>{answerFirst=resolve;});
  const held=new Promise<void>(resolve=>{release=resolve;}),waiting=new Promise<void>(resolve=>{entered=resolve;});
  await context.route("https://**",route=>route.abort());
  try{
@@ -245,7 +249,10 @@ for(const first of ["empty","error"] as const)test(`SDK events converge an ordin
   await context.route("**/v1/indexer/vtxos?**",async route=>{
    if(new URL(route.request().url()).searchParams.has("outpoints")){
     outputReads++;
-    if(outputReads===1)return route.fulfill({status:first==="error"?503:200,contentType:"application/json",body:JSON.stringify(first==="error"?{error:"fixture unavailable"}:{vtxos:[]})});
+    if(outputReads===1){
+     await initial;
+     return route.fulfill({status:first==="error"?503:200,contentType:"application/json",body:JSON.stringify(first==="error"?{error:"fixture unavailable"}:{vtxos:[]})});
+    }
     if(outputReads===2){entered();await held;return route.fulfill({status:200,contentType:"application/json",body:'{"vtxos":[]}'});}
    }
    await route.fallback();
@@ -253,6 +260,7 @@ for(const first of ["empty","error"] as const)test(`SDK events converge an ordin
   await page.getByRole("button",{name:"Send 10000 sats",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Waiting for payment confirmation",exact:true})).toBeVisible();
   await expect.poll(()=>outputReads).toBe(1);
+  answerFirst();
   await page.keyboard.press("Escape");
   await f.fundVirtual(script,1000);await waiting;
   await expect(page.locator("[data-wallet-balance]")).toContainText("43,000");
@@ -269,7 +277,7 @@ for(const first of ["empty","error"] as const)test(`SDK events converge an ordin
   await page.keyboard.press("Escape");await f.fundVirtual(script,1000);
   await expect(page.locator("[data-wallet-balance]")).toContainText("45,000");
   expect(outputReads).toBe(3);expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
- }finally{release();await context.unrouteAll({behavior:"ignoreErrors"});await context.close();await f.close();}
+ }finally{answerFirst();release();await context.unrouteAll({behavior:"ignoreErrors"});await context.close();await f.close();}
 });
 
 for(const replacement of ["payment","session"] as const)test(`a late exact output read cannot replace a newer ${replacement}`,async({browser})=>{
