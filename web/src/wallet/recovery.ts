@@ -56,7 +56,7 @@ const activeReplicas = new Set<{ drainNow(): void }>();
 export function noteServiceRelayActivity(relays: readonly string[], until: number) {
   for (const raw of relays) {
     let url: string;
-    try { url = normalizeURL(raw); } catch { continue; }
+    try { url = normalizeURL(pinnedOnion ? canonicalRecoveryRelay(new URL(raw)).href : raw); } catch { continue; }
     if (until <= Date.now()) serviceBusyUntil.delete(url);
     else serviceBusyUntil.set(url, Math.max(serviceBusyUntil.get(url) ?? 0, until));
   }

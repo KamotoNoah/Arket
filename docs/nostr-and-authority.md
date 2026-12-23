@@ -54,15 +54,17 @@ to their actions. There is no public consensus over the coordinator database.
 
 The browser initially loads the application and fetches same-origin
 `/service.json`. That file supplies the network, service public key and relay
-routes. A relative `/relay` route becomes same-origin WS or WSS. Recovery configuration
-uses the same explicit route convention and saves absolute URLs. Set `ARKET_SERVICE_RELAYS` in the deployment’s `.env`. With two or three routes the wallet uses the same list for backups by default. A single route enables coordinator traffic only by default. The owned relay runs as the separate
+routes. A pinned release resolves `/relay` against its HTTPS origin for
+recovery. The [onion site](README.md#browser-wallet-and-relay-on-one-onion)
+opens the paired v3 WS address and keeps the same canonical relay identity.
+Set `ARKET_SERVICE_RELAYS` in the deployment’s `.env`. With two or three stores the wallet uses the same list for backups by default. A single store enables coordinator traffic only by default. The owned relay runs as the separate
 stock `strfry` process. Public hosting can proxy directly to it so backups remain
 available when the coordinator is offline.
 
 The configured key is therefore rooted in the trusted application/bootstrap
 deployment. Nostr signatures cannot rescue a maliciously replaced application
-that supplies a different key. Remote hosting needs the expected origin and
-HTTPS protection.
+that supplies a different key. The exact pinned site uses HTTPS on DNS or
+Tor's authenticated connection on the v3 onion.
 
 After bootstrap, market commands and reads use Nostr. The old application
 HTTP/SSE routes are removed. Static assets, bootstrap and operational routes

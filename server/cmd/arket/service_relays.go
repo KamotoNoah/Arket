@@ -14,22 +14,29 @@ import (
 
 // The coordinator connects to each store once. The public onion URLs are
 // alternate browser transports, never additional service or recovery stores.
-func browserOnionRelays(raw string, routes []string) ([]string, error) {
-	if raw == "" {
+func browserOnionRelays(raw string, routes []string, dualOrigins bool) ([]string, error) {
+	if raw == "" && !dualOrigins {
 		return nil, nil
 	}
 	twins := strings.Split(raw, ",")
+	// The coordinator offers every store as a recovery replica when there
+	// are two or more. A checkpoint must reach all of them through Tor.
+	if dualOrigins && (raw == "" || len(twins) != len(routes)) {
+		return nil, errors.New("configure -onion-relays for every service relay when serving both origins")
+	}
 	if len(twins) > 3 || len(twins) > len(routes) {
 		return nil, errors.New("provide at most one onion twin per service relay, up to three")
 	}
-	seen := map[string]bool{}
-	for i, route := range twins {
-		if routes[i] != "/relay" {
-			direct, err := neturl.Parse(routes[i])
-			if err != nil || direct.Scheme != "wss" || strings.HasSuffix(strings.ToLower(strings.TrimSuffix(direct.Hostname(), ".")), ".onion") {
+	for _, route := range routes {
+		if route != "/relay" {
+			direct, err := neturl.Parse(route)
+			if err != nil || direct.Scheme != "wss" || strings.HasSuffix(strings.ToLower(strings.TrimRight(direct.Hostname(), ".")), ".onion") {
 				return nil, errors.New("onion twins require a public WSS relay or /relay")
 			}
 		}
+	}
+	seen := map[string]bool{}
+	for _, route := range twins {
 		u, err := neturl.Parse(route)
 		if err != nil || len(route) > 512 || u.Scheme != "ws" || u.User != nil || strings.HasPrefix(u.Host, "[") || !onion.ValidHost(u.Hostname()) ||
 			strings.ContainsAny(route, "?# \\") || route != "ws://"+u.Host+u.EscapedPath() || strings.HasSuffix(u.Host, ":") {

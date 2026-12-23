@@ -90,13 +90,17 @@ export function webOnionRelays(data:Connection){
 export const pinnedOnion = !!webRelease?.onionOrigin && browserLocation?.origin===webRelease.onionOrigin;
 let twins: {canonical:URL;onion:URL}[]=[];
 
+function relayTwin(url:URL) {
+  const key=relayKey(url);
+  return twins.find(twin=>relayKey(twin.canonical)===key||relayKey(twin.onion)===key);
+}
+
 export function canonicalRecoveryRelay(url:URL) {
-  return twins.find(twin=>relayKey(twin.onion)===relayKey(url))?.canonical ?? url;
+  return relayTwin(url)?.canonical ?? url;
 }
 
 export function onionTransport(url:URL) {
-  const key=relayKey(url);
-  return twins.find(twin=>relayKey(twin.canonical)===key||relayKey(twin.onion)===key)?.onion;
+  return relayTwin(url)?.onion;
 }
 
 export function backupAuthTags(tags:string[][],origin=browserLocation?.origin,canonical=proxyPreview?.backupAuthRelay,installed=nativeBackupAuthRelays){
@@ -104,7 +108,7 @@ export function backupAuthTags(tags:string[][],origin=browserLocation?.origin,ca
   if(!requested)return tags;
   const relay=new URL(requested);
   const paired=canonicalRecoveryRelay(relay);
-  if(paired!==relay)return [...tags,["relay",paired.href]];
+  if(paired.href!==relay.href)return [...tags,["relay",paired.href]];
   const installedAlias=installed[relay.href];
   if(installedAlias)return installedAlias===relay.href?tags:[...tags,["relay",installedAlias]];
   if(!origin||!canonical||requested===canonical)return tags;

@@ -104,7 +104,7 @@ implied by this local setup or by a public relay answering a query.
 
 #### Browser wallet and relay on one onion
 
-Run one strfry process with one database. Give it two front doors. Route the
+Give each strfry process and its database two front doors. Route the
 HTTPS site to the coordinator as above. On the same host, point the Tor v3
 service directly at the coordinator's loopback listener. For the mainnet
 example, add this line under your private `HiddenServiceDir` in `torrc`.
@@ -136,13 +136,24 @@ Add these flags to the coordinator's normal launch command.
 
 The coordinator advertises `relays: ["/relay"]` and its matching
 `onionRelays` in `/service.json`. Supply up to three distinct v3 `ws://`
-URLs in `-onion-relays` or `ARKET_ONION_RELAYS`, comma-separated in the order
-of the first service relays. Put relays with twins first. The HTTPS page uses
+URLs in `-onion-relays` or `ARKET_ONION_RELAYS`, comma-separated in service
+relay order. When serving both sites, pair every store. The HTTPS page uses
 WSS. The onion page uses only the onion sockets, even on failure. Multiple
-eligible relays can answer in parallel. A single paired relay still provides
-only one store. Independent recovery requires another store with its own
-route, such as `/recovery-relay`. Both addresses share the same NIP-42
-authentication identity. External wallet providers retain their own endpoints.
+eligible relays can answer in parallel. Both addresses for each store share
+one NIP-42 authentication identity. External wallet providers retain their own endpoints.
+
+**For trading**, configure independent recovery stores. The single relay above
+supports coordinator traffic but cannot supply two backups. Run a second
+strfry on loopback port 8191 with its own database, config and relay key and
+`--service-url wss://wallet.example.org/recovery-relay`. Use these flags
+in place of the single-relay example. Both stores use the same onion service.
+
+```sh
+-service-relays ws://127.0.0.1:8190,ws://127.0.0.1:8191 \
+-relay-proxy http://127.0.0.1:8190 \
+-backup-relay-proxy http://127.0.0.1:8191 \
+-onion-relays "ws://$ONION_HOST/relay,ws://$ONION_HOST/recovery-relay"
+```
 
 Before opening the market, compare `/service.json` on both sites, then fetch
 both NIP-11 relay information documents (adjust the local Tor SOCKS port).
@@ -152,7 +163,8 @@ curl -fsS -H 'Accept: application/nostr+json' https://wallet.example.org/relay
 curl -fsS --socks5-hostname 127.0.0.1:9050 -H 'Accept: application/nostr+json' "http://$ONION_HOST/relay"
 ```
 
-Check the same `self` key and supported NIPs, including 40 and 42. Test
+Repeat for `/recovery-relay`. Within each pair, check the same `self` key
+and supported NIPs, including 40 and 42. Test
 WebSocket subscription readiness and read a disposable signed test record
 through the opposite route. Matching public metadata alone cannot prove a
 shared store. If they disagree, check the Tor port mapping, proxy paths,

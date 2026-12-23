@@ -270,7 +270,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	primaryOrigin, _, _ := strings.Cut(*origin, ",")
+	primaryOrigin, _, dualOrigins := strings.Cut(*origin, ",")
 	if deployment.Mainnet {
 		if !strings.HasPrefix(primaryOrigin, "https://") || *serviceKey == "" || *arbiterKey == "" ||
 			!market.ValidKey(*servicePin) || !market.ValidKey(*arbiterPin) || *servicePin == *arbiterPin ||
@@ -294,13 +294,9 @@ func main() {
 		slog.Error("invalid service relay routes", "error", err)
 		os.Exit(2)
 	}
-	twins, err := browserOnionRelays(*onionRelays, browserRoutes)
+	twins, err := browserOnionRelays(*onionRelays, browserRoutes, dualOrigins)
 	if err != nil {
 		slog.Error("invalid onion relay routes", "error", err)
-		os.Exit(2)
-	}
-	if strings.Contains(*origin, ",") && len(twins) == 0 {
-		slog.Error("configure -onion-relays for the onion wallet origin")
 		os.Exit(2)
 	}
 	if *disputeAcceptance {

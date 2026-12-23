@@ -160,6 +160,8 @@ test("an exact onion pin is checked before fetch and cannot replace a release id
   }
   response={...data,relays:["/relay"],onionRelays:[relay,relay+"2"]};
   await assert.rejects(releaseDescriptor(dual.origin,dual),/relay/i);
+  response={...data,relays:["/relay","wss://"+host+"/relay"]};
+  await assert.rejects(releaseDescriptor(dual.origin,dual),/relay/i);
   response={...data,onionRelays:[relay,relay+"2","ws://"+other+"/relay"]};
   assert.deepEqual(await releaseDescriptor(dual.onionOrigin,dual),response);
 });

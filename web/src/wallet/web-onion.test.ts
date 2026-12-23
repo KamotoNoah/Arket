@@ -24,7 +24,7 @@ test("an onion wallet survives a stalled relay without contacting either DNS fro
   const {verifyWalletStartup,backupAuthTags} = await import("../release");
   const {fetchServiceConnection,CoordinatorChannel,openService,wrapServiceReply,serviceRequestDigest} = await import("../service");
   const {WalletRelayPool} = await import("../relay-route");
-  const {configuredRecoveryRelays,validateReplicas} = await import("./recovery");
+  const {configuredRecoveryRelays,validateReplicas,RecoveryReplicas,recoveryBundle} = await import("./recovery");
   const {RequestAssembly} = await import("../../test/service-request");
   const reads:string[]=[];
   t.mock.method(globalThis,"fetch",async (url:URL, options:RequestInit)=>{
@@ -40,26 +40,38 @@ test("an onion wallet survives a stalled relay without contacting either DNS fro
   assert.deepEqual(configuredRecoveryRelays(relays),canonical);
   assert.deepEqual(validateReplicas(onionRelays),canonical);
   assert.throws(()=>validateReplicas([canonical[0],onionRelays[0]]),/different recovery/);
+  assert.throws(()=>validateReplicas(["wss://wallet.example./relay",onionRelays[0]]),/different recovery/);
+  assert.deepEqual(backupAuthTags([["relay",canonical[0]]]),[["relay",canonical[0]]]);
   assert.deepEqual(backupAuthTags([["relay",onionRelays[1]]]),[["relay",onionRelays[1]],["relay",canonical[1]]]);
 
   const stalled=await relayFixture({stallHandshake:true});
   const live=await relayFixture();
+  // Keep loopback transport separate from each fixture's NIP-42 identity.
+  const stores=[stalled,live];
+  const endpoints=stores.map(store=>store.url);
+  stores.forEach((store,i)=>{store.requireAuth=true;store.url=canonical[i];});
   const dials:string[]=[];
-  const socket=new Proxy(WebSocket,{construct(target,[url]){
+  const original=globalThis.WebSocket;
+  globalThis.WebSocket=new Proxy(original,{construct(target,[url]){
     dials.push(url);
-    if(!onionRelays.includes(url))throw new Error("Unexpected address");
-    return new target(url===onionRelays[0]?stalled.url:live.url);
+    const index=onionRelays.indexOf(url);
+    if(index<0)throw new Error("Unexpected address");
+    return new target(endpoints[index]);
   }});
-  const pool=new WalletRelayPool("coordinator",socket);
-  const backups=new WalletRelayPool("recovery",socket);
+  const pool=new WalletRelayPool("coordinator");
+  const backupKey=generateSecretKey();
+  let backups=new RecoveryReplicas(canonical,backupKey);
   const channel=new CoordinatorChannel(config,pool);
   t.after(async()=>{
+    globalThis.WebSocket=original;
     channel.close();
-    backups.destroy();
+    backups.close();
+    backupKey.fill(0);
     await Promise.all([stalled.close(),live.close()]);
   });
   const assembly=new RequestAssembly();
   live.changes.on("event",event=>{
+    if(event.kind!==1059)return;
     const opened=openService(event,key);
     if(!opened)return;
     const request=assembly.add(opened.author,opened.part);
@@ -72,8 +84,18 @@ test("an onion wallet survives a stalled relay without contacting either DNS fro
   assert.ok(stalled.handshakeAttempts>0);
   stalled.resumeHandshakes();
   assert.equal((await pool.ensureRelay(onionRelays[0])).url,onionRelays[0]);
-  await assert.rejects(backups.ensureRelay("wss://unlisted.example/relay"),/No onion route/);
-  await assert.rejects(backups.ensureRelay(onionRelays[0]+"/unlisted"),/No onion route/);
-  assert.equal((await backups.ensureRelay(canonical[1])).url,onionRelays[1]);
+  await assert.rejects(backups.pool.ensureRelay("wss://unlisted.example/relay"),/No onion route/);
+  await assert.rejects(backups.pool.ensureRelay(onionRelays[0]+"/unlisted"),/No onion route/);
+  assert.equal((await backups.pool.ensureRelay(canonical[1])).url,onionRelays[1]);
+  const record={domain:"arket.recovery.v2" as const,network:identity.network,entity:"identity",revision:1,parent:null,payload:{profile:"fixture"}};
+  const {event}=recoveryBundle(backupKey,record);
+  await backups.checkpoint(event);
+  backups.close();
+  backups=new RecoveryReplicas(canonical,backupKey);
+  assert.deepEqual((await backups.restore()).get(record.entity)?.record,record);
+  for(const store of stores){
+    assert.equal(store.records.get(event.id)?.sig,event.sig);
+    assert.equal(store.auths.length,2);
+  }
   assert.deepEqual(new Set(dials),new Set(onionRelays));
 });

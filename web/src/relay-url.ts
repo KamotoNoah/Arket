@@ -45,13 +45,16 @@ export function onionRelayURLs(relays: string[], twins: unknown, validHost: (hos
   if (twins === undefined) return [];
   const invalid = "The coordinator has invalid onion relay routes.";
   if (!Array.isArray(twins) || twins.length > 3 || twins.length > relays.length) throw new Error(invalid);
+  for (const raw of relays) {
+    if (raw === "/relay") continue;
+    const direct = parseRelayURL(raw);
+    if (direct.protocol !== "wss:" || onionHost(direct.hostname)) throw new Error(invalid);
+  }
   const seen = new Set<string>();
-  return twins.map((raw, i) => {
+  return twins.map(raw => {
     const url = parseRelayURL(raw);
     const key = relayKey(url);
-    const direct = relays[i] === "/relay" ? undefined : parseRelayURL(relays[i]);
-    if (direct && (direct.protocol !== "wss:" || onionHost(direct.hostname)) ||
-        url.protocol !== "ws:" || !validHost(url.hostname) || url.href.length > 512 ||
+    if (url.protocol !== "ws:" || !validHost(url.hostname) || url.href.length > 512 ||
         (raw !== url.href && raw + "/" !== url.href) || seen.has(key)) throw new Error(invalid);
     seen.add(key);
     return url;
