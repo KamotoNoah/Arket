@@ -4,8 +4,7 @@ import {appendFileSync, mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 
-const release = process.env.GITHUB_EVENT_NAME === "release";
-const selected = release ? "all" : process.env.PLATFORM;
+const selected = process.env.GITHUB_EVENT_NAME === "release" ? "all" : process.env.PLATFORM;
 const enabled = ["linux", "android", "windows"];
 const apple = process.env.ENABLE_APPLE_BUILDS?.toLowerCase() === "true";
 if (apple) enabled.push("macos", "ios");
@@ -19,8 +18,6 @@ const include = platforms.flatMap(platform => {
   return networks.map(network => ({network, platform}));
 });
 const networks = [...new Set(include.map(pair => pair.network))];
-// Release APKs build separately so only their signing jobs wait for the emulator.
-const packages = release ? include.filter(pair => pair.platform !== "android") : include;
 
 // Reject missing or mismatched release configuration before starting costly jobs.
 const dir = mkdtempSync(join(tmpdir(), "native-plan-"));
@@ -32,13 +29,12 @@ try {
 
 appendFileSync(process.env.GITHUB_OUTPUT, [
   "networks=" + JSON.stringify(networks),
-  "packages=" + JSON.stringify({include: packages}),
+  "packages=" + JSON.stringify({include}),
   "",
 ].join("\n"));
 
 if (process.env.GITHUB_STEP_SUMMARY) {
-  const lines = ["## Planned app downloads", ...include.map(({network, platform}) =>
-    `- ${network} · ${platform}` + (release && platform === "android" ? " (signing requires an Android route verdict)" : ""))];
+  const lines = ["## Planned app downloads", ...include.map(({network, platform}) => `- ${network} · ${platform}`)];
   if (selected !== "all") lines.push("", `Only ${selected} was requested.`);
   if (selected === "all" && !apple) lines.push("", "macOS and iOS are disabled. Enable them only with hosted Mac access.");
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");

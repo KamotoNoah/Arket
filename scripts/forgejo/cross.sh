@@ -17,6 +17,7 @@ trap cleanup EXIT
 export TMPDIR="$work" GOTMPDIR="$work"
 unset ROUTE_ERROR_FILE
 
+python3 -B native/tests/route/test_server.py
 node --test scripts/native-edition.test.mjs scripts/native-routes.test.mjs
 
 # Build the desktop test doubles, and check the simulator stub against the same

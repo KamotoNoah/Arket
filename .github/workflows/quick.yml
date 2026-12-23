@@ -59,11 +59,3 @@ jobs:
         with:
           component: build
           warm: 'true'
-      - name: Warm Android device tools on a cache miss
-        if: *trusted-push
-        timeout-minutes: 2
-        continue-on-error: true
-        uses: ./.github/actions/android-sdk
-        with:
-          component: device
-          warm: 'true'

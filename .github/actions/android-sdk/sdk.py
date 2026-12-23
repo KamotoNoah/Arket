@@ -1,6 +1,5 @@
 """Install missing SDK packages. Never cache AVDs, licenses or signing state."""
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -45,34 +44,14 @@ def plan(root, component, output):
     print("SDK", file=output)
 
 
-def download_outage(log):
-    # sdkmanager can print network warnings before a real package error.
-    if re.search(r"license|checksum|not found|failed to find|no space left|permission denied|SSLHandshake|"
-                 r"HTTP response code: 4(?!29)", log, re.I):
-        return False
-    return bool(re.search(
-        r"java\.net\.UnknownHostException: (?:dl\.google\.com|redirector\.gvt1\.com)(?=\s|:|$)"
-        r"|(?:java\.net\.SocketTimeoutException: |preparing SDK package [^\n]*: )(?:Read|Connect) timed out"
-        r"|(?:HTTP response code: |HTTP/\d\.\d )(?:429|502|503|504)\b[^\n]*https://(?:dl\.google\.com|redirector\.gvt1\.com)/",
-        log,
-    ))
-
-
 def install(root, component):
     missing = [name for name, present in packages(root, component).items() if not present]
     if missing:
         manager = root / "cmdline-tools/latest/bin/sdkmanager"
-        result = subprocess.run([manager, *missing], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        print(result.stdout, flush=True)
-        if result.returncode:
-            if (component == "device" and os.environ["GITHUB_EVENT_NAME"] == "release"
-                    and result.returncode > 0 and download_outage(result.stdout)):
-                return "download-unavailable"
-            result.check_returncode()
+        subprocess.run([manager, *missing], check=True)
         for name, present in packages(root, component).items():
             if not present:
                 raise SystemExit(f"Android SDK package missing or incomplete after install: {name}")
-    return "ready"
 
 
 if __name__ == "__main__":
@@ -80,10 +59,10 @@ if __name__ == "__main__":
     if component not in ("build", "device"):
         raise SystemExit("Expected build or device")
     root = Path(os.environ["ANDROID_HOME"])
-    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        if command == "plan":
+    if command == "plan":
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             plan(root, component, output)
-        elif command == "install":
-            print("status=" + install(root, component), file=output)
-        else:
-            raise SystemExit("Expected plan or install")
+    elif command == "install":
+        install(root, component)
+    else:
+        raise SystemExit("Expected plan or install")

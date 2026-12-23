@@ -7,10 +7,6 @@ inputs:
   warm:
     description: Populate the default branch cache on a miss without downloading cache hits
     default: 'false'
-outputs:
-  status:
-    description: ready or download-unavailable for a release device outage
-    value: ${{ steps.install.outputs.status }}
 runs:
   using: composite
   steps:
@@ -26,16 +22,18 @@ runs:
         path: ${{ steps.plan.outputs.paths }}
         key: android-${{ runner.os }}-${{ runner.arch }}-${{ steps.plan.outputs.key }}
         lookup-only: ${{ inputs.warm }}
-    - id: install
+    - name: Install missing SDK components
       if: inputs.warm != 'true' || (steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-primary-key != '')
       shell: bash
       env:
         COMPONENT: ${{ inputs.component }}
       run: python3 "$GITHUB_ACTION_PATH/sdk.py" install "$COMPONENT"
-    # Release tags cannot share caches with one another. Save the large
-    # packages once on the default branch, never once per release.
+    # Only manual device tests populate the emulator cache. Release tags
+    # reuse the NDK cache warmed by Quick checks on the default branch.
     - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-      if: inputs.warm == 'true' && steps.install.outputs.status == 'ready'
+      if: >-
+        (inputs.warm == 'true' || inputs.component == 'device') &&
+        steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-primary-key != ''
       with:
         path: ${{ steps.plan.outputs.paths }}
         key: ${{ steps.cache.outputs.cache-primary-key }}

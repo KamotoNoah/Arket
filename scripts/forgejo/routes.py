@@ -54,7 +54,7 @@ def route_job(jobs, emulator):
     build = find_step(job, "Build Android emulator wallet shell")
     use_installed_tools(rust, "rustup toolchain install ")
     use_installed_tools(
-        build, "sudo apt-get update", "sudo apt-get install ", "rustup target add "
+        build, "sudo apt-get update", "sudo apt-get install ", "sudo setfacl ", "rustup target add "
     )
 
     build["run"] = r"""[[ -r /dev/kvm && -w /dev/kvm ]] ||
@@ -64,14 +64,9 @@ def route_job(jobs, emulator):
 command -v rsvg-convert
 """ + build["run"]
 
-    # The preflight above is mandatory on a provisioned worker. No SDK
-    # downloads or release-only exceptions are available here.
+    # Forgejo uses the SDK already installed on the worker.
     steps[:] = [step for step in steps if step.get("uses") != "./.github/actions/android-sdk"]
-    # The local runner must already have access. Never try to grant it here.
-    find_step(job, "Check Android KVM access")["run"] = "python3 native/tests/route/android-kvm.py"
     boot = find_step(job, "Boot Android emulator and install test APK")
-    boot["if"] = "steps.kvm.outputs.status == 'ready'"
-    find_step(job, "Record Android route result")["env"]["DEVICE"] = "ready"
 
     # Every adb call, including server.py's reverse removal, must target only
     # the disposable AVD. Refuse to reuse a running emulator on the same port.

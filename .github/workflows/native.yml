@@ -40,10 +40,6 @@ jobs:
           WEB_DESCRIPTOR: &web ${{ inputs.web_descriptor || vars.ARKET_WEB_DESCRIPTORS }}
           DESCRIPTOR: &native ${{ inputs.descriptor || vars.ARKET_NATIVE_DESCRIPTORS }}
         run: node scripts/native-plan.mjs
-  routes:
-    needs: validate-platform
-    if: github.event_name == 'release'
-    uses: ./.github/workflows/native-routes.yml
   qualify:
     needs: validate-platform
     uses: ./.github/workflows/checks.yml
@@ -107,59 +103,10 @@ jobs:
       ANDROID_KEYSTORE_BASE64: ${{ matrix.platform == 'android' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
       ANDROID_KEYSTORE_PASSWORD: ${{ matrix.platform == 'android' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
 
-  # Each Android signer needs its own verified APK and the shared emulator
-  # result. A build matrix would make one failed build block both signers.
-  android-mainnet:
-    needs: assets
-    if: github.event_name == 'release'
-    uses: ./.github/workflows/native-build.yml
-    with: &android-mainnet
-      network: mainnet
-      platform: android
-
-  android-mutinynet:
-    needs: assets
-    if: github.event_name == 'release'
-    uses: ./.github/workflows/native-build.yml
-    with: &android-mutinynet
-      network: mutinynet
-      platform: android
-
-  sign-mainnet:
-    needs: [android-mainnet, routes]
-    if: >-
-      github.event_name == 'release' && needs.routes.result == 'success' &&
-      (needs.routes.outputs.android == 'passed' || needs.routes.outputs.android == 'unavailable') &&
-      needs.android-mainnet.result == 'success'
-    uses: ./.github/workflows/native-sign.yml
-    permissions:
-      contents: write
-    with: *android-mainnet
-    secrets: &android-signing
-      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-
-  sign-mutinynet:
-    needs: [android-mutinynet, routes]
-    if: >-
-      github.event_name == 'release' && needs.routes.result == 'success' &&
-      (needs.routes.outputs.android == 'passed' || needs.routes.outputs.android == 'unavailable') &&
-      needs.android-mutinynet.result == 'success'
-    uses: ./.github/workflows/native-sign.yml
-    permissions:
-      contents: write
-    with: *android-mutinynet
-    secrets: *android-signing
-
   not-attempted:
-    name: Explain blocked builds and signing
-    needs: [validate-platform, qualify, assets, routes, packages, android-mainnet, android-mutinynet, sign-mainnet, sign-mutinynet]
-    if: >-
-      always() && (needs.packages.result == 'skipped' ||
-      (github.event_name == 'release' &&
-       (needs.sign-mainnet.result == 'skipped' || needs.sign-mutinynet.result == 'skipped')))
+    name: Explain blocked builds
+    needs: [validate-platform, qualify, assets, packages]
+    if: always() && needs.packages.result == 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions: {}
@@ -169,39 +116,8 @@ jobs:
           PLAN: ${{ needs.validate-platform.result }}
           QUALIFICATION: ${{ needs.qualify.result }}
           ASSETS: ${{ needs.assets.result }}
-          ROUTES: ${{ needs.routes.result }}
-          VERDICT: ${{ needs.routes.outputs.android }}
-          PACKAGES: ${{ needs.packages.result }}
-          MAINNET_BUILD: ${{ needs.android-mainnet.result }}
-          MAINNET_SIGN: ${{ needs.sign-mainnet.result }}
-          MUTINYNET_BUILD: ${{ needs.android-mutinynet.result }}
-          MUTINYNET_SIGN: ${{ needs.sign-mutinynet.result }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == release && "$ROUTES" == success && "$VERDICT" != passed && "$VERDICT" != unavailable ]]; then
-            echo '::error::Invalid Android route result. Signing and publication withheld.'
-            echo '**Invalid Android route result.** Signing and publication withheld.' >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          report_android() {
-            [[ "$3" == skipped ]] || return 0
-            case "$2" in
-              success) echo "- Android $1 — Unsigned APK built and checked. Signing and publication withheld. Android route check $ROUTES." ;;
-              skipped) echo "- Android $1 — Build not attempted." ;;
-              *) echo "- Android $1 — Build, verification or transfer ended in $2. Signing and publication skipped." ;;
-            esac
-          }
           {
-            if [[ "$PLAN" != success || "$QUALIFICATION" != success || "$ASSETS" != success ]]; then
-              echo '## Package builds not attempted'
-              echo "All requested builds blocked. Plan $PLAN, qualification $QUALIFICATION, wallet assets $ASSETS."
-            else
-              echo '## Blocked packages'
-              if [[ "$PACKAGES" == skipped ]]; then
-                echo "- The independent package matrix was skipped after assets succeeded."
-              fi
-              if [[ "$GITHUB_EVENT_NAME" == release ]]; then
-                report_android mainnet "$MAINNET_BUILD" "$MAINNET_SIGN"
-                report_android mutinynet "$MUTINYNET_BUILD" "$MUTINYNET_SIGN"
-              fi
-            fi
+            echo '## Package builds not attempted'
+            echo "Plan $PLAN, qualification $QUALIFICATION, wallet assets $ASSETS."
           } >> "$GITHUB_STEP_SUMMARY"

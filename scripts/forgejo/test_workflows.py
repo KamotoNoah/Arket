@@ -1,10 +1,8 @@
 """Exercise the standalone plans against the checked-in workflows."""
 
-import errno
 import io
 import json
 import os
-import runpy
 import subprocess
 import tempfile
 import unittest
@@ -37,12 +35,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("github.ref", quick["concurrency"]["group"])
 
         self.assertEqual(events["native"]["release"]["types"], ["published"])
-        for name in ("checks", "native-routes"):
-            self.assertEqual(set(events[name]), {"workflow_call", "workflow_dispatch"})
+        self.assertEqual(set(events["checks"]), {"workflow_call", "workflow_dispatch"})
+        self.assertEqual(set(events["native-routes"]), {"workflow_dispatch"})
         native = definitions["native"]["jobs"]
         self.assertEqual(native["qualify"]["uses"], "./.github/workflows/checks.yml")
-        self.assertEqual(native["routes"]["uses"], "./.github/workflows/native-routes.yml")
-        self.assertIn("qualify", native["assets"]["needs"])
+        self.assertNotIn("routes", native)
+        self.assertEqual(set(native["assets"]["needs"]), {"validate-platform", "qualify"})
         packages = native["packages"]
         self.assertEqual(set(packages["needs"]), {"validate-platform", "assets"})
         self.assertNotIn("if", packages)
@@ -54,146 +52,36 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(packages["with"]["network"], "${{ matrix.network }}")
         for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE"):
             self.assertEqual(packages["secrets"][secret], "${{ secrets." + secret + " }}")
+        for secret in ("ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD"):
+            self.assertEqual(packages["secrets"][secret], "${{ matrix.platform == 'android' && secrets." + secret + " || '' }}")
         routes = definitions["native-routes"]["jobs"]["route"]
         self.assertIn("vars.ENABLE_APPLE_BUILDS == 'true'", routes["strategy"]["matrix"]["platform"])
 
-    def test_android_release_gates_each_signer_on_its_own_build_and_the_emulator(self):
-        native = workflows.jobs("native")
-        self.assertEqual(set(native["assets"]["needs"]), {"validate-platform", "qualify"})
-        for network in ("mainnet", "mutinynet"):
-            build = native[f"android-{network}"]
-            self.assertEqual(build["needs"], "assets")
-            self.assertEqual(build["if"], "github.event_name == 'release'")
-            self.assertEqual(build["uses"], "./.github/workflows/native-build.yml")
-            self.assertEqual(build["with"], {"platform": "android", "network": network})
-            self.assertNotIn("secrets", build)
-            self.assertNotIn("permissions", build)
-            signer = native[f"sign-{network}"]
-            self.assertEqual(set(signer["needs"]), {f"android-{network}", "routes"})
-            self.assertEqual(signer["if"], "github.event_name == 'release' && needs.routes.result == 'success' && "
-                             "(needs.routes.outputs.android == 'passed' || needs.routes.outputs.android == 'unavailable') "
-                             f"&& needs.android-{network}.result == 'success'")
-            self.assertEqual(signer["uses"], "./.github/workflows/native-sign.yml")
-            self.assertEqual(signer["with"], build["with"])
-            self.assertEqual(signer["permissions"], {"contents": "write"})
-            for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE", "ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD"):
-                self.assertEqual(signer["secrets"][secret], "${{ secrets." + secret + " }}")
-
-    def test_android_kvm_requires_vm_creation_and_propagates_unexpected_errors(self):
-        probe = runpy.run_path("native/tests/route/android-kvm.py")["probe"]
-        with patch("builtins.open"), patch("fcntl.ioctl", side_effect=[12, 42]), patch("os.close") as close:
-            self.assertIsNone(probe())
-            close.assert_called_once_with(42)
-        with patch("builtins.open", side_effect=FileNotFoundError(errno.ENOENT, "missing")):
-            self.assertEqual(probe(), "missing")
-        with patch("builtins.open"), patch("fcntl.ioctl", side_effect=[12, PermissionError(errno.EPERM, "denied")]):
-            self.assertEqual(probe(), "denied")
-        with patch("builtins.open"), patch("fcntl.ioctl", side_effect=OSError(errno.EIO, "I/O error")):
-            with self.assertRaises(OSError):
-                probe()
-
-    def test_android_acceleration_probe_does_not_excuse_unknown_emulator_errors(self):
-        steps = workflows.jobs("native-routes")["route"]["steps"]
-        boot, = [s for s in steps if s.get("id") == "boot"]
-        with tempfile.TemporaryDirectory() as tmp:
-            emulator = Path(tmp) / "emulator/emulator"
-            emulator.parent.mkdir()
-            emulator.write_text("""#!/bin/bash
-case "$1" in
-    -accel-check) echo "$DIAGNOSTIC"; exit "$RC" ;;
-    -list-avds) echo route ;;
-    -avd) echo "$START_ERROR"; exit 1 ;;
-    *) exit 2 ;;
-esac
-""")
-            emulator.chmod(0o755)
-            tools = """
-avdmanager() {
-    mkdir -p "$ANDROID_AVD_HOME/route.avd"
-    echo test > "$ANDROID_AVD_HOME/route.avd/config.ini"
-    echo test > "$ANDROID_AVD_HOME/route.ini"
-}
-adb() { return 1; }
-sleep() { command sleep 0.01; }
-"""
-            output = Path(tmp) / "outputs"
-            for diagnostic, rc, start, unavailable in (
-                ("KVM is not supported", 1, "", True),
-                ("This user doesn't have permissions to use KVM (/dev/kvm)", 0, "", True),
-                ("Invalid option", 1, "", False),
-                ("KVM is installed and usable", 0, "x86_64 emulation currently requires hardware acceleration!", True),
-                ("KVM is installed and usable", 0, "GPU crash", False),
-            ):
-                with self.subTest(diagnostic=diagnostic, start=start):
-                    env = dict(ANDROID_HOME=tmp, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output), ROUTE_IMAGE="image",
-                               DIAGNOSTIC=diagnostic, RC=str(rc), START_ERROR=start)
-                    output.write_text("")
-                    run = subprocess.run(["bash", "-eo", "pipefail", "-c", tools + boot["run"]],
-                                         env=env, capture_output=True, timeout=5)
-                    self.assertEqual(run.returncode == 0, unavailable, run.stderr)
-                    self.assertEqual(output.read_text().strip(), "status=kvm-unavailable" if unavailable else "")
-
-    def test_android_route_verdict_is_explicit_and_release_only_for_device_outages(self):
-        route = workflows.jobs("native-routes")["route"]
-        self.assertEqual(route["outputs"]["android"], "${{ steps.verdict.outputs.android }}")
-        verdict, = [s for s in route["steps"] if s.get("id") == "verdict"]
-        for kvm, device, boot, exercise, expected in (
-            ("ready", "ready", "ready", "success", "passed"),
-            ("kvm-unavailable", "", "", "skipped", "unavailable"),
-            ("ready", "ready", "kvm-unavailable", "skipped", "unavailable"),
-            ("ready", "download-unavailable", "", "skipped", "unavailable"),
-            ("", "", "", "skipped", None),
-            ("kvm-unavailable", "ready", "ready", "success", None),
-            ("ready", "ready", "", "skipped", None),
-            ("ready", "ready", "kvm-unavailable", "failure", None),
-            ("ready", "download-unavailable", "ready", "failure", None),
-            ("ready", "ready", "ready", "skipped", None),
-            ("ready", "ready", "ready", "failure", None),
-            ("ready", "ready", "ready", "cancelled", None),
+    def test_only_manual_routes_request_an_emulator(self):
+        device = "./.github/actions/android-sdk"
+        for workflow, job_id, expected in (
+            ("native-routes", "route", ["build", "device"]),
+            ("native-build", "package", ["build"]),
+            ("quick", "quick", ["build"]),
         ):
-            for event in ("release", "workflow_dispatch", "push"):
-                with self.subTest(event=event, kvm=kvm, device=device, boot=boot, exercise=exercise), \
-                        tempfile.TemporaryDirectory() as tmp:
-                    output, summary = Path(tmp) / "output", Path(tmp) / "summary"
-                    env = dict(GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary), GITHUB_EVENT_NAME=event,
-                               KVM=kvm, DEVICE=device, BOOT=boot, EXERCISE=exercise)
-                    result = subprocess.run(["bash", "-ec", verdict["run"]], env=env, capture_output=True, text=True)
-                    if not expected or (expected == "unavailable" and event != "release"):
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertFalse(output.exists())
-                    else:
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(output.read_text().strip(), "android=" + expected)
-                        self.assertEqual("::warning::" in result.stdout, expected == "unavailable")
-                        self.assertEqual("No device test ran" in summary.read_text(), expected == "unavailable")
+            steps = workflows.jobs(workflow)[job_id]["steps"]
+            self.assertEqual([s["with"]["component"] for s in steps if s.get("uses") == device], expected)
+        route = workflows.jobs("native-routes")["route"]
+        self.assertNotIn("outputs", route)
+        self.assertNotIn("continue-on-error", json.dumps(route))
+        exercise, = [s for s in route["steps"] if "route/server.py android" in s.get("run", "")]
+        self.assertNotIn("if", exercise)
 
-    def test_release_summary_distinguishes_blocked_builds_from_withheld_signing(self):
+    def test_release_summary_reports_packages_skipped_before_build(self):
         report = workflows.jobs("native")["not-attempted"]
-        self.assertIn("always()", report["if"])
+        self.assertEqual(report["if"], "always() && needs.packages.result == 'skipped'")
         self.assertEqual(report["permissions"], {})
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary"
-            env = dict(GITHUB_STEP_SUMMARY=str(summary), GITHUB_EVENT_NAME="release", PLAN="success",
-                       QUALIFICATION="success", ASSETS="success", PACKAGES="success", ROUTES="failure",
-                       MAINNET_BUILD="success", MUTINYNET_BUILD="failure", MAINNET_SIGN="skipped",
-                       MUTINYNET_SIGN="skipped")
-            subprocess.run(["bash", "-ec", report["steps"][0]["run"]], check=True, env=env)
-            text = summary.read_text()
-            self.assertIn("Android mainnet — Unsigned APK built and checked. Signing and publication withheld.", text)
-            self.assertIn("Android route check failure", text)
-            self.assertIn("Android mutinynet — Build, verification or transfer ended in failure.", text)
-            for invalid in ("", "unexpected"):
-                summary.unlink()
-                env.update(ROUTES="success", VERDICT=invalid)
-                result = subprocess.run(["bash", "-ec", report["steps"][0]["run"]], env=env, capture_output=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Invalid Android route result", summary.read_text())
-            summary.unlink()
-            env.update(ROUTES="success", VERDICT="passed", QUALIFICATION="failure", ASSETS="skipped", PACKAGES="skipped",
-                       MAINNET_BUILD="skipped", MUTINYNET_BUILD="skipped")
+            env = dict(GITHUB_STEP_SUMMARY=str(summary), PLAN="success", QUALIFICATION="failure", ASSETS="skipped")
             subprocess.run(["bash", "-ec", report["steps"][0]["run"]], check=True, env=env)
             self.assertIn("Package builds not attempted", summary.read_text())
-            self.assertNotIn("Unsigned APK built", summary.read_text())
+            self.assertIn("qualification failure", summary.read_text())
 
     def test_qualification_fans_out_into_independent_release_jobs(self):
         for workflow in ("native-build", "native-package", "native-sign"):
@@ -213,7 +101,10 @@ sleep() { command sleep 0.01; }
         self.assertEqual(wrapper["sign"]["needs"], "package")
         self.assertEqual(wrapper["sign"]["uses"], "./.github/workflows/native-sign.yml")
         self.assertEqual(wrapper["sign"]["with"], wrapper["package"]["with"])
-        self.assertEqual(wrapper["sign"]["secrets"], workflows.jobs("native")["sign-mainnet"]["secrets"])
+        self.assertNotIn("if", wrapper["sign"])
+        self.assertEqual(wrapper["sign"]["permissions"], {"contents": "write"})
+        for secret in ("GPG_PRIVATE_KEY", "GPG_PASSPHRASE", "ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD"):
+            self.assertEqual(wrapper["sign"]["secrets"][secret], "${{ secrets." + secret + " }}")
         build = workflows.jobs("native-build")
         self.assertNotIn("if", build["package"])
         jobs = workflows.jobs("native-sign")
@@ -272,11 +163,11 @@ sleep() { command sleep 0.01; }
             self.assertEqual(save["if"], "steps.gradle.outputs.save-key != ''")
             self.assertEqual(save["with"], {"save-key": "${{ steps.gradle.outputs.save-key }}"})
             if variant == "route":
-                kvm, device, boot = [s for s in steps if s.get("id") in ("kvm", "device", "boot")]
-                self.assertEqual(kvm["id"], "kvm")
-                self.assertLess(steps.index(save), steps.index(kvm))
-                self.assertIn("steps.kvm.outputs.status == 'ready'", device["if"])
-                self.assertIn("steps.device.outputs.status == 'ready'", boot["if"])
+                device, = [s for s in steps if s.get("with", {}).get("component") == "device"]
+                boot, = [s for s in steps if "adb install" in s.get("run", "")]
+                self.assertLess(steps.index(save), steps.index(device))
+                self.assertLess(steps.index(device), steps.index(boot))
+                self.assertEqual(boot["if"], build["if"])
 
     def test_windows_gpg_setup_is_bounded_and_precedes_verification(self):
         steps = workflows.jobs("native-build")["package"]["steps"]

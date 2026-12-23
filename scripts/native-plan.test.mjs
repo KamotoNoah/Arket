@@ -68,14 +68,10 @@ test("manual selection only requests the assets and signers it needs", () => {
   }
 });
 
-test("only a published release moves Android out of the independent matrix", () => {
+test("a published release builds every enabled pair in the same independent matrix", () => {
   for (const apple of ["false", "true"]) {
     const options = {ENABLE_APPLE_BUILDS: apple};
-    const requested = plan("all", options).packages.include;
-    const {networks, packages} = plan("all", {...options, GITHUB_EVENT_NAME: "release"});
-    assert.deepEqual(packages.include, requested.filter(p => p.platform !== "android"));
-    assert.deepEqual(networks.map(network => ({network, platform: "android"})),
-      requested.filter(p => p.platform === "android"));
+    assert.deepEqual(plan("", {...options, GITHUB_EVENT_NAME: "release"}), plan("all", options));
   }
 });
 

@@ -325,7 +325,7 @@ Configure two public JSON objects under **Settings → Secrets and variables →
 
 For indexed fees, include the same public `treasuryDescriptor` from the release pin in both inputs. The runtime `/service.json` alone omits this field. For Android, configure the secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Each platform uses the verified wallet assets for its network. The package jobs use Rust 1.97.0.
 
-After qualification and the shared wallet builds, every platform and network can [build and verify its package](../.github/workflows/native-build.yml) independently. On publication, only [Android signing](../.github/workflows/native-sign.yml) waits for the shared emulator check. Each Android signer requires its own verified APK, so a failed build on one network leaves the other eligible. Linux, Windows and enabled Apple packages can publish while the emulator check is still running. Windows uses a pinned native GnuPG archive and checks the installed NSIS package and payment links on Windows.
+After qualification and the shared wallet builds, each platform and network [builds and verifies its package](../.github/workflows/native-build.yml) independently. [Signing and publication](../.github/workflows/native-sign.yml) require that package to pass verification. A failed Android build on one network leaves the other eligible. Windows uses a pinned native GnuPG archive and checks the installed NSIS package and payment links on Windows.
 
 For a published release or prerelease, each successful job automatically attaches the verified app and its `.asc` to that release. A manual build only creates Actions downloads. Each `arket-<network>-<platform>` download contains the package, `BUILD.json`, source commit, SHA-256 checksums, public key and a detached GPG signature for every file. [Configure signing and verify a download](signatures.md).
 
@@ -336,8 +336,7 @@ To investigate a missing download, open the **Installed apps** run summary.
 | Planning succeeded, but the pair is absent from **Planned app downloads** | The platform or network was disabled or outside the request. |
 | **Package builds not attempted** | Planning, qualification or the shared wallet assets blocked the builds. |
 | Failed or cancelled `package` job | Build, verification or transfer did not complete. Check the job steps to see how far it got. |
-| **Android route unavailable** | No device test ran. A confirmed emulator download or KVM outage allows signing and publication of verified APKs on releases and prereleases. |
-| **Unsigned APK built and checked** under **Blocked packages** | Signing and publication were withheld. A failed route test leaves the run red and blocks both Android signers. The temporary `unsigned-android-<network>` transfer uses a disposable CI key and is not a release download. |
+| Only `unsigned-android-<network>` appears | This temporary transfer contains the APK before signing. Check the Android signing job for that network. |
 | Successful `package` job with a missing download | Check the platform and network summary for APK signing, GPG signing and publication results. A manual run never attaches files to a release. |
 
 For local Android builds, install both SDK platforms used by the pinned Tauri toolchain. The library uses API 36 and the generated app uses API 37.
@@ -346,15 +345,13 @@ For local Android builds, install both SDK platforms used by the pinned Tauri to
 sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
 ```
 
-On default-branch pushes, **Quick checks** warms three caches on a miss. Release tags can reuse the Gradle wrapper and `buildSrc` plugins, the pinned NDK, and the Android 35 system image with its emulator. Builds use installed SDK tools first and fetch missing packages. Each route test creates a fresh virtual device. The caches exclude device state and signing keys. Gradle configuration caching stays off.
+On default-branch pushes, **Quick checks** warms the Gradle wrapper and `buildSrc` plugins and the pinned NDK on a cache miss. Builds use installed SDK tools first and fetch missing packages. Only manual device tests cache the Android 35 system image and emulator. The caches exclude device state and signing keys. Gradle configuration caching stays off.
 
 ### Installed app checks
 
-On publication, [Native Tor interruption](../.github/workflows/native-routes.yml) runs the Android emulator with an x86-64 debug APK. The integration job runs Windows, macOS and iOS route fixtures in Linux Chromium with a mock native bridge. It checks HTTP and WebSocket traffic, the SOCKS interruption and recovery over Direct. These checks cannot detect OS WebView or simulator regressions.
+Release qualification runs the route verifier tests, including Android process handoffs, and exercises Windows, macOS and iOS fixtures in Linux Chromium with a mock native bridge. These checks cover HTTP, WebSockets, SOCKS interruption and recovery over Direct. They cannot detect Android WebView regressions.
 
-After verifying the debug APK, the runner checks whether it can create an empty KVM virtual machine before fetching the emulator image. On releases, unavailable KVM or an emulator download outage produces an **Android route unavailable** warning. Verified APKs can still be signed and published. Manual and Forgejo route checks require a working device. An invalid SDK package, build failure, boot timeout, installation error, missing route observation or missing verdict still blocks Android publication.
-
-Run **Native Tor interruption** manually to test Windows WebView2, macOS WKWebView, the iPhone simulator and the Android emulator. The Apple opt-out also applies to these manual runs. The native checks also send a Nostr request over a synthetic onion WebSocket and interrupt it. Only the HTTPS and WSS fixtures use the temporary TLS certificate. No Android signing secrets are needed.
+Run [Native Tor interruption](../.github/workflows/native-routes.yml) manually to test Windows WebView2 and a fresh Android emulator. With Apple builds enabled it also tests macOS WKWebView and the iPhone simulator. The Android test requires a KVM-capable runner and uses an x86-64 debug APK without release signing secrets. The manual workflow runs independently of releases and prereleases.
 
 For the Linux archive, keep `arket-desktop`, `arti`, `arket-icon.png` and
 `install-links.sh` together. Run `bash install-links.sh` to register the
