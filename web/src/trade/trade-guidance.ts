@@ -88,7 +88,7 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
     }
   }
 
-  return {role,closed,matched,chat,chatClosesAt,rotating,approvingPayment,autoSecuring,primary,next:nextStep(),
+  return {role,closed,matched,chat,chatClosesAt,rotating,approvingPayment,primary,next:nextStep(),
     paymentEnded,cancellationRequester,canCancel,cancelEarly,closure,timedOut,dispute,
     caseOpen,statementExpired,canSubmitStatement:caseOpen&&!d.evidence?.[actor]&&!statementExpired};
 }

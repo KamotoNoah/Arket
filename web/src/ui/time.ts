@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 // Wake only when the guidance changes. A late timer (e.g. after suspension)
 // jumps straight to the current threshold instead of replaying stale hints.
-const thresholds={action:[250,8000],buyerWallet:[8000],opening:[250],draft:[2000,8000],market:[2000,8000,20000]};
+const thresholds={action:[250,8000],opening:[250],draft:[2000,8000],market:[2000,8000,20000]};
 export function useProgressDelay(active:boolean,kind:keyof typeof thresholds){
   const progressDelays=thresholds[kind];
   const [delay,setDelay]=useState(0);

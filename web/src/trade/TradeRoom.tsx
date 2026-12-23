@@ -59,17 +59,8 @@ function offerDuration(seconds:number,adjective=false){
 const statusText=(message?:string)=>message&&<span key={message} className="trade-status-transition progress-status-text">{message}</span>;
 const verifiedMilestone=(label?:string)=>label&&<span key={label} className="trade-status-milestone progress-status-text"><Check size={15} aria-hidden="true"/>{label}</span>;
 
-const buyerWalletHint="Waiting for the buyer’s wallet to respond.";
-
-function BuyerWalletWait(){
-  const delay=useProgressDelay(true,"buyerWallet");
-  return <div className="buyer-wallet-wait">
-    {delay>0&&<p className="caption" role="status">{buyerWalletHint}</p>}
-  </div>;
-}
-
-function TradeProgress({message,working,label,waitingForBuyer}:{
-  message:string;working:boolean;label?:string;waitingForBuyer?:boolean;
+function TradeProgress({message,working,label}:{
+  message:string;working:boolean;label?:string;
 }){
   const delay=useProgressDelay(working,"action");
   return (
@@ -79,7 +70,7 @@ function TradeProgress({message,working,label,waitingForBuyer}:{
         {delay>=250&&<TradeWorking label={label}/>}
       </div>
       {delay>=8000&&<p className="caption" role="status">
-        {waitingForBuyer?buyerWalletHint:"Still working. Keep Arket open and unlocked."}
+        Still working. Keep Arket open and unlocked.
       </p>}
     </div>
   );
@@ -1068,8 +1059,7 @@ function ReadyTradeRoom({
         data-locked-outputs={d.locks.length}
         aria-label="Next trade action"
       >
-        {actionStatus?.kind==="message"?<TradeProgress {...actionStatus}/>:
-          actionStatus?.kind==="buyerWallet"&&<BuyerWalletWait key={trade.id}/>}
+        {actionStatus&&<TradeProgress {...actionStatus}/>}
         {paused&&<Notice tone="caution" role="status">Wallet checks are paused. <Button onClick={onWallet}>Open wallet</Button></Notice>}
         {draftInactive?<p role="status">This draft has expired. Create a new offer.</p>
           :retiredDraft&&<p role="status">Ark changed its signing key. Create a new offer.</p>}

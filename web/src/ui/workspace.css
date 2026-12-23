@@ -465,10 +465,10 @@
   margin-bottom: var(--s4);
 }
 .trade-chat-area > header .help-label { margin-inline-end: auto; }
-/* Once the seller can reply, give the lock button's row to the transcript.
-   Keep one line for a delayed hint so typing never moves the composer. */
-.trade-actions:has(> .buyer-wallet-wait) { border-bottom-color: transparent; }
-.buyer-wallet-wait { min-block-size: var(--chat-deadline-space); width: min(100%, 560px); text-align: start; }
+/* Give the action row to the transcript. Reserve the future chat deadline
+   so the composer stays still when the other trader comes back. */
+.trade-actions[data-trade-state="matched"]:empty { border-bottom-color: transparent; }
+.trade-actions[data-trade-state="matched"]:empty::before { content: ""; min-block-size: var(--chat-deadline-space); }
 /* Fit a short exchange without moving the composer as messages arrive.
    Leave room for the keyboard on short screens. */
 .chat-history {
@@ -478,7 +478,7 @@
   min-height: var(--compact-chat);
   margin-bottom: var(--s2);
 }
-.trade-actions:has(> .buyer-wallet-wait) + .trade-chat-area .chat-history,
+.trade-actions[data-trade-state="matched"]:empty + .trade-chat-area .chat-history,
 .chat-history.is-locked { min-height: calc(var(--compact-chat) + 48px); }
 .chat-history > .chat-hint {
   margin-block-end: var(--s2);

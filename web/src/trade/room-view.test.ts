@@ -24,7 +24,7 @@ function project(scene:SceneID,{maker="seller",viewer="seller",feedback,terms:ch
   const room=tradeRoomStatus({trade,terms,actor,wallet,now,command,failedAction,visible,offline});
   const funding=fundingReviewState(trade,actor,{terms,now,pending:!!(room.progress?.pending&&room.progress.funding)});
   const view=room.view({funding,lockAmount:contributionTotal(funding.targets),chatReady,failed,checking:false});
-  return {...room,...view,message:view.status?.kind==="message"?view.status.message:undefined};
+  return {...room,...view,message:view.status?.message};
 }
 
 const lock={action:"lock",phase:"matched"} as const;
@@ -72,7 +72,7 @@ test("the seller maker sees locking, then quiet chat while the same lock and wor
 
   for(const options of [{command:lock,feedback:securing},{feedback:securing},{}]){
     const paired=project("seller-funded",options);
-    assert.deepEqual(paired.status,{kind:"buyerWallet"});
+    assert.equal(paired.status,undefined);
     assert.equal(paired.canChat,true);
     assert.equal(paired.chatHint,undefined);
     assert.equal(paired.control,undefined);
@@ -80,6 +80,28 @@ test("the seller maker sees locking, then quiet chat while the same lock and wor
   const paused=project("seller-funded",{failed:true});
   assert.equal(paused.message,"Securing this trade is paused.");
   assert.equal(project("seller-funded",{visible:false}).status,undefined);
+});
+
+test("a funded taker gets chat without a loading message while the maker is away",()=>{
+  for(const terms of [{},{outcome:"pairing" as const},{directFunding:undefined}]){
+    const seller=project("matched",{maker:"buyer",terms});
+    assert.equal(seller.status,undefined);
+    assert.equal(seller.canChat,true);
+    assert.equal(seller.control,undefined);
+  }
+  const buyer=project("matched",{viewer:"buyer"});
+  assert.equal(buyer.status,undefined);
+  assert.match(buyer.chatHint!,/seller can reply/);
+  assert.equal(buyer.control,undefined);
+});
+
+test("only the seller needs to stay for a release or an agreed return",()=>{
+  for(const scene of ["releasing","refunding"] as const){
+    assert.equal(project(scene).status?.working,true);
+    const buyer=project(scene,{viewer:"buyer"});
+    assert.equal(buyer.status?.working,false);
+    assert.match(buyer.message!,/pending/);
+  }
 });
 
 test("the payment report supersedes the pending lock and late securing text, never a real release",()=>{
@@ -139,7 +161,7 @@ for(const maker of ["seller","buyer"] as const){
     assert.equal(seller.chatView,"live");
     assert.equal(seller.canChat,true);
     assert.equal(seller.securing,false);
-    assert.equal(seller.status?.kind,maker==="seller"?"buyerWallet":"message");
+    assert.equal(seller.status,undefined);
     assert.equal(project("seller-funded",{maker,chatReady:false}).securing,true);
     assert.equal(project("seller-funded",{maker,visible:false}).chatView,undefined);
     const buyer=project("seller-funded",{maker,viewer:"buyer"});

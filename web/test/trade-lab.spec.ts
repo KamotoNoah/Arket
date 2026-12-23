@@ -535,9 +535,9 @@ test("payment responds immediately and only shows progress after a quarter secon
   expect(await chat.boundingBox()).toEqual(position);
 });
 
-for(const viewer of ["buyer","seller"])test(`agreed returns show verified progress and delayed guidance to the ${viewer}`,async({page})=>{
+test("agreed returns show progress and delayed guidance to the seller",async({page})=>{
   await page.clock.install();
-  await page.goto(`/?frame=1&state=refunding&maker=buyer&viewer=${viewer}`);
+  await page.goto("/?frame=1&state=refunding&maker=buyer&viewer=seller");
   const status=page.locator("#trade-next-action");
   await expect(status).toHaveText("Returning your funds…");
   await page.clock.fastForward(500);
@@ -554,6 +554,21 @@ for(const viewer of ["buyer","seller"])test(`agreed returns show verified progre
   expect(await bar.boundingBox()).toEqual(position);
   await expect(status).toHaveText("Returning your funds…");
   await expect(page.getByText("Trade cancelled.",{exact:true})).toHaveCount(0);
+});
+
+for(const [state,message,receipt] of [["refunding","Return pending.","Trade cancelled."],["releasing","Bitcoin release pending.","Bitcoin received."]])
+test(`the buyer sees a stable pending status during ${state}`,async({page})=>{
+  await page.clock.install();
+  await page.goto(`/?frame=1&state=${state}&maker=buyer&viewer=buyer`);
+  const room=page.locator("[data-trade-state]");
+  await expect(room).toHaveAttribute("data-trade-state",state);
+  for(const elapsed of [500,20000]){
+    await page.clock.fastForward(elapsed);
+    await expect(room.getByRole("status")).toHaveText([message]);
+    await expect(room.getByRole("progressbar")).toHaveCount(0);
+    await expect(page.getByText(/Keep Arket open and unlocked/)).toHaveCount(0);
+  }
+  await expect(page.getByText(receipt,{exact:true})).toHaveCount(0);
 });
 
 for(const width of [320,390,768,1100])test(`trade review keeps peer portraits on one row and the payment action in view at ${width}px`,async({browser,baseURL})=>{
@@ -660,10 +675,25 @@ test("a seller maker can send chat before a quick buyer approval without a late 
   await expect(room.getByRole("status")).toHaveText(["Waiting for the buyer to report payment."]);
 });
 
+test("a seller who took an offer can use chat while the buyer wallet is away",async({page})=>{
+  await page.clock.install();
+  await page.goto("/?frame=1&state=matched&maker=buyer&viewer=seller");
+  const room=page.locator("[data-trade-state]");
+  const composer=page.getByLabel("Message",{exact:true});
+  await composer.fill("I’m here.");
+  await page.clock.fastForward(20000);
+  await expect(room).toHaveAttribute("data-trade-state","matched");
+  await expect(room.getByRole("status")).toHaveCount(0);
+  await expect(room.getByRole("progressbar")).toHaveCount(0);
+  await page.getByRole("button",{name:"Send",exact:true}).click();
+  await expect(page.getByRole("log",{name:"Trade messages"})).toContainText("I’m here.");
+});
+
 test("seller can open a dispute before the buyer authorizes payout",async({page})=>{
   await page.setViewportSize({width:390,height:844});
   await page.goto("/?frame=1&state=seller-funded&maker=buyer&viewer=seller");
-  await expect(page.locator("#trade-next-action")).toHaveText("Securing your trade…");
+  await expect(page.getByLabel("Message",{exact:true})).toBeEnabled();
+  await expect(page.locator("#trade-next-action")).toHaveCount(0);
   await expect(page.getByRole("button",{name:/Dispute available at/})).toBeDisabled();
   await page.getByRole("button",{name:"Advance to funding deadline"}).click();
   await page.getByRole("button",{name:"Open dispute",exact:true}).click();
@@ -1176,11 +1206,8 @@ test("seller-maker can read chat before funding and write while the buyer wallet
   await expect(room).toHaveAttribute("data-trade-state","matched");
   await expect(status).toHaveCount(0);
   await expect(room.getByRole("progressbar")).toHaveCount(0);
-  await page.clock.fastForward(7999);
+  await page.clock.fastForward(20000);
   await expect(status).toHaveCount(0);
-  await expect(room.getByRole("progressbar")).toHaveCount(0);
-  await page.clock.runFor(1);
-  await expect(status).toHaveText(["Waiting for the buyer’s wallet to respond."]);
   await expect(room.getByRole("progressbar")).toHaveCount(0);
   expect(await composer.boundingBox()).toEqual(position);
   await expect(composer).toBeFocused();

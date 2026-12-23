@@ -143,14 +143,16 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       }
       return;
     }
-    const security=taker.locator("#trade-next-action");
-    await expect(security).toHaveText(makerRole==="buyer"?"Securing your trade…":"Waiting for the seller to secure the trade.");
-    if(makerRole==="buyer"){
-      await expect(taker.getByText(/Waiting for the buyer’s wallet to respond/)).toBeVisible({timeout:10000});
-    }
-    if(makerRole==="seller")await expect(taker.getByRole("region",{name:"Chat",exact:true})).toContainText("The seller can reply once they lock their Bitcoin.");
-    else await expect(taker.getByText("The seller can reply once they lock their Bitcoin.",{exact:false})).toHaveCount(0);
-    await expect(taker.getByRole("progressbar",{name:"Trade action in progress"})).toHaveCount(0);
+    const chat=taker.getByRole("region",{name:"Chat",exact:true});
+    const composer=chat.getByRole("textbox",{name:"Message",exact:true});
+    await expect(composer).toBeEnabled();
+    await composer.fill("I’m here.");
+    await expect(chat.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
+    await expect(taker.locator("#trade-next-action")).toHaveCount(0);
+    await expect(taker.locator("[data-trade-state]").getByRole("progressbar")).toHaveCount(0);
+    const sellerHint=chat.getByText("The seller can reply once they lock their Bitcoin.",{exact:false});
+    if(makerRole==="seller")await expect(sellerHint).toBeVisible();
+    else await expect(sellerHint).toHaveCount(0);
     expect(!!listed.directFunding?.autoPairBuyer).toBe(makerRole==="buyer");
     const submits=f.calls.submitArk;
     await unlockWallet(maker);
