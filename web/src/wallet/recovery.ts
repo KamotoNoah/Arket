@@ -18,7 +18,7 @@ import {gzipSync} from "fflate";
 import {decodeGzipText} from "../gzip";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR,NETWORK,hex,toBase64,fromBase64} from "../protocol";
-import {backupAuthTags,verifyRelayDeployment} from "../release";
+import {backupAuthTags,canonicalRecoveryRelay,pinnedOnion,webRelease,verifyRelayDeployment} from "../release";
 
 const KIND = 78;
 const DOMAIN = "arket.recovery.v2";
@@ -93,7 +93,7 @@ export function validateReplicas(relays: string[]): string[] {
         "Use WSS, a v3 onion WebSocket, or localhost for development.",
       );
     verifyRelayDeployment(url);
-    return normalizeURL(url.href);
+    return normalizeURL(canonicalRecoveryRelay(url).href);
   });
   if (new Set(normalized).size !== normalized.length)
     throw new Error("Configure different recovery relays.");
@@ -105,7 +105,7 @@ export function configuredRecoveryRelays(relays:string[],origin=globalThis.locat
   if(relay!=="/relay")return relay;
   if(installedRelay)return installedRelay;
   if(!origin)throw new Error("The app origin is required for its recovery relay.");
-  const url=new URL(relay,origin);
+  const url=new URL(relay,pinnedOnion?webRelease!.origin:origin);
   if(url.protocol!=="http:"&&url.protocol!=="https:")throw new Error("Invalid app origin.");
   url.protocol=url.protocol==="https:"?"wss:":"ws:";
   return url.href;
@@ -528,7 +528,7 @@ export class RecoveryReplicas {
     catch{throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);}
     if(this.closed)throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);
     const started=performance.now();timings.relayReads++;
-    const readTime = onionHost(new URL(relay).hostname) ? onionRelayRoundTrip : 5000;
+    const readTime = pinnedOnion || onionHost(new URL(relay).hostname) ? onionRelayRoundTrip : 5000;
     const deadline = Date.now() + readTime;
     return new Promise((resolve, reject) => {
       let finished = false;

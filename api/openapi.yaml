@@ -50,6 +50,12 @@ components:
         service: { type: string, pattern: '^[0-9a-f]{64}$' }
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
         relays: { type: array, minItems: 1, maxItems: 3, items: { type: string } }
+        onionRelays:
+          description: Alternate Tor v3 WS addresses for the first N relays, paired by index. These are transports, never additional replicas.
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items: { type: string, maxLength: 512, pattern: '^ws://[a-z2-7]{56}\.onion(:[0-9]+)?(/[^?#]*)?$' }
         expirationRelays: { type: array, maxItems: 3, items: { type: string }, description: Configured routes advertising NIP-40 in NIP-11 }
     ServiceRequestHeader:
       description: One UTF-8 JSON line followed by LF and the exact JSON input or its single gzip member. Only the input can be compressed.

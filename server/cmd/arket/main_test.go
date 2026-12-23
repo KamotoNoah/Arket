@@ -8,6 +8,8 @@ import (
 	"testing"
 )
 
+const torWallet = "http://aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion"
+
 func TestDisputeAcceptanceIsExplicitlyIsolated(t *testing.T) {
 	for _, c := range []struct {
 		addr, origin, key, relays string
@@ -50,6 +52,21 @@ func TestListenerAndBrowserOriginRemainSeparate(t *testing.T) {
 		{"127.0.0.1:0", "http://127.0.0.1:8086", false},
 		{"127.0.0.1:8086", "https://example.com", true},
 		{"127.0.0.1:8086", "https://example.com:8443", true},
+		{"127.0.0.1:8086", "https://example.com," + torWallet, true},
+		{"127.0.0.1:8086", "https://example.com:8443," + torWallet + ":8080", true},
+		{"127.0.0.1:8086", torWallet, true},
+		{"127.0.0.1:8086", "http://example.com", false},
+		{"127.0.0.1:8086", "http://localhost," + torWallet, false},
+		{"127.0.0.1:8086", "https://*.example.com", false},
+		{"127.0.0.1:8086", "https://example.com,", false},
+		{"127.0.0.1:8086", "https://example.com,https://other.example", false},
+		{"127.0.0.1:8086", "https://example.com,http://other.example", false},
+		{"127.0.0.1:8086", "https://example.com," + torWallet + "," + torWallet, false},
+		{"127.0.0.1:8086", "https://example.com," + torWallet + ":80", false},
+		{"127.0.0.1:8086", "https://example.com," + torWallet + "/", false},
+		{"127.0.0.1:8086", "https://example.com," + torWallet + ".example", false},
+		{"127.0.0.1:8086", strings.Replace(torWallet, "aea37ead", "aea37fad", 1), false},
+		{"127.0.0.1:8086", strings.Replace(torWallet, "http:", "https:", 1), false},
 		{"127.0.0.1:8086", "https://Example.com", false},
 		{"127.0.0.1:8086", "https://bücher.example", false},
 		{"127.0.0.1:8086", "https://xn--bcher-kva.example", true},
@@ -113,6 +130,9 @@ func TestHTTPDefaults(t *testing.T) {
 			t.Fatalf("dashboard %q %q got %q %v", c.addr, c.origin, got, err)
 		}
 	}
+	if _, err := dashboardOrigin(admin, "https://wallet.example", wallet, "https://wallet.example,"+torWallet); err == nil {
+		t.Fatal("dashboard accepted a wallet origin from the configured set")
+	}
 }
 
 func TestPackageRequiresFixedHTTPSExceptForMutinynetProxy(t *testing.T) {
@@ -132,6 +152,27 @@ func TestPackageRequiresFixedHTTPSExceptForMutinynetProxy(t *testing.T) {
 	if !pin.valid() {
 		t.Fatal("fixed web package rejected")
 	}
+	pin.OnionOrigin = torWallet
+	if !pin.valid() || pin.origins() != pin.Origin+","+torWallet {
+		t.Fatal("dual origin web package rejected")
+	}
+	for _, bad := range []string{"http://other.example", "http://localhost", "https://wallet.example", "http://invalid.onion", torWallet + "/", torWallet + "," + torWallet} {
+		pin.OnionOrigin = bad
+		if pin.valid() {
+			t.Errorf("invalid secondary origin accepted %q", bad)
+		}
+	}
+	pin.OnionOrigin = torWallet
+	pin.Origin = ""
+	if pin.valid() {
+		t.Fatal("package requires a primary HTTPS origin")
+	}
+	pin.ProxyPreview = true
+	if pin.valid() {
+		t.Fatal("proxy preview accepted fixed onion origin")
+	}
+	pin.ProxyPreview = false
+	pin.Origin = "https://wallet.example"
 	pin.Coordinator = "other"
 	if pin.valid() {
 		t.Fatal("foreign coordinator accepted")

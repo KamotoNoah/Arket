@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,7 +50,7 @@ func dashboardOrigin(addr, origin, walletAddr, walletOrigin string) (string, err
 	if !httpapi.ValidBrowserOrigin(origin) || (origin != local && !strings.HasPrefix(origin, "https://")) {
 		return "", errors.New("use the local dashboard URL or an exact lowercase HTTPS origin without the default port for -admin-origin")
 	}
-	if addr == walletAddr || strings.EqualFold(origin, walletOrigin) {
+	if addr == walletAddr || slices.Contains(strings.Split(walletOrigin, ","), origin) {
 		return "", errors.New("use separate wallet and administration addresses and origins")
 	}
 	return origin, nil

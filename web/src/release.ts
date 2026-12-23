@@ -1,10 +1,12 @@
-import { loopbackHost, parseRelayURL, webRelayURLs } from "./relay-url.ts";
+import { sha3_256 } from "@noble/hashes/sha3.js";
+import { loopbackHost, onionHost, onionRelayURLs, parseRelayURL, relayKey, validOnionHost, webRelayURLs } from "./relay-url.ts";
 import { validateTreasuryPin } from "./treasury-pin.ts";
 import type {components} from "./api.gen.ts";
 type Network=components["schemas"]["DeploymentNetwork"];
 type ReleaseIdentity={network:Network;coordinator:string;service:string;treasuryDescriptor?:string};
 type WebProxyPreview=ReleaseIdentity&{backupAuthRelay?:string};
-type WebRelease={origin:string}&ReleaseIdentity;
+type WebRelease={origin:string;onionOrigin?:string}&ReleaseIdentity;
+const v3Onion = (host: string) => validOnionHost(host, sha3_256);
 
 // Replaced at build time in both the browser and worker bundles.
 declare const __ARKET_WEB_RELEASE__:WebRelease|null;
@@ -50,9 +52,18 @@ export function parseWebRelease(raw:string):WebRelease{
   if(!value||!validReleaseIdentity(value)||typeof value.origin!=="string"||!URL.canParse(value.origin))
     throw new Error(invalid);
   const url=new URL(value.origin);
-  if(url.protocol!=="https:"||url.origin!==value.origin||url.port==="0")throw new Error(invalid);
+  if(url.protocol!=="https:"||url.origin!==value.origin||url.port==="0"||onionHost(url.hostname)||/[, *]/.test(url.host))throw new Error(invalid);
+  // A v3 onion address encodes the service public key. Tor authenticates that
+  // key and encrypts the connection. Plain HTTP to a DNS name cannot do this.
+  // Only this second, exact build pin gets the exception, never a preview.
+  const {onionOrigin}=value;
+  if(onionOrigin!==undefined){
+    const onion=typeof onionOrigin==="string"&&URL.parse(onionOrigin);
+    if(!onion||onion.protocol!=="http:"||onion.origin!==onionOrigin||onion.port==="0"||!v3Onion(onion.hostname))
+      throw new Error(invalid);
+  }
   validateTreasuryPin(value.network, value.treasuryDescriptor);
-  return {origin:value.origin,treasuryDescriptor:value.treasuryDescriptor,network:value.network,coordinator:value.coordinator,service:value.service};
+  return {origin:value.origin,onionOrigin,treasuryDescriptor:value.treasuryDescriptor,network:value.network,coordinator:value.coordinator,service:value.service};
 }
 
 export function parseWebProxyPreview(raw:string):WebProxyPreview{
@@ -70,10 +81,30 @@ export function parseWebProxyPreview(raw:string):WebProxyPreview{
   return {network:value.network,coordinator:value.coordinator,service:value.service,treasuryDescriptor,backupAuthRelay};
 }
 
+// The wallet stores one canonical recovery address per relay. Resolve its
+// transport only at dial time, including for records saved before a refresh.
+type Connection=components["schemas"]["ServiceConnection"];
+export function webOnionRelays(data:Connection){
+  return onionRelayURLs(data.relays,data.onionRelays,v3Onion);
+}
+export const pinnedOnion = !!webRelease?.onionOrigin && browserLocation?.origin===webRelease.onionOrigin;
+let twins: {canonical:URL;onion:URL}[]=[];
+
+export function canonicalRecoveryRelay(url:URL) {
+  return twins.find(twin=>relayKey(twin.onion)===relayKey(url))?.canonical ?? url;
+}
+
+export function onionTransport(url:URL) {
+  const key=relayKey(url);
+  return twins.find(twin=>relayKey(twin.canonical)===key||relayKey(twin.onion)===key)?.onion;
+}
+
 export function backupAuthTags(tags:string[][],origin=browserLocation?.origin,canonical=proxyPreview?.backupAuthRelay,installed=nativeBackupAuthRelays){
   const requested=tags.find(tag=>tag[0]==="relay")?.[1];
   if(!requested)return tags;
   const relay=new URL(requested);
+  const paired=canonicalRecoveryRelay(relay);
+  if(paired!==relay)return [...tags,["relay",paired.href]];
   const installedAlias=installed[relay.href];
   if(installedAlias)return installedAlias===relay.href?tags:[...tags,["relay",installedAlias]];
   if(!origin||!canonical||requested===canonical)return tags;
@@ -107,12 +138,23 @@ export async function readServiceMetadata(url: URL, signal?: AbortSignal) {
 
 export async function releaseDescriptor(base: string, release: WebRelease, signal?: AbortSignal) {
   const site = new URL(base);
-  if (site.origin !== release.origin) throw new Error("This Arket release belongs to a different site.");
-  const descriptor = await readServiceMetadata(new URL("/service.json", release.origin), signal) as components["schemas"]["ServiceConnection"];
+  const onion=site.origin===release.onionOrigin;
+  if ((site.protocol!=="https:"&&site.protocol!=="http:") || (!onion&&site.origin!==release.origin))
+    throw new Error("This Arket release belongs to a different site.");
+  const descriptor = await readServiceMetadata(new URL("/service.json", site.origin), signal) as Connection;
   if (!descriptor) throw new Error("The coordinator returned invalid configuration data.");
   requireReleaseIdentity(descriptor, release);
-  for (const url of webRelayURLs(descriptor, {origin: release.origin, local: localHTTP(site)}))
-    verifyRelayDeployment(url, release);
+  // /relay is the HTTPS identity even when its socket is reached via Tor.
+  const direct=webRelayURLs(descriptor, {origin: release.origin, local: localHTTP(site)});
+  for (const url of direct) verifyRelayDeployment(url, release);
+  const onions=webOnionRelays(descriptor);
+  if(onion&&!onions.length)throw new Error("No onion relay is configured for this connection.");
+  // Remember equivalence on both sites, even when a recovery record uses
+  // the other address. Only the pinned onion site can dial an onion twin.
+  if(release===webRelease&&site.origin===browserLocation?.origin){
+    signal?.throwIfAborted();
+    twins=onions.map((url,i)=>({canonical:direct[i],onion:url}));
+  }
   return descriptor;
 }
 

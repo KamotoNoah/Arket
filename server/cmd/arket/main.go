@@ -39,8 +39,8 @@ func validateLocal(addr, origin, web string) error {
 	if err := validateListener(addr); err != nil {
 		return err
 	}
-	if origin != "" && !httpapi.ValidBrowserOrigin(origin) {
-		return errors.New("use a lowercase HTTP or HTTPS browser origin without a default port, path or credentials")
+	if origin != "" && !httpapi.ValidWalletOrigins(origin) {
+		return errors.New("use an exact HTTPS origin, an HTTP v3 onion origin, or both in that order separated by a comma (loopback HTTP for local development)")
 	}
 	return checkAssets(web, "index.html", "exit-verify.wasm", "wasm_exec.js")
 }
@@ -83,6 +83,7 @@ type packageIdentity struct {
 	Network            string
 	Coordinator        string
 	Origin             string
+	OnionOrigin        string
 	Service            string
 	TreasuryDescriptor string
 	ProxyPreview       bool
@@ -93,9 +94,16 @@ func (p packageIdentity) valid() bool {
 		return false
 	}
 	if p.ProxyPreview {
-		return !deployment.Mainnet && p.Origin == ""
+		return !deployment.Mainnet && p.Origin == "" && p.OnionOrigin == ""
 	}
-	return httpapi.ValidBrowserOrigin(p.Origin) && strings.HasPrefix(p.Origin, "https://")
+	return strings.HasPrefix(p.Origin, "https://") && httpapi.ValidBrowserOrigin(p.Origin) && httpapi.ValidWalletOrigins(p.origins())
+}
+
+func (p packageIdentity) origins() string {
+	if p.OnionOrigin == "" {
+		return p.Origin
+	}
+	return p.Origin + "," + p.OnionOrigin
 }
 
 func openDatabase(ctx context.Context, url string) *store.Store {
@@ -129,7 +137,7 @@ func main() {
 	lab := flag.Bool("trade-lab", false, "serve only the static Trade Lab from a development build")
 	adminAddr := flag.String("admin-addr", adminDefault, "dashboard HTTP address when -admin-pubkey is set")
 	adminOrigin := flag.String("admin-origin", "", "public HTTPS dashboard origin (defaults to local HTTP)")
-	origin := flag.String("origin", pin.Origin, "fixed browser origin (HTTPS required on mainnet, defaults to request host for local development)")
+	origin := flag.String("origin", pin.origins(), "fixed wallet origins: HTTPS site and optional HTTP v3 onion, comma-separated (defaults to request Host in local development)")
 	web := flag.String("web", "../web/dist", "built frontend directory")
 	fixture := flag.Bool("fixture", false, "seed two simulated listings in an isolated database (unpinned Mutinynet builds only)")
 
@@ -141,6 +149,7 @@ func main() {
 	arbiterKey := flag.String("arbiter-key", "", "persistent private arbiter key file required for funded trades")
 	envFile := flag.String("env-file", ".env", "deployment environment file")
 	serviceRelays := flag.String("service-relays", "", "one to three coordinator and recovery relay URLs, comma separated")
+	onionRelays := flag.String("onion-relays", "", "v3 ws:// onion twins of the first service relays, in the same order, comma separated")
 	serviceKey := flag.String("service-key", "", "persistent private service envelope key file")
 	relayProxy := flag.String("relay-proxy", "", "optional HTTP proxy target for the first loopback relay")
 	backupRelayProxy := flag.String("backup-relay-proxy", "", "optional HTTP proxy target for the second local relay")
@@ -158,7 +167,7 @@ func main() {
 			*addr = labAddress
 		}
 	}
-	if packagedDescriptor != "" && (!pin.ProxyPreview && *origin != pin.Origin || *servicePin != pin.Service || *descriptor != pin.TreasuryDescriptor || *fixture || *disputeAcceptance) {
+	if packagedDescriptor != "" && (!pin.ProxyPreview && *origin != pin.origins() || *servicePin != pin.Service || *descriptor != pin.TreasuryDescriptor || *fixture || *disputeAcceptance) {
 		slog.Error("configuration differs from the packaged deployment")
 		os.Exit(2)
 	}
@@ -239,6 +248,9 @@ func main() {
 	if *serviceRelays == "" {
 		*serviceRelays = os.Getenv("ARKET_SERVICE_RELAYS")
 	}
+	if *onionRelays == "" {
+		*onionRelays = os.Getenv("ARKET_ONION_RELAYS")
+	}
 	prices, err := marketconfig.Load(os.Getenv("ARKET_MARKET_CONFIG_FILE"))
 	if err != nil {
 		slog.Error("invalid market settings", "error", err)
@@ -258,9 +270,9 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	primaryOrigin, _, _ := strings.Cut(*origin, ",")
 	if deployment.Mainnet {
-		u, _ := neturl.Parse(*origin)
-		if u.Scheme != "https" || *serviceKey == "" || *arbiterKey == "" ||
+		if !strings.HasPrefix(primaryOrigin, "https://") || *serviceKey == "" || *arbiterKey == "" ||
 			!market.ValidKey(*servicePin) || !market.ValidKey(*arbiterPin) || *servicePin == *arbiterPin ||
 			*fixture || *fixtureClockOffset != 0 || *disputeAcceptance || *serviceRelays == "" {
 			slog.Error("mainnet requires a fixed HTTPS origin, its own pinned keys and relay, and a production wallet configuration")
@@ -277,9 +289,18 @@ func main() {
 		slog.Error("the packaged wallet requires coordinator relay routes")
 		os.Exit(2)
 	}
-	frontend, browserRoutes, err := browserRelays(assets, *serviceRelays, *origin, *relayProxy, *backupRelayProxy)
+	frontend, browserRoutes, err := browserRelays(assets, *serviceRelays, primaryOrigin, *relayProxy, *backupRelayProxy)
 	if err != nil {
 		slog.Error("invalid service relay routes", "error", err)
+		os.Exit(2)
+	}
+	twins, err := browserOnionRelays(*onionRelays, browserRoutes)
+	if err != nil {
+		slog.Error("invalid onion relay routes", "error", err)
+		os.Exit(2)
+	}
+	if strings.Contains(*origin, ",") && len(twins) == 0 {
+		slog.Error("configure -onion-relays for the onion wallet origin")
 		os.Exit(2)
 	}
 	if *disputeAcceptance {
@@ -336,7 +357,7 @@ func main() {
 	}
 	go hub.Listen(ctx, url)
 	api := &httpapi.API{AdminWebDir: *web, AdminKey: *adminKey, Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
-		ExpectedServicePubKey: *servicePin, ServiceBrowserRelays: browserRoutes}
+		ExpectedServicePubKey: *servicePin, ServiceBrowserRelays: browserRoutes, ServiceOnionRelays: twins}
 	// The operator opens this path for one unsettled ruling. The executor
 	// still has to select Bitcoin and supply the verified handoff.
 	api.BitcoinDisputesAcceptance = !*fixture

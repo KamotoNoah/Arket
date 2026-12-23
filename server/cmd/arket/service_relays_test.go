@@ -57,3 +57,33 @@ func TestBrowserRelayRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserOnionRelays(t *testing.T) {
+	const host = "aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion"
+	const base = "ws://" + host
+	const first = base + "/relay"
+	const second = base + "/recovery-relay"
+	const third = base + ":8180/third"
+	routes := []string{"/relay", "wss://wallet.example/recovery-relay", "wss://other.example"}
+	for _, raw := range []string{first, first + "," + second, first + "," + second + "," + third} {
+		got, err := browserOnionRelays(raw, routes)
+		if err != nil || !slices.Equal(got, strings.Split(raw, ",")) {
+			t.Fatalf("valid onion twins: %v, %v", got, err)
+		}
+	}
+	for _, raw := range []string{
+		"ws://example.org", "wss://" + host, "ws://127.0.0.1", "ws://legacy.onion", "ws://" + strings.Repeat("a", 56) + ".onion",
+		"ws://[" + host + "]", "ws://user@" + host, "ws://sub." + host, base + ".", base + ":80", base + ":0", base + ":65536",
+		first + "?", first + "#", base + "/%2e%2e/relay", first + strings.Repeat("x", 512),
+		first + ",", first + "," + first + "/", first + "," + base + "//relay", first + "," + second + "," + third + "," + base,
+	} {
+		if _, err := browserOnionRelays(raw, routes); err == nil {
+			t.Errorf("accepted invalid onion routes %q", raw)
+		}
+	}
+	for _, unpaired := range [][]string{nil, {"ws://127.0.0.1"}, {"wss://" + host}} {
+		if _, err := browserOnionRelays(first, unpaired); err == nil {
+			t.Errorf("accepted twin without a matching direct route %v", unpaired)
+		}
+	}
+}

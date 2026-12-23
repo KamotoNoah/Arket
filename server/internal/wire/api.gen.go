@@ -480,8 +480,11 @@ type ServiceConnection struct {
 	// ExpirationRelays Configured routes advertising NIP-40 in NIP-11
 	ExpirationRelays *[]string         `json:"expirationRelays,omitempty"`
 	Network          DeploymentNetwork `json:"network"`
-	Relays           []string          `json:"relays"`
-	Service          string            `json:"service"`
+
+	// OnionRelays Alternate Tor v3 WS addresses for the first N relays, paired by index. These are transports, never additional replicas.
+	OnionRelays *[]string `json:"onionRelays,omitempty"`
+	Relays      []string  `json:"relays"`
+	Service     string    `json:"service"`
 }
 
 // ServiceRequestHeader One UTF-8 JSON line followed by LF and the exact JSON input or its single gzip member. Only the input can be compressed.

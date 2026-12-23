@@ -64,6 +64,8 @@ export interface components {
             service: string;
             network: components["schemas"]["DeploymentNetwork"];
             relays: string[];
+            /** @description Alternate Tor v3 WS addresses for the first N relays, paired by index. These are transports, never additional replicas. */
+            onionRelays?: string[];
             /** @description Configured routes advertising NIP-40 in NIP-11 */
             expirationRelays?: string[];
         };

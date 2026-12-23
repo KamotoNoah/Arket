@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,11 +21,16 @@ import (
 	"github.com/fasthttp/websocket"
 )
 
-func startNative(t *testing.T, path string, options ...string) (string, func()) {
+func requireRelayFixtures(t *testing.T) {
 	t.Helper()
 	if _, err := os.Lstat("../../../.local/strfry"); os.IsNotExist(err) && os.Getenv("ARKET_REQUIRE_INTEGRATION") != "1" {
 		t.Skip("native relay integration requires npm ci and node scripts/prepare-strfry.mjs")
 	}
+}
+
+func startNative(t *testing.T, path string, options ...string) (string, func()) {
+	t.Helper()
+	requireRelayFixtures(t)
 	dir := t.TempDir()
 	ready, logPath := filepath.Join(dir, "ready"), filepath.Join(dir, "relay.log")
 	log, err := os.Create(logPath)
@@ -528,10 +534,80 @@ func TestNativeRecoveryPersistsAndRejectsUnrelatedKinds(t *testing.T) {
 	}
 }
 
+const onionHost = "aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion"
+
+func TestNativeRelayIdentityConfig(t *testing.T) {
+	requireRelayFixtures(t)
+	for _, tc := range []struct {
+		url, key string
+		valid    bool
+	}{
+		{"ws://" + onionHost + "/relay", nostr.Generate().Public().Hex(), true},
+		{"ws://" + strings.Replace(onionHost, "37ead", "37fad", 1) + "/relay", "", false},
+		{"ws://example.org/relay", "", false},
+		{"wss://relay.example.org", "nsec1notapublickey", false},
+		{"wss://relay.example.org", strings.Repeat("0", 64), false},
+	} {
+		args := []string{"../../../scripts/relay.mjs", "--db", t.TempDir(), "--config-only", "--service-url", tc.url}
+		if tc.key != "" {
+			args = append(args, "--relay-pubkey", tc.key)
+		}
+		if out, err := exec.Command("node", args...).CombinedOutput(); (err == nil) != tc.valid {
+			t.Errorf("service URL %q valid=%t: %v %s", tc.url, tc.valid, err, out)
+		}
+	}
+}
+
 func TestNativeOptionalAuthUsesCanonicalURLWithoutBlockingPublicReads(t *testing.T) {
-	const canonical = "wss://relay.arket.example"
-	endpoint, _ := startNative(t, filepath.Join(t.TempDir(), "lmdb"), "--service-url", canonical)
-	connection := dialNative(t, endpoint)
+	const direct = "relay.arket.example"
+	const canonical = "wss://" + direct + "/relay"
+	const onion = "ws://" + onionHost + "/relay"
+	self := nostr.Generate().Public().Hex()
+	endpoint, _ := startNative(t, filepath.Join(t.TempDir(), "lmdb"), "--service-url", canonical, "--relay-pubkey", self)
+	// Exercise the same plain loopback socket a TLS proxy and a Tor hidden
+	// service forward to. Neither front door gets its own relay identity.
+	for _, host := range []string{direct, onionHost} {
+		req, err := http.NewRequest(http.MethodGet, strings.Replace(endpoint, "ws:", "http:", 1)+"/relay", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		req.Header.Set("Accept", "application/nostr+json")
+		client := http.Client{Timeout: 5 * time.Second}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var info struct {
+			Self string `json:"self"`
+			NIPs []int  `json:"supported_nips"`
+		}
+		err = json.NewDecoder(res.Body).Decode(&info)
+		res.Body.Close()
+		if err != nil || res.StatusCode != http.StatusOK || info.Self != self || !slices.Contains(info.NIPs, 40) || !slices.Contains(info.NIPs, 42) {
+			t.Fatalf("unexpected NIP-11 at %s: %+v %v", host, info, err)
+		}
+	}
+	for _, tc := range []struct {
+		host string
+		tags nostr.Tags
+		want bool
+	}{
+		{direct, nostr.Tags{{"relay", canonical}}, true},
+		{onionHost, nostr.Tags{{"relay", onion}, {"relay", canonical}}, true},
+		{onionHost, nostr.Tags{{"relay", onion}}, false},
+	} {
+		conn, _, err := websocket.DefaultDialer.Dial(endpoint+"/relay", http.Header{"Host": {tc.host}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		checkOptionalAuth(t, conn, tc.tags, tc.want)
+	}
+}
+
+func checkOptionalAuth(t *testing.T, connection *websocket.Conn, tags nostr.Tags, want bool) {
+	t.Helper()
 	_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
 	// Stock strfry challenges on demand, rather than identifying every public
 	// reader. An explicitly NIP-70-protected write requests optional AUTH.
@@ -570,7 +646,7 @@ func TestNativeOptionalAuthUsesCanonicalURLWithoutBlockingPublicReads(t *testing
 			t.Fatal("optional AUTH blocked public retrieval")
 		}
 	}
-	event := nostr.Event{Kind: 22242, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"relay", canonical}, {"challenge", value}}}
+	event := nostr.Event{Kind: 22242, CreatedAt: nostr.Now(), Tags: append(tags, nostr.Tag{"challenge", value})}
 	if err := event.Sign(key); err != nil {
 		t.Fatal(err)
 	}
@@ -580,8 +656,8 @@ func TestNativeOptionalAuthUsesCanonicalURLWithoutBlockingPublicReads(t *testing
 	if err := connection.ReadJSON(&reply); err != nil {
 		t.Fatal(err)
 	}
-	if len(reply) < 3 || string(reply[0]) != `"OK"` || string(reply[2]) != "true" {
-		t.Fatalf("canonical URL authentication refused: %s", reply)
+	if len(reply) < 3 || string(reply[0]) != `"OK"` || string(reply[2]) != fmt.Sprint(want) {
+		t.Fatalf("NIP-42 result for %v, want %t: %s", tags, want, reply)
 	}
 }
 

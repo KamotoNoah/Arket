@@ -34,10 +34,11 @@ type API struct {
 	Service                   *ServiceChannel
 	ExpectedServicePubKey     string
 	ServiceBrowserRelays      []string
+	ServiceOnionRelays        []string
 	requestLogs               requestLog
 	Store                     *store.Store
 	Hub                       *Hub
-	Origin                    string
+	Origin                    string // fixed wallet origins from -origin, parsed once in Handler
 	Fixture                   bool
 	IsolatedRecoveryRelays    bool
 	BitcoinDisputesAcceptance bool
@@ -132,7 +133,7 @@ func withoutDefaultPort(host, scheme string) string {
 // can still include the default port and mixed-case DNS labels.
 func parseBrowserOrigin(origin string) *url.URL {
 	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || origin != u.Scheme+"://"+u.Host ||
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || origin != u.Scheme+"://"+u.Host || strings.ContainsAny(u.Host, "*,") ||
 		!validAuthority(u) || u.Host != withoutDefaultPort(u.Host, u.Scheme) || u.Host != strings.ToLower(u.Host) || u.String() != origin {
 		return nil
 	}
@@ -149,9 +150,9 @@ func ValidBrowserOrigin(origin string) bool { return parseBrowserOrigin(origin) 
 
 // Empty configuration follows the browser-facing host, including TLS proxies
 // that preserve Host. An explicit origin also supports Vite or rewritten Host.
-func allowsOrigin(fixed, origin, host string) bool {
-	if fixed != "" {
-		return origin == fixed
+func allowsOrigin(matched *url.URL, origin, host string) bool {
+	if matched != nil {
+		return origin == matched.String()
 	}
 	u := parseBrowserOrigin(origin)
 	return u != nil && strings.EqualFold(u.Host, withoutDefaultPort(host, u.Scheme))
@@ -187,6 +188,9 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 		connection := a.Service.Connection
 		w.Header().Set("Arket-Network-Label", string(connection.Network))
 		connection.Relays = a.browserRelayRoutes()
+		if len(a.ServiceOnionRelays) > 0 {
+			connection.OnionRelays = &a.ServiceOnionRelays
+		}
 		if connection.ExpirationRelays != nil {
 			supported := []string{}
 			for i, raw := range a.Service.Connection.Relays {
@@ -210,7 +214,7 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 			}
 		})
 	}
-	return browserHandler(mux, a.Origin, false)
+	return browserHandler(mux, a.Origin, a.ServiceOnionRelays, false)
 }
 
 // The dashboard has its own origin and no wallet or relay routes.
@@ -224,7 +228,7 @@ func (a *API) AdminHandler(origin string, frontend http.Handler) http.Handler {
 		writeJSON(w, 200, map[string]string{"network": deployment.Network})
 	})
 	mountPage(mux, frontend, "/admin.html")
-	return browserHandler(mux, origin, true)
+	return browserHandler(mux, origin, nil, true)
 }
 
 // Only the selected entry and its static assets are served on this listener.
@@ -243,8 +247,15 @@ func mountPage(mux *http.ServeMux, frontend http.Handler, entry string) {
 	})
 }
 
-func browserHandler(mux *http.ServeMux, fixed string, admin bool) http.Handler {
-	origin := parseBrowserOrigin(fixed)
+func browserHandler(mux *http.ServeMux, fixed string, twins []string, admin bool) http.Handler {
+	origins := parseWalletOrigins(fixed)
+	if admin {
+		origins = walletOrigins{site: parseBrowserOrigin(fixed)}
+	} else if deployment.Mainnet && origins.site != nil && origins.site.Scheme != "https" {
+		origins = walletOrigins{}
+	}
+	sitePolicy := browserPolicy(nil, nil)
+	onionPolicy := browserPolicy(origins.tor, twins)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -253,15 +264,14 @@ func browserHandler(mux *http.ServeMux, fixed string, admin bool) http.Handler {
 			fail(w, http.StatusForbidden, "host", "Use a valid application address.")
 			return
 		}
-		if admin || deployment.Mainnet {
-			if origin == nil || (!admin && origin.Scheme != "https") || !strings.EqualFold(withoutDefaultPort(r.Host, origin.Scheme), origin.Host) {
-				fail(w, http.StatusForbidden, "host", "Use this release’s configured address.")
-				return
-			}
+		matched := origins.match(r.Host, admin || deployment.Mainnet)
+		if matched == nil && (admin || deployment.Mainnet || fixed != "") {
+			fail(w, http.StatusForbidden, "host", "Use this release’s configured address.")
+			return
 		}
-		policy := "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https://arkade-os.github.io https://mutinynet.arkade.sh https://executor.mutinynet.arkade.sh https://lnurl.mutinynet.arkade.sh https://mempool.mutinynet.arkade.sh https://mutinynetswap.lendasat.com wss: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
-		if deployment.Mainnet {
-			policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' wss: https://arkade-os.github.io/solver-registry/ https://lnurl.arkade.sh https://arkade.money https://arkade.computer https://mempool.arkade.sh https://executor.arkade.sh; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+		policy := sitePolicy
+		if matched != nil && matched == origins.tor {
+			policy = onionPolicy
 		}
 		if strings.HasPrefix(r.URL.Path, "/assets/lnurl-payer.worker-") && strings.HasSuffix(r.URL.Path, ".js") {
 			policy = "default-src 'none'; script-src 'self'; connect-src https:"
@@ -274,7 +284,7 @@ func browserHandler(mux *http.ServeMux, fixed string, admin bool) http.Handler {
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/relay" || r.URL.Path == "/recovery-relay" || r.URL.Path == "/service.json" {
 			w.Header().Set("Cache-Control", "no-store")
-			if origin := r.Header.Get("Origin"); origin != "" && !allowsOrigin(fixed, origin, r.Host) {
+			if origin := r.Header.Get("Origin"); len(r.Header.Values("Origin")) > 1 || origin != "" && !allowsOrigin(matched, origin, r.Host) {
 				fail(w, 403, "origin", "Unrecognized origin.")
 				return
 			}

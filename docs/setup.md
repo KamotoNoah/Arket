@@ -189,14 +189,17 @@ delivered to Telegram remain in the chat.
 Choose the [network and coordinator ID](mainnet-readiness.md#two-deployments) together.
 For mainnet, export `MARKET_ORIGIN` to the exact HTTPS origin without a trailing slash
 and `SERVICE_PUBKEY` to the coordinator’s 64-character lowercase hex public key.
+To serve the same bundle [over Tor](README.md#browser-wallet-and-relay-on-one-onion),
+also export `ONION_ORIGIN` as `http://` followed by your full v3 hostname.
+Leave it unset for an HTTPS-only release.
 From the repository root, build the web app with the following environment.
 
 ```sh
 : "${MARKET_ORIGIN:?Export the mainnet HTTPS origin}"
 : "${SERVICE_PUBKEY:?Export the public service key}"
 export ARKET_WEB_RELEASE=$(node -e '
-  const {MARKET_ORIGIN: origin, SERVICE_PUBKEY: service} = process.env;
-  console.log(JSON.stringify({origin, network:"mainnet", coordinator:"arket-mainnet-v1", service}));
+  const {MARKET_ORIGIN: origin, ONION_ORIGIN: onionOrigin, SERVICE_PUBKEY: service} = process.env;
+  console.log(JSON.stringify({origin, onionOrigin, network:"mainnet", coordinator:"arket-mainnet-v1", service}));
 ')
 npm run build
 ```
@@ -209,7 +212,10 @@ Run `unset ARKET_WEB_RELEASE` before returning to local development.
 **At startup**, the pinned browser checks its origin and requests a fresh same-origin
 `/service.json`. The [runtime response](../api/openapi.yaml) supplies `network`,
 `coordinator`, `service` and `relays`. A missing response or identity mismatch blocks
-startup, including offline unlock. Installed apps carry their own descriptors.
+startup, including offline unlock. Both origins check the same identity without
+following redirects. An onion page also requires a usable `onionRelays` entry.
+HTTP onion access requires a fixed pin. A proxy preview cannot enable it.
+Installed apps carry their own descriptors.
 
 For a Mutinynet preview behind an [HTTPS reverse proxy](#dashboard-and-https),
 set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and
@@ -272,7 +278,11 @@ The coordinator checks both values on startup.
 Arket serves HTTP on [loopback only](#ports-and-frontend-tools). Mainnet requires a
 fixed public HTTPS wallet origin (`-origin`), such as `https://market.example`.
 The pinned package sets this from the release descriptor and rejects overrides.
-For both sites, copy the exact value of `location.origin` from the browser. It uses
+For a separate coordinator serving both wallet sites, use
+`-origin "https://wallet.example.org,http://$ONION_HOST"` in that order.
+Preserve the request Host on each front door. Each browser Origin must match
+that front door exactly. Only unconfigured development servers follow Host.
+Copy the exact value of `location.origin` from the browser. It uses
 a lowercase hostname and omits the trailing slash and default port (`443` for HTTPS or `80` for HTTP).
 
 Set `-admin-pubkey` to the operator’s Amber public key to start a separate dashboard
@@ -284,7 +294,7 @@ bundled case helper.
 
 For external access, configure nginx on the same host as Arket.
 
-- Terminate TLS and redirect HTTP to HTTPS in nginx. Preserve the original
+- On the DNS site, terminate TLS and redirect HTTP to HTTPS in nginx. Preserve the original
   `Host` header with `proxy_set_header Host $http_host;`.
 - Route the wallet hostname to `-addr`. For a remote dashboard, set
   `-admin-origin` to a distinct HTTPS origin such as `https://admin.market.example`

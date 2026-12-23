@@ -1,4 +1,4 @@
-import {releaseIdentity,webRelease,releaseDescriptor,readServiceMetadata,requireReleaseIdentity,verifyRelayDeployment} from "./release";
+import {releaseIdentity,webRelease,webOnionRelays,releaseDescriptor,readServiceMetadata,requireReleaseIdentity,verifyRelayDeployment} from "./release";
 import {ARKET_RUMOR_KIND, matchesRumor, rumorTags, type MessageType} from "./arket-rumor";
 import {timings} from "./wallet/timings";
 import {relayHints,retryDelay,noteServiceRelayActivity} from "./wallet/recovery";
@@ -680,7 +680,7 @@ export async function fetchServiceConnection(base:string,proxiedTor=false,signal
  const data=await (webRelease?releaseDescriptor(base,webRelease,signal):readServiceMetadata(descriptor,signal));
  if(!data||!Array.isArray(data.relays)||data.relays.length>3||data.relays.some((url:unknown)=>typeof url!=="string"))
    throw new Error("The coordinator has invalid relay routes.");
- const {torRelays,...config}=data as ServiceConnection&{torRelays?:string[]};
+ const {torRelays,onionRelays,...config}=data as ServiceConnection&{torRelays?:string[]};
  const onionOrigin=onionHost(descriptor.hostname);
  const localRelay=descriptor.protocol==="https:"||descriptor.protocol==="http:"?new URL("/relay",descriptor.origin.replace(/^http/,"ws")).href:undefined;
  const routes=config.relays.map(relay=>{
@@ -688,7 +688,8 @@ export async function fetchServiceConnection(base:string,proxiedTor=false,signal
    if(relay!=="/relay"||!localRelay)throw new Error("Invalid same-origin service relay route.");
    return new URL(relay,localRelay).href;
  });
- if(config.expirationRelays)config.expirationRelays=config.expirationRelays.map(url=>url==="/relay"&&localRelay?localRelay:new URL(url).href);
+ const expiration=config.expirationRelays;
+ if(expiration)config.expirationRelays=expiration.map(url=>url==="/relay"&&localRelay?localRelay:new URL(url).href);
  if(proxiedTor){
    if(!Array.isArray(torRelays)||!torRelays.length||torRelays.length>3)
      throw new Error("Configure one to three installed Tor relays.");
@@ -700,6 +701,15 @@ export async function fetchServiceConnection(base:string,proxiedTor=false,signal
      seen.add(key);
      return route.href;
    });
+   return config;
+ }
+ const twins=webOnionRelays(data);
+ // Each index is one logical relay. Carry NIP-40 support over to its
+ // selected socket and never add a clearnet leg to onion failover.
+ if(onionOrigin&&twins.length){
+   if(descriptor.protocol!=="http:")throw new Error("Onion WebSocket routes require the pinned HTTP onion site.");
+   if(expiration)config.expirationRelays=twins.flatMap((url,i)=>expiration.includes(config.relays[i])?[url.href]:[]);
+   config.relays=twins.map(url=>url.href);
    return config;
  }
  const isOnion=(route:string)=>onionHost(new URL(route).hostname);

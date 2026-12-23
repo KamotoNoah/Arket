@@ -102,6 +102,64 @@ implied by this local setup or by a public relay answering a query.
 
 ### Serve the relay over Tor
 
+#### Browser wallet and relay on one onion
+
+Run one strfry process with one database. Give it two front doors. Route the
+HTTPS site to the coordinator as above. On the same host, point the Tor v3
+service directly at the coordinator's loopback listener. For the mainnet
+example, add this line under your private `HiddenServiceDir` in `torrc`.
+
+```text
+HiddenServicePort 80 127.0.0.1:8194
+```
+
+Set `ONION_HOST` to the full hostname from the service's `hostname` file,
+including `.onion`. Keep its private keys on the Tor host. [Build once](setup.md#build-a-pinned-browser-release)
+with `MARKET_ORIGIN=https://wallet.example.org` and
+`ONION_ORIGIN="http://$ONION_HOST"`. Serve the same files at both origins.
+Keep the original Host, path and WebSocket upgrade. Never redirect the onion
+to DNS or put a TLS listener on its port 80. [Tor authenticates the service](https://community.torproject.org/onion-services/overview/)
+using the [public key in the v3 address](https://spec.torproject.org/rend-spec/encoding-onion-addresses.html).
+Use Tor Browser with Web Crypto available. Users need no certificate or
+browser security exceptions. The two sites have separate browser storage.
+
+In the strfry configuration command above, use
+`--service-url wss://wallet.example.org/relay --relay-pubkey "$RELAY_PUBKEY"`.
+Use a dedicated public Nostr key for the relay (64 lowercase hex digits).
+Add these flags to the coordinator's normal launch command.
+
+```sh
+-service-relays ws://127.0.0.1:8190 \
+-relay-proxy http://127.0.0.1:8190 \
+-onion-relays "ws://$ONION_HOST/relay"
+```
+
+The coordinator advertises `relays: ["/relay"]` and its matching
+`onionRelays` in `/service.json`. Supply up to three distinct v3 `ws://`
+URLs in `-onion-relays` or `ARKET_ONION_RELAYS`, comma-separated in the order
+of the first service relays. Put relays with twins first. The HTTPS page uses
+WSS. The onion page uses only the onion sockets, even on failure. Multiple
+eligible relays can answer in parallel. A single paired relay still provides
+only one store. Independent recovery requires another store with its own
+route, such as `/recovery-relay`. Both addresses share the same NIP-42
+authentication identity. External wallet providers retain their own endpoints.
+
+Before opening the market, compare `/service.json` on both sites, then fetch
+both NIP-11 relay information documents (adjust the local Tor SOCKS port).
+
+```sh
+curl -fsS -H 'Accept: application/nostr+json' https://wallet.example.org/relay
+curl -fsS --socks5-hostname 127.0.0.1:9050 -H 'Accept: application/nostr+json' "http://$ONION_HOST/relay"
+```
+
+Check the same `self` key and supported NIPs, including 40 and 42. Test
+WebSocket subscription readiness and read a disposable signed test record
+through the opposite route. Matching public metadata alone cannot prove a
+shared store. If they disagree, check the Tor port mapping, proxy paths,
+strfry process, database, relay key and canonical service URL before rollout.
+
+#### Installed apps
+
 All installed apps can use the same v3 onion WebSocket. Forward onion port 80 to
 a loopback WebSocket proxy serving `/relay`. Reuse the existing hidden service
 directory and keep its keys out of the app. For example, with the proxy on port 8180, use this mapping.

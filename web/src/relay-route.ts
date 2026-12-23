@@ -1,4 +1,5 @@
 import { nativeTor } from "./tor-capability";
+import { onionTransport, pinnedOnion } from "./release";
 import { onionHost, onionWebSocket } from "./relay-url";
 import { OnionSocket, type RelayPurpose } from "./onion-socket";
 import { AbstractSimplePool } from "nostr-tools/pool";
@@ -37,7 +38,11 @@ export class WalletRelayPool extends AbstractSimplePool {
   }
 
   override async ensureRelay(url: string, options?: Parameters<AbstractSimplePool["ensureRelay"]>[1]) {
-    const address = normalizeURL(url);
+    // Recovery keeps the relay's canonical name, even on Tor. Require a
+    // verified onion twin before giving the pool any address to dial.
+    const twin = pinnedOnion ? onionTransport(new URL(url)) : undefined;
+    if (pinnedOnion && !twin) throw new Error("No onion route is configured for this relay.");
+    const address = normalizeURL(twin?.href ?? url);
     const route = new URL(address);
     const onion = onionHost(route.hostname);
     if (onion) {
@@ -47,7 +52,7 @@ export class WalletRelayPool extends AbstractSimplePool {
       if (!nativeTor && !onionHost(origin?.hostname ?? ""))
         throw new Error("This onion relay requires Tor mode.");
       const sameOnionSite = origin?.protocol === "http:" && origin.host === route.host;
-      if (route.protocol === "ws:" && !sameOnionSite && !(nativeTor && onionWebSocket(route)))
+      if (route.protocol === "ws:" && !sameOnionSite && !twin && !(nativeTor && onionWebSocket(route)))
         throw new Error("This onion relay requires Tor mode in the installed app.");
       options = { ...options, connectionTimeout: Math.max(options?.connectionTimeout ?? 0, 20000) };
     }

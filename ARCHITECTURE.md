@@ -47,8 +47,12 @@ seconds; the live `EOSE` budget, 20-second service request deadline and exact fi
 recovery are unchanged. Live wallet configuration and coordinator reads wait for the
 first `EOSE`. A relay `EOSE` is transport readiness, not authentication or recovery.
 
-An onion web origin uses advertised onion relays, putting its same-origin
-`/relay` first if present. An installed shell marks the wallet as proxied only
+A web release pins one HTTPS origin and optionally one HTTP v3 onion origin
+to the same network, coordinator and service key. Each loads its own
+`/service.json`. An `onionRelays[i]` address reaches the same store as
+`relays[i]`. The browser races only the routes for its origin, keeps one
+canonical recovery address per store and resolves the transport at dial time.
+An installed shell marks the wallet as proxied only
 after it applies its own Tor proxy. Every installed platform uses the complete
 `torRelays` list in Tor mode and `relays` in Direct mode. Parallel routes carry
 the same encrypted coordinator messages. An onion-only coordinator deployment

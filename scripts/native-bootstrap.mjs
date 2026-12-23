@@ -1,4 +1,4 @@
-import { loopbackHost, onionHost, parseRelayURL, relayKey, webRelayURLs } from "../web/src/relay-url.ts";
+import { loopbackHost, onionHost, onionRelayURLs, parseRelayURL, relayKey, webRelayURLs } from "../web/src/relay-url.ts";
 import { validateTreasuryPin } from "../web/src/treasury-pin.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { v3Onion } from "./native-onion.mjs";
@@ -57,6 +57,7 @@ function checkAlignment(web, platforms, options) {
   if (!supported(web))
     throw new Error("Web service.json must advertise a Mainnet or Mutinynet coordinator and relay routes.");
   webRelayURLs(web, options);
+  onionRelayURLs(web.relays, web.onionRelays, v3Onion);
   for (const [platform, descriptor] of platforms) {
     const { network, coordinator, service, treasuryDescriptor, relays, torRelays } = nativeDescriptor(descriptor);
     if (network !== web.network || service !== web.service || coordinator !== web.coordinator)

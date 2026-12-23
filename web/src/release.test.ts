@@ -118,3 +118,48 @@ test("a loopback proxy preview checks the service and its same-origin WebSocket"
   descriptor = {...pin, relays: ["/relay"], service: "12".repeat(32)};
   await assert.rejects(releaseDescriptor(pin.origin, pin), /identity/);
 });
+
+const host = "aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion";
+const other = "aibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibejsqd.onion";
+const identity = {network:"mutinynet" as const,coordinator:"test",service:"ab".repeat(32)};
+const dual = {...identity,origin:"https://wallet.example",onionOrigin:"http://"+host};
+
+test("only a canonical HTTP v3 origin can accompany the fixed HTTPS pin", () => {
+  const parsed=parseWebRelease(JSON.stringify(dual));
+  assert.equal(parsed.onionOrigin,dual.onionOrigin);
+  assert.equal(parseWebRelease(JSON.stringify({...dual,onionOrigin:dual.onionOrigin+":8080"})).onionOrigin,dual.onionOrigin+":8080");
+  for(const onionOrigin of [null,[],false,"","http://wallet.example","https://"+host,
+    "http://"+host.toUpperCase(),"http://"+host+".","http://sub."+host,"http://"+host+".example","http://"+host.slice(0,16)+".onion",
+    "http://"+host.replace("37ead","37fad"),"http://"+host.replace("37ead","37eaa"),"http://x@"+host,
+    ...["/",":80",":0","?test","#x",",http://"+other].map(extra=>dual.onionOrigin+extra)])
+    assert.throws(()=>parseWebRelease(JSON.stringify({...dual,onionOrigin})),/Invalid ARKET_WEB_RELEASE/);
+  for(const origin of [dual.onionOrigin,"https://"+host,"https://*.example","http://wallet.example"])
+    assert.throws(()=>parseWebRelease(JSON.stringify({...dual,origin})),/Invalid ARKET_WEB_RELEASE/);
+  assert.equal("onionOrigin" in parseWebProxyPreview(JSON.stringify(dual)),false);
+});
+
+test("an exact onion pin is checked before fetch and cannot replace a release identity",async t=>{
+  const relay="ws://"+host+"/relay";
+  const data={...identity,relays:["/relay","wss://second.example/","wss://third.example/"],onionRelays:[relay]};
+  const reads:string[]=[];
+  let response:unknown=data;
+  t.mock.method(globalThis,"fetch",async (url:URL)=>{reads.push(url.href);return Response.json(response);});
+  for(const base of ["http://"+other,dual.onionOrigin+":8080","https://"+host,"http://wallet.example","https://other.example"])
+    await assert.rejects(releaseDescriptor(base,dual),/different site/);
+  assert.deepEqual(reads,[]);
+  for(const [field,value] of [["service","ff".repeat(32)],["network","mainnet"],["coordinator","other"]]){
+    response={...data,[field]:value};
+    await assert.rejects(releaseDescriptor(dual.onionOrigin,dual),/identity/);
+  }
+  assert.ok(reads.every(url=>url===dual.onionOrigin+"/service.json"));
+  for(const onionRelays of [null,{},relay,[false],["wss://"+host],["ws://relay.example"],["ws://"+other.replace("jsqd","jsad")],
+      [relay+"?"],[relay+"#"],[relay,relay+"/"],[relay,relay.replace("/relay","//relay")],
+      [relay,relay+"2",relay+"3",relay+"4"],["ws://x@"+host],[relay+"x".repeat(512)]]){
+    response={...data,onionRelays};
+    for(const origin of [dual.origin,dual.onionOrigin])await assert.rejects(releaseDescriptor(origin,dual),/relay/i);
+  }
+  response={...data,relays:["/relay"],onionRelays:[relay,relay+"2"]};
+  await assert.rejects(releaseDescriptor(dual.origin,dual),/relay/i);
+  response={...data,onionRelays:[relay,relay+"2","ws://"+other+"/relay"]};
+  assert.deepEqual(await releaseDescriptor(dual.onionOrigin,dual),response);
+});

@@ -4,7 +4,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
 import {brotliDecompressSync,gunzipSync} from "node:zlib";
-import {chromium} from "@playwright/test";
+import {chromium,expect} from "@playwright/test";
 
 async function localEntry(){
   try{return await readFile("web/dist/index.html");}
@@ -30,11 +30,34 @@ async function checkAssets(root){
   }
 }
 
+// The packaged worker fetches and validates its own descriptor when asked
+// for public configuration. Intercept its WebSocket dials before any I/O.
+async function checkWorkerRelay(page,expected){
+  await page.getByRole("button",{name:"Create wallet",exact:true}).click();
+  await page.getByRole("group",{name:"Recovery phrase",exact:true}).waitFor();
+  const [worker]=page.workers();
+  await worker.evaluate(()=>{
+    self.dials=new Set();
+    self.WebSocket=new Proxy(WebSocket,{construct(_,[url]){
+      self.dials.add(url);
+      throw new Error("Test intercepted relay dial.");
+    }});
+    self.dispatchEvent(new MessageEvent("message",{data:{
+      id:"release-probe",command:{method:"service",operation:"configuration",payload:{}},
+    }}));
+  });
+  await expect.poll(()=>worker.evaluate(()=>[...self.dials])).toEqual([expected]);
+}
+
 const initialEntry=await localEntry();
+const testOnions=[
+  "http://aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion",
+  "http://aibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibejsqd.onion",
+];
 const profiles=process.env.ARKET_RELEASE_PROFILES?JSON.parse(process.env.ARKET_RELEASE_PROFILES):{
   // A noncanonical key must never override the browser origin in Go.
-  mutinynet:{origin:"https://mutinynet.market.example",Origin:"https://unused.example",network:"mutinynet",coordinator:"arket-local-v1",service:"34".repeat(32)},
-  mainnet:{origin:"https://market.example",network:"mainnet",coordinator:"arket-mainnet-v1",service:"12".repeat(32)},
+  mutinynet:{origin:"https://mutinynet.market.example",onionOrigin:testOnions[0],Origin:"https://unused.example",network:"mutinynet",coordinator:"arket-local-v1",service:"34".repeat(32)},
+  mainnet:{origin:"https://market.example",onionOrigin:testOnions[1],network:"mainnet",coordinator:"arket-mainnet-v1",service:"12".repeat(32)},
 };
 const proxyPreview={network:"mutinynet",coordinator:"arket-local-v1",service:profiles.mutinynet.service};
 const dir=await mkdtemp(join(tmpdir(),"arket-web-release-"));
@@ -52,8 +75,12 @@ try{
     const archive=`arket-${version}-${target}-${name}`;
     execFileSync("sha256sum",["--check",archive+".tar.gz.sha256"],{cwd:".local"});
     execFileSync("tar",["-xzf",join(process.cwd(),".local",archive+".tar.gz"),"-C",dir]);
-    const identity=["-origin",profile.origin,"-service-pubkey",profile.service,"-treasury-descriptor",profile.treasuryDescriptor??""];
+    const origins=profile.onionOrigin?profile.origin+","+profile.onionOrigin:profile.origin;
+    const identity=["-origin",origins,"-service-pubkey",profile.service,"-treasury-descriptor",profile.treasuryDescriptor??""];
     assert.equal(execFileSync(join(dir,archive,"arket"),["-release-profile",...identity],{encoding:"utf8"}).trim(),name+" "+profile.coordinator);
+    const wrongOnion=testOnions.find(url=>url!==profile.onionOrigin);
+    for(const origin of [profile.origin+","+wrongOnion,...(profile.onionOrigin?[profile.origin]:[])])
+      assert.throws(()=>execFileSync(join(dir,archive,"arket"),["-release-profile","-origin",origin],{stdio:"pipe"}));
     for(const mismatch of [["-origin",name==="mainnet"?profiles.mutinynet.origin:profiles.mainnet.origin],["-service-pubkey","00".repeat(32)],["-fixture"]]){
       assert.throws(()=>execFileSync(join(dir,archive,"arket"),["-release-profile",...mismatch],{stdio:"pipe"}));
     }
@@ -66,10 +93,22 @@ try{
   execFileSync("node_modules/.bin/vite",["build","--config","web/vite.config.ts","--outDir",previewDir],{
     env:{...process.env,ARKET_WEB_RELEASE:undefined,ARKET_WEB_PROXY_PREVIEW:JSON.stringify(proxyPreview)},stdio:"pipe",
   });
-  browser=await chromium.launch({executablePath:process.env.ARKET_CHROMIUM});
+  // Only the intercepted fixture onions stand in for Tor Browser secure
+  // contexts. Chromium's headless shell does not implement this switch.
+  browser=await chromium.launch({executablePath:process.env.ARKET_CHROMIUM,channel:"chromium",
+    args:["--unsafely-treat-insecure-origin-as-secure="+testOnions.join(",")]});
   for(const [name,release] of Object.entries(profiles)){
     const other=name==="mainnet"?profiles.mutinynet:profiles.mainnet;
-    for(const scenario of ["wrong origin","foreign descriptor","wrong network","offline","wrong key","wrong coordinator","missing coordinator","redirect","invalid relay","duplicate route","invalid JSON","missing wallet script","valid"]){
+    const direct="wss://relay.example/relay";
+    const onion=release.onionOrigin&&release.onionOrigin.replace(/^http:/,"ws:")+"/relay";
+    const scenarios=["foreign descriptor","wrong network","offline","wrong key","wrong coordinator","missing coordinator","redirect","invalid relay","duplicate route","invalid JSON","missing wallet script","valid"];
+    const wrongOnion=testOnions.find(url=>url!==release.onionOrigin);
+    const sites=[[other.origin,["wrong origin"]],[wrongOnion,["wrong origin"]],[release.origin,scenarios]];
+    if(onion){
+      sites.push([release.origin,["invalid twin","valid twins"]],
+        [release.onionOrigin,["wrong network","wrong key","wrong coordinator","redirect","invalid twin","missing twin","valid twins"]]);
+    }
+    for(const [origin,cases] of sites)for(const scenario of cases){
       const page=await browser.newPage();
       let descriptors=0,workers=0;
       page.on("worker",()=>workers++);
@@ -78,7 +117,6 @@ try{
         const open=IDBFactory.prototype.open;
         IDBFactory.prototype.open=function(...args){window.vaultReads++;return open.apply(this,args);};
       });
-      const origin=scenario==="wrong origin"?other.origin:release.origin;
       await page.route("**/*",async route=>{
         const url=new URL(route.request().url());
         if(url.origin!==origin)return route.abort();
@@ -92,7 +130,12 @@ try{
             assert.equal(await page.evaluate(()=>window.vaultReads),0);
           }
           if(scenario==="redirect")return route.fulfill({status:302,headers:{location:"/other.json"}});
-          const descriptor={...(scenario==="foreign descriptor"?other:release),relays:["/relay"]};
+          const {network,coordinator,service}=scenario==="foreign descriptor"?other:release;
+          const descriptor={network,coordinator,service,relays:["/relay"]};
+          if(origin===release.onionOrigin||scenario==="invalid twin"||scenario==="valid twins"){
+            descriptor.relays=[direct];
+            if(scenario!=="missing twin")descriptor.onionRelays=[scenario==="invalid twin"?"ws://relay.example/relay":onion];
+          }
           if(scenario==="invalid relay")descriptor.relays=["wss://"];
           if(scenario==="duplicate route")descriptor.relays.push(origin.replace(/^https:/,"wss:")+"/relay");
           if(scenario==="wrong network")descriptor.network=other.network;
@@ -108,8 +151,13 @@ try{
       });
       try{
         await page.goto(origin);
-        if(scenario==="valid"){
+        if(scenario==="valid"||scenario==="valid twins"){
           await page.getByRole("button",{name:"Restore wallet",exact:true}).waitFor();
+          if(scenario==="valid twins"&&(origin===release.origin||testOnions.includes(origin))){
+            assert.equal(workers,0);
+            await checkWorkerRelay(page,origin===release.origin?direct:onion);
+            assert.equal(descriptors,2);
+          }
         }else{
           await page.getByRole("heading",{name:"Wallet unavailable"}).waitFor();
           await page.getByRole("button",{name:"Retry",exact:true}).waitFor();
@@ -117,7 +165,7 @@ try{
           assert.equal(await page.evaluate(()=>window.vaultReads),0);
           assert.equal(descriptors,scenario==="wrong origin"?0:1);
         }
-        console.log(name,scenario,"passed");
+        console.log(name,origin.startsWith("http:")?"onion":"web",scenario,"passed");
       }finally{await page.close();}
     }
   }
@@ -126,6 +174,7 @@ try{
     ["https://second.proxy.example",proxyPreview.service,true],
     ["https://first.proxy.example",profiles.mainnet.service,false,1],
     ["http://first.proxy.example",proxyPreview.service,false,0],
+    [testOnions[0],proxyPreview.service,false,0],
     ["http://127.0.0.1:8195",proxyPreview.service,true],
     ["http://localhost:8195",profiles.mainnet.service,false,1],
     ["http://[::1]:8195",proxyPreview.service,true],

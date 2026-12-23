@@ -5,6 +5,8 @@ import {parseArgs} from 'node:util';
 import {createServer} from 'node:net';
 import {spawn} from 'node:child_process';
 import WebSocket from 'ws';
+import {onionHost,parseRelayURL} from '../web/src/relay-url.ts';
+import {v3Onion} from './native-onion.mjs';
 
 function probeRelay(url,timeout){
  return new Promise((resolve,reject)=>{
@@ -18,7 +20,13 @@ function probeRelay(url,timeout){
 }
 
 const repo=resolve(import.meta.dirname,'..');
-const {values:v}=parseArgs({options:{db:{type:'string'},port:{type:'string'},bind:{type:'string',default:'127.0.0.1'},policy:{type:'string',default:resolve(repo,'.local/relay-policy')},binary:{type:'string',default:resolve(repo,'.local/strfry')},config:{type:'string'},'service-url':{type:'string'},'ready-file':{type:'string'},'config-only':{type:'boolean'}}});
+const {values:v}=parseArgs({options:{
+ db:{type:'string'},port:{type:'string'},bind:{type:'string',default:'127.0.0.1'},
+ policy:{type:'string',default:resolve(repo,'.local/relay-policy')},
+ binary:{type:'string',default:resolve(repo,'.local/strfry')},config:{type:'string'},
+ 'service-url':{type:'string'},'relay-pubkey':{type:'string'},
+ 'ready-file':{type:'string'},'config-only':{type:'boolean'},
+}});
 if(!v.db)throw Error('Set --db to an external LMDB directory.');
 const db=resolve(v.db),config=v.config===undefined?resolve(db,'strfry.conf'):resolve(v.config);
 const {bind}=v;
@@ -33,10 +41,19 @@ if(port===0){
 }
 const localURL=`ws://${bind==='::1'?'[::1]':bind}:${port}`;
 if(!v['service-url']&&bind==='0.0.0.0')throw Error("Set --service-url to the external relay URL.");
-const serviceURL=v['service-url']||localURL,route=new URL(serviceURL);
-const privateHost=['127.0.0.1','localhost','[::1]'].includes(route.hostname)||/^[a-z2-7]{56}\.onion$/.test(route.hostname);
-if(route.username||route.password||route.search||route.hash||!(route.protocol==='wss:'||route.protocol==='ws:'&&privateHost))throw Error('Invalid canonical relay URL.');
-const values={DB:db,PORT:port,BIND:bind,POLICY:resolve(v.policy),URL:serviceURL};
+// Both front doors forward HTTP and WS to this listener. Keep one NIP-42
+// service URL and publish the same relay identity in NIP-11 for either Host.
+const serviceURL=v['service-url']??localURL,route=parseRelayURL(serviceURL);
+const local=['127.0.0.1','localhost','[::1]'].includes(route.hostname);
+if(onionHost(route.hostname) ? !v3Onion(route.hostname)||route.protocol!=='ws:' : !local&&route.protocol!=='wss:')
+ throw Error('Invalid canonical relay URL.');
+const self=v['relay-pubkey'];
+if(self!==undefined){
+ const {secp256k1}=await import('@noble/curves/secp256k1.js');
+ if(!/^[0-9a-f]{64}$/.test(self)||!secp256k1.utils.isValidPublicKey(Buffer.from('02'+self,'hex')))
+  throw Error('Set --relay-pubkey to the relay’s public Nostr key in lowercase hex.');
+}
+const values={DB:db,PORT:port,BIND:bind,POLICY:resolve(v.policy),URL:serviceURL,SELF:self??''};
 const template=readFileSync(resolve(repo,'relay/strfry.conf'),'utf8');
 mkdirSync(db,{recursive:true});
 mkdirSync(dirname(config),{recursive:true});

@@ -18,7 +18,45 @@ export function relayKey(url: URL): string {
   return url.origin.replace(/\.(?=:|$)/, "") + url.pathname.replace(/\/+/g, "/").replace(/\/$/, "");
 }
 
-export const onionHost = (host: string) => /\.onion\.?$/.test(host);
+export const onionHost = (host: string) => /\.onion\.*$/.test(host);
+// Keep the pre-install Node checks and the browser on the same v3 format.
+// Node has built-in SHA3; the web build supplies its existing hash library.
+export function validOnionHost(host: string, sha3: (data: Uint8Array) => Uint8Array): boolean {
+  if (!/^[a-z2-7]{56}\.onion$/.test(host)) return false;
+  const bytes = new Uint8Array(35);
+  let buffer = 0, bits = 0, index = 0;
+  for (const char of host.slice(0, 56)) {
+    buffer = (buffer << 5) | "abcdefghijklmnopqrstuvwxyz234567".indexOf(char);
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes[index++] = buffer >>> bits;
+    }
+  }
+  if (bytes[34] !== 3) return false;
+  const prefix = new TextEncoder().encode(".onion checksum");
+  const checksum = sha3(new Uint8Array([...prefix, ...bytes.subarray(0, 32), 3]));
+  return bytes[32] === checksum[0] && bytes[33] === checksum[1];
+}
+
+// A twin belongs to relays[i]. It cannot create another recovery replica or
+// turn a public WSS address into a fallback for an onion browser.
+export function onionRelayURLs(relays: string[], twins: unknown, validHost: (host:string) => boolean): URL[] {
+  if (twins === undefined) return [];
+  const invalid = "The coordinator has invalid onion relay routes.";
+  if (!Array.isArray(twins) || twins.length > 3 || twins.length > relays.length) throw new Error(invalid);
+  const seen = new Set<string>();
+  return twins.map((raw, i) => {
+    const url = parseRelayURL(raw);
+    const key = relayKey(url);
+    const direct = relays[i] === "/relay" ? undefined : parseRelayURL(relays[i]);
+    if (direct && (direct.protocol !== "wss:" || onionHost(direct.hostname)) ||
+        url.protocol !== "ws:" || !validHost(url.hostname) || url.href.length > 512 ||
+        (raw !== url.href && raw + "/" !== url.href) || seen.has(key)) throw new Error(invalid);
+    seen.add(key);
+    return url;
+  });
+}
 // Shared by the startup bridge and worker without loading the socket implementation.
 export const onionWebSocket = (url: URL) =>
   url.protocol === "ws:" && /^[a-z2-7]{56}\.onion$/.test(url.hostname);

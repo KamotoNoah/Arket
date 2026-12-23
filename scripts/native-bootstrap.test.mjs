@@ -379,8 +379,12 @@ test("installed builds reject unusable companion web descriptors before packagin
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const check = config => run("--check-installed", write(join(dir, "web"), {...web, ...config}), write(join(dir, "app"), android));
   const relay = "wss://relay.example/path";
+  const twin = tor.replace("wss:", "ws:");
+  assert.equal(check({relays: ["/relay", relay], onionRelays: [twin]}).status, 0);
   assert.equal(check({relays: ["/relay", relay], expirationRelays: [relay]}).status, 0);
   for (const config of [
+    {onionRelays:[tor]}, {onionRelays:[twin, twin+"2"]}, {onionRelays:["ws://relay.example"]},
+    {onionRelays:[twin.replace("37ead","37eaa")]}, {relays:["/relay",relay],onionRelays:[twin,twin+"/"]},
     {relays: [false]}, {relays: ["/relay", "/relay"]}, {relays: ["/other"]},
     {relays: ["ws://relay.example"]}, {relays: ["ws://localhost:8196"]},
     {relays: [relay, relay + "/"]}, {relays: [relay, "/relay", tor, android.relays[0]]},

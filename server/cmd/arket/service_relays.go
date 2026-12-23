@@ -1,6 +1,7 @@
 package main
 
 import (
+	"arket/server/internal/onion"
 	"errors"
 	"net"
 	"net/http"
@@ -10,6 +11,49 @@ import (
 	"strconv"
 	"strings"
 )
+
+// The coordinator connects to each store once. The public onion URLs are
+// alternate browser transports, never additional service or recovery stores.
+func browserOnionRelays(raw string, routes []string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	twins := strings.Split(raw, ",")
+	if len(twins) > 3 || len(twins) > len(routes) {
+		return nil, errors.New("provide at most one onion twin per service relay, up to three")
+	}
+	seen := map[string]bool{}
+	for i, route := range twins {
+		if routes[i] != "/relay" {
+			direct, err := neturl.Parse(routes[i])
+			if err != nil || direct.Scheme != "wss" || strings.HasSuffix(strings.ToLower(strings.TrimSuffix(direct.Hostname(), ".")), ".onion") {
+				return nil, errors.New("onion twins require a public WSS relay or /relay")
+			}
+		}
+		u, err := neturl.Parse(route)
+		if err != nil || len(route) > 512 || u.Scheme != "ws" || u.User != nil || strings.HasPrefix(u.Host, "[") || !onion.ValidHost(u.Hostname()) ||
+			strings.ContainsAny(route, "?# \\") || route != "ws://"+u.Host+u.EscapedPath() || strings.HasSuffix(u.Host, ":") {
+			return nil, errors.New("expected a canonical ws:// v3 onion relay URL")
+		}
+		for _, part := range strings.Split(u.Path, "/") {
+			if part == "." || part == ".." {
+				return nil, errors.New("invalid onion relay path")
+			}
+		}
+		if port := u.Port(); port != "" {
+			n, err := strconv.Atoi(port)
+			if err != nil || n < 1 || n == 80 || n > 65535 || strconv.Itoa(n) != port {
+				return nil, errors.New("invalid or noncanonical onion relay port")
+			}
+		}
+		key := u.Host + path.Clean("/"+u.EscapedPath())
+		if seen[key] {
+			return nil, errors.New("duplicate onion relay URL")
+		}
+		seen[key] = true
+	}
+	return twins, nil
+}
 
 // Validate both sides before opening the database. The coordinator can use
 // loopback WS behind a proxy, but the pinned HTTPS wallet must receive WSS.
