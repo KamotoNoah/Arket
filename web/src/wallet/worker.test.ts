@@ -17,7 +17,9 @@ type Reply={id:string;result?:WalletReply;error?:string};
 const requests=new Map<string,(reply:Reply)=>void>();
 const location=new URL("http://localhost");
 const previous=Object.getOwnPropertyDescriptor(globalThis,"self");
-Object.assign(globalThis,{self:{location,postMessage(reply:Reply){
+Object.assign(globalThis,{self:{location,postMessage(reply:Reply & {display?:WalletReply}){
+  // Like the wallet client, keep the request open through progress updates.
+  if(reply.display)return;
   requests.get(reply.id)?.(reply);
   requests.delete(reply.id);
 }}});
