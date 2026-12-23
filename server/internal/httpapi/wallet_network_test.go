@@ -59,12 +59,16 @@ func TestOnionTwinsShareServiceIdentityAndNeverAddRecoveryStores(t *testing.T) {
 	const tor = "http://" + walletOnion
 	const first = "ws://" + walletOnion + "/relay"
 	const second = "ws://" + alternateOnion + "/relay"
-	sockets := []string{"ws://127.0.0.1:9010", "ws://127.0.0.1:9011"}
-	public := []string{"/relay", "wss://market.example/recovery-relay"}
-	twins := []string{first, second}
-	for _, count := range []int{1, 2} {
-		upstream := wire.ServiceConnection{Network: deployment.Network, Coordinator: deployment.Coordinator, Service: strings.Repeat("ab", 32), Relays: sockets[:count], ExpirationRelays: &sockets}
-		api := &API{Origin: origin + "," + tor, Service: &ServiceChannel{Connection: upstream}, ServiceBrowserRelays: public[:count], ServiceOnionRelays: twins[:count]}
+	const local = "ws://127.0.0.1:9010"
+	const east = "wss://east.example"
+	const west = "wss://west.example"
+	for _, tc := range []struct{ sockets, public, twins []string }{
+		{[]string{local}, []string{"/relay"}, []string{first}},
+		{[]string{local, "ws://127.0.0.1:9011"}, []string{"/relay", "wss://market.example/recovery-relay"}, []string{first, second}},
+		{[]string{local, east, west}, []string{"/relay", east, west}, []string{first}},
+	} {
+		upstream := wire.ServiceConnection{Network: deployment.Network, Coordinator: deployment.Coordinator, Service: strings.Repeat("ab", 32), Relays: tc.sockets, ExpirationRelays: &tc.sockets}
+		api := &API{Origin: origin + "," + tor, Service: &ServiceChannel{Connection: upstream}, ServiceBrowserRelays: tc.public, ServiceOnionRelays: tc.twins}
 		handler := api.Handler(nil)
 		for _, site := range []string{origin, tor} {
 			r := httptest.NewRequest("GET", site+"/service.json", nil)
@@ -73,16 +77,16 @@ func TestOnionTwinsShareServiceIdentityAndNeverAddRecoveryStores(t *testing.T) {
 			handler.ServeHTTP(w, r)
 			var got wire.ServiceConnection
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Network != upstream.Network || got.Service != upstream.Service || got.Coordinator != upstream.Coordinator ||
-				!reflect.DeepEqual(got.Relays, public[:count]) || got.OnionRelays == nil || !reflect.DeepEqual(*got.OnionRelays, twins[:count]) ||
-				got.ExpirationRelays == nil || !reflect.DeepEqual(*got.ExpirationRelays, public[:count]) {
+				!reflect.DeepEqual(got.Relays, tc.public) || got.OnionRelays == nil || !reflect.DeepEqual(*got.OnionRelays, tc.twins) ||
+				got.ExpirationRelays == nil || !reflect.DeepEqual(*got.ExpirationRelays, tc.public) {
 				t.Fatalf("unexpected descriptor from %s: %d %s", site, w.Code, w.Body)
 			}
 		}
 		stores := api.walletNetworkCall().RecoveryRelays
-		if count == 1 && stores != nil || count == 2 && (stores == nil || !reflect.DeepEqual(*stores, public)) {
+		if count := len(tc.public); count == 1 && stores != nil || count > 1 && (stores == nil || !reflect.DeepEqual(*stores, tc.public)) {
 			t.Fatalf("twins changed recovery defaults for %d relays: %v", count, stores)
 		}
-		if !reflect.DeepEqual(api.Service.Connection.Relays, sockets[:count]) || api.Service.Connection.OnionRelays != nil {
+		if !reflect.DeepEqual(api.Service.Connection.Relays, tc.sockets) || api.Service.Connection.OnionRelays != nil {
 			t.Fatal("published routes changed coordinator sockets")
 		}
 	}

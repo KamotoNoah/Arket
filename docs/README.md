@@ -134,16 +134,32 @@ Add these flags to the coordinator's normal launch command.
 -onion-relays "ws://$ONION_HOST/relay"
 ```
 
-The coordinator advertises `relays: ["/relay"]` and its matching
-`onionRelays` in `/service.json`. Supply up to three distinct v3 `ws://`
-URLs in `-onion-relays` or `ARKET_ONION_RELAYS`, comma-separated in service
-relay order. When serving both sites, pair every store. The HTTPS page uses
-WSS. The onion page uses only the onion sockets, even on failure. Multiple
-eligible relays can answer in parallel. Both addresses for each store share
-one NIP-42 authentication identity. External wallet providers retain their own endpoints.
+List stores with onion routes first in `-service-relays`. Supply their v3
+`ws://` URLs in the same order in `-onion-relays` or `ARKET_ONION_RELAYS`.
+Serving both sites requires at least one twin, with up to three distinct
+stores in total. In `/service.json`, `onionRelays[i]` and `relays[i]` share
+one NIP-42 identity and count as one store.
 
-**For trading**, configure independent recovery stores. The single relay above
-supports coordinator traffic but cannot supply two backups. Run a second
+These flags use your relay and two independent WSS-only stores.
+
+```sh
+-service-relays ws://127.0.0.1:8190,wss://second.example/relay,wss://third.example/relay \
+-relay-proxy http://127.0.0.1:8190 \
+-onion-relays "ws://$ONION_HOST/relay"
+```
+
+The HTTPS page uses all three WSS addresses. On the onion page, Tor Browser
+uses your onion and reaches the other two stores through Tor exits. If your
+onion is down, the wallet can still query those stores and never tries your
+public address. Both pages keep the same three recovery addresses.
+Public relays can see the browser's [WebSocket Origin](https://datatracker.ietf.org/doc/html/rfc6455#section-4.1),
+including the onion hostname. Use Tor Browser so public WSS traffic also
+goes through Tor. To keep all relay traffic on onion services, give every store a
+twin. External wallet providers retain their own endpoints.
+
+**For trading**, configure independent recovery stores. A single relay
+supports coordinator traffic but cannot supply two backups. To host both
+stores yourself, run a second
 strfry on loopback port 8191 with its own database, config and relay key and
 `--service-url wss://wallet.example.org/recovery-relay`. Use these flags
 in place of the single-relay example. Both stores use the same onion service.

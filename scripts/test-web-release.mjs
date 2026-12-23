@@ -32,7 +32,7 @@ async function checkAssets(root){
 
 // The packaged worker fetches and validates its own descriptor when asked
 // for public configuration. Intercept its WebSocket dials before any I/O.
-async function checkWorkerRelay(page,expected){
+async function checkWorkerRelays(page,expected){
   await page.getByRole("button",{name:"Create wallet",exact:true}).click();
   await page.getByRole("group",{name:"Recovery phrase",exact:true}).waitFor();
   const [worker]=page.workers();
@@ -46,7 +46,7 @@ async function checkWorkerRelay(page,expected){
       id:"release-probe",command:{method:"service",operation:"configuration",payload:{}},
     }}));
   });
-  await expect.poll(()=>worker.evaluate(()=>[...self.dials])).toEqual([expected]);
+  await expect.poll(()=>worker.evaluate(()=>[...self.dials].sort())).toEqual([...expected].sort());
 }
 
 const initialEntry=await localEntry();
@@ -100,6 +100,7 @@ try{
   for(const [name,release] of Object.entries(profiles)){
     const other=name==="mainnet"?profiles.mutinynet:profiles.mainnet;
     const direct="wss://relay.example/relay";
+    const publicOnly=["wss://second.example/relay","wss://third.example/relay"];
     const onion=release.onionOrigin&&release.onionOrigin.replace(/^http:/,"ws:")+"/relay";
     const scenarios=["foreign descriptor","wrong network","offline","wrong key","wrong coordinator","missing coordinator","redirect","invalid relay","duplicate route","invalid JSON","missing wallet script","valid"];
     const wrongOnion=testOnions.find(url=>url!==release.onionOrigin);
@@ -133,7 +134,7 @@ try{
           const {network,coordinator,service}=scenario==="foreign descriptor"?other:release;
           const descriptor={network,coordinator,service,relays:["/relay"]};
           if(origin===release.onionOrigin||scenario==="invalid twin"||scenario==="valid twins"){
-            descriptor.relays=[direct];
+            descriptor.relays=[direct,...publicOnly];
             if(scenario!=="missing twin")descriptor.onionRelays=[scenario==="invalid twin"?"ws://relay.example/relay":onion];
           }
           if(scenario==="invalid relay")descriptor.relays=["wss://"];
@@ -155,7 +156,7 @@ try{
           await page.getByRole("button",{name:"Restore wallet",exact:true}).waitFor();
           if(scenario==="valid twins"&&(origin===release.origin||testOnions.includes(origin))){
             assert.equal(workers,0);
-            await checkWorkerRelay(page,origin===release.origin?direct:onion);
+            await checkWorkerRelays(page,[origin===release.origin?direct:onion,...publicOnly]);
             assert.equal(descriptors,2);
           }
         }else{

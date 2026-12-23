@@ -682,7 +682,7 @@ export async function fetchServiceConnection(base:string,proxiedTor=false,signal
    throw new Error("The coordinator has invalid relay routes.");
  const {torRelays,onionRelays,...config}=data as ServiceConnection&{torRelays?:string[]};
  const onionOrigin=onionHost(descriptor.hostname);
- const localRelay=descriptor.protocol==="https:"||descriptor.protocol==="http:"?new URL("/relay",descriptor.origin.replace(/^http/,"ws")).href:undefined;
+ const localRelay=descriptor.protocol==="https:"||descriptor.protocol==="http:"?new URL("/relay",(webRelease?.origin??descriptor.origin).replace(/^http/,"ws")).href:undefined;
  const routes=config.relays.map(relay=>{
    if(!relay.startsWith("/"))return relay;
    if(relay!=="/relay"||!localRelay)throw new Error("Invalid same-origin service relay route.");
@@ -704,12 +704,12 @@ export async function fetchServiceConnection(base:string,proxiedTor=false,signal
    return config;
  }
  const twins=webOnionRelays(data);
- // Each index is one logical relay. Carry NIP-40 support over to its
- // selected socket and never add a clearnet leg to onion failover.
+ // Replace only the paired prefix. Tor Browser carries the remaining WSS
+ // connections through exits. NIP-40 stays with its original store.
  if(onionOrigin&&twins.length){
    if(descriptor.protocol!=="http:")throw new Error("Onion WebSocket routes require the pinned HTTP onion site.");
-   if(expiration)config.expirationRelays=twins.flatMap((url,i)=>expiration.includes(config.relays[i])?[url.href]:[]);
-   config.relays=twins.map(url=>url.href);
+   config.relays=routes.map((url,i)=>twins[i]?.href??new URL(url).href);
+   if(expiration)config.expirationRelays=config.relays.filter((_,i)=>expiration.includes(data.relays[i]));
    return config;
  }
  const isOnion=(route:string)=>onionHost(new URL(route).hostname);

@@ -38,11 +38,10 @@ export class WalletRelayPool extends AbstractSimplePool {
   }
 
   override async ensureRelay(url: string, options?: Parameters<AbstractSimplePool["ensureRelay"]>[1]) {
-    // Recovery keeps the relay's canonical name, even on Tor. Require a
-    // verified onion twin before giving the pool any address to dial.
-    const twin = pinnedOnion ? onionTransport(new URL(url)) : undefined;
-    if (pinnedOnion && !twin) throw new Error("No onion route is configured for this relay.");
-    const address = normalizeURL(twin?.href ?? url);
+    // Apply the same verified store selection to live and saved addresses.
+    const selected = pinnedOnion ? onionTransport(new URL(url)) : undefined;
+    if (pinnedOnion && !selected) throw new Error("No onion route is configured for this relay.");
+    const address = normalizeURL(selected?.href ?? url);
     const route = new URL(address);
     const onion = onionHost(route.hostname);
     if (onion) {
@@ -52,8 +51,10 @@ export class WalletRelayPool extends AbstractSimplePool {
       if (!nativeTor && !onionHost(origin?.hostname ?? ""))
         throw new Error("This onion relay requires Tor mode.");
       const sameOnionSite = origin?.protocol === "http:" && origin.host === route.host;
-      if (route.protocol === "ws:" && !sameOnionSite && !twin && !(nativeTor && onionWebSocket(route)))
+      if (route.protocol === "ws:" && !sameOnionSite && !selected && !(nativeTor && onionWebSocket(route)))
         throw new Error("This onion relay requires Tor mode in the installed app.");
+    }
+    if (onion || pinnedOnion) {
       options = { ...options, connectionTimeout: Math.max(options?.connectionTimeout ?? 0, 20000) };
     }
 
@@ -63,7 +64,7 @@ export class WalletRelayPool extends AbstractSimplePool {
     const pending = this.relays.get(address);
     try {
       const relay = await attempt;
-      if (onion) relay.publishTimeout = onionRelayRoundTrip;
+      if (onion || pinnedOnion) relay.publishTimeout = onionRelayRoundTrip;
       return relay;
     } catch (error) {
       if (pending && !this.retired.has(pending)) {

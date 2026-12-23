@@ -50,8 +50,10 @@ first `EOSE`. A relay `EOSE` is transport readiness, not authentication or recov
 A web release pins one HTTPS origin and optionally one HTTP v3 onion origin
 to the same network, coordinator and service key. Each loads its own
 `/service.json`. An `onionRelays[i]` address reaches the same store as
-`relays[i]`. The browser races only the routes for its origin, keeps one
-canonical recovery address per store and resolves the transport at dial time.
+`relays[i]`. On the onion page the first N stores use their onion twins
+exclusively. Tor Browser reaches the rest through their advertised WSS
+addresses. Both pages keep one canonical recovery address per store and
+resolve the transport at dial time.
 An installed shell marks the wallet as proxied only
 after it applies its own Tor proxy. Every installed platform uses the complete
 `torRelays` list in Tor mode and `relays` in Direct mode. Parallel routes carry

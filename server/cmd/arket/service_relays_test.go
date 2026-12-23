@@ -64,17 +64,24 @@ func TestBrowserOnionRelays(t *testing.T) {
 	const first = base + "/relay"
 	const second = base + "/recovery-relay"
 	const third = base + ":8180/third"
-	routes := []string{"/relay", "wss://wallet.example/recovery-relay", "wss://other.example"}
+	routes := []string{"/relay", "wss://second.example", "wss://third.example"}
 	for _, raw := range []string{first, first + "," + second, first + "," + second + "," + third} {
-		got, err := browserOnionRelays(raw, routes[:len(strings.Split(raw, ","))], true)
-		if err != nil || !slices.Equal(got, strings.Split(raw, ",")) {
-			t.Fatalf("valid onion twins: %v, %v", got, err)
+		want := strings.Split(raw, ",")
+		for n := len(want); n <= len(routes); n++ {
+			got, err := browserOnionRelays(raw, routes[:n], true)
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("%d twins for %d stores: got %v, %v", len(want), n, got, err)
+			}
 		}
 	}
-	for _, raw := range []string{"", first, first + "," + second} {
-		if _, err := browserOnionRelays(raw, routes, true); err == nil {
-			t.Errorf("dual origins with unreachable recovery routes: %q", raw)
-		}
+	if _, err := browserOnionRelays("", routes, true); err == nil {
+		t.Error("dual origins without an onion relay")
+	}
+	if got, err := browserOnionRelays("", routes, false); err != nil || got != nil {
+		t.Errorf("single origin without onion relays: got %v, %v", got, err)
+	}
+	if _, err := browserOnionRelays(first+","+second, routes[:1], true); err == nil {
+		t.Error("accepted more onion twins than stores")
 	}
 	for _, raw := range []string{
 		"ws://example.org", "wss://" + host, "ws://127.0.0.1", "ws://legacy.onion", "ws://" + strings.Repeat("a", 56) + ".onion",

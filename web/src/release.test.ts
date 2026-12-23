@@ -152,6 +152,13 @@ test("an exact onion pin is checked before fetch and cannot replace a release id
     await assert.rejects(releaseDescriptor(dual.onionOrigin,dual),/identity/);
   }
   assert.ok(reads.every(url=>url===dual.onionOrigin+"/service.json"));
+  for(const onionRelays of [undefined,[],[relay],[relay,relay+"2"]]){
+    const {relays}=data;
+    response={...identity,relays,...(onionRelays?{onionRelays}:{})};
+    assert.deepEqual(await releaseDescriptor(dual.origin,dual),response);
+    if(onionRelays?.length)assert.deepEqual(await releaseDescriptor(dual.onionOrigin,dual),response);
+    else await assert.rejects(releaseDescriptor(dual.onionOrigin,dual),/No onion relay/);
+  }
   for(const onionRelays of [null,{},relay,[false],["wss://"+host],["ws://relay.example"],["ws://"+other.replace("jsqd","jsad")],
       [relay+"?"],[relay+"#"],[relay,relay+"/"],[relay,relay.replace("/relay","//relay")],
       [relay,relay+"2",relay+"3",relay+"4"],["ws://x@"+host],[relay+"x".repeat(512)]]){

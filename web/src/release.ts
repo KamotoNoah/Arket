@@ -89,19 +89,23 @@ export function webOnionRelays(data:Connection){
   return onionRelayURLs(data.relays,data.onionRelays,v3Onion);
 }
 export const pinnedOnion = !!webRelease?.onionOrigin && browserLocation?.origin===webRelease.onionOrigin;
-let twins: {canonical:URL;onion:URL}[]=[];
+let stores: {canonical:URL;onion?:URL}[]=[];
 
-function relayTwin(url:URL) {
+function relayStore(url:URL) {
   const key=relayKey(url);
-  return twins.find(twin=>relayKey(twin.canonical)===key||relayKey(twin.onion)===key);
+  return stores.find(store=>relayKey(store.canonical)===key||store.onion&&relayKey(store.onion)===key);
 }
 
 export function canonicalRecoveryRelay(url:URL) {
-  return relayTwin(url)?.canonical ?? url;
+  const store=relayStore(url);
+  return store?.onion ? store.canonical : url;
 }
 
 export function onionTransport(url:URL) {
-  return relayTwin(url)?.onion;
+  // Select by store before dialing. Only an unpaired store can use WSS,
+  // and only at the address from the verified descriptor.
+  const store=relayStore(url);
+  return store?.onion ?? store?.canonical;
 }
 
 export function backupAuthTags(tags:string[][],origin=browserLocation?.origin,canonical=proxyPreview?.backupAuthRelay,installed=nativeBackupAuthRelays){
@@ -154,11 +158,11 @@ export async function releaseDescriptor(base: string, release: WebRelease, signa
   for (const url of direct) verifyRelayDeployment(url, release);
   const onions=webOnionRelays(descriptor);
   if(onion&&!onions.length)throw new Error("No onion relay is configured for this connection.");
-  // Remember equivalence on both sites, even when a recovery record uses
-  // the other address. Only the pinned onion site can dial an onion twin.
+  // Keep one entry per store, including the WSS-only suffix. Recovery
+  // records can identify a paired store by either address.
   if(release===webRelease&&site.origin===browserLocation?.origin){
     signal?.throwIfAborted();
-    twins=onions.map((url,i)=>({canonical:direct[i],onion:url}));
+    stores=direct.map((canonical,i)=>({canonical,onion:onions[i]}));
   }
   return descriptor;
 }

@@ -12,18 +12,16 @@ import (
 	"strings"
 )
 
-// The coordinator connects to each store once. The public onion URLs are
-// alternate browser transports, never additional service or recovery stores.
+// Twins replace a prefix of the browser routes on the onion site.
+// The remaining stores keep their public WSS addresses.
 func browserOnionRelays(raw string, routes []string, dualOrigins bool) ([]string, error) {
-	if raw == "" && !dualOrigins {
+	if raw == "" {
+		if dualOrigins {
+			return nil, errors.New("configure at least one -onion-relays URL when serving both origins")
+		}
 		return nil, nil
 	}
 	twins := strings.Split(raw, ",")
-	// The coordinator offers every store as a recovery replica when there
-	// are two or more. A checkpoint must reach all of them through Tor.
-	if dualOrigins && (raw == "" || len(twins) != len(routes)) {
-		return nil, errors.New("configure -onion-relays for every service relay when serving both origins")
-	}
 	if len(twins) > 3 || len(twins) > len(routes) {
 		return nil, errors.New("provide at most one onion twin per service relay, up to three")
 	}
