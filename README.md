@@ -60,3 +60,22 @@ The [bitcoin you buy](web/src/help/guides/start/trade-funds.md#buying-bitcoin-on
 Arket includes [Tor](web/src/help/guides/problems/connection.md#arket-is-waiting-for-tor) on Android, iOS, Linux, macOS and Windows. Turn it on to hide your IP address from the market.
 
 [Back up your wallet](web/src/help/guides/wallet/backups.md) · [Payment help](web/src/help/guides/problems/trade-payment.md) · [Open source](LICENSE) · [Credits](web/public/licenses/)
+
+## Where it runs
+
+| | App | Relays |
+| --- | --- | --- |
+| Mutinynet (test bitcoin) | https://mutinynet.arket.trade | `wss://mutinynet.relay.arket.trade/` · `wss://relay.ditto.pub/` · `wss://relay.primal.net/` |
+| Mainnet | https://arket.trade | `wss://relay.arket.trade/` · `wss://relay.ditto.pub/` · `wss://relay.primal.net/` |
+
+Both of our relays also answer on their onion address over a plain WebSocket, so a Tor
+client can reach them without a DNS lookup or a TLS certificate:
+
+| | Onion relay route |
+| --- | --- |
+| Mutinynet | `ws://marketrpqna45egnffax6ff2qlwioe2ccqdmyjr6qvhv5ft2m2xzqayd.onion/relay` |
+| Mainnet | `ws://arketrfnruo7a3gdq7inghawtjvfyy6vkrzpebgenw3nk7dwbsaacpad.onion/relay` |
+
+Each app is an origin-pinned release: it runs only on the site it was built for, and it
+checks the coordinator's identity before it opens a wallet. Wallet backups replicate to
+every listed relay, each of which can be checked from the recovery screen.
