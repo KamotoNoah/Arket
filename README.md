@@ -1,12 +1,12 @@
-# Arket · Trade bitcoin. Keep your keys.
+# Arket · A P2P Market on the Ark.
 
-Buy and sell bitcoin peer to peer. Pay the seller directly. **Arket can’t move the bitcoin in escrow on its own.**
+Buy and sell bitcoin peer to peer.
 
 At its core, Arket is both a [self-custodial bitcoin wallet](web/src/help/guides/how/ark.md) built with the Arkade SDK and a [Nostr client](web/src/help/guides/how/nostr.md). The wallet handles funds and escrow on Ark. The Nostr client connects you to the market coordinator and your trading partner.
 
 [Your first trade](web/src/help/guides/start/first-trade.md) · [Deposits and fees](web/src/help/guides/market/deposits-fees.md) · [Mobile and desktop apps](#take-arket-with-you)
 
-<!-- €100 trade video -->
+https://github.com/user-attachments/assets/c2454c54-ea98-4469-9584-2437d669843f
 
 ## Who can move the bitcoin?
 
