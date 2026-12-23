@@ -63,7 +63,8 @@ export function parseWebRelease(raw:string):WebRelease{
       throw new Error(invalid);
   }
   validateTreasuryPin(value.network, value.treasuryDescriptor);
-  return {origin:value.origin,onionOrigin,treasuryDescriptor:value.treasuryDescriptor,network:value.network,coordinator:value.coordinator,service:value.service};
+  return {origin:value.origin,...(onionOrigin?{onionOrigin}:{}),treasuryDescriptor:value.treasuryDescriptor,
+    network:value.network,coordinator:value.coordinator,service:value.service};
 }
 
 export function parseWebProxyPreview(raw:string):WebProxyPreview{

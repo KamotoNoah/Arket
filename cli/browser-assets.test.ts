@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from "node:fs";
+import {cpSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {dirname,join} from "node:path";
 import {pathToFileURL} from "node:url";
@@ -17,6 +17,8 @@ function fixture(t:TestContext){
     return path;
   }
   write("package.json",'{"type":"module"}');
+  // Keep the real v3 checksum implementation inside the isolated build graph.
+  cpSync(new URL("../node_modules/@noble/hashes",import.meta.url),join(root,"node_modules/@noble/hashes"),{recursive:true});
   for(const file of ["cli/tsconfig.json","web/tsconfig.json","package-lock.json"])write(file,"{}");
   for(const file of ["web/src/release.ts","web/src/relay-url.ts","web/src/treasury-pin.ts","cli/browser-assets.ts"])
     write(file,readFileSync(new URL("../"+file,import.meta.url),"utf8"));
@@ -29,16 +31,17 @@ function fixture(t:TestContext){
   const output=(name:string)=>join(root,".local/cli/"+name+".json");
   return {root,write,output};
 }
-function deployment(service:string){
-  const release=parseWebRelease(JSON.stringify({origin:"https://market.example",service:service.repeat(64),
+function deployment(service:string,onionOrigin?:string){
+  const release=parseWebRelease(JSON.stringify({origin:"https://market.example",onionOrigin,service:service.repeat(64),
     coordinator:"fixture",network:"mainnet",treasuryDescriptor:"tr([12345678/86'/0'/0']xpub1234/0/*)"}));
   return {...release,release};
 }
 
 test("reusable scripts bind the selected release in the browser, worker and anonymous market",async t=>{
   const {root,write,output}=fixture(t);
+  const onion="http://aeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaea37ead.onion";
   for(const id of ["a","b",null]){
-    const config=id?deployment(id):{...deployment("a"),release:null};
+    const config=id?deployment(id,id==="b"?onion:undefined):{...deployment("a"),release:null};
     const assets=await walletScripts(config.release,root);
     assets.set("market.js",await publicBundle(config,root));
     for(const [name,script] of assets)write(id+"/"+name,script);
@@ -46,8 +49,11 @@ test("reusable scripts bind the selected release in the browser, worker and anon
       const module=await import(pathToFileURL(join(root,id+"/"+name)).href);
       assert.deepEqual(module.webRelease,config.release);
     }
-    if(id)for(const name of ["wallet","public"])
-      assert.ok(!readFileSync(output(name),"utf8").includes(config.service));
+    if(id)for(const name of ["wallet","public"]){
+      const reusable=readFileSync(output(name),"utf8");
+      assert.ok(!reusable.includes(config.service));
+      assert.ok(!reusable.includes(onion));
+    }
   }
 });
 
