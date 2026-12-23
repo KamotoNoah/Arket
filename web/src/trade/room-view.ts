@@ -170,7 +170,8 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
           return;
         }
         case "adjudicating":
-          if(d.bitcoin)return "The unilateral exit is approved. Arket will check for confirmation.";
+          if(d.bitcoin?.handoff)return;
+          if(d.bitcoin)return "The exit is approved. Waiting for the coordinator to receive the payout.";
           return role===d.executor?tradeProgressText.ruling:`Waiting for the ${d.executor} to complete the approved payment.`;
         case "releasing":return role==="buyer"?"Receiving your Bitcoin…":tradeProgressText.release;
       }

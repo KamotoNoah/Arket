@@ -1381,8 +1381,8 @@ function ReadyTradeRoom({
                       {d.bitcoinRecoveryRuling===d.ruling?.command.command_id&&d.bitcoinRecoveryRuling?"Approve payment via Ark":"Approve dispute payment"}
                     </Button>
                 )}
-                {signedRuling&&<p>{rulingUsesBitcoin(trade,d)?d.bitcoin?"Your approval for the unilateral exit is saved.":"You chose a unilateral exit. Review the fees to continue.":"Your approval for this ruling is saved."}</p>}
-                {((d.bitcoinRecoveryRuling && d.bitcoinRecoveryRuling===d.ruling?.command.command_id) || rulingUsesBitcoin(trade)) && (openedBitcoin!==trade.id+d.ruling?.command.command_id ? <Button onClick={()=>setOpenedBitcoin(trade.id+d.ruling?.command.command_id)}>Review unilateral exit</Button> : renderBitcoinDispute?.({trade,execution:rulingSigner(trade,role)&&(!d.rulingSelection||rulingUsesBitcoin(trade))?{state,action:wallet.bitcoinDispute,onTrade}:undefined}))}
+                {signedRuling&&!d.bitcoin?.handoff&&<p>{rulingUsesBitcoin(trade,d)?d.bitcoin?"Your approval for the unilateral exit is saved.":"You chose a unilateral exit. Review the fees to continue.":"Your approval for this ruling is saved."}</p>}
+                {((d.bitcoinRecoveryRuling && d.bitcoinRecoveryRuling===d.ruling?.command.command_id) || rulingUsesBitcoin(trade)) && (!d.bitcoin?.handoff&&openedBitcoin!==trade.id+d.ruling?.command.command_id ? <Button onClick={()=>setOpenedBitcoin(trade.id+d.ruling?.command.command_id)}>Review unilateral exit</Button> : renderBitcoinDispute?.({trade,execution:rulingSigner(trade,role)&&(!d.rulingSelection||rulingUsesBitcoin(trade))?{state,action:wallet.bitcoinDispute,onTrade}:undefined}))}
               </>
             )}
           </>}

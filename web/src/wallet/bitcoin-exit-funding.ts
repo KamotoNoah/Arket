@@ -15,7 +15,7 @@ import type {WalletKeys} from "./keys";
 
 export type ExitFunding={
  address:string;topUp:number;confirmed:number;pending:number;reserved:number;
- totalFeeSats:number;feeRate:number;
+ totalFeeSats:number;feeRate:number;steps:number;
 };
 
 type Coin={txid:string;vout:number;value:number};
@@ -62,7 +62,7 @@ function quoteExitFunding(wallet:OnchainWallet,coins:Awaited<ReturnType<OnchainW
  const ready=carry.find(c=>c.value>=remaining+first.fee-first.anchor&&candidates.some(candidate=>point(candidate)===point(c)));
  if(ready&&base+first.fee<=feeLimit)return {steps,inputs:[ready],totalFeeSats:base+first.fee};
  const estimator=TxWeightEstimator.create().addP2AInput().addP2TROutput();
- let funding:ExitFunding|undefined,availableValue=0;
+ let funding:Omit<ExitFunding,"steps">|undefined,availableValue=0;
  for(let n=1;n<=candidates.length+1;n++){
   const size=Number(estimator.addKeySpendInput(true).vsize().value);
   const fee=Math.ceil(rate*(first.parent.vsize+size)),totalFeeSats=base+fee;
@@ -97,7 +97,7 @@ async function signExitFee(keys:WalletKeys,wallet:OnchainWallet,step:FeeStep,inp
 
 export type ExitFundingSession={
  keys:WalletKeys;feeWallet:OnchainWallet;provider:OnchainProvider;intents:Pick<BatchRegistrationRepository,"getLockedVtxoOutpoints">;
- current:()=>void;replicas:RecoveryReplicas;records:Map<string,RecoveryHead>;abort:AbortController;
+ current:()=>void;replicas:RecoveryReplicas;records:Map<string,RecoveryHead>;abort:AbortController;onStage?:(message:string)=>void;
 };
 
 // One plan covers saved ancestors, the remaining parents and the payout.
@@ -112,7 +112,8 @@ export async function prepareExitFees(o:ExitFundingSession,materials:EscrowExitM
  const options={account,key,feeWallet:o.feeWallet,provider:o.provider,replicas:o.replicas,records:o.records,abort:o.abort,current:o.current,retryUnavailable:o.abort.signal,
   feeRate,maxFee:bitcoinExitFeeLimit,authority:async()=>o.current(),progress:()=>{}};
  const saved=new Map(prior.map(f=>[rawTx(f.parent).id,f]));
- const graph=await exitFeeParents(options,materials,saved);o.current();
+ o.onStage?.("Checking which transactions have confirmed…");
+ const graph=await exitFeeParents(options,materials,saved,o.onStage);o.current();
  const {standaloneRoots}=graph,budget={id,limit:options.maxFee-graph.fixedFees};
  const existing:typeof graph.needed=[],remaining:Target[]=[],carry:Coin[]=[];
  let ancestorFee=graph.fixedFees;
@@ -132,19 +133,22 @@ export async function prepareExitFees(o:ExitFundingSession,materials:EscrowExitM
   throw new Error("Another saved payment already covers an escrow transaction. Check again after it confirms.");
  const ancestors={feeSats:ancestorFee,children:carry.map(c=>c.txid),budget};
  remaining.push({parent});
+ o.onStage?.("Checking your balance and calculating fees…");
  const locked=await o.intents.getLockedVtxoOutpoints();o.current();
  const local=await localFinancialReservations(account,key);o.current();
  const reserved=reservedFeeCoins(walletFees);
  for(const input of [...locked,...reservedInputs(local)])reserved.add(`${input.txid}:${input.vout}`);
  const coins=await o.feeWallet.getCoins();o.current();
  const quote=quoteExitFunding(o.feeWallet,coins,remaining,feeRate,ancestorFee,reserved,carry,options.maxFee);
- if(quote.funding)return {funding:quote.funding};
+ if(quote.funding)return {funding:{...quote.funding,steps:standaloneRoots.length+graph.needed.length+1}};
 
  // Replay verified journal entries first. Each new fee carries its own
  // parent and material, and consumes only the preceding signed change.
  let inputs=quote.inputs;
  let payout:Pick<BitcoinDisputePreparation,"child"|"feeSats"|"feeRate"|"feeAddress"|"feeRoots">|undefined;
- for(const item of [...existing,...quote.steps]){
+ const payments=[...existing,...quote.steps];
+ for(const [index,item] of payments.entries()){
+  o.onStage?.(`Preparing fees for transaction ${index+1} of ${payments.length}…`);
   const step="fee" in item?item:undefined;
   if(item.material){
    const fee=await feeChild({...options,material:item.material,provider:graph.construction,feeBudget:budget,

@@ -14,7 +14,7 @@ import {arkOnly} from "../src/wallet/ark";
 import {hex} from "../src/protocol";
 import {FinancialJournal} from "../src/wallet/financial";
 import {prepareBuyerApproval} from "../src/wallet/trade";
-import {startExitVerifier,restoreWallet,configureRecovery} from "./helpers";
+import {startExitVerifier,restoreWallet,configureRecovery,unlockWallet} from "./helpers";
 import {openSavedTrade} from "../../scripts/live-browser";
 import {uiCapture} from "./ui-review";
 
@@ -47,6 +47,7 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
  const node=await bitcoinCoreFixture();test.skip(!node,"Pinned isolated Core is not configured.");if(!node)return;
  const relays=await Promise.all([relayFixture(),relayFixture(),relayFixture()]),routes=validateReplicas(relays.map(relay=>relay.url)),operator=SingleKey.fromRandomBytes();
  const known=new Map<string,Transaction>(),broadcasts:string[][]=[];let feeRate=1;
+ let unknownChange:string|undefined;
  const read=async(id:string)=>{try{return await node.rpc("getrawtransaction",id,true);}catch(error){if(/No such mempool/.test(String(error)))return;throw error;}};
  const block=async(hash:string)=>{const b=await node.rpc("getblockheader",hash);return {id:hash,height:b.height,previousblockhash:b.previousblockhash,mediantime:b.mediantime,timestamp:b.time};};
  const status=async(id:string)=>{const tx=await read(id);if(!tx)return;return tx.confirmations?{confirmed:true,block_hash:tx.blockhash,block_height:(await block(tx.blockhash)).height,block_time:(await block(tx.blockhash)).timestamp}:{confirmed:false};};
@@ -78,6 +79,7 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
    if(tx[2]==="/hex"){response.end(value.hex);return true;}
    if(tx[2]==="/outspends"){
     const spends=[];for(let i=0;i<value.vout.length;i++){
+     if(tx[1]===unknownChange&&i===0){spends.push({spent:true});continue;}
      if(await node.rpc("gettxout",tx[1],i,true)){spends.push({spent:false});continue;}
      let spender:string|undefined;
      for(const [id,candidate]of known)if(Array.from({length:candidate.inputsLength},(_,j)=>candidate.getInput(j)).some(input=>hex(input.txid!)===tx[1]&&input.index===i)&&await read(id)){spender=id;break;}
@@ -167,6 +169,8 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
   // Interrupt only the first fee plan, after selection. Other backup writes
   // (in particular the trade context) can still finish during the outage.
   const backup=relays[2],entity=`bitcoin-preparation:${f.trade.id}`;
+  let releaseBackup!:()=>void;
+  const backupGate=new Promise<void>(resolve=>{releaseBackup=resolve;});
   let preparation="",feeChild="";
   backup.beforeMessage=async ([kind,value])=>{
    if(kind!=="EVENT")return;
@@ -178,7 +182,7 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
     preparation=event.id;
     feeChild=(record.payload.preparation as {child:string}).child;
    }
-   if(fundAtReview){backup.beforeMessage=undefined;return;}
+   if(fundAtReview){await backupGate;backup.beforeMessage=undefined;return;}
    if(executor==="buyer"){
     // Store once but lose the acknowledgement. A retry can succeed normally.
     backup.publish(event);backup.beforeMessage=undefined;
@@ -188,6 +192,11 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
   };
   const choose=page.getByRole("button",{name:"Choose unilateral exit and review fees",exact:true});
   await expect(choose).toBeEnabled({timeout:30000});
+  // One checkpoint per pairing input, then the pairing transaction and the payout.
+  const ancestors=executor==="seller"?3:2;
+  const plan=`${ancestors+1} steps to payout`;
+  const wait="Once both escrow outputs confirm, the required wait is about 35 minutes.";
+  await expect(page.getByText(wait,{exact:false})).toBeVisible();
   await expectNoPayoutFiles(page.getByRole("region",{name:"Dispute",exact:true}));
   if(fundAtReview)await page.evaluate(()=>{
    Object.defineProperty(navigator,"canShare",{value:()=>true});
@@ -212,6 +221,7 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
     expect(broadcasts).toHaveLength(0);
    };
    await expect(funding).toContainText(quote,{timeout:60000});
+   await expect(funding).toContainText(plan);
    await expectNoPayoutFiles(funding);
    await expect(funding.locator("[data-receive-code]")).toHaveText(wallet.address);
    await expect(qr).toBeVisible();
@@ -262,6 +272,13 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
    await node.rpc("generatetoaddress",1,node.miner);
    expect((await status(payment.id))?.confirmed).toBe(true);
    await check.click();
+   try{
+    await expect.poll(()=>preparation,{timeout:60000}).toBeTruthy();
+    const statusLine=funding.getByRole("status").filter({hasText:"Backing up your fee plan…"});
+    await expect(statusLine).toBeVisible();
+    await expect(statusLine.locator("svg")).toBeVisible();
+    await expect(check).toBeHidden();
+   }finally{releaseBackup();}
    await expect(review).toBeVisible({timeout:60000});
    await expect(funding).toBeHidden();
   }
@@ -283,6 +300,9 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
   expect(network.serviceCalls.filter(call=>call.action==="bitcoin"||call.action==="handoff_bitcoin")).toHaveLength(0);
   expect(new Set(network.serviceCalls.filter(call=>call.action==="accept_ruling").map(call=>call.command)).size).toBe(1);
   await expect(review).not.toContainText(/Bitcoin|package/i);
+  await expect(review).toContainText(plan);
+  await expect(review).toContainText(`The first ${ancestors} steps move escrow on-chain.`);
+  await expect(review).toContainText(wait);
   const diagram=review.getByRole("figure",{name:"Signing overview"});
   await expect(diagram.locator(".signing-seals").getByRole("img",{name:"Platform",exact:true})).toBeVisible();
   await expect(diagram.getByRole("button",{name:/^Copy VTXO outpoint /})).toHaveCount(2);
@@ -311,16 +331,36 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
   await expectNoPayoutFiles(page.getByRole("region",{name:"Dispute",exact:true}));
   const accepted=details(await network.trade(f.trade.id)).bitcoin!;
   expect(accepted.handoff).toBeTruthy();
-  // One checkpoint per pairing input, then the pairing transaction.
-  const ancestors=executor==="seller"?3:2;
   expect(accepted.ancestors?.children).toHaveLength(ancestors);
   expect(accepted.feeSats+accepted.ancestors!.feeSats).toBe(reviewedTotal);
   expect(accepted.child===feeChild).toBe(true);
+  await expect(page.getByText(`Step 1 of ${ancestors+1} · Moving escrow on-chain`,{exact:true})).toBeVisible({timeout:30000});
+  await page.getByText(`What are the ${ancestors+1} steps?`,{exact:true}).click();
+  await expect(page.getByText(/Each step can include a separate transaction to pay its network fee/)).toBeVisible();
   await uiCapture(page,capturePath,"handoff",true);
+  let mined=0;
+  if(deposit){
+   // Report an unidentified spend of the first fee payment's change. Keep the
+   // real regtest coin intact so we can resume once the indexer corrects it.
+   unknownChange=Transaction.fromRaw(bytes(broadcasts[0][1])).id;
+   await node.rpc("generatetoaddress",1,node.miner);mined=1;
+   const paused=async()=>{
+    const dispute=page.getByRole("region",{name:"Dispute",exact:true});
+    await expect(dispute.getByText(`Step 2 of ${ancestors+1} · Exit paused`,{exact:true})).toBeVisible({timeout:30000});
+    await expect(dispute).toContainText("Don’t send more money.");
+    await expect(dispute.getByRole("link",{name:"View original transaction"})).toHaveAttribute("href",new RegExp("/tx/"+unknownChange+"$"));
+    await expect(dispute.getByRole("button",{name:/Review unilateral exit|Resume fee review|Resume sending payout/})).toHaveCount(0);
+    expect(broadcasts).toHaveLength(1);
+   };
+   await paused();
+   await page.reload();await unlockWallet(page);await openSavedTrade(page,f.trade.id);
+   await paused();
+  }
   await context.close();
+  unknownChange=undefined;
   // The coordinator alone is live. Mine each prerequisite, then move the
   // median time past forward so Core can admit the original CSV spends.
-  let mined=0,time=(await node.rpc("getblockchaininfo")).mediantime;
+  let time=(await node.rpc("getblockchaininfo")).mediantime;
   await expect.poll(async()=>{
    if(broadcasts.length>mined){await node.rpc("generatetoaddress",1,node.miner);mined=broadcasts.length;}
    if(mined===ancestors){for(let i=0;i<12;i++){time+=512;await node.rpc("setmocktime",time+7200);await node.rpc("generatetoaddress",1,node.miner);}mined=ancestors+0.5;}

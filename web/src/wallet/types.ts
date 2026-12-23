@@ -126,7 +126,7 @@ export type WalletState = {
   boardingEnabled?:boolean;
   lightningEnabled?:boolean;
   bitcoinDisputesAcceptance?:boolean;
-  bitcoinDispute?:{trade:string;ruling:string;phase:"preparing"|"funding"|"review"|"ready";stage:string;
+  bitcoinDispute?:{trade:string;ruling:string;phase:"selected"|"funding"|"review"|"ready";
     funding?:import("./bitcoin-exit-funding").ExitFunding;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string};
   receivingEnabled?:boolean;
   delegationEnabled?:boolean;
@@ -160,7 +160,7 @@ export type WalletState = {
   };
   exitRecovery?: import("./exit-collector").ExitStatus;
   savedTradeExit?: string;
-  bitcoinRecovery?:{packages:{outpoint:string;kind:string;value:number;needsPreparation?:true;sweepAddress?:string;sweepTxid?:string;spendCheckTxid?:string;sweepFee?:number;blocked?:string;feeParents?:string[];sponsorships?:import("./bitcoin-recovery").FeeSponsorship[]}[];feeBalance?:{confirmed:number;pending:number;reserved:number;pendingTxids?:string[]};feeAddress?:string;feeRate?:number;outpoint?:string;
+  bitcoinRecovery?:{packages:{outpoint:string;kind:string;value:number;needsPreparation?:true;sweepAddress?:string;sweepTxid?:string;sweepDelay?:import("@arkade-os/sdk").ExitDelay;spendCheckTxid?:string;sweepFee?:number;blocked?:string;feeParents?:string[];sponsorships?:import("./bitcoin-recovery").FeeSponsorship[]}[];feeBalance?:{confirmed:number;pending:number;reserved:number;pendingTxids?:string[]};feeAddress?:string;feeRate?:number;outpoint?:string;
     partialDeposits?:boolean;transactions?:{txid:string;status:"broadcast"|"confirmed"}[];quote?:{remaining:number;count:number;limit:number;retained:number};feeShortfall?:{outpoint:string;confirmed:number;topUp:number};phase:"review"|"running"|"waiting"|"done"|"paused";stage:string;error?:string};
   renewal?:{phase:"running"|"ready"|"paused";stage:string;error?:string;reason?:"provider"|"fee"|"recovery"|"outcome"};
   withdrawal?:{review?:import("./withdrawal").WithdrawalReview;id?:string;address?:string;amount?:string;fee?:string;txid?:string;confirmed?:boolean;
@@ -254,6 +254,7 @@ export type ChatResult={id:string;trade:string}&({status:"delivered"}|{status:"r
 export type CaseChatEntry={id:string;author:"trader"|"arbiter";text:string;createdAt:string};
 export type CaseChatPage={messages:CaseChatEntry[];closed:boolean};
 export type WalletReply = {
+  exitStage?:string;
   caseChat?:CaseChatPage;
   renewalFeeReview?:{id:string;fee:number;change:number};
   lightningInvoiceID?:string;

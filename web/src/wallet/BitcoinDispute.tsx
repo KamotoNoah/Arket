@@ -7,15 +7,18 @@ import {Button,Dialog,Disclosure,Notice} from "../ui/controls";
 import {RecoveryFailure,type WalletState} from "./types";
 import {ReceiveCode} from "./ReceiveCode";
 import type {ExitFunding} from "./bitcoin-exit-funding";
+import {escrowWait,exitProgress,exitSequence} from "./exit-timing";
+import {ExitActivity} from "./ExitActivity";
 
 export function ExitStatus({trade,operator=false}:{trade:Trade;operator?:boolean}){
  const d=details(trade);
  if(d.bitcoin?.handoff)return <HandoffStatus trade={trade} operator={operator}/>;
  const signer=d.executor==="buyer"||d.executor==="seller"?d.executor:undefined;
  const eligible=d.approvers==="either"?"Either trader":d.approvers==="buyer"?"The buyer":"The seller";
- return <p role="status">{d.bitcoin?"The trader approved the unilateral exit. Waiting for their wallet to send the payout.":
+ return <><p role="status">{d.bitcoin?"The trader approved the unilateral exit. Waiting for their wallet to send the payout.":
   signer&&rulingUsesBitcoin(trade)?`The ${signer} chose a unilateral exit. Waiting for the ${signer} to approve the fees.`:
-  `Unilateral exit is open. ${eligible} can choose it in the trade and approve the network fees.`}</p>;
+  `Unilateral exit is open. ${eligible} can choose it in the trade and approve the network fees.`}</p>
+  <p className="caption">{escrowWait(d.delay)}</p></>;
 }
 
 export function BitcoinDispute({trade,execution}:{trade:Trade;
@@ -26,18 +29,24 @@ export function BitcoinDispute({trade,execution}:{trade:Trade;
 }
 
 function HandoffStatus({trade,operator=false}:{trade:Trade;operator?:boolean}){
- const progress=details(trade).bitcoin?.progress;
- const messages:Record<string,string>={
-  checking:"Rechecking earlier transactions.",
-  conflict:"A different transaction spent an input. The coordinator paused this payout.",
-  unknown_spender:"An input has already been spent. The coordinator is checking which transaction spent it.",
-  fee:"Current fees exceed the approved rate. The coordinator will retry when fees fall.",
-  delay:"Waiting for the required network delay.",
- };
- if(trade.state==="resolved"&&details(trade).bitcoin?.observed)return <p>The unilateral exit is confirmed.</p>;
- return <><p>{operator?"The coordinator received the approved payout.": "The coordinator has your approved payout. You can close Arket."}</p>
-  {progress&&<p role="status">{messages[progress.stage]??`Waiting for confirmation · Step ${progress.step} of ${progress.total}.`} {progress.txid&&<a href={CHAIN.bitcoinURL.replace(/\/api$/,"")+"/tx/"+progress.txid} target="_blank" rel="noreferrer">View transaction</a>}</p>}
+ const {bitcoin,delay,locks}=details(trade);
+ if(trade.state==="resolved"&&bitcoin?.observed)return <p>The unilateral exit is confirmed.</p>;
+ const progress=bitcoin?.progress,status=exitProgress(progress,delay,locks);
+ return <>
+  <Notice title={status.title} tone={status.paused?"caution":"neutral"}>
+   {status.message} {progress?.txid&&<a href={CHAIN.bitcoinURL.replace(/\/api$/,"")+"/tx/"+progress.txid} target="_blank" rel="noreferrer">{status.link}</a>}
+  </Notice>
+  <p>{operator||status.paused?"The coordinator received the approved payout.":"The coordinator has your approved payout. You can close Arket."}</p>
+  {progress&&progress.total>1&&<Disclosure title={`What are the ${progress.total} steps?`}>
+   <p>{exitSequence(progress.total)} Each step can include a separate transaction to pay its network fee.</p>
+  </Disclosure>}
  </>;
+}
+
+function ExitPlan({steps,delay}:{steps:number;delay:number}){
+ return <Notice title={steps===1?"1 step to payout":`${steps} steps to payout`}>
+  {exitSequence(steps)} {escrowWait(delay)}
+ </Notice>;
 }
 
 function exitError(reason:unknown){
@@ -48,11 +57,12 @@ function exitError(reason:unknown){
   .replace(/Bitcoin network/g,"network").replace(/Bitcoin/g,"Unilateral exit");
 }
 
-function FundingInstructions({funding,unchanged}:{funding:ExitFunding;unchanged:boolean}){
+function FundingInstructions({funding,unchanged,delay}:{funding:ExitFunding;unchanged:boolean;delay:number}){
  const {address,topUp,pending,confirmed,totalFeeSats,feeRate}=funding;
  const network=NETWORK==="mutinynet"?"Mutinynet":"Mainnet";
  return <div className="exit-funding">
   <div className="caption">{network} · {feeRate} sat/vB</div>
+  <ExitPlan steps={funding.steps} delay={delay}/>
   <dl className="value-list">
    <div><dt>Total network fees</dt><dd>{totalFeeSats.toLocaleString()} sats</dd></div>
    {confirmed>0&&<div><dt>Available for fees</dt><dd>{confirmed.toLocaleString()} sats</dd></div>}
@@ -73,17 +83,21 @@ function FundingInstructions({funding,unchanged}:{funding:ExitFunding;unchanged:
 }
 
 function BitcoinDisputeExecution({trade,state,action,onTrade}:{trade:Trade;state:WalletState;action:typeof import("./client").wallet.bitcoinDispute;onTrade:(trade:Trade)=>void}){
- const [busy,setBusy]=useState(false),[error,setError]=useState(""),[open,setOpen]=useState(false),selection=useRef(0);
+ const [activity,setActivity]=useState(""),[error,setError]=useState(""),[open,setOpen]=useState(false),selection=useRef(0);
  const [unchanged,setUnchanged]=useState(false);
  const d=details(trade);
  const current=state.bitcoinDispute?.trade===trade.id&&state.bitcoinDispute.ruling===d.ruling?.command.command_id?state.bitcoinDispute:undefined,review=current?.review,funding=current?.funding;
  useEffect(()=>()=>{selection.current++;},[trade.id]);
  const executor=d.executor;
  const selected=rulingUsesBitcoin(trade)||!!current;
+ const busy=!!activity,dialogOpen=open&&!!(funding||review);
  async function run(kind:"review"|"approve"|"handoff"){
-  if(busy)return;const version=selection.current;setBusy(true);setError("");setUnchanged(false);
+  if(busy)return;const version=selection.current;
+  setActivity("Checking your wallet…");setError("");setUnchanged(false);
   try{
-   const result=await action(trade,kind,kind==="approve"?review?.id:current?.packageID);
+   const result=await action(trade,kind,kind==="approve"?review?.id:current?.packageID,({exitStage})=>{
+    if(version===selection.current&&exitStage)setActivity(exitStage);
+   });
    if(version!==selection.current)return;
    if(result.trade)onTrade(result.trade);
    if(kind==="review"){
@@ -101,25 +115,30 @@ function BitcoinDisputeExecution({trade,state,action,onTrade}:{trade:Trade;state
     setError(`Arket couldn’t verify your backup${service}. ${next} If this continues, check Settings → Recovery & access.`);
    }else setError(exitError(reason));
   }
-  finally{if(version===selection.current)setBusy(false);}
+  finally{if(version===selection.current)setActivity("");}
  }
  return <><div className="form-stack">
-  {!current?.packageID&&<p>{selected?"You chose a unilateral exit.":"Choosing a unilateral exit locks in this payout method."} You’ll see the network fees before you approve the payout.</p>}
-  {!current?.packageID&&<Button variant="primary" disabled={busy} onClick={()=>void run("review")}>{busy?"Checking payout…":selected?"Resume fee review":"Choose unilateral exit and review fees"}</Button>}
-  {current?.stage&&((busy&&current.phase==="preparing")||current.phase==="ready")&&<p role="status">{current.stage}</p>}
-  {current?.packageID&&<Button variant="primary" disabled={busy} onClick={()=>void run("handoff")}>Resume sending payout</Button>}
-  {error&&!open&&<Notice tone="danger">{error}</Notice>}
+  {!current?.packageID&&<p>{selected?"You chose a unilateral exit.":"Choosing a unilateral exit locks in this payout method."} You pay the network fees separately. You’ll review them before approving the payout.</p>}
+  {!current?.packageID&&<Notice title="How long will it take?">Moving escrow on-chain can take hours. {escrowWait(d.delay)}</Notice>}
+  {busy&&!dialogOpen&&<ExitActivity message={activity}/>}
+  {!busy&&!current?.packageID&&<Button variant="primary" onClick={()=>void run("review")}>{selected?"Resume fee review":"Choose unilateral exit and review fees"}</Button>}
+  {!busy&&current?.packageID&&<>
+   <p role="status">Your signed payout is saved. Continue sending it to the coordinator.</p>
+   <Button variant="primary" onClick={()=>void run("handoff")}>Resume sending payout</Button>
+  </>}
+  {error&&!dialogOpen&&<Notice tone="danger">{error}</Notice>}
  </div>
  <Dialog open={open&&!!funding} title="Fund unilateral exit" onClose={()=>{if(!busy)setOpen(false);}}
-  footer={<div className="action-row">
-   <Button disabled={busy} onClick={()=>setOpen(false)}>Back</Button>
-   <Button variant="primary" disabled={busy} onClick={()=>void run("review")}>{busy?"Checking funding…":"Check funding"}</Button>
+  footer={busy?<ExitActivity message={activity}/>:<div className="action-row">
+   <Button onClick={()=>setOpen(false)}>Back</Button>
+   <Button variant="primary" onClick={()=>void run("review")}>Check funding</Button>
   </div>}>
-  {error?<Notice tone="danger">{error}</Notice>:funding&&<FundingInstructions funding={funding} unchanged={unchanged}/>}
+  {error?<Notice tone="danger">{error}</Notice>:funding&&<FundingInstructions funding={funding} unchanged={unchanged} delay={d.delay}/>}
  </Dialog>
  <Dialog open={open&&!!review} title="Review unilateral exit" onClose={()=>{if(!busy)setOpen(false);}}
-  footer={<div className="action-row"><Button disabled={busy} onClick={()=>setOpen(false)}>Back</Button><Button variant="primary" disabled={busy||!review} onClick={()=>void run("approve")}>{busy?"Sending approved payout…":"Approve and send to coordinator"}</Button></div>}>
+  footer={busy?<ExitActivity message={activity}/>:<div className="action-row"><Button onClick={()=>setOpen(false)}>Back</Button><Button variant="primary" disabled={!review} onClick={()=>void run("approve")}>Approve and send to coordinator</Button></div>}>
   {review&&<div className="form-stack">
+   <ExitPlan steps={review.steps} delay={d.delay}/>
    {executor&&<TradeSigningReview trade={trade} action="bitcoin_ruling" actor={participant(trade,executor).actor}/>}
    <dl className="value-list">
    {!executor&&review.awards.map(award=><div key={award.owner}><dt>{award.owner==="arbiter"?"Platform dispute fee":`${award.owner==="buyer"?"Buyer":"Seller"} receives`}</dt><dd>{award.sats.toLocaleString()} sats</dd></div>)}

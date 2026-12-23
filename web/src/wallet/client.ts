@@ -522,7 +522,8 @@ export const wallet = {
   conversion:(action:"review"|"send"|"cancel"|"inspect",id?:string)=>rpc({method:"conversion",action,id}),
   withdrawal:(command:Omit<Extract<WalletCommand,{method:"withdrawal"}>,"method">)=>rpc({method:"withdrawal",...command}),
   escrowRenewal:(trade:import("../protocol").Trade,reviewID?:string)=>rpc({method:"escrowRenewal",trade,reviewID}),
-  bitcoinRecovery:(action:"review"|"quote"|"prepare"|"sponsor"|"execute"|"stop",relays:string[],outpoint?:string,maxFee?:string,parent?:string,sponsorships?:string[])=>rpc({method:"bitcoinRecovery",action,relays,outpoint,maxFee,parent,sponsorships}),
+  bitcoinRecovery:(action:"review"|"quote"|"prepare"|"sponsor"|"execute"|"stop",relays:string[],outpoint?:string,maxFee?:string,parent?:string,sponsorships?:string[],display?:(reply:WalletReply)=>void)=>
+    send({method:"bitcoinRecovery",action,relays,outpoint,maxFee,parent,sponsorships},[],display),
   prepareExits: () => rpc({ method: "prepareExits" }),
   send: (address:string,amount:string) => rpc({method:"send",address,amount}),
   checkPayment: (id:string) => rpc({method:"checkPayment",id}),
@@ -549,7 +550,8 @@ export const wallet = {
     return chatSaved;
   },
   tradeObserved:(trade:import("../protocol").Trade)=>send({method:"tradeObserved",trade}),
-  bitcoinDispute:(trade:import("../protocol").Trade,action:"review"|"approve"|"handoff",id?:string)=>rpc({method:"bitcoinDispute",trade,action,id}),
+  bitcoinDispute:(trade:import("../protocol").Trade,action:"review"|"approve"|"handoff",id?:string,display?:(reply:WalletReply)=>void)=>
+    send({method:"bitcoinDispute",trade,action,id},[],display),
   async exportExits(relays: string[]) {
     const { exitExport } = await rpc({ method: "exportExits", relays });
     if(!exitExport)throw new Error("Recovery download is unavailable.");

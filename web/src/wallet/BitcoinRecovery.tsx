@@ -1,6 +1,8 @@
 import { useState, useRef, useLayoutEffect, useEffect } from "react";
 import { CHAIN } from "../deployment";
 import { wallet } from "./client";
+import { ExitActivity } from "./ExitActivity";
+import { exitDuration } from "./exit-timing";
 import type { WalletState } from "./types";
 import { sats } from "../protocol";
 import { Button, Disclosure, Field, Notice, Section } from "../ui/controls";
@@ -39,11 +41,12 @@ export function BitcoinRecovery({
     [maxFee, setMaxFee] = useState("10000");
   const [feeAction,setFeeAction]=useState<"execute"|"sponsor">();
   const [activity,setActivity]=useState("");
+  const busy = !!activity;
   const [parent, setParent] = useState("");
   const [approved, setApproved] = useState(false),
-    [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const selection = useRef<HTMLSelectElement>(null),
+    activityRegion = useRef<HTMLDivElement>(null),
     focusReview = useRef(false);
   const current = useRef(state.sessionActor),
     live = useRef(true);
@@ -55,7 +58,12 @@ export function BitcoinRecovery({
     [],
   );
   useLayoutEffect(() => {
-    if (busy || !focusReview.current) return;
+    if (busy) {
+      if (activityRegion.current?.getClientRects().length)
+        activityRegion.current.scrollIntoView({ block: "nearest", behavior: "instant" });
+      return;
+    }
+    if (!focusReview.current) return;
     focusReview.current = false;
     if (!selection.current?.getClientRects().length) return;
     selection.current.focus({ preventScroll: true });
@@ -76,6 +84,11 @@ export function BitcoinRecovery({
   const ordinary = output?.kind === "exit";
   const active = recovery?.outpoint === output?.outpoint;
   const transactions = active ? recovery?.transactions ?? [] : [];
+  const finalPaymentSent = transactions.some(tx => tx.txid === output?.sweepTxid);
+  const delay = output?.sweepDelay;
+  const wait = delay?.type === "blocks"
+    ? `${delay.value} Bitcoin ${delay.value === 1 ? "block" : "blocks"}`
+    : `about ${exitDuration(delay?.value ?? CHAIN.exitDelay)}`;
   const pendingTransactions = transactions.filter(tx=>tx.status==="broadcast");
   const confirmedTransactions = transactions.filter(tx=>tx.status==="confirmed");
   const transactionURL = CHAIN.bitcoinURL.replace(/\/api$/, "")+"/tx/";
@@ -105,13 +118,12 @@ export function BitcoinRecovery({
     action: "quote" | "review" | "prepare" | "sponsor" | "execute" | "stop", quoteParent?:string,
   ) {
     const session = state.sessionActor;
-    setActivity(action==="quote"?"Checking the remaining transactions and their fees…":"Checking saved unilateral exit records…");
+    setActivity(action==="stop" ? "Pausing unilateral exit…" : "Preparing to check your wallet…");
     const isCurrent = () => live.current && current.current === session;
     focusReview.current = (action === "review" && !reviewFunds);
     if (output) setSelected(output.outpoint);
     if (action === "prepare" || action === "execute") setReviewFunds(true);
     if (action === "execute" && output) setAttempted(output.outpoint);
-    setBusy(true);
     setError("");
     if (
       action === "review" ||
@@ -129,13 +141,14 @@ export function BitcoinRecovery({
             ? parent
             : output?.feeParents?.[0],
           output?.sponsorships?.map((value) => value.child),
+          ({exitStage}) => { if (exitStage && isCurrent()) setActivity(exitStage); },
         );
       return isCurrent();
     } catch (e) {
       if (isCurrent())
         setError(e instanceof Error ? e.message : "Unilateral exit paused.");
     } finally {
-      if (isCurrent()) setBusy(false);
+      if (isCurrent()) setActivity("");
     }
   }
   const toolsPanel = (<>
@@ -174,12 +187,11 @@ export function BitcoinRecovery({
       label="Unilateral exit"
       description={recovery ? undefined : "Move your Ark funds to a Bitcoin address controlled by your recovery phrase."}
     >
-      {(!recovery || (ordinary && !running && !completed)) && <p className="caption">
-        Allow time for several Bitcoin transactions to confirm, then a required waiting period.
-        On {CHAIN.sdk==="bitcoin" ? "mainnet this delay is normally about 7 days" : "Mutinynet this delay is normally about 35 minutes"} for a standard wallet exit.
-        It starts after the transaction creating your output confirms. Your final payment also needs a confirmation.
+      {(!recovery || (ordinary && !running && !completed && !output.blocked)) && <p className="caption">
+        An exit can take a long time. Bitcoin may need to confirm several earlier transactions.
+        The {delay ? "required" : "standard"} wait of <strong>{wait}</strong> starts when Bitcoin confirms the transaction that locks your funds.
+        Your wallet can then send the final payment, which also needs confirmation.
       </p>}
-      {ordinary && <p className="caption">{completed ? "Recovery complete" : choosing ? "Step 1 of 3 · Choose funds" : running ? "Step 3 of 3 · Bitcoin confirmation" : "Step 2 of 3 · Network fees"}</p>}
       {fundingNeeded && recovery && (
         <div className="recovery-funding" role="region" aria-label="Recovery network fee">
           <h3>{recovery.feeBalance?.pending ? "Waiting for your fee payment" : "Add Bitcoin for the network fee"}</h3>
@@ -206,17 +218,14 @@ export function BitcoinRecovery({
         </div>
       )}
       {!recovery && !busy && toolsPanel}
-      {busy && (
-        <p className="loading-status" role="status">
-          {activity}
-        </p>
-      )}
+      {busy && <div ref={activityRegion}><ExitActivity message={activity}/></div>}
       {recovery?.feeBalance?.pendingTxids?.map(txid=><p key={txid}><a href={CHAIN.bitcoinURL.replace(/\/api$/,"")+"/tx/"+txid} target="_blank" rel="noreferrer">Fee deposit awaiting confirmation · {txid.slice(0,10)}…</a></p>)}
-      {active && recovery?.phase==="waiting" && output && <p><a href={CHAIN.bitcoinURL.replace(/\/api$/,"")+"/tx/"+output.outpoint.split(":")[0]} target="_blank" rel="noreferrer">View the transaction that starts the Bitcoin waiting period</a></p>}
 
       {feeAction && recovery?.quote && ordinary && active && <div className="recovery-funding" role="region" aria-label="Approve Bitcoin fees">
         <h3>Approve Bitcoin fees</h3>
-        <p>Up to <strong>{sats(String(recovery.quote.remaining))} sats</strong> in new fees for {recovery.quote.count} remaining fee-paying transactions at {recovery.feeRate} sat/vB.</p>
+        {recovery.quote.count > 0
+          ? <p>Up to <strong>{sats(String(recovery.quote.remaining))} sats</strong> in new fees for {recovery.quote.count} earlier {recovery.quote.count === 1 ? "transaction" : "transactions"} at {recovery.feeRate} sat/vB.</p>
+          : <p>This estimate includes no new fees for earlier transactions.</p>}
         {!!recovery.quote.retained && <p>Previously allocated fees: {sats(String(recovery.quote.retained))} sats.</p>}
         <p>The final payment has a fixed fee of {output.sweepFee} sats, already deducted from the amount you receive.</p>
         {recovery.feeBalance && recovery.quote.count>0 && recovery.quote.remaining+546>recovery.feeBalance.confirmed && <>
@@ -234,9 +243,16 @@ export function BitcoinRecovery({
             </div>
           </dl>}
           {!ordinary && <p className="caption">Saved Bitcoin outputs are recovery records and may include funds already spent.</p>}
-          {!fundingNeeded && !choosing && !output?.blocked && <p role="status">{completed ? "Recovery complete. Bitcoin confirmed your payment." :
+          {ordinary && !fundingNeeded && <h3>{completed ? "Bitcoin received"
+            : choosing ? "Which funds do you want to recover?"
+            : !running ? "Review your payment"
+            : recovery.phase === "waiting" ? "Waiting to send your final payment"
+            : finalPaymentSent ? "Confirming your final payment"
+            : "Checking earlier Bitcoin transactions"}</h3>}
+          {!busy && !fundingNeeded && !choosing && !output?.blocked && <p role="status">{completed ? "Recovery complete. Bitcoin confirmed your payment." :
             ordinary && active && recovery.phase === "paused" ? "Recovery paused. Previously sent transactions remain on Bitcoin." :
             ordinary && recovery.stage === "Review the saved output and additional Bitcoin fee budget." ? (resume ? "Your saved recovery is ready to continue." : "Review the destination before continuing.") : recovery.stage}</p>}
+          {active && recovery.phase === "waiting" && output && <p><a href={transactionURL+output.outpoint.split(":")[0]} target="_blank" rel="noreferrer">View the transaction that starts the Bitcoin waiting period</a></p>}
           {(!ordinary || choosing) && (groups.length > 1 || (!ordinary && groups.length > 0)) && (
             <Field label="Recovery purpose">
               <select
@@ -270,7 +286,6 @@ export function BitcoinRecovery({
           )}
           {output && (
             <>
-              {ordinary && !fundingNeeded && <h3>{completed ? "Bitcoin received" : choosing ? "Which funds do you want to recover?" : running ? (recovery.phase==="waiting" ? "Waiting for the Bitcoin delay" : "Your wallet is working through the exit") : "Review your payment"}</h3>}
               {(!ordinary || choosing) && <Field label="Saved Bitcoin output">
                 <select
                   ref={selection}
@@ -507,7 +522,9 @@ export function BitcoinRecovery({
               )}
             </>
           )}
-          {ordinary && running && recovery.phase!=="waiting" && <p>Keep this wallet open. It will continue automatically as Bitcoin confirms each transaction.</p>}
+          {ordinary && running && recovery.phase !== "waiting" && !finalPaymentSent &&
+            <p>Confirmations can take a long time. The wait of {wait} starts when Bitcoin confirms the transaction that locks your funds.</p>}
+          {ordinary && running && <p>Keep this wallet open to continue automatically. You can pause and resume later{recovery.phase==="waiting"?" without restarting the wait":""}.</p>}
           {running && (
             <Button disabled={busy} onClick={() => void run("stop")}>
               Pause unilateral exit

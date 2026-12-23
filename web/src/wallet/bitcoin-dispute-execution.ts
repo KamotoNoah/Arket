@@ -15,7 +15,7 @@ import {bitcoinPreparation, packageIDFor, type BitcoinDisputePreparation, feeRec
 
 import {prepareExitFees,type ExitFundingSession,type ExitFunding} from "./bitcoin-exit-funding";
 
-type DisputeSession={keys:WalletKeys;trade:Trade;intents:{getLockedVtxoOutpoints:FinancialLocks};current:()=>void};
+type DisputeSession={keys:WalletKeys;trade:Trade;intents:{getLockedVtxoOutpoints:FinancialLocks};current:()=>void;onStage?:(message:string)=>void};
 async function disputeInputReservations(o:DisputeSession,ancestors:ReadonlySet<string>){
  const operations=await localFinancialReservations(o.keys.accountID,o.keys.recovery);o.current();
  const d=details(o.trade);
@@ -43,10 +43,10 @@ async function disputeInputReservations(o:DisputeSession,ancestors:ReadonlySet<s
  const latest=await localFinancialReservations(o.keys.accountID,o.keys.recovery);o.current();
  return [...locked,...reservedInputs(latest,exception(latest)===except?except:undefined)];
 }
-export type BitcoinDisputeReview={id:string;feeSats:number;ancestorFeeSats:number;totalFeeSats:number;feeRate:number;feeAddress:string;awards:{owner:string;sats:number}[]};
+export type BitcoinDisputeReview={id:string;steps:number;feeSats:number;ancestorFeeSats:number;totalFeeSats:number;feeRate:number;feeAddress:string;awards:{owner:string;sats:number}[]};
 const preparationReview=(p:BitcoinDisputePreparation,id:string):BitcoinDisputeReview=>{
  const awards=payouts(p.trade);
- return {id,feeSats:p.feeSats,ancestorFeeSats:p.ancestors.feeSats,totalFeeSats:bitcoinExitTotal(p.feeSats,p.ancestors.feeSats),feeRate:p.feeRate,feeAddress:p.feeAddress,
+ return {id,steps:p.standaloneRoots.length+p.ancestors.children.length+1,feeSats:p.feeSats,ancestorFeeSats:p.ancestors.feeSats,totalFeeSats:bitcoinExitTotal(p.feeSats,p.ancestors.feeSats),feeRate:p.feeRate,feeAddress:p.feeAddress,
   awards:(["buyer","seller","arbiter"] as const).map(owner=>({owner,sats:Number(awards.find(out=>(out.owner??"arbiter")===owner)?.amount??0n)}))};
 };
 type CheckpointSession={keys:WalletKeys;replicas:RecoveryReplicas;current:()=>void};
@@ -80,8 +80,12 @@ export async function prepareBitcoinDispute(o:ExitFundingSession&{trade:Trade;ma
  o.current();
  const retained=await retainedPreparation(o.keys,o.trade);o.current();
  if(retained){
+  o.onStage?.("Checking your saved fee plan…");
   await reviewedAncestors(o.keys,retained.p);o.current();
-  if(retained.saved.pending)await checkpointRecovery(o.keys.accountID,retained.saved,o,o.abort.signal);
+  if(retained.saved.pending){
+   o.onStage?.("Backing up your fee plan…");
+   await checkpointRecovery(o.keys.accountID,retained.saved,o,o.abort.signal);
+  }
   return preparationReview(retained.p,retained.id);
  }
  const trade=o.trade,d=details(trade);
@@ -109,6 +113,7 @@ export async function prepareBitcoinDispute(o:ExitFundingSession&{trade:Trade;ma
  if(plan.funding)return {funding:plan.funding};
  const {ancestors,standaloneRoots,payout}=plan;
  const p:BitcoinDisputePreparation={trade:checkpointTrade(trade),parent:parentPSBT,...payout,materials,ancestors,standaloneRoots};
+ o.onStage?.("Backing up your fee plan…");
  const id=recoveryDigest(p);
  const saved=await queueRecovery(account,key,entity,{kind:"bitcoin-dispute-preparation",id,preparation:p},false,o.current);
  await checkpointRecovery(o.keys.accountID,saved,o,o.abort.signal);
@@ -116,6 +121,7 @@ export async function prepareBitcoinDispute(o:ExitFundingSession&{trade:Trade;ma
 }
 
 export async function approveBitcoinDispute(o:DisputeSession&{id:string;replicas:RecoveryReplicas;provider:OnchainProvider;commands:ReturnType<typeof tradeCommands>}){
+ o.onStage?.("Rechecking the payout and network fees…");
  const retained=await retainedPreparation(o.keys,o.trade);o.current();
  if(!retained||retained.id!==o.id)throw new Error("Bitcoin fee review changed. Open the exact saved review before approval.");
  const {p,saved,signed,id}=retained;
@@ -123,6 +129,7 @@ export async function approveBitcoinDispute(o:DisputeSession&{id:string;replicas
  const reviewed=await reviewedAncestors(o.keys,p);o.current();
  const {allTransactions:transactions,ancestors}=orderExitGroups(reviewed,{parent:financialPSBT(p.parent).hex,child:p.child});
  const rate=await o.provider.getFeeRate();if(typeof rate!=="number"||!Number.isFinite(rate)||rate<1||rate>p.feeRate)throw new Error("Bitcoin fees changed or are unavailable. The saved payment was not replaced.");o.current();
+ o.onStage?.("Saving your approval and verifying backups…");
  await checkpointRecovery(o.keys.accountID,saved,o);
  if(signed)await checkpointRecovery(o.keys.accountID,signed,o);
  else{
@@ -138,12 +145,18 @@ export async function approveBitcoinDispute(o:DisputeSession&{id:string;replicas
  if(reserved.some(point=>inputs.has(`${point.txid}:${point.vout}`)))throw new Error("Bitcoin payment inputs are reserved by another saved operation.");
  await checkRetainedBitcoinInputs(o.keys.accountID,o.keys.recovery,p.feeAddress,transactions);o.current();
  const proposal={generation:details(p.trade).generation,ruling:rulingDigest(details(p.trade).ruling!),parent:peer,child:p.child,feeSats:p.feeSats,feeRate:p.feeRate,feeAddress:p.feeAddress,feeRoots:p.feeRoots,ancestors:p.ancestors};
- const trade=details(o.trade).bitcoin?o.trade:await o.commands.post(o.trade,"bitcoin",{bitcoin:proposal});o.current();
+ let trade=o.trade;
+ if(!details(trade).bitcoin){
+  o.onStage?.("Waiting for the coordinator’s signature…");
+  trade=await o.commands.post(trade,"bitcoin",{bitcoin:proposal});
+ }
+ o.current();
  const authorization=verifyBitcoinAuthorization(trade);
  if(!authorization||authorization.child!==p.child||authorization.ruling!==proposal.ruling||authorization.feeSats!==p.feeSats||authorization.feeRate!==p.feeRate||authorization.feeAddress!==p.feeAddress||!sameRecoveryValue(authorization.ancestors,p.ancestors)||hex(financialPSBT(authorization.parent).unsignedTx)!==hex(financialPSBT(p.parent).unsignedTx))throw new Error("Bitcoin signing reply differs from the exact approved payment.");
  const parent=financialPSBT(authorization.parent);parent.finalize();
  const value:BitcoinDisputePackage={format:"arket.bitcoin-dispute.v1",trade:trade.id,generation:proposal.generation,ruling:proposal.ruling,parent:parent.hex,child:p.child,feeSats:p.feeSats,feeRate:p.feeRate,feeAddress:p.feeAddress,materials:p.materials,feeRoots:p.feeRoots,feeConsent:{actor:tradeIdentity(o.keys,trade.id).actor,signature:""}};
  value.feeConsent.signature=signTrade(bitcoinDisputeFeeBytes(value),o.keys,trade.id);
+ o.onStage?.("Verifying and backing up the signed payout…");
  await checkpointBitcoinOutcome(o,trade,value);
  return {trade,value,id:recoveryDigest(value)};
 }

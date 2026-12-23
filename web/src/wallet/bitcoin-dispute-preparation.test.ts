@@ -555,11 +555,18 @@ test("handoff contains the exact approved ancestor packages and rejects a reserv
  const f=await fixture(true),{deposit}=feeDeposits(f);
  try{
   const funding=await expectFunding(f.o),source=deposit(funding.topUp);
-  const review=await expectReview(f.o),approved=await approveBitcoinDispute({...f.o,id:review.id,commands:f.transport});
+  const activity:string[]=[];
+  const review=await expectReview({...f.o,onStage:message=>activity.push(message)});
+  assert.ok(activity.includes(`Preparing fees for transaction ${review.steps} of ${review.steps}…`));
+  assert.equal(activity.at(-1),"Backing up your fee plan…");
+  assert.equal(f.broadcasts.length,0);
+  const approved=await approveBitcoinDispute({...f.o,id:review.id,commands:f.transport});
   const trade=approved.trade,value=approved.value,expected=details(trade).bitcoin!.ancestors.children;
   const commands={post:async(_trade:Trade,action:string,payload:{bitcoinHandoff:{operation:string;groups:{parent:string;child:string}[]}})=>{
    assert.equal(action,"handoff_bitcoin");const plan=payload.bitcoinHandoff;
    assert.equal(plan.operation,raw(value.parent).id);
+   assert.equal(funding.steps,plan.groups.length);
+   assert.equal(review.steps,plan.groups.length);
    assert.deepEqual(plan.groups.at(-1),{parent:value.parent,child:value.child});
    assert.deepEqual(plan.groups.slice(0,-1).map(g=>raw(g.child).id),expected);
    const d=details(trade);d.bitcoin!.handoff="aa".repeat(32);return {...trade,details:JSON.stringify(d)};

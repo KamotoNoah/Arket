@@ -494,7 +494,7 @@ export async function prepareFeeSponsorship(o:Options,parentID:string){
 // One exact review for an exceptional multi-package recovery. Only fee
 // CONSTRUCTION may read authenticated future prevouts from the saved graph.
 // Execution always uses the original live provider and its spend/maturity checks.
-export async function exitFeeParents(o:Omit<Options,"material">,items:ExitMaterial[],retained:ReadonlyMap<string,BitcoinBroadcast>){
+export async function exitFeeParents(o:Omit<Options,"material">,items:ExitMaterial[],retained:ReadonlyMap<string,BitcoinBroadcast>,onStage?:(message:string)=>void){
  if(!items.length||items.length>3)throw new Error("Select at most three exact saved inputs and an explicit total fee limit.");
  const known=new Map<string,Transaction>(),parents=new Map<string,ExitMaterial>();
  // Only this construction pass shares status observations. Only a provider
@@ -561,7 +561,8 @@ export async function exitFeeParents(o:Omit<Options,"material">,items:ExitMateri
  }
  for(const id of parents.keys())add(id);
  const needed:typeof ordered=[],unfunded=new Set<string>();
- for(const item of ordered){
+ for(const [index,item] of ordered.entries()){
+  onStage?.(`Checking escrow transaction ${index+1} of ${ordered.length}…`);
   const tx=item.parent;
   if(!retained.has(tx.id)&&await status(tx.id))continue;
   const prevouts:Record<string,string>={};
@@ -790,7 +791,7 @@ export function savedBitcoinOutput(material: ExitMaterial, kind: string, sponsor
   const savedFees = sponsorships.filter(value => value.outpoint === material.outpoint);
   const packageID = savedFees.length ? packageIDFor(material) : undefined;
   return {
-    outpoint: material.outpoint, kind, value: material.value, sweepFee, sweepAddress, sweepTxid:sweep?.txid,
+    outpoint: material.outpoint, kind, value: material.value, sweepFee, sweepAddress, sweepTxid:sweep?.txid, sweepDelay:sweep?.delay,
     feeParents: feeSponsorshipParents(material, steps),
     sponsorships: savedFees.filter(value => value.packageID === packageID),
   };

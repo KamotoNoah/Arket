@@ -66,3 +66,13 @@ If **Fund unilateral exit** appears, check **Total network fees** for the cost o
 Send the minimum in **one payment** to the Bitcoin address shown. Wait for confirmation before choosing **Check funding**. Further confirmations and waiting periods can delay the payout.
 
 If the review stops, reopen the trade and choose **Resume fee review**. Check the amounts and fees before choosing **Approve and send to coordinator**. Keep Arket open until the coordinator confirms receipt.
+
+## How long does the payout take?
+
+After the coordinator confirms receipt, you can close Arket. Reopen the trade to see the current step.
+
+1. **Move escrow on-chain.** Each step confirms a transaction and, when needed, a separate transaction that pays its fee. Earlier steps can take hours.
+2. **Wait for escrow.** The required delay starts once both escrow outputs confirm. It’s about seven days on mainnet. Time spent waiting for earlier steps is extra.
+3. **Pay the ruling.** The last step sends the approved amounts and waits for confirmation.
+
+If fees rise above the rate you approved, the coordinator waits for lower fees. If you see **Exit paused**, a transaction needed for this exit may no longer work. Keep your trade ID and the transaction link for review. Sending more money won’t fix a spent input.

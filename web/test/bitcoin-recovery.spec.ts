@@ -21,14 +21,17 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
  const routes=async(context:typeof first)=>{await context.route("https://**",route=>route.abort());await context.route("https://mempool.mutinynet.arkade.sh/api/**",async route=>{const response=await fetch(f.bitcoinURL+new URL(route.request().url()).pathname.replace(/^\/api/,""),{method:route.request().method(),body:route.request().postData()??undefined});await route.fulfill({status:response.status,body:await response.text(),contentType:response.headers.get("content-type")??"text/plain",headers:{"Access-Control-Allow-Origin":"*"}});});};
  try{
   await routes(first);
-  if(mode==="review navigation")await first.addInitScript(()=>{
+  if(mode==="review navigation"||mode==="maturity")await first.addInitScript((holdQuote:boolean)=>{
     const app=window as typeof window&{armReview:()=>void;reviewHeld:boolean;releaseReview:()=>void},Native=Worker;
     let armed=false,held:unknown,worker:Worker;
     app.armReview=()=>{armed=true;};app.releaseReview=()=>{worker.dispatchEvent(new MessageEvent("message",{data:held}));};
-    window.Worker=class extends Native{constructor(url:string|URL,options?:WorkerOptions){super(url,options);worker=this;
-      this.addEventListener("message",event=>{if(armed&&event.data.id&&event.data.result?.state?.bitcoinRecovery){armed=false;held=event.data;app.reviewHeld=true;event.stopImmediatePropagation();}},{capture:true});
+    window.Worker=class extends Native{constructor(url:string|URL,options?:WorkerOptions){super(url,options);
+      this.addEventListener("message",event=>{
+        const review=event.data.result?.state?.bitcoinRecovery;
+        if(armed&&event.data.id&&review&&(!holdQuote||review.quote)){armed=false;worker=this;held=event.data;app.reviewHeld=true;event.stopImmediatePropagation();}
+      },{capture:true});
     }};
-  });
+  },mode==="maturity");
   let page=await first.newPage();await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
   await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable exit access",exact:true}).click();await connectWallet(page);
   await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
@@ -80,6 +83,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
   await recovery.getByRole("button",{name:"Review unilateral exit",exact:true}).click();
   if(mode==="review navigation"){
     await expect.poll(()=>page.evaluate(()=>(window as typeof window&{reviewHeld:boolean}).reviewHeld)).toBe(true);
+    await expect(recovery.getByRole("status").filter({hasText:"Checking your balance for network fees…"})).toBeVisible();
     const bitcoin=f.calls.bitcoin;
     await navigate(page,"Market");const main=page.getByRole("main",{name:"Market",exact:true});await expect(main).toBeFocused();const scroll=await page.evaluate(()=>scrollY);
     await page.evaluate(()=>(window as typeof window&{releaseReview:()=>void}).releaseReview());
@@ -98,6 +102,10 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
    expect(f.calls.bitcoinBroadcast).toBe(0);return;
   }
   await recovery.getByRole("button",{name:"Continue",exact:true}).click();
+  if(mode==="maturity"){
+   await expect(recovery.getByText(/The required wait of about \d+ minutes starts when Bitcoin confirms the transaction that locks your funds/)).toBeVisible();
+   await page.evaluate(()=>(window as typeof window&{armReview:()=>void}).armReview());
+  }
   if(mode==="already spent")f.spendBitcoin(point);
   if(mode==="provider outage")f.bitcoinOutage(true);
   if(mode==="lost broadcast reply"||mode==="unpublished root reply")f.loseBitcoinReply();
@@ -106,6 +114,15 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
   const started=performance.now(),bitcoinRequests=f.calls.bitcoin;
   const relayReads=a.reads.length+b.reads.length,publications=[a.writes.length,b.writes.length];
   await recovery.getByRole("button",{name:"Start unilateral exit",exact:true}).click();
+  if(mode==="maturity"){
+   await expect.poll(()=>page.evaluate(()=>(window as typeof window&{reviewHeld:boolean}).reviewHeld)).toBe(true);
+   const activity=recovery.getByRole("status").filter({hasText:"Checking earlier transactions and calculating their fees…"});
+   await expect(activity).toBeVisible();
+   await expect(activity).toBeInViewport();
+   await expect(recovery.getByRole("button",{name:"Start unilateral exit",exact:true})).toBeDisabled();
+   expect(f.calls.bitcoinBroadcast).toBe(0);
+   await page.evaluate(()=>(window as typeof window&{releaseReview:()=>void}).releaseReview());
+  }
   if(mode==="already spent"){
    await expect(recovery.getByRole("alert")).toContainText(/spent/i);
    await expect(recovery.getByRole("button",{name:"Approve and continue",exact:true})).toHaveCount(0);
@@ -116,10 +133,14 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
   await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   }
   if(mode==="maturity"){
-   await expect(recovery.getByText(/Waiting for Bitcoin’s required delay/)).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);f.maturity(Math.floor(Date.now()/1000)+4096);
+   await expect(recovery.getByRole("heading",{name:"Waiting to send your final payment"})).toBeVisible();
+   await expect(recovery.getByText(/Waiting for Bitcoin’s required delay\. About \d+ minutes left\./)).toBeVisible();
+   await expect(recovery.getByText(/pause and resume later/)).toBeVisible();
+   expect(f.calls.bitcoinBroadcast).toBe(0);f.maturity(Math.floor(Date.now()/1000)+4096);
   }
   if(mode==="provider outage"){
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);f.bitcoinOutage(false);
+   await expect(recovery.locator(".loading-status")).toHaveCount(0);
    await recovery.getByRole("button",{name:"Start unilateral exit",exact:true}).click();
   await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   }

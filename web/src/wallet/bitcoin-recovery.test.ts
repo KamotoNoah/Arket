@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {OnchainWallet,SingleKey,Transaction,type OnchainProvider} from "@arkade-os/sdk";
 import {generateSecretKey} from "nostr-tools/pure";
-import {settledArkIssue,sweepSpendIssue,bitcoinRecoveryProvider,executeSavedExit,prepareFeeSponsorship,feeChild} from "./bitcoin-recovery";
+import {settledArkIssue,sweepSpendIssue,bitcoinRecoveryProvider,executeSavedExit,prepareFeeSponsorship,feeChild,savedBitcoinOutput} from "./bitcoin-recovery";
 import {validateBitcoinRecords} from "./bitcoin-journal";
 import {arkOnly} from "./ark";
 import {hex} from "../protocol";
@@ -112,6 +112,7 @@ test("handover after fee backup prevents broadcast and a reload cannot reset the
 });
 test("ordinary saved sweep waits for CSV, resumes exact bytes and rejects spent outputs and provider outages",async()=>{
  const f=await fixture(false);try{
+  assert.deepEqual(savedBitcoinOutput(f.material,"exit").sweepDelay,{type:"seconds",value:86016});
   f.chainTime(10);const abort=new AbortController();f.events.push=event=>{if((event as {status:string}).status==="waiting_csv")abort.abort();return 1;};
   await assert.rejects(f.run(abort));assert.equal(f.broadcasts.length,0);
   f.chainTime(1_000_000);await f.run();assert.equal(f.broadcasts.length,1);await f.run();assert.equal(f.broadcasts.length,1);
