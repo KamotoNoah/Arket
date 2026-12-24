@@ -743,7 +743,18 @@ original event audience. The maker’s confirmed deposit pairing can prompt
 the taker to open Arket even if payment readiness needs the buyer’s wallet.
 The bot waits five seconds and rechecks the pairing before sending to avoid
 a stale prompt. Private arbiter replies notify the recipient without the
-message text. Ordinary trader chat stays off Telegram.
+message text. For trader chat the first message and the first after more
+than five minutes of silence notify only the other trader. Both sides reset
+the gap. The coordinator compares committed event times and drops queued
+chat alerts when the room closes. It never reads chat content to do this.
+
+For private trade alerts the bot uses only the configured HTTPS wallet origin.
+The URL fragment carries a fresh salted tag, using the same format as local
+reminders. The wallet matches it against its own trade IDs after unlock and
+opens the trade through the usual authenticated read. The optional app link
+accepts only `arket-trade://open/` and 64 lowercase hex characters. Unknown
+targets open Updates. A link cannot authorize a trade action.
+
 New offers use the committed public summary, skip
 the subscriber's own listings, and recheck availability before sending.
 The event cursor, partial fan-out position and queued messages commit together.

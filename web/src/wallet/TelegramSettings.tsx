@@ -124,7 +124,7 @@ export default function TelegramSettings() {
         {missingRule && <p role="status">Add a filter to start receiving offer alerts.</p>}
         {needsChoice && <p role="status">Choose at least one type of alert to connect.</p>}
         {linked && !preferences.trades && !preferences.offers && <p role="status">{draft ? "Save to pause all alerts." : "All alerts are paused."}</p>}
-        {!linked && <p>Arket links your account to this chat. Telegram can see short trade IDs, status changes and matching public offers. Alerts never include chat text, payment instructions or wallet keys.</p>}
+        {!linked && <p>Arket links your account to this chat. Telegram can see short trade IDs, status changes, message timing and matching public offers. Alerts never include chat text, payment instructions or wallet keys.</p>}
         {(!linked || draft) && !expired && <div className="telegram-actions">
           {linked && <Button variant="quiet" disabled={!!pending} onClick={() => {setDraft(undefined); setError("");}}>Discard changes</Button>}
           <Button variant="primary" disabled={invalid || pairing && code.length !== 6} onClick={linked || pairing ? save : createLink}>

@@ -85,6 +85,11 @@ test("Android trade sync stays private and stops with the wallet task", t => {
   assert.match(result, /<receiver android:name="org\.arket\.wallet\.TradeReminders" android:exported="false">[^]*BOOT_COMPLETED[^]*<\/receiver>/);
   assert.equal(result.match(/<receiver\b/g)?.length,1);
   assert.doesNotMatch(result, /WAKE_LOCK|SCHEDULE_EXACT_ALARM|USE_EXACT_ALARM|android:process=/);
-  assert.deepEqual([...result.matchAll(/android:scheme="([^"]+)"/g)].map(match=>match[1]),["bitcoin","lightning","ark"]);
+  const views = result.match(/<intent-filter>[^]*?<\/intent-filter>/g).filter(filter => filter.includes("android.intent.action.VIEW"));
+  const schemes = filter => [...filter.matchAll(/android:scheme="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(views.map(schemes), [["bitcoin","lightning","ark"], ["arket-trade"]]);
+  assert.doesNotMatch(views[0], /android:host|android:path/);
+  assert.match(views[1], /android.intent.category.BROWSABLE/);
+  assert.match(views[1], /android:host="open" android:pathPrefix="\/"/);
   assert.deepEqual([...result.matchAll(/android:mimeType="([^"]+)"/g)].map(match=>match[1]),["text/plain","image/png","image/jpeg","image/webp"]);
 });

@@ -14,7 +14,7 @@ For live alerts, leave Arket running and connected. On Android, look for **Liste
 
 With an active trade, Android, desktop and an open browser tab can keep checking for up to six hours after an automatic background lock. These alerts hide trade details. Locking the wallet yourself stops the checks. Your device or browser can pause them sooner.
 
-To get trade updates even when Arket is closed, connect **Settings → Telegram alerts → Trade updates**. Telegram sees a short trade ID and status. Chat text stays in Arket.
+To get trade updates even when Arket is closed, connect **Settings → Telegram alerts → Trade updates**. Tap **Open trade** to return to your wallet. Your partner’s first message and messages after more than five minutes of silence can trigger an alert. Messages from either of you restart the timer. Telegram sees a short trade ID, status and alert time. Chat text stays in Arket.
 
 Arket can remind you of saved deadlines while your wallet is locked. On Linux, keep Arket open or in the tray. Alerts can arrive late or miss changes. Check the trade before acting.
 

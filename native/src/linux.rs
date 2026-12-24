@@ -327,14 +327,41 @@ fn set_connection(
         .map_err(|_| "Could not close Connection settings.")
 }
 
+fn launch(app: &AppHandle, mut args: impl Iterator<Item = String>) {
+    let Some(raw) = args.next() else { return };
+    if args.next().is_some() {
+        return;
+    }
+    if let Some(tag) = desktop_notice::trade_link(&raw) {
+        app.state::<desktop_notice::Activation>()
+            .save(tag, std::time::Instant::now());
+        workspace::signal(app, "notice-tap");
+    } else {
+        payment_request::launch(app, &raw);
+    }
+}
+
+// Tauri replays managed arguments on request_restart(), including at Windows
+// logout. Read the real arguments once in setup, never replay a trade tap.
+fn restart_env(mut env: tauri::Env) -> tauri::Env {
+    if let [_, link] = env.args_os.as_slice() {
+        if link.to_str().and_then(desktop_notice::trade_link).is_some() {
+            env.args_os.truncate(1);
+        }
+    }
+    env
+}
+
 pub fn run() {
     use tauri_plugin_window_state::StateFlags;
     tauri::Builder::default()
+        .manage(restart_env(tauri::Env::default()))
         .manage(workspace::Workspace::default())
         .manage(payment_request::Inbox::default())
+        .manage(desktop_notice::Activation::default())
         .manage(desktop_notice::Schedule::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            payment_request::launch(app, args.into_iter().skip(1));
+            launch(app, args.into_iter().skip(1));
             workspace::focus(app);
         }))
         .plugin(
@@ -389,7 +416,7 @@ pub fn run() {
                 Err(err) => return Err(err.into()),
             }
             platform::init(app.handle());
-            payment_request::launch(
+            launch(
                 app.handle(),
                 std::env::args_os()
                     .skip(1)
@@ -424,7 +451,7 @@ pub fn run() {
             match &event {
                 RunEvent::Reopen { .. } => workspace::focus(app),
                 RunEvent::Opened { urls, .. } => {
-                    payment_request::launch(app, urls.iter().map(ToString::to_string));
+                    launch(app, urls.iter().map(ToString::to_string));
                     workspace::focus(app);
                 }
                 _ => {}
@@ -442,6 +469,19 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_does_not_replay_a_trade_link() {
+        let mut env = tauri::Env::default();
+        env.args_os = vec![
+            "arket".into(),
+            format!("arket-trade://open/{}", "c".repeat(64)).into(),
+        ];
+        let mut env = restart_env(env);
+        assert_eq!(env.args_os.len(), 1);
+        env.args_os.push("bitcoin:tb1x".into());
+        assert_eq!(restart_env(env).args_os.len(), 2);
+    }
 
     #[test]
     fn desktop_bridge_accepts_only_the_bundled_wallet_page() {

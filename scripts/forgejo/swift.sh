@@ -9,9 +9,9 @@ trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work" XDG_CACHE_HOME="$work/cache"
 
 swiftc -swift-version 5 -module-cache-path "$work/modules" \
-  Shared/PaymentInput.swift Tests/PaymentInboxTests.swift -o "$work/test-inbox"
+  Shared/PaymentInput.swift App/TradeActivation.swift Tests/PaymentInboxTests.swift -o "$work/test-inbox"
 "$work/test-inbox"
-echo "Swift payment inbox tests passed on the host"
+echo "Swift payment inbox and trade link tests passed on the host"
 
 # The relay bridge only needs Foundation, so check its C imports and reply
 # callback types on the host even when the iPhone SDK isn't installed.

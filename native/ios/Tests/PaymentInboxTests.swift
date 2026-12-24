@@ -2,7 +2,36 @@ import Foundation
 
 @main
 struct PaymentInboxTests {
+    static func tradeLinks() {
+        var activation = TradeActivation()
+        let now = ContinuousClock.now
+        let tag = String(repeating: "0123456789abcdef", count: 4)
+        let prefix = "arket-trade://open/"
+        let link = URL(string: prefix + tag)!
+        precondition(PaymentInput(link: link) == nil)
+        precondition(activation.open(link, now: now))
+        for invalid in [
+            "ARKET-TRADE://open/" + tag, "arket-trade://OPEN/" + tag,
+            "arket-trade://user@open/" + tag, "arket-trade://open:1/" + tag,
+            "bitcoin:" + tag, prefix + tag.uppercased(), prefix + tag.dropLast(),
+            prefix + tag + "0", prefix + tag + "/", prefix + tag + "?amount=1",
+            prefix + tag + "#", prefix + "%30" + tag.dropFirst(), prefix + "../open/" + tag,
+        ] {
+            precondition(!activation.open(URL(string: invalid)!))
+        }
+        precondition(activation.take(now: now + .seconds(599)) == tag)
+        precondition(activation.take() == nil)
+        precondition(activation.open(link, now: now))
+        precondition(activation.take(now: now + .seconds(600)) == nil)
+        precondition(activation.open(link, now: now))
+        activation.tap(nil)
+        precondition(activation.take() == "inbox")
+        activation.tap(tag)
+        precondition(activation.take() == tag)
+    }
+
     static func main() throws {
+        tradeLinks()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("payment-input")

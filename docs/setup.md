@@ -157,11 +157,21 @@ Up to eight filters can be saved, and overlapping matches give one alert.
 Alerts continue when the app is closed or locked. Once the maker’s deposit is
 confirmed, the taker can get a prompt to check the trade before the payment
 window opens. If the trade is already ready, the bot skips that prompt.
-A private arbiter reply also triggers an alert. Chat text stays in Arket.
+Private arbiter replies also trigger alerts. In trader chat you get an alert
+for the first incoming message that starts a conversation or follows more
+than five minutes of silence. Messages from either trader restart that clock.
+Chat text stays in Arket.
+
+Tap **Open trade** on a private trade alert. Unlock the wallet in your usual
+browser or choose **Open in Arket app** if you installed the app. If Telegram
+opens a browser without your wallet, open the link in your usual browser.
+You never need to enter a recovery phrase to follow an alert. The button
+uses the configured HTTPS wallet site, including when the operator also
+offers an onion address. Without an HTTPS site, alerts are text only.
 
 The coordinator associates
 your private Telegram chat with your account. Telegram receives short trade
-identifiers, brief status messages and matching public offer details. Check the
+identifiers, alert times, wallet links, brief status messages and matching public offer details. Check the
 current trade in Arket before acting. The bot never asks for a recovery phrase
 or takes payment instructions. Turn off both switches and save to pause.
 **Disconnect Telegram** or `/stop` removes the link and filters. Messages already

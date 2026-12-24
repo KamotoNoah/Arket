@@ -1,3 +1,4 @@
+import {createHash,randomBytes} from "node:crypto";
 import {expect,test} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview,takeOffer} from "../../scripts/live-browser";
@@ -76,7 +77,17 @@ test("the locked buyer hears about the maker's escrow before opening the payment
       Reflect.deleteProperty(document,"visibilityState");
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    await unlockWallet(taker);
+    // Follow a Telegram-style button in a new page, with no saved screen.
+    const salt=randomBytes(16).toString("hex");
+    const tag=salt+createHash("sha256").update(salt+id).digest("hex").slice(0,32);
+    await taker.close();
+    const linked=await buyer.newPage();
+    await linked.goto(new URL("/#trade/"+tag,f.url).href);
+    await expect(linked.getByRole("link",{name:"Open in Arket app"})).toHaveAttribute("href","arket-trade://open/"+tag);
+    await expect(linked.locator("[data-trade-id]")).toHaveCount(0);
+    await unlockWallet(linked,false);
+    await expect(linked.locator("[data-trade-id]")).toHaveAttribute("data-trade-id",id,{timeout:30000});
+    expect(new URL(linked.url()).hash).toBe("");
     await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
   }finally{await Promise.all([buyer.close(),seller.close()]);await f.close();}
 });

@@ -5,7 +5,7 @@ import UserNotifications
 // before there is a web page or an unlocked wallet to resolve them.
 final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     static let tapped = Notification.Name("ArketNoticeTap")
-    private static var activation: String?
+    @MainActor private static var activation = TradeActivation()
     private static let center = UNUserNotificationCenter.current()
     private static let live = "trade-update"
     private static let test = "trade-test"
@@ -28,7 +28,7 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
             defer { done() }
             guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
             let tag = response.notification.request.content.userInfo["tag"] as? String
-            Self.activation = Self.valid(tag) ? tag : "inbox"
+            Self.activation.tap(tag)
             NotificationCenter.default.post(name: Self.tapped, object: nil)
         }
     }
@@ -40,9 +40,9 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
         }
     }
 
-    private static func valid(_ tag: String?) -> Bool {
-        guard let tag, tag.utf8.count == 64 else { return false }
-        return tag.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    @MainActor static func open(_ url: URL) {
+        guard activation.open(url) else { return }
+        NotificationCenter.default.post(name: tapped, object: nil)
     }
 
     private static func content(_ kind: String, tag: String?) throws -> UNMutableNotificationContent {
@@ -51,7 +51,7 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
         message.title = text[0]
         message.body = text[1]
         message.sound = .default
-        if let tag, valid(tag) { message.userInfo = ["tag": tag] }
+        if let tag, TradeActivation.valid(tag) { message.userInfo = ["tag": tag] }
         return message
     }
 
@@ -60,7 +60,7 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
     @MainActor private static var plan: [String: [String: Any]] = [:]
 
     private static func isReminder(_ request: UNNotificationRequest) -> Bool {
-        request.trigger != nil && valid(request.content.userInfo["tag"] as? String)
+        request.trigger != nil && TradeActivation.valid(request.content.userInfo["tag"] as? String)
     }
 
     @MainActor static func reset() {
@@ -68,7 +68,7 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
         lastReset = revision
         active = false
         plan = [:]
-        activation = nil
+        activation = TradeActivation()
         center.removeAllPendingNotificationRequests()
         center.removeAllDeliveredNotifications()
     }
@@ -95,7 +95,7 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         for item in events {
-            guard let tag = item["tag"] as? String, valid(tag),
+            guard let tag = item["tag"] as? String, TradeActivation.valid(tag),
                   let kind = item["kind"] as? String,
                   ["funding_due","payment_due","statement_due","recover_due","offer_due","escrow_due","private"].contains(kind),
                   let at = item["at"] as? Int, let until = item["until"] as? Int,
@@ -133,9 +133,7 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
         guard let kind = args["kind"] as? String else { throw CocoaError(.coderInvalidValue) }
         switch kind {
         case "activation":
-            let tag = activation ?? ""
-            activation = nil
-            reply(["tag": tag], nil)
+            reply(["tag": activation.take() ?? ""], nil)
             return
         case "prepare":
             active = true

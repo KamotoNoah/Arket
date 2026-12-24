@@ -12,7 +12,7 @@ type Chat={
   preferences:TelegramPreferences;
   messages:{text:string;at:number}[];
 };
-type Inboxes=Record<TraderRole,Chat>;
+type Inboxes=Record<TraderRole,Chat>&{lastChat?:Record<string,number>};
 const defaults=():Chat=>({linked:true,preferences:{trades:true,offers:true,rules:[{side:"either",currency:"",method:""}]},messages:[]});
 export const newInboxes=():Inboxes=>({buyer:defaults(),seller:defaults()});
 
@@ -41,15 +41,20 @@ export function command(chat:Chat,request:BotCommand,at:number):Chat{
   }
 }
 
-// Only explicit transitions can send alerts. A chat write, redraw or failed
-// action is silent even if its trade still shows a reportable state.
-export type LabEvent={action:string;trade:Trade;now:number};
+// Preview alerts use the sender's role only. Chat text stays in the room.
+export type LabEvent={action:string;trade:Trade;now:number;sender?:TraderRole};
 const statuses:Record<string,string>=copy.status;
-export function deliver(boxes:Inboxes,{action,trade,now}:LabEvent,at:number):Inboxes{
+export function deliver(boxes:Inboxes,{action,trade,now,sender}:LabEvent,at:number):Inboxes{
   const maker=trade.maker_role,peer=maker==="buyer"?"seller":"buyer";
   const next={...boxes};
   function send(role:TraderRole,text:string){
     next[role]=receive(next[role],text,at);
+  }
+  if(action==="chat"){
+    if(!sender||!trade.taker||!["matched","funded","payment_sent","cancelling"].includes(trade.state))return boxes;
+    const previous=boxes.lastChat?.[trade.id];
+    next.lastChat={...boxes.lastChat,[trade.id]:at};
+    if(previous!==undefined&&at-previous<=300000)return next;
   }
   function status(event:string){
     // The preview has no private case audience. Never broadcast a reply.
@@ -59,7 +64,7 @@ export function deliver(boxes:Inboxes,{action,trade,now}:LabEvent,at:number):Inb
     const text=statuses[event+":"+trade.state]??statuses[event];
     if(!text)return;
     for(const role of [maker,peer] as const){
-      if(paired&&role===maker)continue;
+      if((paired&&role===maker)||(event==="chat"&&sender===role))continue;
       const chat=boxes[role];
       if(chat.linked&&chat.preferences.trades&&(role===maker||trade.taker))
         send(role,text.replace("{id}",trade.id.slice(-6)));
@@ -95,6 +100,6 @@ export function sceneEvent(scene:SceneID,maker:TraderRole,surface:LabSelection["
 // The lab owns its same-origin iframe. Detached previews cannot notify the
 // workspace, and the standalone product preview has no listener or transport.
 export const labEventName="arket-lab-trade";
-export function announce(action:string,trade:Trade,now:number){
-  window.frameElement?.dispatchEvent(new CustomEvent<LabEvent>(labEventName,{bubbles:true,detail:{action,trade,now}}));
+export function announce(action:string,trade:Trade,now:number,sender?:TraderRole){
+  window.frameElement?.dispatchEvent(new CustomEvent<LabEvent>(labEventName,{bubbles:true,detail:{action,trade,now,sender}}));
 }

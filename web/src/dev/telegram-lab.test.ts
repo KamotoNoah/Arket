@@ -21,6 +21,19 @@ test("lab settlement sends progress then confirmation, without turning a decline
     assert.equal(sceneEvent(scene,"buyer","room"),undefined);
 });
 
+test("only the recipient sees a chat alert after a gap of more than five minutes",()=>{
+  const event=sceneEvent("funded","seller","room")!;
+  let boxes=newInboxes();
+  function chat(sender:"seller"|"buyer",after:number){
+    boxes=deliver(boxes,{...event,action:"chat",sender},LAB_TIME+after);
+    return [boxes.buyer.messages.length,boxes.seller.messages.length];
+  }
+  assert.deepEqual(chat("seller",0),[1,0]);
+  assert.deepEqual(chat("buyer",300000),[1,0]);
+  assert.deepEqual(chat("buyer",300001),[1,0]);
+  assert.deepEqual(chat("buyer",600002),[1,1]);
+});
+
 test("a paused withdrawal asks only the maker to check the deposit return",()=>{
   const event=sceneEvent("paused","seller","room")!;
   const boxes=deliver(newInboxes(),{...event,action:"withdraw"},LAB_TIME);

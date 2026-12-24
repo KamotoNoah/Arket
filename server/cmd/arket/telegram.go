@@ -12,7 +12,7 @@ import (
 )
 
 // Credentials stay out of app configuration, process arguments and logs.
-func configuredTelegram(ctx context.Context, db *store.Store) (*telegram.Bot, error) {
+func configuredTelegram(ctx context.Context, db *store.Store, primaryOrigin string) (*telegram.Bot, error) {
 	file, username := os.Getenv("ARKET_TELEGRAM_TOKEN_FILE"), os.Getenv("ARKET_TELEGRAM_BOT_USERNAME")
 	if file == "" && username == "" {
 		return nil, nil
@@ -30,7 +30,7 @@ func configuredTelegram(ctx context.Context, db *store.Store) (*telegram.Bot, er
 	}
 	token := strings.TrimSpace(string(raw))
 	clear(raw)
-	bot, err := telegram.New(token, username)
+	bot, err := telegram.New(token, username, primaryOrigin)
 	if err != nil {
 		return nil, err
 	}

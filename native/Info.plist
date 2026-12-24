@@ -11,6 +11,13 @@
       <key>CFBundleURLSchemes</key>
       <array><string>bitcoin</string><string>lightning</string><string>ark</string></array>
     </dict>
+    <dict>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>CFBundleURLName</key><string>Arket trade</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleURLSchemes</key>
+      <array><string>arket-trade</string></array>
+    </dict>
   </array>
 </dict>
 </plist>

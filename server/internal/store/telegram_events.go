@@ -177,8 +177,8 @@ func telegramTradeMessage(shortID, action, state string) string {
 }
 
 // Use committed transitions, not a state label alone. Declining cancellation
-// can restore payment_sent without a second payment report. Chat, standing,
-// signatures and background funding writes are not status notifications.
+// can restore payment_sent without a second payment report. The chat alert
+// is fixed text. The dispatcher never reads either conversation's contents.
 func telegramStatus(action, state string) string {
 	switch action {
 	case "publish":
@@ -190,6 +190,8 @@ func telegramStatus(action, state string) string {
 		}
 	case "match":
 		return "Offer accepted. Open the trade in Arket."
+	case "chat":
+		return "New message from your trading partner."
 	case "case_reply":
 		if state == "disputed" {
 			return "The arbiter replied to you. Open Arket to read the reply."
@@ -275,10 +277,21 @@ type telegramEvent struct {
 // A listing_changed row can also signal removal or a revision to an already
 // visible listing. Only a transition into the public book is a new offer.
 // Retain ignored rows in the page so its cursor always advances.
+// For chat, events_trade_order gives the preceding trader message in either
+// direction. Even a silent reply resets the gap, across pages and restarts.
 const telegramEventsSQL = `
  SELECT e.seq,e.trade_id,e.revision::text,
-   CASE WHEN e.kind='trade_changed' OR e.action='escrow_follow_up'
+   CASE WHEN (e.kind='trade_changed' AND e.action<>'chat') OR e.action='escrow_follow_up'
         OR (e.kind='chat_changed' AND e.action='case_reply' AND cardinality(e.audience)=1)
+        OR (e.kind='chat_changed' AND e.action='chat' AND e.occurred_at IS NOT NULL
+            AND e.actor IN (t.maker,t.taker) AND e.actor=ANY(e.audience)
+            AND e.state IN ('matched','funded','payment_sent','cancelling')
+            AND e.occurred_at>coalesce((
+              SELECT prev.occurred_at+interval '5 minutes' FROM arket_v1.events prev
+              WHERE prev.trade_id=e.trade_id AND prev.seq<e.seq
+                AND prev.kind='chat_changed' AND prev.action='chat' AND prev.occurred_at IS NOT NULL
+              ORDER BY prev.seq DESC LIMIT 1
+            ),'-infinity'::timestamptz))
         THEN coalesce(e.action,'') ELSE '' END,coalesce(e.state,''),
    CASE WHEN e.kind='listing_changed' AND e.state IS DISTINCT FROM 'removed'
        AND t.state='listed' AND t.revision=e.revision
@@ -299,6 +312,7 @@ const telegramTradeRecipients = `
    JOIN arket_v1.trades t ON t.id=e.trade_id
    JOIN arket_v1.telegram_participants p ON p.trade_id=e.trade_id AND p.actor=ANY(e.audience)
    WHERE e.seq=$1 AND p.actor IN (t.maker,t.taker)
+     AND (e.action<>'chat' OR (p.actor<>e.actor AND t.state IN ('matched','funded','payment_sent','cancelling')))
      -- A taker's timeout recovery can also record complete/matched.
      AND (e.action <> 'complete' OR e.state <> 'matched' OR
        (e.actor=t.maker AND p.actor=t.taker AND t.state='matched' AND t.revision=e.revision

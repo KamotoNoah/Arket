@@ -85,8 +85,8 @@ test("notice tags are unique, scoped to a known trade and contain no IDs",()=>{
  const id="trade-one",first=noticeTag(id);
  assert.match(first,/^[a-f0-9]{64}$/);
  assert.notEqual(first,noticeTag(id));
- assert.equal(noticeTarget(first,[{id:"other"},{id}]),id);
- for(const tag of [first,id,"inbox","",first+"00"])assert.equal(noticeTarget(tag,[{id:"other"}]),undefined);
+ assert.equal(noticeTarget(first,["other",id]),id);
+ for(const tag of [first,id,"inbox","",first+"00"])assert.equal(noticeTarget(tag,["other"]),undefined);
 });
 
 test("only a currently published bonded offer schedules a private expiry reminder for the maker",()=>{

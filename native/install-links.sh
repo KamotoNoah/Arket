@@ -23,7 +23,7 @@ Exec="$dir/arket-desktop" %u
 Icon=$dir/arket-icon.png
 Terminal=false
 Categories=Finance;Office;
-MimeType=x-scheme-handler/bitcoin;x-scheme-handler/lightning;x-scheme-handler/ark;
+MimeType=x-scheme-handler/bitcoin;x-scheme-handler/lightning;x-scheme-handler/ark;x-scheme-handler/arket-trade;
 EOF
     mv -fT -- "$tmp" "$entry"
     ;;

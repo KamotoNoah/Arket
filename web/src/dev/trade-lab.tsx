@@ -100,6 +100,8 @@ function TradePreview() {
       const id=`lab-message-${rows.length}`;
       messages.set(current.id,[...rows,{id,actor:actorFor(current),text,pending:false}]);
       for(const notify of chatResults)notify({id,trade:current.id,status:"delivered"});
+      const sender=actorFor(current)===current.maker?current.maker_role:current.maker_role==="buyer"?"seller":"buyer";
+      announce("chat",current,clock,sender);
       return {id};
     },
     caseChat:async(current,after,message)=>{

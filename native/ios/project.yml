@@ -26,6 +26,8 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: Payment request
             CFBundleURLSchemes: [bitcoin, lightning, ark]
+          - CFBundleURLName: Arket trade
+            CFBundleURLSchemes: [arket-trade]
         NSFaceIDUsageDescription: Use Face ID to unlock your saved Arket wallet.
         NSCameraUsageDescription: Scan a payment QR code to fill in the recipient.
         UILaunchScreen: {}

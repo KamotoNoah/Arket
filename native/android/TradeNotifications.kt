@@ -15,6 +15,7 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.net.Uri
 import android.util.Base64
@@ -72,20 +73,27 @@ internal class TradeNotifications(private val activity: Activity) {
     private enum class Mode { OFF, UNLOCKED, LOCKED }
     private var mode = Mode.OFF
     private val armed get() = mode != Mode.OFF
-    private var pending: String? = null
+    private val activation = TradeActivation()
 
-    // Only an opaque, locally generated tag can be matched after unlock.
-    // Never evaluate data supplied by another app or treat a tap as consent.
+    // Match a tag against the unlocked wallet only. Never forward a trade
+    // link to the payment inbox or interpolate it into a WebView event.
     fun acceptTap(intent: Intent): Boolean {
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return false
+        if (intent.action == Intent.ACTION_VIEW && intent.scheme.equals("arket-trade", ignoreCase = true)) {
+            val link = intent.dataString.orEmpty()
+            intent.action = null
+            intent.data = null
+            return activation.open(link, SystemClock.elapsedRealtime())
+        }
         if (intent.action != activity.openUpdatesAction) return false
         val tag = intent.getStringExtra("notice") ?: return false
-        pending = if (tag.matches(Regex("[a-f0-9]{64}"))) tag else "inbox"
+        activation.tap(tag)
         intent.action = null
         intent.removeExtra("notice")
         return true
     }
 
-    fun takeTap(): String? = pending.also { pending = null }
+    fun takeTap(): String? = activation.take(SystemClock.elapsedRealtime())
 
     private fun permitted() = Build.VERSION.SDK_INT < 33 ||
         activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED

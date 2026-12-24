@@ -43,7 +43,7 @@ async function telegramLab(context:BrowserContext) {
   return {page,frame,click,log:inbox.getByRole("log"),verifyLocal};
 }
 
-test("lab Telegram separates the published offer from private updates and never sends trade chat",async({context})=>{
+test("lab Telegram separates the published offer from private updates and sends only a generic chat alert to the peer",async({context})=>{
   const {page,frame,click,log,verifyLocal}=await telegramLab(context);
   await frame.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true}).click();
   await frame.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true}).click();
@@ -69,6 +69,7 @@ test("lab Telegram separates the published offer from private updates and never 
     await expect(log).toContainText("The buyer reported payment. This does not confirm receipt.");
     expect((await log.innerText()).match(/Escrow is funded\./g)).toHaveLength(1);
     await expect(log).not.toContainText("Private payment reference");
+    await expect(log.getByText(/New message from your trading partner/)).toHaveCount(role==="Seller"?1:0);
   }
   await verifyLocal();
 });

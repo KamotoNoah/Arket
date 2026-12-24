@@ -2,6 +2,8 @@ package telegram
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +32,7 @@ func response(code int, body string) (*http.Response, error) {
 
 func testBot(t *testing.T, handle func(string, *http.Request) (*http.Response, error)) *Bot {
 	t.Helper()
-	b, err := New(testToken, testName)
+	b, err := New(testToken, testName, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,12 +49,12 @@ func testBot(t *testing.T, handle func(string, *http.Request) (*http.Response, e
 
 func TestCredentialsAndRedirects(t *testing.T) {
 	for _, bad := range []string{"", "123:short", testToken + "/x", testToken + "?test", testToken + "\n"} {
-		if _, err := New(bad, testName); err == nil || (bad != "" && strings.Contains(err.Error(), bad)) {
+		if _, err := New(bad, testName, ""); err == nil || (bad != "" && strings.Contains(err.Error(), bad)) {
 			t.Error("malformed token accepted or leaked")
 		}
 	}
 	for _, bad := range []string{"", "@ArketTestBot", "bot", "username/bot", testName + "?start", strings.Repeat("a", 33)} {
-		if _, err := New(testToken, bad); err == nil {
+		if _, err := New(testToken, bad, ""); err == nil {
 			t.Errorf("invalid username %q accepted", bad)
 		}
 	}
@@ -191,6 +193,57 @@ func TestUpdateOrderAndRetryAtFirstUncommitted(t *testing.T) {
 	}
 }
 
+func TestTradeButtons(t *testing.T) {
+	const origin = "https://wallet.example"
+	const id = "private-trade-id"
+	var lastTag string
+	for _, tc := range []struct {
+		origin, trade string
+		link          bool
+	}{
+		{origin, id, true}, {origin, id, true},
+		{origin, "", false}, {"", id, false}, {"http://localhost:3000", id, false}, {"http://example.onion", id, false},
+	} {
+		b, err := New(testToken, testName, tc.origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+			raw, err := io.ReadAll(r.Body)
+			var m struct {
+				Markup *struct {
+					Rows [][]struct{ Text, URL string } `json:"inline_keyboard"`
+				} `json:"reply_markup"`
+			}
+			if err != nil || json.Unmarshal(raw, &m) != nil || strings.Contains(string(raw), id) {
+				t.Fatal("invalid payload or exposed trade ID")
+			}
+			if (m.Markup != nil) != tc.link {
+				t.Fatalf("unexpected button for %+v", tc)
+			}
+			if tc.link {
+				rows := m.Markup.Rows
+				if len(rows) != 1 || len(rows[0]) != 1 || rows[0][0].Text != "Open trade" {
+					t.Fatal("expected a single Open trade button")
+				}
+				tag, ok := strings.CutPrefix(rows[0][0].URL, origin+"/#trade/")
+				if _, err := hex.DecodeString(tag); !ok || err != nil || len(tag) != 64 || tag == lastTag {
+					t.Fatal("missing or reused tag")
+				}
+				digest := sha256.Sum256([]byte(tag[:32] + id))
+				if tag[32:] != hex.EncodeToString(digest[:16]) {
+					t.Fatal("link does not resolve to this trade")
+				}
+				lastTag = tag
+			}
+			return response(200, `{"ok":true,"result":{"chat":{"id":7}}}`)
+		})
+		if outcome, _ := b.send(t.Context(), &Delivery{ChatID: 7, Text: "Trade updated", TradeID: tc.trade}); outcome != "sent" {
+			t.Fatal(outcome)
+		}
+	}
+}
+
 func TestDeliveryOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		status  int
@@ -216,7 +269,7 @@ func TestDeliveryOutcomes(t *testing.T) {
 			}
 			return response(tc.status, tc.body)
 		})
-		if outcome, after := b.send(t.Context(), &Delivery{1, 7, "Trade updated"}); outcome != tc.outcome || after != tc.after {
+		if outcome, after := b.send(t.Context(), &Delivery{ID: 1, ChatID: 7, Text: "Trade updated"}); outcome != tc.outcome || after != tc.after {
 			t.Errorf("status %d returned %s %s", tc.status, outcome, after)
 		}
 	}
@@ -227,7 +280,7 @@ func TestRunCanDispatchWhileLongPollingAndHonorsRetryAfter(t *testing.T) {
 		ctx, stop := context.WithTimeout(t.Context(), 45*time.Second)
 		defer stop()
 		const text = "Trade 1 · Updates <private>"
-		q := &memoryQueue{pending: []*Delivery{{1, 7, text}, {2, 7, text}}, complete: stop}
+		q := &memoryQueue{pending: []*Delivery{{ID: 1, ChatID: 7, Text: text}, {ID: 2, ChatID: 7, Text: text}}, complete: stop}
 		var calls []time.Time
 		var b *Bot
 		b = testBot(t, func(method string, r *http.Request) (*http.Response, error) {

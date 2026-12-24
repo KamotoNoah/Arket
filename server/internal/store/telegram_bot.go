@@ -210,6 +210,26 @@ func (s *Store) TelegramNext(ctx context.Context) (*telegram.Delivery, error) {
 			if err != nil {
 				return nil, err
 			}
+			if kind == "pairing" {
+				d.TradeID = id
+			}
+		}
+		if valid && kind == "trade" {
+			seq, err := strconv.ParseInt(ref, 10, 64)
+			if err != nil {
+				return nil, errors.New("invalid Telegram event sequence")
+			}
+			// Recover the target from the original event, never from the short
+			// reference in the message. Don't retry chats after the room closes.
+			err = tx.QueryRow(ctx, `SELECT e.trade_id, e.action IS DISTINCT FROM 'chat' OR
+			  t.state IN ('matched','funded','payment_sent','cancelling')
+			  FROM arket_v1.events e JOIN arket_v1.trades t ON t.id=e.trade_id
+			  WHERE e.seq=$1`, seq).Scan(&d.TradeID, &valid)
+			if errors.Is(err, pgx.ErrNoRows) {
+				valid = false
+			} else if err != nil {
+				return nil, err
+			}
 		}
 		if !valid {
 			if _, err = tx.Exec(ctx, `DELETE FROM arket_v1.telegram_outbox WHERE id=$1`, d.ID); err != nil {

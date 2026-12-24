@@ -13,11 +13,11 @@ import {mobileAlerts,useTradeNotifications} from "./useTradeNotifications";
 const PAGE_SIZE=30;
 const unread=(read:TradeUpdateRead|undefined,event:TradeUpdate)=>!!read&&newerSequence(event.seq,read.trades[event.trade_id]??read.baseline??"0");
 
-export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undefined,trades:Trade[],ready:boolean,reminders:TradeReminder[],deadlines?:TradeReminder[]){
+export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undefined,trades:Trade[],ownedIDs:ReadonlySet<string>,ready:boolean,reminders:TradeReminder[],deadlines?:TradeReminder[]){
   const scope=useRef({actor,heads:new Map<string,TradeUpdate>(),seen:new Map<string,string>(),granted:new Set<string>()});
   if(scope.current.actor!==actor)scope.current={actor,heads:new Map(),seen:new Map(),granted:new Set()};
   const owner=scope.current;
-  const {alerts:notifications,activation}=useTradeNotifications(actor,trades,ready,deadlines);
+  const {alerts:notifications,activation}=useTradeNotifications(actor,trades,ownedIDs,ready,deadlines);
   const reminded=useMemo(()=>new Set<string>(),[owner]);
   const soundUpdates=useMemo(()=>tradeSoundPlayer(playTradeUpdate),[owner]);
   useEffect(()=>{if(actor)return listenForTradeSounds();},[actor]);

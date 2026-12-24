@@ -8,6 +8,7 @@ import {personaIcon} from "../ui/Persona";
 import {tradePeople} from "./view";
 import {tradeNotifications,type TradeNotice} from "./notifications";
 import {browserNotifications} from "./browser-notifications";
+import {clearTradeLink,useTradeLink} from "./trade-link";
 import {noticeTag,noticeTarget} from "./notice-target";
 import type {TradeReminder} from "./attention";
 import type {TradeCue,TradeUpdate} from "./update-view";
@@ -34,7 +35,7 @@ async function icon(trade:Trade,event:TradeUpdate){
   finally{clearTimeout(timeout);}
 }
 
-export function useTradeNotifications(actor:string|undefined,trades:Trade[],ready:boolean,deadlines?:TradeReminder[]){
+export function useTradeNotifications(actor:string|undefined,trades:Trade[],ownedIDs:ReadonlySet<string>,ready:boolean,deadlines?:TradeReminder[]){
   const {enabled:discreet}=discreetAlerts.use();
   const plan=useMemo(()=>actor&&native?installedReminders(events=>native!.invoke<void>("sync_reminders",{events})):undefined,[actor]);
   const lastPlan=useRef<{plan:typeof plan;rows:TradeReminder[]}>(undefined);
@@ -81,11 +82,17 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],read
       window.removeEventListener("arket-open-updates",inbox);
     };
   },[actor]);
+  const link=useTradeLink();
+  useEffect(()=>{
+    if(!actor||!link)return;
+    clearTradeLink(link);
+    setTap({owner:actor,tag:link});
+  },[actor,link]);
   const activation=useMemo(()=>{
     if(!tap||tap.owner!==actor||!ready)return;
     return {consume:()=>setTap(current=>current===tap?undefined:current),
-      trade_id:tap.trade_id??(tap.tag?noticeTarget(tap.tag,trades):undefined)};
-  },[tap,actor,ready,trades]);
+      trade_id:tap.trade_id??(tap.tag?noticeTarget(tap.tag,ownedIDs):undefined)};
+  },[tap,actor,ready,ownedIDs]);
   const latest=useRef(trades);
   latest.current=trades;
   const alerts=useMemo(()=>{
@@ -121,18 +128,23 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],read
     return {
       browser,
       listen(){
-        if(mobileShell){
-          let listening=true;
-          const consumeTap=async()=>{
-            const result=await sendNative("activation");
-            if(listening&&result?.tag)setTap({owner:actor,tag:result.tag,trade_id:result.tag===tag?target:undefined});
-          };
+        let listening=true;
+        const consumeTap=async()=>{
+          if(!listening)return;
+          const result=await sendNative("activation");
+          if(listening&&result?.tag)setTap({owner:actor,tag:result.tag,trade_id:result.tag===tag?target:undefined});
+        };
+        if(native){
           window.addEventListener("arket-notice-tap",consumeTap);
-          void consumeTap();
-          return ()=>{listening=false;window.removeEventListener("arket-notice-tap",consumeTap);};
+          // Don't consume a one-shot launch during React's setup/cleanup probe.
+          queueMicrotask(consumeTap);
         }
-        window.addEventListener("arket-open-updates",open);
-        return ()=>window.removeEventListener("arket-open-updates",open);
+        if(!mobileShell)window.addEventListener("arket-open-updates",open);
+        return ()=>{
+          listening=false;
+          window.removeEventListener("arket-notice-tap",consumeTap);
+          window.removeEventListener("arket-open-updates",open);
+        };
       },
       away:()=>browser&&!browser.granted()?document.visibilityState!=="visible":away(),
       start:policy.start,

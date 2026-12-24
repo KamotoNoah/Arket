@@ -40,7 +40,7 @@ test("scheduled deadlines are opaque, bounded, deduplicated and withdrawn with t
   const [items]=calls;
   assert.equal(items.length,48);
   assert.equal(items.at(-1)?.at,1547);
-  assert.equal(noticeTarget(items[0].tag,[{id:"trade-0"}]),"trade-0");
+  assert.equal(noticeTarget(items[0].tag,["trade-0"]),"trade-0");
   assert.equal(JSON.stringify(items).includes("trade-"),false);
   assert.equal(plan.scheduled(many[0]),true);
   assert.equal(plan.scheduled(many[55]),false);

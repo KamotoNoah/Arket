@@ -20,6 +20,10 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
     private static var incoming: PaymentInput?
     private static let payment = Notification.Name("ArketPayment")
     static func receive(_ url: URL) {
+        if url.scheme?.lowercased() == "arket-trade" {
+            TradeNotices.open(url)
+            return
+        }
         guard let request = PaymentInput(link: url), incoming?.current != true else { return }
         incoming = PaymentInbox.shared.take() ?? request
         NotificationCenter.default.post(name: payment, object: nil)

@@ -3,6 +3,22 @@ import {boardingFixture} from "./boarding-fixture";
 import {createWallet,unlockWallet} from "./helpers";
 import {navigate} from "../../scripts/live-browser";
 
+test("a trade button in an empty browser offers the app without requesting wallet secrets",async({page})=>{
+  const tag="ab".repeat(32);
+  await page.goto("/#trade/"+tag);
+  const link=page.getByRole("link",{name:"Open in Arket app"});
+  await expect(link).toHaveAttribute("href","arket-trade://open/"+tag);
+  await expect(page.getByRole("button",{name:"Restore wallet"})).toHaveCount(0);
+  expect(page.workers()).toHaveLength(0);
+  await page.getByRole("button",{name:"Dismiss",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Create wallet"})).toBeVisible();
+  expect(new URL(page.url()).hash).toBe("");
+  for(const bad of [tag+"?to=other",tag.toUpperCase(),tag.slice(1)]){
+    await page.goto("/#trade/"+bad);
+    await expect(link).toHaveCount(0);
+  }
+});
+
 test("Telegram pairing and independent offer filters survive closing the wallet",async({browser})=>{
   test.setTimeout(120000);
   const f=await boardingFixture({telegram:true}),context=await browser.newContext({viewport:{width:390,height:844}});

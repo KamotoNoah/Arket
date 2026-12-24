@@ -5,6 +5,7 @@ import {appVisible,installed,mobileShell} from "../installed";
 import {Button,Dialog,Notice} from "../ui/controls";
 import {PhraseGrid} from "../ui/PhraseGrid";
 import {wallet} from "./client";
+import {clearTradeLink,useTradeLink} from "../trade/trade-link";
 import {walletStorageMessage,type WalletState} from "./types";
 import {SetupHeader, SetupPassword, RestoreChoice} from "./SetupSteps";
 import {useDeviceAccess,usePrivatePhrase,useWalletActions} from "./wallet-actions";
@@ -16,6 +17,7 @@ type SetupMode = "choose" | "create" | "restore" | "import" | "words" | "restore
 // Keep setup and the optional post-restore notice across the unlock transition.
 // The signed-in wallet never receives a password or a recovery phrase.
 export function useWalletAccess(state:WalletState,ready:boolean) {
+  const tradeLink=useTradeLink();
   const {current,run,feedback,pending,errors,setErrors}=useWalletActions(state);
   const [mode, setMode] = useState<SetupMode>("choose");
   const [restoreKind,setRestoreKind]=useState<"arket"|"ordinary">("arket");
@@ -152,6 +154,8 @@ export function useWalletAccess(state:WalletState,ready:boolean) {
   const backingUp = state.status === "backup" && mode !== "create";
   const step = loading ? "loading" : signedOut ? "signed-out" : locked ? "locked" : backingUp ? "backup" : mode;
   const cover = step === "locked" || step === "choose";
+  const openApp=tradeLink&&<a className={locked?"button button-quiet":"button button-primary"}
+    href={`arket-trade://open/${tradeLink}`} rel="noreferrer">Open in Arket app</a>;
   const creating = step === "backup" || step === "create";
   const ordinary = restoreKind === "ordinary";
   const biometric = canUnlock && !usePassword;
@@ -191,6 +195,15 @@ export function useWalletAccess(state:WalletState,ready:boolean) {
             </Button>
             {feedback("setup")}
           </>
+        ) : step==="choose"&&tradeLink ? (
+          <>
+            <h1>Open your trade</h1>
+            <p>Use the app or the browser where you saved your wallet. You don’t need your recovery phrase.</p>
+            <div className="onboarding-actions">
+              {openApp}
+              <Button variant="quiet" onClick={()=>clearTradeLink(tradeLink)}>Dismiss</Button>
+            </div>
+          </>
         ) : cover ? (
           <>
             <h1>{locked ? "Welcome back." : "A Market on the Ark"}</h1>
@@ -225,6 +238,7 @@ export function useWalletAccess(state:WalletState,ready:boolean) {
                 }}>
                   {biometric ? "Use wallet password" : "Unlock with biometrics"}
                 </Button>}
+                {openApp}
               </form>
             ) : (
               <div className="onboarding-actions">

@@ -1,7 +1,10 @@
 use super::workspace;
 use crate::trade_notice::{self, Reminder};
-#[cfg(not(windows))]
-use std::time::Duration;
+use serde_json::{json, Value};
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[cfg(target_os = "linux")]
@@ -12,6 +15,35 @@ const UNAVAILABLE: &str = "Trade notifications are unavailable.";
 #[cfg(any(windows, target_os = "macos"))]
 const ID: &str = "trade-updates";
 type Content = (&'static str, &'static str);
+
+// A browser handoff is only an opaque hint. The unlocked wallet matches it
+// against its own trades. Never interpolate the URL into a webview event.
+pub(super) fn trade_link(raw: &str) -> Option<&str> {
+    raw.strip_prefix("arket-trade://open/").filter(|tag| {
+        tag.len() == 64
+            && tag
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Activation(Mutex<Option<(Instant, String)>>);
+
+impl Activation {
+    pub(super) fn save(&self, tag: &str, now: Instant) {
+        *self.0.lock().unwrap() = Some((now, tag.to_owned()));
+    }
+
+    fn take(&self, now: Instant) -> Option<String> {
+        let (saved, tag) = self.0.lock().unwrap().take()?;
+        (now.duration_since(saved) < Duration::from_secs(600)).then_some(tag)
+    }
+
+    fn clear(&self) {
+        self.0.lock().unwrap().take();
+    }
+}
 
 // Only a live update can refer to the wallet's last live room. A system
 // timer can fire after a different message, or even a different session.
@@ -41,8 +73,14 @@ pub(super) async fn trade_notification(
     window: WebviewWindow,
     kind: String,
     portrait: Option<String>,
-) -> Result<(), &'static str> {
+) -> Result<Value, &'static str> {
     workspace::wallet_only(&window)?;
+    if kind == "activation" {
+        return Ok(match window.state::<Activation>().take(Instant::now()) {
+            Some(tag) => json!({"tag": tag}),
+            None => json!({}),
+        });
+    }
     if kind == "prepare" {
         #[cfg(target_os = "macos")]
         if !mac_usernotifications::request_auth()
@@ -51,7 +89,7 @@ pub(super) async fn trade_notification(
         {
             return Err(UNAVAILABLE);
         }
-        return Ok(());
+        return Ok(Value::Null);
     }
     let content = match kind.as_str() {
         "clear" => None,
@@ -62,13 +100,14 @@ pub(super) async fn trade_notification(
     #[cfg(not(target_os = "linux"))]
     drop(portrait);
     #[cfg(target_os = "linux")]
-    return tauri::async_runtime::spawn_blocking(move || linux::update(app, content, portrait))
+    tauri::async_runtime::spawn_blocking(move || linux::update(app, content, portrait))
         .await
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(|_| UNAVAILABLE)??;
     #[cfg(windows)]
-    return windows_update(app, content).map_err(|_| UNAVAILABLE);
+    windows_update(app, content).map_err(|_| UNAVAILABLE)?;
     #[cfg(target_os = "macos")]
-    return mac_update(app, content).await.map_err(|_| UNAVAILABLE);
+    mac_update(app, content).await.map_err(|_| UNAVAILABLE)?;
+    Ok(Value::Null)
 }
 
 #[cfg(windows)]
@@ -160,6 +199,7 @@ pub(super) async fn sync_reminders(
 }
 
 pub(super) async fn reset(app: &AppHandle) {
+    app.state::<Activation>().clear();
     let _ = replace(app, Vec::new()).await;
     #[cfg(target_os = "linux")]
     {
@@ -344,4 +384,54 @@ async fn mac_reminders(
         }));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trade_link_accepts_only_the_exact_opaque_tag() {
+        let tag = "0123456789abcdef".repeat(4);
+        let raw = format!("arket-trade://open/{tag}");
+        assert_eq!(trade_link(&raw), Some(tag.as_str()));
+        for invalid in [
+            raw.to_uppercase(),
+            format!("arket-trade://open/{}", tag.to_uppercase()),
+            format!("arket-trade://open/{}", "g".repeat(64)),
+            format!("arket-trade://open:80/{tag}"),
+            format!("arket-trade://open/../{tag}"),
+            format!("ark://open/{tag}"),
+            format!("https://open/{tag}"),
+            format!(" {raw}"),
+            format!("{raw}\n"),
+            format!("{raw}/"),
+            format!("{raw}?pay=1"),
+            format!("{raw}#x"),
+            format!("{raw}0"),
+            raw[..raw.len() - 1].to_owned(),
+            raw.replace('a', "%61"),
+        ] {
+            assert_eq!(trade_link(&invalid), None);
+        }
+    }
+
+    #[test]
+    fn only_the_latest_trade_tap_can_be_consumed_once_before_expiry_or_logout() {
+        let entry = Activation::default();
+        let now = Instant::now();
+        let tag = "a".repeat(64);
+        entry.save(&"b".repeat(64), now);
+        entry.save(&tag, now);
+        assert_eq!(
+            entry.take(now + Duration::from_secs(599)),
+            Some(tag.clone())
+        );
+        assert_eq!(entry.take(now + Duration::from_secs(599)), None);
+        entry.save(&tag, now);
+        assert_eq!(entry.take(now + Duration::from_secs(600)), None);
+        entry.save(&tag, now);
+        entry.clear();
+        assert_eq!(entry.take(now), None);
+    }
 }

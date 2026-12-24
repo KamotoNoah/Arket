@@ -11,6 +11,7 @@
     "cancel": "Trade {id}\nCancellation requested. Review the trade in Arket.",
     "cancel_early": "Trade {id}\nTrade cancelled. Check your deposit return in Arket.",
     "case_reply:disputed": "Trade {id}\nThe arbiter replied to you. Open Arket to read the reply.",
+    "chat": "Trade {id}\nNew message from your trading partner.",
     "complete:completed": "Trade {id}\nTrade completed. Funds were released.",
     "complete:matched": "Trade {id}\nThe maker locked their funds. Check the trade in Arket.",
     "complete:refunded": "Trade {id}\nCancellation returns were confirmed.",

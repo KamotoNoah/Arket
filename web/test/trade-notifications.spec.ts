@@ -1,5 +1,6 @@
 import {expect,type Page} from "@playwright/test";
 import {test} from "./module-test";
+import {noticeTag} from "../src/trade/notice-target";
 import type {NoticeScene} from "./trade-notifications-browser";
 
 test.use({native:true});
@@ -181,6 +182,34 @@ for(const taker of ["buyer","seller"] as const)test(`hidden ${taker} taker disti
   await probe.evaluate((p,role)=>p.emit(13,"payout",role==="buyer"?"you":"peer"),taker);
   await expect.poll(alerts).toEqual(taker==="buyer"?["paired","ready"]:["ready"]);
   await expect(list).toContainText("Trade ready for payment");
+});
+
+test("web trade buttons need no browser alert permission and only open owned trades",async({page})=>{
+  const probe=await mount(page,{browser:"unsupported"});
+  const id=await probe.evaluate(p=>p.tradeID);
+  await page.evaluate(tag=>{
+    history.replaceState({preserved:true},"","?keep=1");
+    location.hash="trade/"+tag;
+  },noticeTag(id));
+  await expect.poll(()=>probe.evaluate(p=>p.opened)).toEqual([id]);
+  expect(await page.evaluate(()=>[location.search,location.hash,history.state])).toEqual(["?keep=1","",{preserved:true}]);
+  await page.evaluate(tag=>{location.hash="trade/"+tag;},noticeTag("another-wallet"));
+  await expect(page.getByRole("dialog",{name:"Trade updates"})).toBeVisible();
+  expect(await probe.evaluate(p=>p.opened)).toEqual([id]);
+});
+
+for(const shell of ["desktop","ios","android"] as const)test(`${shell} queues a trade button through unlock and consumes it once`,async({page})=>{
+  const probe=await mount(page,shell);
+  const id=await probe.evaluate(p=>p.tradeID);
+  await probe.evaluate(p=>p.lock());
+  await expect(page.getByRole("button",{name:/Trade updates/})).toHaveCount(0);
+  await probe.evaluate((p,tag)=>p.tap(tag),noticeTag(id));
+  expect(await probe.evaluate(p=>p.opened)).toEqual([]);
+  await probe.evaluate(p=>p.unlock());
+  await expect.poll(()=>probe.evaluate(p=>p.opened)).toEqual([id]);
+  await probe.evaluate(()=>window.dispatchEvent(new Event("arket-notice-tap")));
+  await expect.poll(()=>probe.evaluate(p=>p.calls.filter(c=>c.kind==="activation").length)).toBeGreaterThanOrEqual(3);
+  expect(await probe.evaluate(p=>p.opened)).toEqual([id]);
 });
 
 test("Android consumes a queued tap once after unlock and a group tap opens the inbox",async({page})=>{

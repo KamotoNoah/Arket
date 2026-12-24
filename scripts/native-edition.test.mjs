@@ -48,6 +48,7 @@ test("reusing a packaging checkout keeps each edition and its integrations consi
     const fields = key => read(project).split(/\r?\n/).map(line => line.trim())
       .filter(line => line.startsWith(key + ": ")).map(line => line.slice(key.length + 2));
     assert.deepEqual(fields("CFBundleDisplayName"), [label, label]);
+    assert.deepEqual(fields("CFBundleURLSchemes"), ["[bitcoin, lightning, ark]", "[arket-trade]"]);
     assert.deepEqual(fields("PRODUCT_BUNDLE_IDENTIFIER"), [id, id + ".share"]);
     assert.deepEqual(fields("com.apple.security.application-groups"), ["[group." + id + "]", "[group." + id + "]"]);
   }

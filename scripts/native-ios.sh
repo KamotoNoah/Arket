@@ -8,7 +8,7 @@ cargo build --manifest-path tor-native/Cargo.toml --locked --release --target aa
 mkdir -p WebApp build
 stage=$(mktemp -d "$PWD/build/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-swiftc -swift-version 5 Shared/PaymentInput.swift Tests/PaymentInboxTests.swift -o "$stage/test-inbox"
+swiftc -swift-version 5 Shared/PaymentInput.swift App/TradeActivation.swift Tests/PaymentInboxTests.swift -o "$stage/test-inbox"
 "$stage/test-inbox"
 mkdir "$stage/Payload"
 cp ../icons/AppIcon.png App/Assets.xcassets/AppIcon.appiconset/AppIcon.png

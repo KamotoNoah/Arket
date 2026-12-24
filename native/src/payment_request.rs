@@ -73,9 +73,8 @@ fn link(raw: &str) -> bool {
         })
 }
 
-pub fn launch(app: &AppHandle, mut args: impl Iterator<Item = String>) {
-    let Some(raw) = args.next() else { return };
-    if args.next().is_none() && link(&raw) {
+pub fn launch(app: &AppHandle, raw: &str) {
+    if link(raw) {
         if let Some(sender) = app.state::<Inbox>().reserve(Instant::now()) {
             deliver(app, sender, json!({"text":raw}));
         }
@@ -146,6 +145,7 @@ mod tests {
 
     #[test]
     fn only_payment_links_enter_the_wallet() {
+        assert!(!link(&format!("arket-trade://open/{}", "a".repeat(64))));
         for raw in ["bitcoin:tb1x?amount=0.01", "LIGHTNING:lnbc1", "ark:tark1"] {
             assert!(link(raw));
         }

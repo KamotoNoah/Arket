@@ -43,7 +43,7 @@ func testLinkTelegram(t *testing.T, b *browser, chat, offset int64, preferences 
 		t.Fatal(err)
 	}
 	d, err := db.TelegramNext(ctx)
-	if err != nil || d == nil || d.ChatID != chat {
+	if err != nil || d == nil || d.ChatID != chat || d.TradeID != "" {
 		t.Fatal("missing confirmation", err)
 	}
 	code := regexp.MustCompile(`\b[0-9]{6}\b`).FindString(d.Text)
@@ -68,7 +68,7 @@ func testLinkTelegram(t *testing.T, b *browser, chat, offset int64, preferences 
 	}
 	telegramCall(t, b, save, 409)
 	delivery, err := db.TelegramNext(ctx)
-	if err != nil || delivery == nil || delivery.ChatID != chat || !strings.Contains(delivery.Text, "connected") {
+	if err != nil || delivery == nil || delivery.ChatID != chat || delivery.TradeID != "" || !strings.Contains(delivery.Text, "connected") {
 		t.Fatal("no welcome", err)
 	}
 	if err = db.TelegramResult(ctx, delivery.ID, "sent", 0); err != nil {
@@ -145,12 +145,12 @@ func TestTelegramPrivateSettingsAndDelivery(t *testing.T) {
 			break
 		}
 		if strings.Contains(d.Text, "New offer") {
-			if d.ChatID != 202 || !strings.Contains(d.Text, "Find offer 000001 in Arket.") || !strings.Contains(d.Text, "125.00 USD") || !strings.Contains(d.Text, "Wise") {
+			if d.ChatID != 202 || d.TradeID != "" || !strings.Contains(d.Text, "Find offer 000001 in Arket.") || !strings.Contains(d.Text, "125.00 USD") || !strings.Contains(d.Text, "Wise") {
 				t.Fatal("offer misdirected")
 			}
 			offers++
 		} else {
-			if d.ChatID != 101 || !strings.HasPrefix(d.Text, "Trade 000001\n") || strings.Contains(d.Text, "dispute") || strings.Contains(d.Text, "chat") {
+			if d.ChatID != 101 || d.TradeID != id || !strings.HasPrefix(d.Text, "Trade 000001\n") || strings.Contains(d.Text, "dispute") || strings.Contains(d.Text, "chat") {
 				t.Fatal("private event misdirected")
 			}
 			if strings.Contains(d.Text, "reported") {
@@ -196,7 +196,8 @@ func TestTelegramPrivateSettingsAndDelivery(t *testing.T) {
 	}
 }
 
-func TestTelegramOfflineFundingAndCaseReplies(t *testing.T) {
+func linkedOfflineTraders(t *testing.T, ids ...string) (*store.Store, func(string, ...any)) {
+	t.Helper()
 	db, server := setup(t)
 	ctx := t.Context()
 	exec := func(sql string, args ...any) {
@@ -205,14 +206,12 @@ func TestTelegramOfflineFundingAndCaseReplies(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const sellerMaker = "00000000-0000-4000-8000-000000000001"
-	const buyerMaker = "00000000-0000-4000-8000-000000000002"
 	for i, chat := range []int64{101, 202} {
 		b := newBrowser(t, server)
 		b.api.TelegramUsername = func() string { return "ArketFixtureBot" }
 		testLinkTelegram(t, b, chat, int64(i+1), &store.TelegramPreferences{Trades: true})
 		account := telegramSigned(b, store.TelegramRequest{Action: "status"}).Account
-		for _, id := range []string{sellerMaker, buyerMaker} {
+		for _, id := range ids {
 			r := wire.CoordinatorRecovery{TradeId: id, Account: account, Actor: b.actor}
 			if _, err := db.SaveCoordinatorRecovery(ctx, wire.StoredCoordinatorRecovery{Recovery: r}); err != nil {
 				t.Fatal(err)
@@ -225,7 +224,14 @@ func TestTelegramOfflineFundingAndCaseReplies(t *testing.T) {
 		}
 	}
 	exec(`DELETE FROM arket_v1.sessions`)
-	fresh := &store.Store{Pool: db.Pool}
+	return &store.Store{Pool: db.Pool}, exec
+}
+
+func TestTelegramOfflineFundingAndCaseReplies(t *testing.T) {
+	const sellerMaker = "00000000-0000-4000-8000-000000000001"
+	const buyerMaker = "00000000-0000-4000-8000-000000000002"
+	fresh, exec := linkedOfflineTraders(t, sellerMaker, buyerMaker)
+	ctx := t.Context()
 	dispatch := func() {
 		t.Helper()
 		for range 2 {
@@ -238,7 +244,7 @@ func TestTelegramOfflineFundingAndCaseReplies(t *testing.T) {
 		t.Helper()
 		exec(`UPDATE arket_v1.telegram_outbox SET available_at=now()`)
 		d, err := fresh.TelegramNext(ctx)
-		if err != nil || d == nil || d.ChatID != chat || d.Text != text {
+		if err != nil || d == nil || d.ChatID != chat || d.TradeID != sellerMaker || d.Text != text {
 			t.Fatalf("expected alert for %d %q, got %+v, %v", chat, text, d, err)
 		}
 		if err := fresh.TelegramResult(ctx, d.ID, "sent", 0); err != nil {
@@ -261,6 +267,70 @@ func TestTelegramOfflineFundingAndCaseReplies(t *testing.T) {
 	if d, err := fresh.TelegramNext(ctx); err != nil || d != nil {
 		t.Fatal("unexpected duplicate or stale alert", d, err)
 	}
+}
+
+func TestTelegramOfflineTraderChat(t *testing.T) {
+	const first = "00000000-0000-4000-8000-000000000001"
+	const second = "00000000-0000-4000-8000-000000000002"
+	db, exec := linkedOfflineTraders(t, first, second)
+	ctx := t.Context()
+	exec(`UPDATE arket_v1.trades SET state='funded'`)
+	start := time.Now().Truncate(time.Second).Add(-time.Hour)
+	send := func(id string, elapsed int, maker, both bool) {
+		t.Helper()
+		exec(`INSERT INTO arket_v1.events(kind,trade_id,revision,actor,action,state,audience,occurred_at)
+			SELECT 'chat_changed',id,$2,CASE WHEN $3 THEN maker ELSE taker END,'chat',state,
+				CASE WHEN $4 THEN ARRAY[maker,taker] ELSE ARRAY[maker] END,$5
+			FROM arket_v1.trades WHERE id=$1`, id, 100+elapsed, maker, both, start.Add(time.Duration(elapsed)*time.Second))
+	}
+	dispatch := func() {
+		t.Helper()
+		if _, err := db.DispatchTelegramEvents(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(chat int64, id string) {
+		t.Helper()
+		// Per-chat delivery backoff must not conceal a duplicate.
+		exec(`UPDATE arket_v1.telegram_outbox SET available_at=now()`)
+		d, err := db.TelegramNext(ctx)
+		if chat == 0 {
+			if d != nil || err != nil {
+				t.Fatalf("unexpected alert %+v, %v", d, err)
+			}
+			return
+		}
+		want := "Trade " + id[len(id)-6:] + "\nNew message from your trading partner."
+		if err != nil || d == nil || d.ChatID != chat || d.TradeID != id || d.Text != want {
+			t.Fatalf("expected alert for %d %q, got %+v, %v", chat, want, d, err)
+		}
+		if err = db.TelegramResult(ctx, d.ID, "sent", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(first, 0, true, true)
+	send(first, 250, false, true) // A reply resets the clock even if it was silent.
+	send(first, 550, true, true)  // Exactly five minutes stays quiet.
+	dispatch()
+	check(202, first)
+	check(0, "")
+	db = &store.Store{Pool: db.Pool} // Carry the gap across a dispatcher restart.
+	send(first, 840, false, true)
+	send(second, 841, true, true) // Separate conversation.
+	send(first, 1141, false, true)
+	dispatch()
+	dispatch()
+	check(202, second)
+	check(101, first)
+	check(0, "")
+
+	send(first, 1500, true, false) // The recipient was outside the recorded audience.
+	dispatch()
+	check(0, "")
+	send(first, 1900, true, true)
+	dispatch()
+	exec(`UPDATE arket_v1.trades SET state='completed' WHERE id=$1`, first)
+	check(0, "") // Closed while waiting for delivery.
 }
 
 func TestTelegramPairingExpiryAndStop(t *testing.T) {

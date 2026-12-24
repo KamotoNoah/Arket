@@ -49,9 +49,20 @@ if (!manifest.includes("org.arket.wallet.TradeReminders"))
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>
         </receiver>`);
+const activity = /<activity\b[^>]*android:name="(?:org\.arket\.wallet)?\.MainActivity"[^>]*>/;
+if (!activity.test(manifest)) throw new Error("Missing Arket Android activity");
+// Android combines all <data> entries in a filter. Keep the trade host
+// and path separate from the three hostless payment schemes.
+if (!manifest.includes('android:scheme="arket-trade"')) {
+  manifest = manifest.replace(activity, tag => `${tag}
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="arket-trade" android:host="open" android:pathPrefix="/"/>
+            </intent-filter>`);
+}
 if (!manifest.includes('android:scheme="lightning"')) {
-  const activity = /<activity\b[^>]*android:name="(?:org\.arket\.wallet)?\.MainActivity"[^>]*>/;
-  if (!activity.test(manifest)) throw new Error("Missing Arket Android activity");
   manifest = manifest.replace(activity, tag => `${tag}
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>

@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import tarfile
@@ -67,6 +68,30 @@ class NativePackageTests(unittest.TestCase):
         config = json.loads((self.root / "native/tauri.conf.json").read_text())
         self.assertEqual(config["identifier"], "org.arket.mainnet")
         self.assertIn("id=org.arket.mainnet", (self.root / "native/install-links.sh").read_text())
+
+    def test_desktop_trade_handler_is_separate_from_payment_links(self):
+        native = Path(__file__).resolve().parents[1] / "native"
+        types = plistlib.loads((native / "Info.plist").read_bytes())["CFBundleURLTypes"]
+        payments = ["bitcoin", "lightning", "ark"]
+        self.assertEqual([item["CFBundleURLSchemes"] for item in types], [payments, ["arket-trade"]])
+        hooks = (native / "payment-links.nsh").read_text()
+        self.assertIn(r'\URLAssociations" "arket-trade" "${BUNDLEID}.Trade"', hooks)
+        for protocol in payments:
+            self.assertIn(rf'\URLAssociations" "{protocol}" "${{BUNDLEID}}.Payment"', hooks)
+
+        script = self.root / "install-links.sh"
+        shutil.copyfile(native / script.name, script)
+        for name in ("arket-desktop", "arti", "arket-icon.png"):
+            (self.root / name).touch(mode=0o755)
+        env = dict(self.env, XDG_DATA_HOME=str(self.root))
+        subprocess.run(["bash", script, "install"], env=env, check=True)
+        entry, = (self.root / "applications").glob("*.desktop")
+        mime = next(line for line in entry.read_text().splitlines() if line.startswith("MimeType="))
+        self.assertEqual(mime, "MimeType=" + "".join(
+            f"x-scheme-handler/{scheme};" for scheme in [*payments, "arket-trade"]
+        ))
+        subprocess.run(["bash", script, "remove"], env=env, check=True)
+        self.assertFalse(entry.exists())
 
     @contextmanager
     def builder(self, platform, network="mainnet", portable=False):

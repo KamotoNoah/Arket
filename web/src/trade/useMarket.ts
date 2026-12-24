@@ -358,7 +358,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const reminders=useMemo(()=>canAlert?queue.reminders.filter(eligible):[],[queue,canAlert,projection]);
   const deadlines=useMemo(()=>canAlert?queue.deadlines.filter(eligible):undefined,[queue,canAlert,projection]);
   const updates = useTradeUpdates(updatesEnabled?actor:undefined,chatVisible?selected?.id:undefined,
-    currentSession?trades:[],canAlert,reminders,deadlines);
+    currentSession?trades:[],projection.ids,canAlert,reminders,deadlines);
   const offersError=openingError||publicError||readWarnings?.publicError||"";
   const savedError=privateError||(checking?"":grantError);
   return {

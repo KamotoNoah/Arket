@@ -394,7 +394,7 @@ func main() {
 	if *fixture {
 		api.Offchain = nil
 	} // Browser fixtures cannot escape to live financial transport.
-	bot, err := configuredTelegram(ctx, db)
+	bot, err := configuredTelegram(ctx, db, primaryOrigin)
 	if err != nil {
 		slog.Error("Telegram configuration error", "error", err)
 		os.Exit(2)
