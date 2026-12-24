@@ -8,17 +8,33 @@ import {test} from "./module-test";
 test("fresh browser repairs multipart recovery from a surviving stock relay",async({browser,moduleURL})=>{
   test.setTimeout(90_000);
   const dir=await mkdtemp(join(tmpdir(),"arket-stock-recovery-"));
-  const processes=Array.from({length:3},(_,index)=>{
-    const ready=join(dir,"ready-"+index);
-    const child=spawn(process.execPath,["scripts/relay.mjs","--db",join(dir,"db-"+index),"--ready-file",ready],{stdio:"ignore"});
-    const exited=new Promise(resolve=>child.once("exit",resolve));
-    return {child,ready,exited};
-  });
+  const stops:Array<()=>Promise<void>>=[];
+  const routes:string[]=[];
   try{
-    const routes=await Promise.all(processes.map(async({ready})=>{
-      await expect.poll(()=>readFile(ready,"utf8").catch(()=>""),{timeout:15000}).toMatch(/^ws:/);
-      return readFile(ready,"utf8");
-    }));
+    // The launcher releases its ephemeral port before strfry binds it. Wait
+    // for each listener's EOSE before asking the OS for the next port.
+    for(let index=0;index<3;index++){
+      const ready=join(dir,"ready-"+index),label=`Stock recovery relay ${index+1}`;
+      const child=spawn(process.execPath,["scripts/relay.mjs","--db",join(dir,"db-"+index),"--ready-file",ready],
+        {stdio:["ignore","ignore","pipe"]});
+      let diagnostic="",failure="";
+      child.stderr.setEncoding("utf8").on("data",text=>{diagnostic=(diagnostic+text).slice(-2048);});
+      child.once("error",error=>{failure=error.message;});
+      child.once("close",(code,signal)=>{failure ||= `exited with ${signal??code}`;});
+      stops.push(async()=>{
+        if(failure)return;
+        child.kill();
+        await expect.poll(()=>failure,{timeout:5000,message:`${label} did not stop`}).not.toBe("");
+      });
+      let route="";
+      await expect.poll(async()=>{
+        if(failure)throw Error(`${label} ${failure} before readiness. ${diagnostic}`);
+        try{route=await readFile(ready,"utf8");}
+        catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
+        return route;
+      },{timeout:15000,message:`${label} did not become ready`}).toMatch(/^ws:/);
+      routes.push(route);
+    }
     const original=await browser.newPage();
     await original.goto(moduleURL);
     const saved=await original.evaluate(async routes=>{
@@ -34,7 +50,7 @@ test("fresh browser repairs multipart recovery from a surviving stock relay",asy
     },routes);
     await original.close();
     expect(saved.parts).toBeGreaterThan(1);
-    processes[0].child.kill();await processes[0].exited;
+    await stops[0]();
     const restored=await browser.newPage();
     try{
       await restored.goto(moduleURL);
@@ -48,7 +64,7 @@ test("fresh browser repairs multipart recovery from a surviving stock relay",asy
       expect(id).toBe(saved.id);
     }finally{await restored.close();}
   }finally{
-    for(const {child} of processes)child.kill();
-    await Promise.all(processes.map(p=>p.exited));await rm(dir,{recursive:true,force:true});
+    await Promise.all(stops.map(stop=>stop()));
+    await rm(dir,{recursive:true,force:true});
   }
 });

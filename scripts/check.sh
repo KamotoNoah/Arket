@@ -10,7 +10,7 @@ fi
 source scripts/test-services.sh
 start_test_services
 if [[ ${1:-} != --ci-go ]]; then
-  node --test scripts/qualify.test.mjs scripts/native-*.test.mjs
+  node scripts/run-tests.mjs scripts/run-tests.test.mjs scripts/qualify.test.mjs scripts/native-*.test.mjs
   node scripts/check-chain-profiles.mjs
   npm run generate
   build_boarding_fixture
@@ -39,7 +39,7 @@ if [[ ${1:-} != --ci-integration ]]; then
 fi
 if [[ ${1:-} != --ci-go ]]; then
   # Public SDK SSE needs Node's EventSource.
-  node --experimental-eventsource --import tsx --test --test-concurrency=2 web/test/swept-recovery.ts web/test/sdk-maintenance.ts web/test/bitcoin-dispute-execution.ts web/test/direct-take.ts
+  node --experimental-eventsource --import tsx scripts/run-tests.mjs web/test/swept-recovery.ts web/test/sdk-maintenance.ts web/test/bitcoin-dispute-execution.ts web/test/direct-take.ts
 fi
 if [[ $# == 0 ]]; then
   npm run test:browser

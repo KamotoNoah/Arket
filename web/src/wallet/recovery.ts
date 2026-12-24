@@ -432,10 +432,13 @@ export class RecoveryReplicas {
   }
   private drain() {
     clearTimeout(this.retryTimer);
+    // A deadline that blocks admission must also arm the next wakeup, even
+    // if the clock crosses it while we scan the queue.
+    const now=Date.now();
     // Background publication returns its retained copies to the outbox promptly.
     // Explicit checkpoints and reads may wait without occupying execution slots.
     this.jobs=this.jobs.filter(job=>{
-      if(job.waitForRetry||job.critical||Date.now()>=this.retryAfter(job.relay))return true;
+      if(job.waitForRetry||job.critical||now>=this.retryAfter(job.relay))return true;
       job.cancel(new RecoveryFailure("unavailable","Recovery relay retry is pending.",job.relay));return false;
     });
     // Two slots remain available to financial checkpoints even if an audit or
@@ -447,8 +450,8 @@ export class RecoveryReplicas {
       // Leave one global slot for the other replica, including when every
       // request to this relay stalls. The same cap covers reads and writes.
       const available=(job:RelayJob)=>{
-        if(Date.now()<this.retryAfter(job.relay))return false;
-        if(!job.critical&&Date.now()<(serviceBusyUntil.get(job.relay)??0))return false;
+        if(now<this.retryAfter(job.relay))return false;
+        if(!job.critical&&now<(serviceBusyUntil.get(job.relay)??0))return false;
         if(!job.critical&&background>=2)return false;
         let onRelay=0,backgroundOnRelay=0;
         for(const active of this.running)if(active.relay===job.relay){onRelay++;if(active.background)backgroundOnRelay++;}
@@ -465,8 +468,8 @@ export class RecoveryReplicas {
     // Retry admission belongs to this same bounded queue. Waiting routes use
     // no execution slot and cannot consume the healthy route's read capacity.
     const next=Math.min(
-      ...this.jobs.map(job=>this.retryAfter(job.relay)).filter(after=>after>Date.now()),
-      ...this.jobs.filter(job=>!job.critical).map(job=>serviceBusyUntil.get(job.relay)??0).filter(after=>after>Date.now()),
+      ...this.jobs.map(job=>this.retryAfter(job.relay)).filter(after=>after>now),
+      ...this.jobs.filter(job=>!job.critical).map(job=>serviceBusyUntil.get(job.relay)??0).filter(after=>after>now),
     );
     if(!this.closed&&Number.isFinite(next))this.retryTimer=setTimeout(()=>this.drain(),Math.max(1,next-Date.now()));
   }

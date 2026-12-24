@@ -159,7 +159,9 @@ jobs:
       - *regtest
       - name: Run wallet, CLI and integration tests
         run: |
-          ./scripts/check.sh --ci-integration
+          # Bound setup, compilation and cleanup too. The Node runner reports
+          # stalled tests and workers much sooner, with their names.
+          timeout --verbose --kill-after=30s 120m ./scripts/check.sh --ci-integration
           git diff --exit-code HEAD --
 
   playwright:

@@ -131,6 +131,30 @@ test("session loss during the durable read aborts the checkpoint and preserves t
   assert.equal((await recoveryRecord(account,saved.entity))?.pending,0);
 });
 
+test("a checkpoint still wakes when the retry deadline passes during queue admission",async t=>{
+  t.mock.method(Math,"random",()=>0);
+  const {checkpoint,healthy,other}=checkpointFixture(t);
+  other.disconnect=true;
+  const pending=checkpoint();
+  await settle();
+  assert.equal(other.reads,1);
+  other.disconnect=false;
+
+  // Wake one millisecond early. The deadline passes before the queue re-arms
+  // its timer, with no other requests left to wake it.
+  const deadline=Date.now()+1000;
+  t.mock.method(Date,"now",()=>deadline-1,{times:1});
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(other.reads,1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(other.reads,2);
+  await pending;
+  assert.equal(healthy.reads,1);
+  assert.equal(other.writes.length,1);
+});
+
 test("fee review retries only the unacknowledged part after the relay cooldown",async t=>{
   const {event,parts,checkpoint,healthy,other}=checkpointFixture(t,40000);
   assert.ok(parts.length>1);
