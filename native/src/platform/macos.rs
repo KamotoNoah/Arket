@@ -42,7 +42,7 @@ pub fn init(app: &AppHandle) {
             NSWorkspaceScreensDidSleepNotification,
             NSWorkspaceSessionDidResignActiveNotification,
         ] {
-            observe(app, &center, name, "lock");
+            observe(app, &center, name, "system-lock");
         }
         for name in [
             NSWorkspaceDidWakeNotification,
@@ -57,7 +57,7 @@ pub fn init(app: &AppHandle) {
         app,
         &distributed,
         &NSString::from_str("com.apple.screenIsLocked"),
-        "lock",
+        "system-lock",
     );
     observe(
         app,

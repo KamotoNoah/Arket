@@ -63,14 +63,13 @@ export function browserNotifications(){
       for(const notice of await registration.getNotifications({tag}))notice.close();
     });
   };
-  const click=(event:MessageEvent)=>{
-    if(event.data===tag&&event.origin===location.origin)openInbox();
-  };
-
   return {
     granted,
     request:()=>Notification.requestPermission(),
     listen(){
+      const click=(event:MessageEvent)=>{
+        if(event.data===tag&&event.origin===location.origin)openInbox();
+      };
       // Browser privacy controls can deny access to this getter.
       try{
         const service=navigator.serviceWorker;
@@ -79,7 +78,7 @@ export function browserNotifications(){
       }catch{return;}
     },
     clear,
-    async show(kind:TradeNotice["kind"],portrait?:string){
+    async show(kind:TradeNotice["kind"]|"private",portrait?:string){
       if(!granted())return;
       const ticket=++version;
       const [title,body]=copy[kind];

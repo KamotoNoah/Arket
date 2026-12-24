@@ -196,6 +196,73 @@ func TestTelegramPrivateSettingsAndDelivery(t *testing.T) {
 	}
 }
 
+func TestTelegramOfflineFundingAndCaseReplies(t *testing.T) {
+	db, server := setup(t)
+	ctx := t.Context()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const sellerMaker = "00000000-0000-4000-8000-000000000001"
+	const buyerMaker = "00000000-0000-4000-8000-000000000002"
+	for i, chat := range []int64{101, 202} {
+		b := newBrowser(t, server)
+		b.api.TelegramUsername = func() string { return "ArketFixtureBot" }
+		testLinkTelegram(t, b, chat, int64(i+1), &store.TelegramPreferences{Trades: true})
+		account := telegramSigned(b, store.TelegramRequest{Action: "status"}).Account
+		for _, id := range []string{sellerMaker, buyerMaker} {
+			r := wire.CoordinatorRecovery{TradeId: id, Account: account, Actor: b.actor}
+			if _, err := db.SaveCoordinatorRecovery(ctx, wire.StoredCoordinatorRecovery{Recovery: r}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if i == 0 {
+			exec(`UPDATE arket_v1.trades SET maker=$1`, b.actor)
+		} else {
+			exec(`UPDATE arket_v1.trades SET taker=$1`, b.actor)
+		}
+	}
+	exec(`DELETE FROM arket_v1.sessions`)
+	fresh := &store.Store{Pool: db.Pool}
+	dispatch := func() {
+		t.Helper()
+		for range 2 {
+			if _, err := fresh.DispatchTelegramEvents(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	next := func(chat int64, text string) {
+		t.Helper()
+		exec(`UPDATE arket_v1.telegram_outbox SET available_at=now()`)
+		d, err := fresh.TelegramNext(ctx)
+		if err != nil || d == nil || d.ChatID != chat || d.Text != text {
+			t.Fatalf("expected alert for %d %q, got %+v, %v", chat, text, d, err)
+		}
+		if err := fresh.TelegramResult(ctx, d.ID, "sent", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE arket_v1.trades SET state='matched',revision=3,details='{"makerBondPaired":true}'`)
+	exec(`INSERT INTO arket_v1.events(kind,trade_id,revision,actor,action,state,audience)
+		SELECT 'trade_changed',id,2,maker,'pair_bond',state,ARRAY[maker,taker] FROM arket_v1.trades`)
+	exec(`INSERT INTO arket_v1.events(kind,trade_id,revision,actor,action,state,audience)
+		SELECT 'trade_changed',id,3,maker,'complete',state,ARRAY[maker,taker] FROM arket_v1.trades ORDER BY id`)
+	dispatch()
+	// The second buyer opened the payment window before the invitation was sent.
+	exec(`UPDATE arket_v1.trades SET state='funded',revision=4 WHERE id=$1`, buyerMaker)
+	next(202, "Trade 000001\nThe maker locked their funds. Check the trade in Arket.")
+	exec(`INSERT INTO arket_v1.events(kind,trade_id,revision,actor,action,state,audience)
+		SELECT 'chat_changed',id,5,'arbiter','case_reply','disputed',ARRAY[maker] FROM arket_v1.trades WHERE id=$1`, sellerMaker)
+	dispatch()
+	next(101, "Trade 000001\nThe arbiter replied to you. Open Arket to read the reply.")
+	if d, err := fresh.TelegramNext(ctx); err != nil || d != nil {
+		t.Fatal("unexpected duplicate or stale alert", d, err)
+	}
+}
+
 func TestTelegramPairingExpiryAndStop(t *testing.T) {
 	db, server := setup(t)
 	b := newBrowser(t, server)

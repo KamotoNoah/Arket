@@ -31,7 +31,7 @@ const serial = !!(process.env.ARKET_UI_REVIEW || process.env.ARKET_UI_LIGHTNING 
 const isolatedSpecs = ["async-trade", "bitcoin-dispute-product", "bitcoin-recovery", "boarding-recovery", "early-cancel",
   "lightning", "live-trade", "market-settings", "offer-availability", "offer-renewal", "offer-wizard", "ordinary-restore", "payment-window",
   "post-match-pairing", "premium", "publish-responsive", "range-market", "telegram", "trade",
-  "sdk-maintenance", "sdk-withdrawal", "standing", "standing-adversity", "standing-window"].map(name => `**/${name}.spec.ts`);
+  "sdk-maintenance", "sdk-withdrawal", "standing", "standing-adversity", "standing-window", "unattended-alerts"].map(name => `**/${name}.spec.ts`);
 
 const labAddress = "127.0.0.1:28197";
 const adminAddress = "127.0.0.1:28193";

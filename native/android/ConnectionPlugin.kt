@@ -74,6 +74,7 @@ class ConnectionPlugin(private val initial: Activity) : Plugin(initial) {
         try {
             when (args.getString("kind")) {
                 "prepare" -> notices.prepare()
+                "locked" -> notices.locked()
                 "clear" -> notices.clear()
                 "stop" -> notices.stop()
                 "activation" -> return@runOnUiThread invoke.resolve(JSObject().apply { put("tag", notices.takeTap().orEmpty()) })

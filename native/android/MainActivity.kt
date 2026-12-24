@@ -25,27 +25,52 @@ class MainActivity : TauriActivity() {
     internal val vault by lazy { DeviceVault(this) }
     private var walletView: WebView? = null
     private var sensitive = false
-    private var paused = false
-    private fun signal(event: String) {
-        walletView?.evaluateJavascript("window.dispatchEvent(new Event('arket-$event'))", null)
+    private var activityResumed = false
+    private var walletPaused = false
+    private val keyguardShowing get() = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+    private fun signal(event: String, listening: Boolean = false) {
+        walletView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('arket-$event',{detail:$listening}))", null)
     }
 
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_OFF) lock()
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> lock()
+                Intent.ACTION_USER_PRESENT -> wakeIfVisible()
+            }
         }
     }
 
     private fun lock() {
         PrivateClipboard.expire(this, true)
-        notices.stop()
         vault.cancel()
-        signal("lock")
+        pauseWallet("lock")
+    }
+
+    private fun pauseWallet(event: String) {
+        // Screen-off and onPause can arrive in either order. Only the
+        // transition out of the foreground may start a listener.
+        val leaving = !walletPaused
+        walletPaused = true
+        notices.visible(false)
+        protectScreen(sensitive)
+        signal(event, notices.pause(start = leaving))
+    }
+
+    private fun wakeIfVisible() {
+        // Android can resume behind the keyguard. Dismissing it can also
+        // leave this activity in the background while another app is open.
+        if (!activityResumed || !walletPaused || keyguardShowing) return
+        walletPaused = false
+        notices.resume()
+        notices.visible(hasWindowFocus())
+        protectScreen(sensitive)
+        signal("wake")
     }
 
     internal fun protectScreen(active: Boolean) {
         sensitive = active
-        if (active || paused && Build.VERSION.SDK_INT < 33) window.addFlags(FLAG_SECURE)
+        if (active || walletPaused && Build.VERSION.SDK_INT < 33) window.addFlags(FLAG_SECURE)
         else window.clearFlags(FLAG_SECURE)
     }
 
@@ -71,8 +96,8 @@ class MainActivity : TauriActivity() {
         // Task restoration reuses the original launch intent. Only consume
         // a fresh launch here. Later taps arrive through onNewIntent.
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
-        ContextCompat.registerReceiver(this, screen, IntentFilter(Intent.ACTION_SCREEN_OFF),
-            ContextCompat.RECEIVER_NOT_EXPORTED)
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_USER_PRESENT) }
+        ContextCompat.registerReceiver(this, screen, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         runCatching { getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(route) }
         if (savedInstanceState == null && !notices.acceptTap(intent))
             PaymentInbox.accept(this, intent) { signal("request-ready") }
@@ -106,27 +131,22 @@ class MainActivity : TauriActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) lock()
-        notices.resume()
-        if (paused) {
-            paused = false
-            protectScreen(sensitive)
-            signal("wake")
-        }
+        activityResumed = true
+        if (keyguardShowing) lock() else wakeIfVisible()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        TradeReminders.visible = hasFocus && !paused && notices.armed
-        if (hasFocus) PrivateClipboard.expire(this)
+        if (hasFocus) {
+            wakeIfVisible()
+            PrivateClipboard.expire(this)
+        }
+        notices.visible(hasFocus && !walletPaused)
     }
 
     override fun onPause() {
-        signal("suspend")
-        paused = true
-        TradeReminders.visible = false
-        protectScreen(sensitive)
-        notices.pause()
+        activityResumed = false
+        pauseWallet("suspend")
         super.onPause()
     }
 

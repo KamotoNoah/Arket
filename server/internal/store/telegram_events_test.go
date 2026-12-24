@@ -187,8 +187,11 @@ func TestTelegramStatusMessages(t *testing.T) {
 	for _, tc := range []struct{ action, state, want string }{
 		{"publish", "listed", "live"}, {"publish", "paused", "could not"},
 		{"match", "matched", "accepted"}, {"payout", "funded", "funded"},
+		{"complete", "matched", "maker locked"}, {"case_reply", "disputed", "arbiter replied"},
 		{"paid", "payment_sent", "does not confirm receipt"},
 		{"decline", "payment_sent", "declined"}, {"retract", "payment_sent", "withdrawn"},
+		{"cancel_early", "refunding", "Check your deposit return"},
+		{"refund", "refunding", "Returns are in progress"},
 		{"dispute", "disputed", "dispute"}, {"ruling", "disputed", "ruling"},
 		{"escrow_follow_up", "adjudicating", "attention"},
 		{"open_bitcoin", "disputed", "unilateral exit"},
@@ -196,6 +199,8 @@ func TestTelegramStatusMessages(t *testing.T) {
 		{"review", "refunded", "returns"},
 		{"complete", "resolved", "resolved"}, {"complete", "completed", "completed"},
 		{"complete", "refunded", "returns"}, {"withdraw", "withdrawn", "returned"},
+		{"withdraw", "paused", "Offer paused. Check your deposit return"},
+		{"withdraw", "withdrawing", "return is in progress"},
 	} {
 		if text := telegramStatus(tc.action, tc.state); !strings.Contains(text, tc.want) {
 			t.Errorf("%s/%s gave %q", tc.action, tc.state, text)
@@ -204,6 +209,11 @@ func TestTelegramStatusMessages(t *testing.T) {
 	for _, action := range []string{"chat", "standing", "prepared", "funding", "unknown"} {
 		if telegramStatus(action, "payment_sent") != "" {
 			t.Errorf("a %s event looked like a payment report", action)
+		}
+	}
+	for _, action := range []string{"pair_bond", "review", "maker_penalty", "case_reply", "withdraw"} {
+		if telegramStatus(action, "matched") != "" {
+			t.Errorf("a %s event looked like confirmed funding", action)
 		}
 	}
 }

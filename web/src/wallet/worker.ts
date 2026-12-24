@@ -1,4 +1,5 @@
 import {nativeTor} from "../tor-capability";
+import {lockedNotices} from "./locked-notices";
 import {CHAIN,DEPLOYMENT,knownSigner} from "../deployment";
 import {rulingUsesBitcoin, sameSignedRuling, details, binding, fundingTarget, roleOf, type TradeDetails, type TradeMember} from "../trade/model";
 import {ServiceError,coordinator as rawCoordinator,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
@@ -433,6 +434,10 @@ async function ownWriter(actor: string) {
   }
 }
 let lockGeneration=0;
+let notices:ReturnType<typeof lockedNotices>;
+handover?.addEventListener("message",event=>{
+  if(event.data==="stopLockedNotices"){notices?.close();notices=undefined;}
+});
 async function adopt(phrase: string) {
   const started=performance.now();let at=started;
   const next = deriveKeys(phrase);
@@ -443,6 +448,7 @@ async function adopt(phrase: string) {
     if(generation!==lockGeneration){unlockWriter();changed();}
     release=unlockWriter;
     diagnosticStage("session.adopt.lock",at);at=performance.now();
+    notices?.close();notices=undefined;
     keys = next;
     recoveryReaders = new RecoveryReaders(next.recovery);
     const scope=await deviceScope(next.accountID);changed();
@@ -703,6 +709,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
 }
 
 function discardKeys(yieldWriter=false) {
+  notices?.close();notices=undefined;
   lockGeneration++;
   receiveViewOpen=false;
   // The SDK wallet belongs to the discarded session: its subscriptions,
@@ -1811,7 +1818,8 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
 // Serialize financial state changes. Independent reads/administrative work
 // capture their account/session and reject stale results.
 // Errors are deliberately bounded messages, never SDK causes or input values.
-let marketObservation:{id:string;stop?:()=>void}|undefined;
+type MarketObservation={id:string;stop?:()=>void;channel?:Awaited<ReturnType<typeof rawCoordinator>>};
+let marketObservation:MarketObservation|undefined;
 let marketIdle=false;
 self.onmessage = (
   event: MessageEvent<{ id: string; command: WalletCommand }>,
@@ -1825,7 +1833,7 @@ self.onmessage = (
   const { id, command } = event.data;
   if(reportTorRoute&&["inspect","create","protect","unlock","restore"].includes(command.method))
     void rawCoordinator(reportTorRoute).catch(()=>reportTorRoute(false));
-  if(command.method==="networkChanged"){financialJournal?.invalidateFinalize();return;}
+  if(command.method==="networkChanged"){financialJournal?.invalidateFinalize();if(globalThis.navigator?.onLine!==false)notices?.wake();return;}
   if(command.method==="marketIdle"){marketIdle=command.idle;return;}
   if(command.method==="receiveView"){receiveViewOpen=command.open&&state.status==="unlocked";return;}
   if (command.method === "retryTorRelay") {
@@ -1861,9 +1869,16 @@ self.onmessage = (
     return;
   }
   if(command.method==="lock"){
-    // Keys, sessions and subscriptions end here; the relay transport stays
-    // open so the next unlock does not rebuild Tor streams.
-    discardKeys();
+    const ticket=command.notice;
+    let next:typeof notices;
+    try{
+      if(ticket!==undefined&&state.status==="unlocked"&&observer&&marketObservation?.channel){
+        next=lockedNotices(marketObservation.channel,observer,updated=>self.postMessage({lockedNotice:ticket,updated}));
+      }
+    }catch{/* Optional alerts must never prevent a wallet lock. */}
+    finally{discardKeys();}
+    notices=next;
+    if(ticket!==undefined&&!next)self.postMessage({lockedNotice:ticket,updated:false});
     state={status:"locked",connected:false};
     self.postMessage({state});return;
   }
@@ -1936,10 +1951,11 @@ self.onmessage = (
   }
   if(command.method==="serviceWatch"){
    if(command.after===undefined){if(marketObservation?.id===command.watch){marketObservation.stop?.();marketObservation=undefined;}self.postMessage({id,result:{}});return;}
-   const owner=keys,session=state.sessionActor,entry={id:command.watch,stop:undefined as (()=>void)|undefined};
+   const owner=keys,session=state.sessionActor,entry:MarketObservation={id:command.watch};
    marketObservation?.stop?.();marketObservation=entry;
    void coordinator().then(channel=>{
     if(marketObservation!==entry||keys!==owner||state.sessionActor!==session||!owner)throw new Error("Wallet session changed.");
+    entry.channel=channel;
     entry.stop=channel.observe(command.after!,change=>{if(marketObservation===entry)self.postMessage({serviceEvent:{observer:entry.id,change}});},error=>{if(marketObservation===entry)self.postMessage({serviceEvent:{observer:entry.id,error:error?.message,code:(error as {code?:string})?.code}});},()=>marketIdle);
     self.postMessage({id,result:{}});
    }).catch(error=>self.postMessage({id,error:error.message}));return;

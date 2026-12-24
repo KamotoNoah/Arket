@@ -154,7 +154,12 @@ Premium bounds include their endpoints and may be negative. An empty bound
 leaves that end open. For example, a USD 50–100 filter matches USD 80–150.
 Up to eight filters can be saved, and overlapping matches give one alert.
 
-Alerts continue when the app is closed or locked. The coordinator associates
+Alerts continue when the app is closed or locked. Once the maker’s deposit is
+confirmed, the taker can get a prompt to check the trade before the payment
+window opens. If the trade is already ready, the bot skips that prompt.
+A private arbiter reply also triggers an alert. Chat text stays in Arket.
+
+The coordinator associates
 your private Telegram chat with your account. Telegram receives short trade
 identifiers, brief status messages and matching public offer details. Check the
 current trade in Arket before acting. The bot never asks for a recovery phrase
@@ -401,8 +406,14 @@ For an end-to-end check with test wallets, leave an active trade open and
 send Arket to the background. The quiet **Listening for trade updates**
 notification indicates the background listener is running. Send a chat
 message from the other test wallet. Tap the separate trade alert and check
-that it opens the trade after authentication. Locking the wallet stops the
-listener. A local test alone cannot check the live connection.
+that it opens the trade after authentication.
+
+Repeat with the screen off. Have the maker fund the trade while the taker’s
+wallet is locked. Expect a generic **Arket** alert on the taker’s device
+within a couple of minutes if Android keeps the app running. Unlock to check
+the inbox. Repeat after a brief network outage. Lock the wallet manually and
+check that **Listening for trade updates** disappears. These checks work
+without Google Play Services. A local test alone cannot check the live connection.
 
 On a fresh test install, also allow notifications in Android settings before
 opening Arket. Schedule a test deadline without sending a test alert first.

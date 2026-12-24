@@ -159,8 +159,14 @@ func forgetTelegramChat(ctx context.Context, tx pgx.Tx, chat int64) error {
 }
 
 func enqueueTelegram(ctx context.Context, tx pgx.Tx, chat int64, account, version, key, body string) error {
-	_, err := tx.Exec(ctx, `INSERT INTO arket_v1.telegram_outbox(chat_id,account,version,event_key,body)
-	 VALUES($1,nullif($2,''),$3,$4,$5) ON CONFLICT DO NOTHING`, chat, account, version, key, body)
+	// An online buyer normally opens the payment window automatically.
+	// Give that transition a chance to supersede the invitation to return.
+	delay := 0
+	if strings.HasPrefix(key, "pairing:") {
+		delay = 5
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO arket_v1.telegram_outbox(chat_id,account,version,event_key,body,available_at)
+	 VALUES($1,nullif($2,''),$3,$4,$5,now()+$6*interval '1 second') ON CONFLICT DO NOTHING`, chat, account, version, key, body, delay)
 	return err
 }
 
@@ -190,14 +196,17 @@ func (s *Store) TelegramNext(ctx context.Context) (*telegram.Delivery, error) {
 		if err != nil {
 			return nil, err
 		}
-		if valid && strings.HasPrefix(key, "listing:") {
-			id, revision, ok := strings.Cut(strings.TrimPrefix(key, "listing:"), ":")
+		kind, ref, _ := strings.Cut(key, ":")
+		if valid && (kind == "listing" || kind == "pairing") {
+			id, revision, ok := strings.Cut(ref, ":")
 			if !ok {
-				return nil, errors.New("invalid queued listing")
+				return nil, errors.New("invalid queued trade revision")
 			}
 			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.trades t
-			 WHERE t.id=$1 AND t.revision::text=$2 AND t.state='listed' AND
-			 (coalesce((t.details::jsonb->>'publicUntil')::bigint,0)=0 OR (t.details::jsonb->>'publicUntil')::bigint>extract(epoch from now())))`, id, revision).Scan(&valid)
+			 WHERE t.id=$1 AND t.revision::text=$2 AND (
+			   ($3='pairing' AND t.state='matched') OR
+			   ($3='listing' AND t.state='listed' AND
+			    (coalesce((t.details::jsonb->>'publicUntil')::bigint,0)=0 OR (t.details::jsonb->>'publicUntil')::bigint>extract(epoch from now())))))`, id, revision, kind).Scan(&valid)
 			if err != nil {
 				return nil, err
 			}

@@ -293,9 +293,14 @@ mobile app requires a fresh unlock.
 
 In **Settings → Wallet settings**, choose **Discreet notifications** to hide the
 type of update and portrait. A saved deadline can trigger a local reminder after
-lock. Live updates require a connected, unlocked wallet. On desktop, **Keep
-Arket running in the background** lets you close to the system tray. This
-option starts off. Your idle lock still applies. Use **Quit Arket** to exit.
+lock. On desktop, **Keep Arket running in the background** lets you close to
+the system tray. This option starts off. Use **Quit Arket** to exit.
+
+During an active trade, a connected desktop app, Android app or open browser
+tab can keep checking for up to six hours after an automatic background lock.
+Alerts then hide all details. Locking manually stops live checks. A suspended
+app or tab can miss alerts. For trade updates when Arket is closed, connect
+[Telegram alerts](setup.md#telegram-alerts).
 
 Use Ctrl+K on Linux and Windows or ⌘K on macOS to find a screen or action.
 With the same modifier, L locks, R opens Receive, Shift+S opens Send and

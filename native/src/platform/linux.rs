@@ -122,7 +122,7 @@ pub fn init(app: &AppHandle) {
                         .resumed
                         .notify_one();
                 }
-                workspace::signal(&owner, if lock { "lock" } else { "wake" });
+                workspace::signal(&owner, if lock { "system-lock" } else { "wake" });
             },
         );
     }

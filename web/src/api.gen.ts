@@ -77,7 +77,7 @@ export interface components {
             service: string;
             id: string;
             /** @enum {string} */
-            operation: "configuration" | "rates" | "challenge" | "authenticate" | "authorize" | "snapshot" | "listing" | "trade" | "command" | "take" | "receipt" | "writer" | "execute" | "chat" | "case_chat" | "changes" | "telegram" | "admin" | "arbiter";
+            operation: "configuration" | "rates" | "challenge" | "authenticate" | "authorize" | "snapshot" | "listing" | "trade" | "command" | "take" | "receipt" | "writer" | "execute" | "chat" | "case_chat" | "changes" | "notices" | "telegram" | "admin" | "arbiter";
             /** @description Lowercase SHA-256 of the exact uncompressed input bytes */
             digest: string;
             reply: string;
@@ -385,6 +385,23 @@ export interface components {
             active_operation: string;
         };
         Decimal: string;
+        /** @description A short-lived check on a separate reply channel. The observer signs the session hash, floor and expiry for this deployment and channel. The service header must omit the session token. */
+        NoticeRequest: {
+            session_hash: string;
+            floor: components["schemas"]["Decimal"];
+            after: components["schemas"]["Decimal"];
+            /**
+             * Format: int64
+             * @description Expiry in Unix seconds
+             */
+            expires: number;
+            signature: string;
+        };
+        NoticeResult: {
+            cursor: components["schemas"]["Decimal"];
+            /** @description At least one new private event merits an alert. */
+            updated: boolean;
+        };
         Challenge: {
             nonce: string;
             coordinator: string;

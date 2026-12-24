@@ -1,11 +1,12 @@
 import {expect,type Page} from "@playwright/test";
 import {test} from "./module-test";
+import type {NoticeScene} from "./trade-notifications-browser";
 
 test.use({native:true});
 
 type BrowserPermission=NotificationPermission|"unsupported";
 
-async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserPermission},offer=false,tor=false){
+async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserPermission},start:NoticeScene="funded",tor=false){
   // Serve the local fixture through Playwright so a host network change
   // cannot interrupt Chromium midway through importing the module graph.
   await page.route("/**",async route=>route.fulfill({response:await route.fetch()}));
@@ -15,7 +16,7 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
     contentType:"text/javascript",body:"self.onmessage=({data})=>postMessage({id:data.id,result:{}})",
   }));
   await page.goto("/wasm_exec.js");
-  const probe=await page.evaluateHandle(async({shell,offer,tor})=>{
+  const probe=await page.evaluateHandle(async({shell,start,tor})=>{
     const calls:{kind:string;portrait?:string;tag?:string}[]=[];
     let pending="",channel="enabled";
     const schedules:import("../src/trade/installed-reminders").LocalReminder[][]=[];
@@ -64,7 +65,7 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
       visibilityState:{get:()=>hidden?"hidden":"visible"},hidden:{get:()=>hidden},hasFocus:{value:()=>focused},
     });
     const fixture:typeof import("./trade-notifications-browser")=await import(/* @vite-ignore */ "/test/"+"trade-notifications-browser.tsx");
-    return {...fixture.mountNotifications(offer),calls,notices,schedules,prompts:()=>prompts,
+    return {...fixture.mountNotifications(start),calls,notices,schedules,prompts:()=>prompts,
       noAlarms(disabled=true){scheduling=!disabled;},
       disableDelivery(){unavailable=true;},
       alerts:()=>calls.filter(call=>!["prepare","clear","stop","status","activation","test","settings"].includes(call.kind)),
@@ -76,7 +77,7 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
         window.dispatchEvent(new Event(focused?"focus":"blur"));
       },
     };
-  },{shell,offer,tor});
+  },{shell,start,tor});
   await expect.poll(()=>probe.evaluate(p=>p.ready())).toBe(true);
   if(typeof shell==="string")expect(await probe.evaluate(p=>[p.network,p.nativeTor])).toEqual(["mainnet",tor]);
   return probe;
@@ -161,9 +162,25 @@ test("escrow follow-ups and private replies open from Updates without a newer tr
 });
 
 test("a hidden offer acceptance alerts Android before the new peer is available",async({page})=>{
-  const probe=await mount(page,"android",true);
+  const probe=await mount(page,"android","offer");
   await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});
   await expect.poll(()=>probe.evaluate(p=>p.alerts().map(({kind,portrait})=>[kind,!!portrait]))).toEqual([["accepted",false]]);
+});
+
+for(const taker of ["buyer","seller"] as const)test(`hidden ${taker} taker distinguishes escrow verification from payment readiness`,async({page})=>{
+  const probe=await mount(page,"android",`${taker}-taker`);
+  const alerts=()=>probe.evaluate(p=>p.alerts().map(call=>call.kind));
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"pair_bond");p.emit(12,"complete");});
+  await expect.poll(()=>probe.evaluate(p=>p.latest())).toBe("12");
+  const list=page.locator(".trade-updates-list");
+  if(taker==="buyer"){
+    await expect.poll(alerts).toEqual(["paired"]);
+    await expect(list).toContainText("Open your trade to verify escrow");
+  }else expect(await alerts()).toEqual([]);
+  await expect(list).not.toContainText("Trade ready for payment");
+  await probe.evaluate((p,role)=>p.emit(13,"payout",role==="buyer"?"you":"peer"),taker);
+  await expect.poll(alerts).toEqual(taker==="buyer"?["paired","ready"]:["ready"]);
+  await expect(list).toContainText("Trade ready for payment");
 });
 
 test("Android consumes a queued tap once after unlock and a group tap opens the inbox",async({page})=>{
@@ -219,7 +236,7 @@ test("Android explains blocked alerts and checks both channels on return from se
 });
 
 test("a native wake alone refreshes permission and retries a failed schedule once",async({page})=>{
-  const probe=await mount(page,"android",true);
+  const probe=await mount(page,"android","offer");
   await probe.evaluate(p=>{p.noAlarms();p.channel("blocked");p.fundingClock(11);});
   await page.getByRole("button",{name:/^Trade updates/}).click();
   await expect(page.getByRole("dialog",{name:"Trade updates"})).toContainText("turned off in Android");
@@ -235,7 +252,7 @@ test("a native wake alone refreshes permission and retries a failed schedule onc
 
 test("a scheduled funding reminder stays local, suppresses a duplicate and clears at expiry",async({page})=>{
   await page.clock.install();
-  const probe=await mount(page,"android",true);
+  const probe=await mount(page,"android","offer");
   const now=await probe.evaluate(p=>{p.view("hidden");return p.fundingClock(11);});
   const scheduled=()=>probe.evaluate(p=>p.schedules.at(-1));
   await expect.poll(scheduled).toEqual([{kind:"funding_due",at:expect.any(Number),until:expect.any(Number),tag:expect.stringMatching(/^[0-9a-f]{64}$/)}]);
@@ -250,7 +267,7 @@ test("a scheduled funding reminder stays local, suppresses a duplicate and clear
 
 test("if native scheduling fails the live funding reminder fires once and expires",async({page})=>{
   await page.clock.install();
-  const probe=await mount(page,"android",true);
+  const probe=await mount(page,"android","offer");
   await probe.evaluate(p=>{p.noAlarms();p.view("hidden");p.fundingClock(11);});
   const kinds=()=>probe.evaluate(p=>p.alerts().map(c=>c.kind));
   await expect.poll(kinds).toEqual(["accepted"]);
@@ -269,7 +286,7 @@ test("Tor mode uses the same local bridge without another connection",async({pag
     if(new URL(request.url()).origin!==baseURL)external.push(request.url());
   });
   page.on("websocket",socket=>external.push(socket.url()));
-  const probe=await mount(page,"android",false,true);
+  const probe=await mount(page,"android","funded",true);
   await probe.evaluate(p=>{p.view("hidden");p.emit(11,"paid");});
   await expect.poll(()=>probe.evaluate(p=>p.alerts().map(c=>c.kind))).toEqual(["reported"]);
   expect(external).toEqual([]);
@@ -334,7 +351,7 @@ test("locking during a portrait read cancels the pending alert",async({page})=>{
 });
 
 test("iPhone arms alerts and posts a private, fixed notification for a new match",async({page})=>{
-  const probe=await mount(page,"ios",true);
+  const probe=await mount(page,"ios","offer");
   await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});
   await expect(page.locator(".trade-updates-list")).toContainText("Your offer was accepted");
   await expect.poll(()=>probe.evaluate(p=>p.alerts().map(({kind})=>kind))).toEqual(["accepted"]);
@@ -387,7 +404,7 @@ test("browser notifications stay quiet in focus and open the right trade from a 
 });
 
 for(const browser of ["denied","unsupported"] as const)test(`the inbox still receives updates when browser notifications are ${browser}`,async({page})=>{
-  const probe=await mount(page,{browser},true);
+  const probe=await mount(page,{browser},"offer");
   await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});
   await expect(page.locator(".trade-updates-list")).toContainText("Your offer was accepted");
   await probe.evaluate(p=>p.view("focused"));
@@ -412,4 +429,41 @@ test("the tray opens the unlocked inbox even if a previous alert targeted a room
   await probe.evaluate(p=>p.unlock());
   await expect(inbox).toBeVisible();
   expect(await probe.evaluate(p=>p.opened)).toEqual([]);
+});
+
+for(const platform of ["android","desktop"] as const)test(`${platform} screen lock keeps only generic alerts and manual lock stops them`,async({page})=>{
+  const probe=await mount(page,platform);
+  const sender=await probe.evaluateHandle(async p=>{
+    const {wallet,keepingTradeSync}:typeof import("../src/wallet/client")=await import(/* @vite-ignore */ "/src/"+"wallet/client.ts");
+    let ticket:number|undefined,report!:()=>void;
+    Object.assign(window,{Worker:class {
+      onmessage!:(message:{data:unknown})=>void;
+      postMessage({id,command}:{id:string;command:{method:string;notice?:number}}){
+        if(command.method==="inspect"){
+          this.onmessage({data:{id,result:{state:{status:"unlocked",connected:true,sessionActor:"current",preparation:{phase:"ready"}}}}});
+        }else if(command.method==="lock"){
+          ticket=command.notice;
+          report=()=>this.onmessage({data:{lockedNotice:ticket,updated:true}});
+        }
+      }
+      terminate(){}
+    }});
+    await wallet.inspect();
+    p.view("hidden");
+    window.dispatchEvent(new CustomEvent("arket-lock",{detail:true}));
+    p.lock();
+    return {armed:()=>keepingTradeSync()&&typeof ticket==="number",send:()=>report()};
+  });
+  expect(await sender.evaluate(s=>s.armed())).toBe(true);
+  await sender.evaluate(s=>{window.dispatchEvent(new CustomEvent("arket-lock",{detail:true}));s.send();});
+  const alerts=()=>probe.evaluate(p=>p.calls.filter(c=>c.kind==="private"));
+  await expect.poll(alerts).toEqual([{kind:"private"}]);
+  if(platform==="android"){
+    expect(await probe.evaluate(p=>p.calls.map(c=>c.kind))).toContain("locked");
+    expect(await probe.evaluate(p=>p.calls.at(-1)?.kind)).toBe("private");
+  }
+  await sender.evaluate(s=>{window.dispatchEvent(new Event("arket-lock"));s.send();});
+  expect(await sender.evaluate(s=>s.armed())).toBe(false);
+  expect(await alerts()).toHaveLength(1);
+  if(platform==="android")await expect.poll(()=>probe.evaluate(p=>p.calls.at(-1)?.kind)).toBe("stop");
 });

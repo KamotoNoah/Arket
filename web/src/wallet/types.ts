@@ -184,7 +184,8 @@ export type LightningDetails=Pick<WalletState,"lightning"|"lightningSend">;
 export type TradeActionRequest = Omit<Extract<WalletCommand,{method:"tradeAction"}>,"method">;
 
 export type WalletCommand =
- | {method:"lock"|"lockForRestart"}
+ | {method:"lock";notice?:number}
+ | {method:"lockForRestart"}
  | {method:"yieldWriter";account:string}
  | {method:"cacheTrades";trades:import("../protocol").Trade[]}
  | {method:"offerPolicy";refresh?:boolean}

@@ -69,8 +69,9 @@ internal fun Context.showReminder(title: String, body: String, tag: String, unti
 
 internal class TradeNotifications(private val activity: Activity) {
     private val manager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    var armed = false
-        private set
+    private enum class Mode { OFF, UNLOCKED, LOCKED }
+    private var mode = Mode.OFF
+    private val armed get() = mode != Mode.OFF
     private var pending: String? = null
 
     // Only an opaque, locally generated tag can be matched after unlock.
@@ -100,9 +101,20 @@ internal class TradeNotifications(private val activity: Activity) {
 
     fun prepare() {
         if (!armed) channels()
-        armed = true
-        TradeReminders.visible = activity.hasWindowFocus()
+        mode = Mode.UNLOCKED
+        visible(activity.hasWindowFocus())
         if (canAsk()) askPermission()
+    }
+
+    fun locked() {
+        if (armed) mode = Mode.LOCKED
+        visible(false)
+        clear()
+    }
+
+    fun visible(foreground: Boolean) {
+        // A focused unlock screen cannot show the deadlines in the inbox.
+        TradeReminders.visible = foreground && mode == Mode.UNLOCKED
     }
 
     private fun canAsk() = !permitted() &&
@@ -139,13 +151,14 @@ internal class TradeNotifications(private val activity: Activity) {
 
     // Start during the transition from the visible activity, never on a timer
     // or in response to a remote event. Android can still refuse the request.
-    fun pause() {
-        if (!armed || activity.isFinishing || activity.isChangingConfigurations) return
-        try {
-            if (status() != "enabled") return
-            TradeSyncService.listen(activity)
+    fun pause(start: Boolean): Boolean {
+        if (!armed || activity.isFinishing || activity.isChangingConfigurations) return false
+        return try {
+            if (status() != "enabled") return false
+            if (start) TradeSyncService.listen(activity)
+            TradeSyncService.wanted
         } catch (_: RuntimeException) {
-            // The wallet can resume on its normal foreground path.
+            false
         }
     }
 
@@ -155,8 +168,8 @@ internal class TradeNotifications(private val activity: Activity) {
 
     fun stop() {
         resume()
-        armed = false
-        TradeReminders.visible = false
+        mode = Mode.OFF
+        visible(false)
     }
 
     fun clear() {
@@ -200,7 +213,8 @@ class TradeSyncService : Service() {
     // pause and resume the activity before Android delivers onStartCommand.
     // Every accepted launch must reach startForeground, even in that case.
     companion object {
-        private var wanted = false
+        internal var wanted = false
+            private set
         private var starting = false
 
         fun listen(context: Context) {
@@ -238,7 +252,10 @@ class TradeSyncService : Service() {
             else startForeground(SYNC_ID, status)
             if (!wanted) stopSelf(startId)
             // Bound even pre-Android 15 devices below the six-hour system limit.
-            else handler.postDelayed({ stopSelf(startId) }, 6 * 60 * 60_000L - 60_000L)
+            else handler.postDelayed({
+                // A timer from an older start must leave a newer request intact.
+                if (stopSelfResult(startId)) wanted = false
+            }, 6 * 60 * 60_000L - 60_000L)
         } catch (_: RuntimeException) {
             wanted = false
             stopSelf(startId)
@@ -246,7 +263,10 @@ class TradeSyncService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        wanted = false
+        stopSelf()
+    }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)

@@ -1,5 +1,6 @@
 {
   "accepted": ["Offer accepted", "Open Arket to secure your trade."],
+  "paired": ["Escrow needs verification", "Open Arket to check the seller’s funds. Wait for the payment window."],
   "ready": ["Ready for payment", "Open your trade to review the payment details."],
   "reported": ["Payment reported", "Check your account before releasing funds."],
   "funding_due": ["Funding deadline soon", "Open Arket to check your trade funding."],
@@ -11,6 +12,7 @@
   "cancel": ["Cancellation requested", "Your trading partner is waiting for your reply."],
   "declined": ["Cancellation declined", "Your trade is still open. Review the next step."],
   "cancelled": ["Trade cancelled", "Open your trade to check the return of funds."],
+  "returned": ["Return confirmed", "Open Arket to check the settlement details."],
   "dispute": ["Dispute opened", "Each trader has 24 hours to submit a statement."],
   "exit_available": ["Unilateral exit available", "Open your trade to review your options."],
   "ruling": ["Ruling available", "Review the decision in your trade."],

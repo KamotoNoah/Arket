@@ -597,7 +597,9 @@ export class CoordinatorChannel{
   if(response.status>=400)throw new ServiceError(response.status,result.code??"unavailable",result.message??"The trade service could not complete this request.");
   return (response.status===204?undefined:result) as T;
  }
+ observedThrough?:string;
  observe(after:string,onChange:(change:import("./protocol").Change)=>void,onState:(error?:Error)=>void,idle=()=>false){
+  this.observedThrough=after;
   let stopped=false,cursor=after,running=false,again=false,attempt=0;
   let retry:ReturnType<typeof setTimeout>|undefined;
   const abort=new AbortController();
@@ -630,6 +632,7 @@ export class CoordinatorChannel{
       cursor=event.seq;
      }
      cursor=page.cursor;
+     this.observedThrough=cursor;
      again||=page.more;
      attempt=0;
      onState();

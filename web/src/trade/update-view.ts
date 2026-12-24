@@ -42,13 +42,25 @@ const titles = {
 } satisfies Record<components["schemas"]["TradeCommand"]["action"],string>;
 
 const confirmed:Record<string,string> = {
-  matched:"Offer deposit secured",
+  matched:"Trade funding updated",
   completed:"Bitcoin released",
   withdrawn:"Offer deposit returned",
   refunding:"A cancellation payment was confirmed",
   refunded:"Cancellation payments confirmed",
   resolved:"Dispute payment confirmed",
 };
+
+// A taker's own completion can also retire a failed pairing. Only a peer's
+// completion asks the buyer to verify escrow. The payment window opens later.
+export function buyerEscrowCheck(event:TradeUpdate){
+  return event.action==="complete"&&event.state==="matched"&&event.source==="peer"&&event.viewer_role==="buyer";
+}
+
+export function confirmedReturn({action,state,source}:TradeUpdate){
+  if(state!=="refunded"&&state!=="withdrawn")return false;
+  return action==="complete"||source==="platform"&&(action==="review"||
+    action==="withdraw"&&state==="withdrawn"||action==="maker_penalty"&&state==="refunded");
+}
 
 export function presentTradeUpdate(event:TradeCue){
   if("kind" in event)return {title:{
@@ -61,7 +73,7 @@ export function presentTradeUpdate(event:TradeCue){
   }[event.kind],attention:true};
   const {action,source,state}=event, other=source==="peer";
   let title=Object.hasOwn(titles,action)?titles[action as keyof typeof titles]:"Trade updated";
-  let attention=false;
+  let attention=confirmedReturn(event);
   switch(action){
     case "publish":
       if(state==="paused"){title="Offer wasn’t published. Your deposit is still locked.";attention=true;}
@@ -106,7 +118,8 @@ export function presentTradeUpdate(event:TradeCue){
     case "complete":
       title=Object.hasOwn(confirmed,state)?confirmed[state]:title;
       if(state==="refunding")title=other?"The other trader’s cancellation payment was confirmed":"Your cancellation payment was confirmed";
-      attention=state!=="matched";
+      if(buyerEscrowCheck(event)){title="Open your trade to verify escrow";attention=true;}
+      if(state==="completed"||state==="resolved")attention=true;
       break;
     case "escrow_follow_up":
       title=state==="disputed"||state==="adjudicating"?"Open Arket to keep your disputed trade protected.":"Payment still unresolved. Open the trade to get help.";

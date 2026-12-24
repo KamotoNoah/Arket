@@ -368,7 +368,7 @@ async fn trade_notification(
         return Err("Invalid trade notification request.");
     }
     let args = match kind.as_str() {
-        "prepare" | "clear" | "stop" | "activation" | "status" | "settings" | "test" => {
+        "prepare" | "clear" | "locked" | "stop" | "activation" | "status" | "settings" | "test" => {
             serde_json::json!({"kind": kind})
         }
         _ => {

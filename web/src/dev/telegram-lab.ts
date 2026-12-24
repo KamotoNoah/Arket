@@ -1,5 +1,6 @@
 import type {Trade} from "../protocol";
 import type {TelegramPreferences} from "../wallet/telegram";
+import {readTradeDetails} from "../trade/lifecycle";
 import {labFixture,LAB_TIME,type LabSelection,type SceneID,type TraderRole} from "./trade-scenes";
 import {telegramOffer} from "./telegram-offer";
 import copy from "./telegram-messages.json" with {type:"json"};
@@ -51,15 +52,20 @@ export function deliver(boxes:Inboxes,{action,trade,now}:LabEvent,at:number):Inb
     next[role]=receive(next[role],text,at);
   }
   function status(event:string){
+    // The preview has no private case audience. Never broadcast a reply.
+    if(event==="case_reply")return;
+    const paired=event==="complete"&&trade.state==="matched";
+    if(paired&&(!trade.details||!readTradeDetails(trade).makerBondPaired))return;
     const text=statuses[event+":"+trade.state]??statuses[event];
     if(!text)return;
     for(const role of [maker,peer] as const){
+      if(paired&&role===maker)continue;
       const chat=boxes[role];
       if(chat.linked&&chat.preferences.trades&&(role===maker||trade.taker))
         send(role,text.replace("{id}",trade.id.slice(-6)));
     }
   }
-  status(action);
+  status(action==="lock"?"complete":action);
   // Some preview buttons jump through settlement in one step.
   if((action==="release"&&trade.state==="completed")||(action==="accept_ruling"&&trade.state==="resolved")||
      (["refund","return_cancelled"].includes(action)&&trade.state==="refunded"))status("complete");
@@ -75,7 +81,7 @@ export function deliver(boxes:Inboxes,{action,trade,now}:LabEvent,at:number):Inb
 // drafts, statements and outages do not themselves generate notifications.
 const sceneAction:Partial<Record<SceneID,string>>={
   listed:"publish","mixed-offer":"publish",paused:"pause",withdrawing:"withdraw",withdrawn:"complete",
-  matched:"match",funded:"payout",payment_sent:"paid",releasing:"release",completed:"complete",
+  matched:"match","seller-funded":"complete",funded:"payout",payment_sent:"paid",releasing:"release",completed:"complete",
   "cancel-requested":"cancel","cancel-received":"cancel","early-cancelled":"cancel_early",
   "early-returned":"complete","bond-pending":"cancel_early","bond-settled":"maker_penalty",
   refunding:"refund",refunded:"complete","partial-refund":"complete",disputed:"dispute",

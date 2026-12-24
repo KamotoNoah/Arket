@@ -10,23 +10,27 @@ import {nativeTor,wallet} from "../src/wallet/client";
 
 // Isolated browser page. Drive the real market observer and inbox through the
 // wallet boundary, without a signer, provider, or network session.
-export function mountNotifications(offer:boolean){
-  const fixture=(scene:SceneID)=>labFixture({scene,maker:"seller",viewer:"seller"});
-  const {actor,trade:initial}=fixture(offer?"listed":"funded");
+export type NoticeScene="offer"|"funded"|"buyer-taker"|"seller-taker";
+export function mountNotifications(start:NoticeScene){
+  const offer=start==="offer";
+  const maker=start==="seller-taker"?"buyer":"seller";
+  const viewer=start==="buyer-taker"?"buyer":"seller";
+  const fixture=(scene:SceneID)=>labFixture({scene,maker,viewer});
+  const {actor,trade:initial}=fixture(offer?"listed":start==="funded"?"funded":"buyer-funded");
   let trade={...initial,id:crypto.randomUUID(),event_seq:"9"};
   const opened:string[]=[];
   const event=(seq:number,action:string,source:TradeUpdate["source"]="peer"):TradeUpdate=>({
-    seq:String(seq),action,source,trade_id:trade.id,viewer_role:"seller",
+    seq:String(seq),action,source,trade_id:trade.id,viewer_role:viewer,
     state:trade.state,occurred_at:new Date().toISOString(),
   });
-  const scenes:Partial<Record<string,SceneID>>={match:"matched",paid:"payment_sent",dispute:"disputed",complete:"completed"};
+  const scenes:Partial<Record<string,SceneID>>={match:"matched",payout:"funded",paid:"payment_sent",dispute:"disputed",complete:"completed"};
   function advance(action:string,seq:number){
     if(["chat","case_reply","escrow_follow_up"].includes(action))return "chat_changed";
     trade={...trade,event_seq:String(seq)};
-    const scene=scenes[action];
+    const scene=action==="complete"&&trade.state==="matched"?"seller-funded":scenes[action];
     if(scene){
       const next=fixture(scene).trade;
-      if(next.state!==trade.state)trade={...next,id:trade.id,revision:String(Number(trade.revision)+1),event_seq:trade.event_seq};
+      trade={...next,id:trade.id,revision:String(Number(trade.revision)+1),event_seq:trade.event_seq};
     }
     return "trade_changed";
   }

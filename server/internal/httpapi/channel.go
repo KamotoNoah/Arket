@@ -49,6 +49,8 @@ func validServiceHeader(in wire.ServiceRequestHeader, author, service nostr.PubK
 		return false
 	}
 	switch in.Operation {
+	case "notices":
+		return in.Session == nil
 	case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "command", "take", "receipt", "writer", "execute", "chat", "case_chat", "changes", "telegram", "admin", "arbiter":
 	default:
 		return false
@@ -58,7 +60,7 @@ func validServiceHeader(in wire.ServiceRequestHeader, author, service nostr.PubK
 
 func requiresObserverSession(op wire.ServiceRequestHeaderOperation) bool {
 	switch op {
-	case "configuration", "rates", "challenge", "authenticate", "writer", "execute", "arbiter", "admin", "receipt":
+	case "configuration", "rates", "challenge", "authenticate", "writer", "execute", "arbiter", "admin", "receipt", "notices":
 		return false
 	default:
 		return true
@@ -374,6 +376,12 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 				if e == nil {
 					respond(v)
 				}
+			}
+		case "notices":
+			v, e := a.noticeCall(ctx, service.Hex(), author.Hex(), payload)
+			failure = e
+			if e == nil {
+				respond(v)
 			}
 		case "changes":
 			var p struct {

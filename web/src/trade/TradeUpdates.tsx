@@ -37,7 +37,7 @@ function BrowserPermission({request}:{request:()=>Promise<NotificationPermission
   }
   return <div className="trade-notification-permission">
     <Button variant="quiet" disabled={asking} onClick={allow}><Bell size={16} aria-hidden="true"/>Allow browser notifications</Button>
-    <span className="caption">Get important alerts while this tab is open and your wallet is unlocked.</span>
+    <span className="caption">Keep this tab open for alerts. After auto-lock, alerts hide trade details.</span>
   </div>;
 }
 
@@ -88,6 +88,7 @@ function MobileNotifications({request}:{request:MobileAlerts}){
       status==="sync_blocked"?"Turn on Trade sync to listen in the background.":
       status==="unavailable"?"Couldn’t check alerts. Review notification settings.":
       status==="sent"?"Look for “Arket test” in your notifications.":
+      androidShell?"Leave Arket running for trade updates. After auto-lock, alerts hide trade details.":
       "Known deadlines can alert you while locked. Live updates need an unlocked, connected wallet."
     }</span>}
   </div>;

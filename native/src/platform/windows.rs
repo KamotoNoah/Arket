@@ -126,7 +126,7 @@ unsafe extern "system" fn session(
             WM_WTSSESSION_CHANGE,
             WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT,
         )
-        | (WM_POWERBROADCAST, PBT_APMSUSPEND) => dispatch("lock"),
+        | (WM_POWERBROADCAST, PBT_APMSUSPEND) => dispatch("system-lock"),
         (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK)
         | (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC) => dispatch("wake"),
         (WM_NCDESTROY, _) => {

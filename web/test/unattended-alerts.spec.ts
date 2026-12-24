@@ -1,0 +1,82 @@
+import {expect,test} from "@playwright/test";
+import {ArkAddress} from "@arkade-os/sdk";
+import {confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview,takeOffer} from "../../scripts/live-browser";
+import {details} from "../src/trade/model";
+import {boardingFixture} from "./boarding-fixture";
+import {createConnectedWallet,receiveArkAddress,setupParticipants,unlockWallet} from "./helpers";
+
+test("the locked buyer hears about the maker's escrow before opening the payment window",async({browser})=>{
+  test.setTimeout(120000);
+  const f=await boardingFixture(),seller=await browser.newContext(),buyer=await browser.newContext();
+  try{
+    const maker=await seller.newPage(),taker=await buyer.newPage();
+    // Only the OS notification sink is simulated. The wallet worker, relay,
+    // coordinator, private event audience and both wallets run normally.
+    await taker.addInitScript(()=>{
+      Object.assign(window,{Notification:class{
+        static permission="granted";
+        static async requestPermission(){return this.permission;}
+        constructor(title:string,options:NotificationOptions){
+          document.body.dataset.alert=JSON.stringify({title,...options});
+        }
+        close(){delete document.body.dataset.alert;}
+      }});
+    });
+    await setupParticipants([maker,taker],async page=>{
+      await page.goto(f.url);
+      await createConnectedWallet(page);
+      await page.getByRole("button",{name:"Receive",exact:true}).click();
+      const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
+      await page.keyboard.press("Escape");
+      await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
+      await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");
+      await navigate(page,"Market");
+    });
+    await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+    await prepareOfferReview(maker,{role:"seller"});
+    await confirmOffer(maker);
+    await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+    const room=maker.locator("[data-trade-state]");
+    await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});
+    const id=(await room.getAttribute("data-trade-id"))!;
+    await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();
+    await taker.locator(`[data-offer-id="${id}"]`).click();
+    await takeOffer(taker);
+    await expect(taker.getByRole("button",{name:"Cancel trade",exact:true})).toBeEnabled({timeout:30000});
+    const requests:{session?:string;payload:string}[]=[];
+    f.serviceHook(async(request,phase)=>{
+      if(phase==="request"&&request.operation==="notices")requests.push(request);
+    });
+    // Advance just the page's idle clock. Keep real time in the worker and
+    // coordinator so expiry and authentication are checked on both ends.
+    await taker.evaluate(()=>{
+      const now=Date.now;
+      Object.defineProperty(document,"visibilityState",{value:"hidden",configurable:true});
+      Date.now=()=>now()+31*60_000;
+      try{window.dispatchEvent(new Event("pagehide"));}finally{Date.now=now;}
+    });
+    const password=taker.getByLabel("Wallet password",{exact:true});
+    await expect(password).toBeVisible();
+    await expect.poll(()=>requests.length,{timeout:15000}).toBeGreaterThan(0);
+    await unlockWallet(maker);
+    await openSavedTrade(maker,id);
+    await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
+    await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
+    await taker.evaluate(()=>window.dispatchEvent(new Event("online")));
+    await expect(taker.locator("body")).toHaveAttribute("data-alert",/Open the app to check your updates/,{timeout:20000});
+    const alert=JSON.parse((await taker.locator("body").getAttribute("data-alert"))!);
+    expect(alert).toEqual({title:"Arket",body:"Open the app to check your updates.",tag:expect.stringMatching(/^arket-trades-/),icon:"/assets/brand/fox.svg"});
+    for(const request of requests){
+      expect(request.session).toBeUndefined();
+      expect(Object.keys(JSON.parse(request.payload)).sort()).toEqual(["after","expires","floor","session_hash","signature"]);
+    }
+    await expect(password).toBeVisible();
+    expect((await f.trade(id)).state).toBe("matched");
+    await taker.evaluate(()=>{
+      Reflect.deleteProperty(document,"visibilityState");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await unlockWallet(taker);
+    await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
+  }finally{await Promise.all([buyer.close(),seller.close()]);await f.close();}
+});

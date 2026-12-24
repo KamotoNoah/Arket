@@ -38,7 +38,9 @@ test("only useful transitions for this participant are eligible",()=>{
   assert.equal(kind("chat","matched"),"message");
   assert.equal(kind("chat","funded",{source:"you"}),undefined);
   assert.equal(kind("payout","funded",{source:"you",viewer_role:"buyer"}),"ready");
-  assert.equal(kind("payout","funded"),undefined);
+  assert.equal(kind("payout","funded"),"ready");
+  assert.equal(kind("payout","funded",{source:"you"}),undefined);
+  assert.equal(kind("payout","matched"),undefined);
   assert.equal(kind("paid","payment_sent"),"reported");
   assert.equal(kind("paid","payment_sent",{viewer_role:"buyer",source:"you"}),undefined);
   assert.equal(kind("decline","payment_sent"),"declined");
@@ -48,10 +50,50 @@ test("only useful transitions for this participant are eligible",()=>{
   assert.equal(kind("ruling","disputed",{source:"platform"}),"ruling");
   assert.equal(kind("escrow_follow_up","funded",{source:"platform"}),"follow_up");
   assert.equal(kind("complete","completed",{viewer_role:"buyer"}),"completed");
+  assert.equal(kind("complete","completed",{source:"you"}),"completed");
   assert.equal(kind("complete","resolved"),"resolved");
-  for(const state of ["matched","refunding","withdrawn","completed"])assert.equal(kind("complete",state),undefined);
+  for(const state of ["matched","refunding"])assert.equal(kind("complete",state),undefined);
   for(const action of ["publish","lock","funding","pair_bond","draft","review","prepared","standing","admin","other"])
     assert.equal(kind(action,"matched"),undefined);
+});
+
+test("a seller's observed pairing asks the buyer to reopen before payment readiness",()=>{
+  const buyer={viewer_role:"buyer"} as const;
+  const started=event("11","pair_bond","matched",buyer);
+  const paired=event("12","complete","matched",buyer);
+  const ready=event("13","payout","funded",{...buyer,source:"you"});
+  const alerts=watch();
+  assert.equal(alerts.ingest([started],true,0),undefined);
+  assert.deepEqual(alerts.ingest([paired],true,1),{kind:"paired",event:paired});
+  assert.equal(alerts.ingest([paired],true,2),undefined);
+  assert.deepEqual(presentTradeUpdate(paired),{title:"Open your trade to verify escrow",attention:true});
+  assert.deepEqual(alerts.ingest([ready],true,3),{kind:"ready",event:ready});
+  assert.deepEqual(watch().ingest([started,paired,ready],true),{kind:"ready",event:ready});
+  const retired=event("14","complete","matched",{...buyer,source:"you"});
+  assert.equal(notificationKind(retired),undefined);
+  assert.equal(presentTradeUpdate(retired).attention,false);
+  assert.doesNotMatch(presentTradeUpdate(retired).title,/secured|payment/i);
+});
+
+test("return confirmations, failed returns and dispute reviews get attention but intermediate steps stay quiet",()=>{
+  const platform={source:"platform"} as const;
+  for(const [action,state] of [["complete","refunded"],["complete","withdrawn"],["review","refunded"],
+    ["review","withdrawn"],["withdraw","withdrawn"],["maker_penalty","refunded"]]){
+    const row=event("11",action,state,action==="complete"?{source:"you"}:platform);
+    assert.equal(notificationKind(row),"returned");
+    assert.equal(presentTradeUpdate(row).attention,true);
+  }
+  for(const [action,state] of [["publish","paused"],["withdraw","paused"],["review","disputed"]]){
+    const row=event("12",action,state,platform);
+    assert.equal(notificationKind(row),"follow_up");
+    assert.equal(presentTradeUpdate(row).attention,true);
+  }
+  for(const [action,state] of [["complete","refunding"],["review","refunding"],["review","funded"],
+    ["review","payment_sent"],["withdraw","withdrawing"],["maker_penalty","refunding"]]){
+    const row=event("13",action,state,platform);
+    assert.equal(notificationKind(row),undefined);
+    assert.equal(presentTradeUpdate(row).attention,false);
+  }
 });
 
 test("reconnects retain the session baseline and late grants deduplicate per trade",()=>{
@@ -78,6 +120,20 @@ test("chat bursts stay quiet and an incoming payment report still gets through",
   assert.deepEqual(alerts.ingest([paid,event("16","chat","payment_sent")],true,120_001),{kind:"reported",event:paid});
   alerts.foreground();
   assert.equal(alerts.ingest([event("17","chat","payment_sent")],true,120_002),undefined);
+});
+
+test("chat suppression stays with its conversation while away",()=>{
+  const first=message("11"),second={...message("12"),trade_id:"two"};
+  const reply=event("13","case_reply","disputed",{source:"platform"});
+  const alerts=watch();
+  assert.deepEqual(alerts.ingest([first],true,0),{kind:"message",event:first});
+  assert.deepEqual(alerts.ingest([second],true,1),{kind:"multiple"});
+  assert.deepEqual(alerts.ingest([reply],true,16_000),{kind:"case_reply",event:reply});
+  assert.equal(alerts.ingest([{...reply,seq:"14"}],true,16_001),undefined);
+  const another=watch();
+  another.ingest([first],true,0);
+  assert.deepEqual(another.ingest([reply],true,1),{kind:"case_reply",event:reply});
+  assert.deepEqual(another.ingest([second],true,16_000),{kind:"message",event:second});
 });
 
 test("superseded requests disappear, and several trades share one alert without a portrait",()=>{

@@ -190,6 +190,10 @@ func telegramStatus(action, state string) string {
 		}
 	case "match":
 		return "Offer accepted. Open the trade in Arket."
+	case "case_reply":
+		if state == "disputed" {
+			return "The arbiter replied to you. Open Arket to read the reply."
+		}
 	case "pause":
 		return "Your offer is paused."
 	case "resume":
@@ -201,17 +205,24 @@ func telegramStatus(action, state string) string {
 	case "release":
 		return "Release is in progress."
 	case "withdraw":
-		if state == "withdrawn" {
+		switch state {
+		case "paused":
+			return "Offer paused. Check your deposit return in Arket."
+		case "withdrawing":
+			return "Your offer closed. The deposit return is in progress."
+		case "withdrawn":
 			return "Your offer deposit was returned."
 		}
-		return "Your offer closed. The deposit return is in progress."
 	case "cancel":
 		return "Cancellation requested. Review the trade in Arket."
 	case "decline":
 		return "The cancellation request was declined."
 	case "retract":
 		return "The cancellation request was withdrawn."
-	case "cancel_early", "refund":
+	case "cancel_early":
+		// The two returns can require independent wallet approvals.
+		return "Trade cancelled. Check your deposit return in Arket."
+	case "refund":
 		return "Trade cancelled. Returns are in progress."
 	case "dispute":
 		return "A dispute was opened. Review the case in Arket."
@@ -229,6 +240,10 @@ func telegramStatus(action, state string) string {
 	case "escrow_follow_up":
 		return "Your escrow needs attention. Open the trade in Arket."
 	case "review", "complete", "maker_penalty":
+		// Payment readiness still needs the buyer's wallet after pairing.
+		if action == "complete" && state == "matched" {
+			return "The maker locked their funds. Check the trade in Arket."
+		}
 		// The coordinator records observed renewals, withdrawals and early
 		// returns as reviews when they settle through a batch.
 		if action == "review" && state == "disputed" {
@@ -263,6 +278,7 @@ type telegramEvent struct {
 const telegramEventsSQL = `
  SELECT e.seq,e.trade_id,e.revision::text,
    CASE WHEN e.kind='trade_changed' OR e.action='escrow_follow_up'
+        OR (e.kind='chat_changed' AND e.action='case_reply' AND cardinality(e.audience)=1)
         THEN coalesce(e.action,'') ELSE '' END,coalesce(e.state,''),
    CASE WHEN e.kind='listing_changed' AND e.state IS DISTINCT FROM 'removed'
        AND t.state='listed' AND t.revision=e.revision
@@ -283,6 +299,10 @@ const telegramTradeRecipients = `
    JOIN arket_v1.trades t ON t.id=e.trade_id
    JOIN arket_v1.telegram_participants p ON p.trade_id=e.trade_id AND p.actor=ANY(e.audience)
    WHERE e.seq=$1 AND p.actor IN (t.maker,t.taker)
+     -- A taker's timeout recovery can also record complete/matched.
+     AND (e.action <> 'complete' OR e.state <> 'matched' OR
+       (e.actor=t.maker AND p.actor=t.taker AND t.state='matched' AND t.revision=e.revision
+         AND t.details::jsonb->>'makerBondPaired'='true'))
  )`
 
 const telegramOfferRecipients = `
@@ -321,6 +341,9 @@ func (e telegramEvent) dispatch(ctx context.Context, tx pgx.Tx, after string, re
 		message = telegramTradeMessage(shortID, e.Action, e.State)
 		if message == "" {
 			return "", nil
+		}
+		if e.Action == "complete" && e.State == "matched" {
+			key = "pairing:" + e.TradeID + ":" + e.Revision
 		}
 	}
 

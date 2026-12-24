@@ -43,6 +43,7 @@ const (
 	ServiceRequestHeaderOperationConfiguration ServiceRequestHeaderOperation = "configuration"
 	ServiceRequestHeaderOperationExecute       ServiceRequestHeaderOperation = "execute"
 	ServiceRequestHeaderOperationListing       ServiceRequestHeaderOperation = "listing"
+	ServiceRequestHeaderOperationNotices       ServiceRequestHeaderOperation = "notices"
 	ServiceRequestHeaderOperationRates         ServiceRequestHeaderOperation = "rates"
 	ServiceRequestHeaderOperationReceipt       ServiceRequestHeaderOperation = "receipt"
 	ServiceRequestHeaderOperationSnapshot      ServiceRequestHeaderOperation = "snapshot"
@@ -418,6 +419,25 @@ type ListingDisplay struct {
 	MinimumFiat *string  `json:"minimumFiat,omitempty"`
 	PremiumBps  *int     `json:"premiumBps,omitempty"`
 	PublicUntil *int64   `json:"publicUntil,omitempty"`
+}
+
+// NoticeRequest A short-lived check on a separate reply channel. The observer signs the session hash, floor and expiry for this deployment and channel. The service header must omit the session token.
+type NoticeRequest struct {
+	After Decimal `json:"after"`
+
+	// Expires Expiry in Unix seconds
+	Expires     int64   `json:"expires"`
+	Floor       Decimal `json:"floor"`
+	SessionHash string  `json:"session_hash"`
+	Signature   string  `json:"signature"`
+}
+
+// NoticeResult defines model for NoticeResult.
+type NoticeResult struct {
+	Cursor Decimal `json:"cursor"`
+
+	// Updated At least one new private event merits an alert.
+	Updated bool `json:"updated"`
 }
 
 // OfferLimits Coordinator admission rules for new listings. Durations are in seconds.

@@ -69,7 +69,7 @@ components:
         id: { type: string }
         operation:
           type: string
-          enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, case_chat, changes, telegram, admin, arbiter]
+          enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, case_chat, changes, notices, telegram, admin, arbiter]
         digest: { type: string, description: Lowercase SHA-256 of the exact uncompressed input bytes }
         reply: { type: string }
         expires: { type: integer, format: int64 }
@@ -444,6 +444,24 @@ components:
     Decimal:
       type: string
       pattern: "^(0|[1-9][0-9]{0,17})$"
+    NoticeRequest:
+      description: A short-lived check on a separate reply channel. The observer signs the session hash, floor and expiry for this deployment and channel. The service header must omit the session token.
+      type: object
+      additionalProperties: false
+      required: [session_hash, floor, after, expires, signature]
+      properties:
+        session_hash: { type: string, pattern: "^[0-9a-f]{64}$" }
+        floor: { $ref: "#/components/schemas/Decimal" }
+        after: { $ref: "#/components/schemas/Decimal" }
+        expires: { type: integer, format: int64, description: Expiry in Unix seconds }
+        signature: { type: string, pattern: "^[0-9a-f]{128}$" }
+    NoticeResult:
+      type: object
+      additionalProperties: false
+      required: [cursor, updated]
+      properties:
+        cursor: { $ref: "#/components/schemas/Decimal" }
+        updated: { type: boolean, description: At least one new private event merits an alert. }
     Challenge:
       type: object
       additionalProperties: false

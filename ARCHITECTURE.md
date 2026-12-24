@@ -666,7 +666,24 @@ A tap can open a known room after unlock or the inbox. It grants no approval.
 Mobile alerts use a salted local tag that resolves only against loaded trades.
 The native bridge accepts fixed categories and an optional locally rendered
 portrait on Android and Linux. Discreet mode omits the portrait and event type.
-No push token, trade ID, amount or chat content goes to a notification service.
+Local alerts require no push token or third-party messaging service.
+
+For active trades, an automatic background lock on Android, desktop or a
+notification-enabled tab can leave a limited listener. Before erasing its
+keys the wallet worker signs a permit with its temporary observer key.
+It binds the deployment and service, a fresh sealed reply key, the existing
+session hash, a minimum observed cursor and a six-hour expiry. The worker
+discards the original channel, session token, observer and wallet keys.
+Only the new reply channel and permit remain in memory for checks.
+
+The sealed `notices` operation takes no wallet session token. It verifies the
+permit and rechecks the live session, persona grants and private event
+audience. The result is a cursor and a single flag indicating a relevant
+change. No trade ID, message, amount or signing authority is returned.
+The listener checks about once a minute and on reconnect. A lost response
+keeps the previous cursor. The OS sees a generic alert that opens the inbox
+after unlock. Manual locking, unlocking, another tab taking over, rejection
+or expiry ends the listener. The original session can expire sooner.
 
 The current session and verified trade revision also gate local deadlines.
 The maker and buyer warnings start in the last fifth of the recorded funding
@@ -690,8 +707,9 @@ checking the current trade. They create no coordinator events or signatures.
 
 Android and iPhone expose notification settings and a test in Trade updates.
 Android can keep the existing subscription alive with a quiet foreground
-service on leaving the app. This stops on return, lock, closure of the last
-active trade, task removal or timeout. It holds no keys, opens no connections
+service on leaving the app. Screen lock switches to the limited check.
+The service stops on return, manual lock, closure of the last active trade
+while unlocked, task removal or timeout. It holds no keys, opens no connections
 and cannot restart a closed wallet. Suspension, denied permission or an outage
 can delay or prevent live alerts. There is no FCM, APNs or Web Push service.
 
@@ -721,7 +739,12 @@ sets a baseline at the current event sequence.
 The coordinator reads committed events independently of the financial path.
 The notification consumer projects only account, trade and actor bindings
 from dual-signed recovery rows. Private messages require membership in the
-original event audience. New offers use the committed public summary, skip
+original event audience. The maker’s confirmed deposit pairing can prompt
+the taker to open Arket even if payment readiness needs the buyer’s wallet.
+The bot waits five seconds and rechecks the pairing before sending to avoid
+a stale prompt. Private arbiter replies notify the recipient without the
+message text. Ordinary trader chat stays off Telegram.
+New offers use the committed public summary, skip
 the subscriber's own listings, and recheck availability before sending.
 The event cursor, partial fan-out position and queued messages commit together.
 A separate update offset advances with bot commands. Delivery uses short

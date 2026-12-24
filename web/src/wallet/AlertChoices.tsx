@@ -127,7 +127,7 @@ export function AlertChoices({preferences, disabled, onChange}: {
   }
 
   return <section aria-label="What to send">
-    {toggle("trades", "Trade updates", "When the status of one of your trades changes.")}
+    {toggle("trades", "Trade updates", "Trade milestones and arbiter replies, even when Arket is closed.")}
     {toggle("offers", "New offers", offers ? "One alert per offer that matches any of your filters." : "When someone lists an offer that fits your filters.")}
     {offers && <>
       {rules.map((rule, i) => {

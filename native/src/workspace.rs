@@ -27,7 +27,14 @@ pub fn wallet_only(window: &WebviewWindow) -> Result<(), &'static str> {
 
 pub fn signal(app: &AppHandle, action: &'static str) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.eval(format!("window.dispatchEvent(new Event('arket-{action}'))"));
+        // Screen lock can keep an already armed private listener. A manual
+        // menu or tray lock always ends it.
+        let event = if action == "system-lock" {
+            "new CustomEvent('arket-lock',{detail:true})".to_string()
+        } else {
+            format!("new Event('arket-{action}')")
+        };
+        let _ = window.eval(format!("window.dispatchEvent({event})"));
     }
 }
 

@@ -2,6 +2,7 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import type {Trade} from "../protocol";
 import {appVisible,installed as native,mobileShell,desktopShell} from "../installed";
 import {discreetAlerts} from "../installed-settings";
+import {armTradeSync,keepingTradeSync,takeLockedInbox} from "../wallet/client";
 import {installedReminders} from "./installed-reminders";
 import {personaIcon} from "../ui/Persona";
 import {tradePeople} from "./view";
@@ -64,6 +65,7 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],read
   const pendingInbox=useRef(false);
   useEffect(()=>{
     if(!actor)setTap(undefined);
+    else if(takeLockedInbox())setTap({owner:actor});
     if(!desktopShell)return;
     // A tray action always means the inbox, even if a notification for
     // a particular room arrived just before the wallet was locked.
@@ -101,6 +103,7 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],read
     const clear=()=>{
       generation++;
       policy.foreground();
+      if(keepingTradeSync())return;
       if(browser)browser.clear();
       else void sendNative("clear");
     };
@@ -141,11 +144,11 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],read
       },
       clear,
       prepare:()=>void sendNative("prepare"),
-      stop:()=>{if(mobileShell)void sendNative("stop");},
+      stop:()=>{if(mobileShell&&!keepingTradeSync())void sendNative("stop");},
     };
   },[actor,plan]);
 
-  const active=!!alerts&&!alerts.browser&&trades.some(trade=>!["draft","paused","completed","withdrawn","refunded","resolved"].includes(trade.state));
+  const active=!!alerts&&trades.some(trade=>!["draft","paused","completed","withdrawn","refunded","resolved"].includes(trade.state));
   useEffect(()=>{
     if(!alerts)return;
     const stopListening=alerts.browser?.listen();
@@ -175,6 +178,8 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],read
   },[alerts]);
   useEffect(()=>{
     if(!alerts||!active)return;
+    const disarm=armTradeSync(alerts.browser);
+    if(alerts.browser)return disarm;
     // Android stays armed between pauses. A focus/visibility pair on
     // resume must not request permission or re-register the listener.
     const remove=()=>{
@@ -185,7 +190,7 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],read
     window.addEventListener("focus",prepare);
     document.addEventListener("visibilitychange",prepare);
     prepare();
-    return ()=>{remove();alerts.stop();};
+    return ()=>{remove();disarm();alerts.stop();};
   },[alerts,active]);
   return {alerts,activation};
 }

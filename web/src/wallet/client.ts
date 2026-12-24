@@ -1,6 +1,6 @@
 import {fromBase64,toBase64} from "../protocol";
 import {DEPLOYMENT} from "../deployment";
-import {installed as shell,mobileShell,appVisible as visible} from "../installed";
+import {installed as shell,mobileShell,androidShell,desktopShell,appVisible as visible} from "../installed";
 import {nativeTor} from "../tor-capability";
 import {bindOnionRelays} from "../onion-bridge";
 import { useSyncExternalStore } from "react";
@@ -18,6 +18,51 @@ export {nativeTor};
 let torRoute:TorRoute|undefined=nativeTor?"idle":undefined;
 let worker: Worker | undefined;
 let releaseOnionRelays: (()=>void) | undefined;
+// No wallet or room references cross auto-lock. A browser keeps only its
+// notification handle. Android additionally requires active Trade sync.
+type AlertTarget={browser?:ReturnType<typeof import("../trade/browser-notifications").browserNotifications>};
+let backgroundSync=false,armed:AlertTarget|undefined;
+let lockedAlerts:(AlertTarget&{epoch:number;stopTaps?:()=>void})|undefined;
+let inboxOnUnlock=false;
+function openLockedInbox(){
+  if(lockedAlerts)inboxOnUnlock=true;
+}
+export function takeLockedInbox(){
+  const pending=inboxOnUnlock;
+  inboxOnUnlock=false;
+  return pending;
+}
+export function armTradeSync(browser:AlertTarget["browser"]){
+  const target={browser};
+  armed=target;
+  return ()=>{if(armed===target)armed=undefined;};
+}
+export const keepingTradeSync=()=>!!lockedAlerts;
+function endTradeSync(){
+  if(!lockedAlerts)return;
+  const alerts=lockedAlerts;
+  lockedAlerts=undefined;
+  globalThis.removeEventListener?.("arket-open-updates",openLockedInbox);
+  globalThis.removeEventListener?.("arket-open-inbox",openLockedInbox);
+  try{alerts.stopTaps?.();alerts.browser?.clear();}catch{/* The OS may withdraw permission. */}
+  if(androidShell)void shell?.invoke("trade_notification",{kind:"stop"}).catch(()=>{});
+}
+function beginTradeSync(epoch:number){
+  if(!armed)return;
+  try{
+    const {browser}=armed;
+    if(!androidShell&&!desktopShell&&!browser?.granted())return;
+    if(browser)browser.clear();
+    else void shell?.invoke("trade_notification",{kind:androidShell?"locked":"clear"}).catch(()=>{});
+    lockedAlerts={browser,epoch,stopTaps:browser?.listen()};
+    globalThis.addEventListener("arket-open-updates",openLockedInbox);
+    globalThis.addEventListener("arket-open-inbox",openLockedInbox);
+  }catch{endTradeSync();}
+}
+if(androidShell){
+  globalThis.addEventListener("arket-suspend",event=>{backgroundSync=(event as CustomEvent).detail===true;});
+  globalThis.addEventListener("arket-wake",()=>{backgroundSync=false;});
+}
 // Optional local diagnostics observes the existing worker; it never starts a wallet.
 let workerDiagnosticObserver:((worker:Worker|undefined)=>void)|undefined;
 export function observeWalletWorker(observer:(worker:Worker|undefined)=>void) {
@@ -96,7 +141,9 @@ let lockEpoch=0;
 let idleMinutes:LockMinutes=readLockMinutes();
 function expireIdle(){
   if(state.status!=="unlocked"||!idleMinutes||Date.now()-lastActive<idleMinutes*60_000)return false;
-  lockWorker("Wallet locked after inactivity.");
+  lockWorker("Wallet locked after inactivity.",undefined,{
+    listen:androidShell?backgroundSync:!visible()||globalThis.document?.hasFocus?.()===false,
+  });
   return true;
 }
 function scheduleIdle(){
@@ -143,11 +190,14 @@ function update(next: WalletState,resumedActivity?:number) {
   }
   const opened=next.status==="unlocked"&&(state.status!=="unlocked"||next.sessionActor!==state.sessionActor);
   state = nativeTor?{...next,torRoute}:next;
-  if(opened){idleMinutes=readLockMinutes();lastActive=resumedActivity??Date.now();scheduleIdle();}
+  if(opened){handover?.postMessage("stopLockedNotices");endTradeSync();idleMinutes=readLockMinutes();lastActive=resumedActivity??Date.now();scheduleIdle();}
   for (const listener of listeners) listener();
 }
-function lockWorker(message:string,next?:WalletState,terminate=false,yielded=false) {
+function lockWorker(message:string,next?:WalletState,{terminate,yielded=false,listen}:
+  {terminate?:boolean;yielded?:boolean;listen?:boolean}={}) {
   lockEpoch++;
+  inboxOnUnlock=false;
+  endTradeSync();
   next??={status:state.status==="backup"?"empty":"locked",connected:false};
   clearTimeout(idleTimer);idleTimer=undefined;
   savedSession.close(yielded);
@@ -161,7 +211,10 @@ function lockWorker(message:string,next?:WalletState,terminate=false,yielded=fal
     if(nativeTor)torRoute="idle";
     workerDiagnosticObserver?.(undefined);
     active?.terminate();
-  }else if(active&&!yielded)active.postMessage({command:{method:"lock"}});
+  }else if(active&&!yielded){
+    if(listen&&state.status==="unlocked")beginTradeSync(lockEpoch);
+    active.postMessage({command:{method:"lock",notice:lockedAlerts?.epoch} satisfies WalletCommand});
+  }
   for(const call of calls.values())call.reject(new Error(message));
   calls.clear();marketSubscribers.clear();chatResults.clear();
   reads.clear();
@@ -291,7 +344,15 @@ function start(): Worker {
   workerDiagnosticObserver?.(instance);
   instance.onmessage = (event) => {
     if(worker!==instance)return; // Ignore queued replies from a locked/failed worker.
-    if(event.data.writerYielded){lockWorker("Wallet opened in another tab.",undefined,false,true);return;}
+    if(event.data.lockedNotice!==undefined){
+      if(lockedAlerts&&lockedAlerts.epoch===event.data.lockedNotice&&state.status==="locked"){
+        if(event.data.updated!==true)endTradeSync();
+        else if(lockedAlerts.browser)void lockedAlerts.browser.show("private").catch(()=>{});
+        else void shell?.invoke("trade_notification",{kind:"private"}).catch(()=>{});
+      }
+      return;
+    }
+    if(event.data.writerYielded){lockWorker("Wallet opened in another tab.",undefined,{yielded:true});return;}
     if(nativeTor&&typeof event.data.torReady==="boolean"){
       const next=event.data.torReady?"ready":torRoute==="ready"||torRoute==="reconnecting"?"reconnecting":torRoute==="idle"?"idle":"retrying";
       if(torRoute!==next){
@@ -353,7 +414,7 @@ function start(): Worker {
     if(worker!==instance)return;
     const opening: WalletState | undefined = state.status==="loading"||state.status==="empty"||state.status==="backup"
       ? {status:"unavailable",openingIssue:"worker",connected:false} : undefined;
-    lockWorker("The wallet worker stopped. Unlock again and check activity before repeating an action.",opening,true);
+    lockWorker("The wallet worker stopped. Unlock again and check activity before repeating an action.",opening,{terminate:true});
   };
   instance.onerror = instance.onmessageerror = failed;
   return instance;
@@ -371,14 +432,19 @@ function reloadOptions(){
 const deviceShell=mobileShell?shell:undefined;
 export type DeviceVaultAccess={available:boolean;enabled:boolean;noneEnrolled:boolean};
 let deviceVaultBusy:Promise<void>|undefined;
-if(shell)globalThis.addEventListener("arket-lock",()=>{
+if(shell)globalThis.addEventListener("arket-lock",event=>{
   if(loggingOut||restarting||state.status==="unavailable")return;
   if(state.status==="empty"&&!calls.size)return;
+  const listen=(event as CustomEvent).detail===true;
+  if(listen&&state.status==="locked"&&keepingTradeSync()&&!calls.size){
+    lockEpoch++; // Invalidate a pending biometric response even on a repeated screen lock.
+    return;
+  }
   const starting=state.status==="loading";
   // Also invalidate a pending inspect, biometric prompt or unlock response.
   const setup=state.status==="empty"||state.status==="backup";
   lockWorker("Wallet locked.",setup?{status:"empty",connected:false}:undefined,
-    state.status!=="unlocked");
+    {terminate:state.status!=="unlocked",listen});
   void savedSession.invalidate().catch(()=>{});
   if(starting){
     const locked=state;
@@ -432,7 +498,7 @@ export async function withLockedWalletForRestart(restart:()=>Promise<void>){
   restarting=true;
   try{
     const next=worker?(await send({method:"lockForRestart"})).state:state;
-    lockWorker("Wallet locked for connection restart.",next,false,true);
+    lockWorker("Wallet locked for connection restart.",next,{yielded:true});
     await savedSession.invalidate();
     await restart();
   }finally{restarting=false;}
@@ -568,7 +634,7 @@ export const wallet = {
   },
   lock() {
     // Cancelling phrase-first setup must also discard its volatile worker.
-    lockWorker("Wallet locked.",undefined,state.status==="backup");
+    lockWorker("Wallet locked.",undefined,{terminate:state.status==="backup"});
   },
   logout():Promise<void>{
     if(loggingOut)return loggingOut;
@@ -576,7 +642,7 @@ export const wallet = {
     const account=state.accountID;
     if(state.status!=="unlocked"||!account)return Promise.reject(new Error("Unlock your wallet first."));
     // Stop signing, subscriptions, retries and queued callers before storage I/O.
-    lockWorker("Wallet logged out.",{status:"loading",connected:false,loggingOut:true},true);
+    lockWorker("Wallet logged out.",{status:"loading",connected:false,loggingOut:true},{terminate:true});
     let removed=false;
     const work=(async()=>{
       // Worker termination and Web Lock release can complete on separate turns.
