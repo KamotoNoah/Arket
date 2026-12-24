@@ -49,11 +49,11 @@ jobs:
       - name: Publish to the release
         env:
           NETWORK: ${{ matrix.network }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
           TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          api="https://codeberg.org/api/v1/repos/${GITHUB_REPOSITORY}"
+          api="https://codeberg.org/api/v1/repos/KamotoNoah/arket"
           if ! curl -fsS -H "Authorization: token $TOKEN" "$api/releases/tags/$TAG" -o /tmp/rel.json; then
             jq -cn --arg t "$TAG" --arg n "Arket ${TAG#v}" '{tag_name:$t,name:$n,prerelease:true,draft:false}' \
               | curl -fsS -X POST -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' \
