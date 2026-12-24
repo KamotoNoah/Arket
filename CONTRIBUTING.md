@@ -24,6 +24,12 @@ The [weekly dependency watch](.github/workflows/dependency-watch.yml) keeps one 
 - **Nostr** — Run `node scripts/nostr-upstream.mjs <version>` to check how the [subscription patch](patches/nostr-subscription.patch) applies. Review the upstream change before updating the [pin](patches/nostr-subscription.json), `server/go.mod` and the patched subset under `server/third_party/nostr`. Run the script without arguments to verify the upstream checksum, patched tree and subset. Run the [offline Go checks](docs/setup.md#tests), including the close-during-dispatch regression test against the patched client.
 - **TypeScript** — Review the compiler and `openapi-typescript` together. Check the new pair with `npm ci`, `npm run generate` and `npm run typecheck`.
 
+## Checking live executors
+
+[Executor compatibility](.github/workflows/executor-watch.yml) runs daily at 06:17 UTC and on demand. It reads public operator and executor metadata for mainnet and Mutinynet, runs the wallet’s discovery checks with a public test key and checks that the SDK’s renewal and boarding templates are active. It never queries balances or registers a delegation.
+
+A failed run identifies the network and check in the Actions summary. It cannot block qualification or publication. To reproduce it after `npm ci`, run `node --import tsx scripts/executor-watch.mjs`.
+
 ## Qualifying a release
 
 For deployment builds, set [the network release profiles](docs/setup.md#release-status) before qualification. Without them the package checks use test keys and example origins.
