@@ -1,0 +1,67 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build
+        required: true
+jobs:
+  build:
+    runs-on: arket-linux
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - network: mainnet
+            site: https://arket.trade
+            onion: http://arketrfnruo7a3gdq7inghawtjvfyy6vkrzpebgenw3nk7dwbsaacpad.onion
+            coordinator: arket-mainnet-v1
+            service: dc98295f30764ab8017c2b876666b4f6fd822319f9c624d5065b4ec09db8a225
+          - network: mutinynet
+            site: https://mutinynet.arket.trade
+            onion: http://marketrpqna45egnffax6ff2qlwioe2ccqdmyjr6qvhv5ft2m2xzqayd.onion
+            coordinator: arket-local-v1
+            service: c37389cfe7c3eb6255e20dd370fb3bc9d8f8ff84bbd97f42f77e5e44a66b33c6
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - name: Build frontend and coordinator
+        env:
+          NETWORK: ${{ matrix.network }}
+          SITE: ${{ matrix.site }}
+          ONION: ${{ matrix.onion }}
+          COORDINATOR: ${{ matrix.coordinator }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          export ARKET_WEB_RELEASE="$(jq -cn --arg n "$NETWORK" --arg c "$COORDINATOR" --arg s "$SERVICE" --arg o "$SITE" --arg i "$ONION" \
+            '{network:$n,coordinator:$c,service:$s,origin:$o,onionOrigin:$i}')"
+          npm ci --no-audit --no-fund
+          npm run build -- --outDir dist/web
+          test "$(grep -c "$ONION" dist/web/assets/*.js)" -ge 1
+          ( cd server && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$OLDPWD/dist/arket-${NETWORK}-linux-amd64" ./cmd/arket )
+          ./dist/arket-${NETWORK}-linux-amd64 -h 2>&1 | grep -q -- -onion-relays
+          tar -czf "dist/${NETWORK}-web.tar.gz" -C dist/web .
+          cd dist && rm -rf web && sha256sum * > "SHA256SUMS-${NETWORK}.txt"
+      - name: Publish to the release
+        env:
+          NETWORK: ${{ matrix.network }}
+          TAG: ${{ github.ref_name }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="https://codeberg.org/api/v1/repos/${GITHUB_REPOSITORY}"
+          if ! curl -fsS -H "Authorization: token $TOKEN" "$api/releases/tags/$TAG" -o /tmp/rel.json; then
+            jq -cn --arg t "$TAG" --arg n "Arket ${TAG#v}" '{tag_name:$t,name:$n,prerelease:true,draft:false}' \
+              | curl -fsS -X POST -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' \
+                  --data-binary @- "$api/releases" -o /tmp/rel.json
+          fi
+          id=$(jq -r .id /tmp/rel.json)
+          for file in dist/*; do
+            name=$(basename "$file")
+            curl -fsS -X POST -H "Authorization: token $TOKEN" \
+              -F "attachment=@${file}" "$api/releases/${id}/assets?name=${name}" > /dev/null
+            echo "uploaded $name"
+          done
