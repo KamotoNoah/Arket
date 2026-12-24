@@ -380,13 +380,19 @@ Run [Native Tor interruption](../.github/workflows/native-routes.yml) manually t
 
 For the Linux archive, keep `arket-desktop`, `arti`, `arket-icon.png` and
 `install-links.sh` together. Run `bash install-links.sh` to register the
-per-user launcher and the three payment schemes. Use `bash install-links.sh remove`
+per-user launcher, the three payment schemes and `arket-trade` links.
+Use `bash install-links.sh remove`
 before moving or removing it. Choose a default handler in your desktop settings.
-Windows registers a separate handler for each edition. macOS includes the schemes
+The Windows installer registers a separate handler for each edition. The portable
+ZIP leaves registration to the user. macOS includes the schemes
 in the app bundle. On iPhone, signing the app and its Share extension requires
 matching App Group entitlements for the selected edition.
 
 Check the following in an isolated profile using test funds.
+
+Open a private Telegram alert while the app is locked. Choose **Open in Arket app**
+and unlock. Check that the correct room opens without a payment prompt, and
+that a later restart does not repeat the navigation.
 
 1. Open a Bitcoin link before unlock. Confirm Send shows the original address
    and amount. Try a Lightning link during review. The review must stay unchanged.

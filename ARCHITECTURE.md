@@ -750,8 +750,9 @@ chat alerts when the room closes. It never reads chat content to do this.
 
 For private trade alerts the bot uses only the configured HTTPS wallet origin.
 The URL fragment carries a fresh salted tag, using the same format as local
-reminders. The wallet matches it against its own trade IDs after unlock and
-opens the trade through the usual authenticated read. The optional app link
+reminders. Someone who already knows a public listing ID can test it against
+the tag. The wallet matches the tag against its own trade IDs after unlock
+and opens the trade through the usual authenticated read. The optional app link
 accepts only `arket-trade://open/` and 64 lowercase hex characters. Unknown
 targets open Updates. A link cannot authorize a trade action.
 

@@ -236,7 +236,10 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     focusTrade();
   }
   async function openTradeUpdate(event:import("./trade/update-view").TradeDestination,current:()=>boolean){
-    const navigation=navigationVersion.current,session=identity.sessionActor;
+    // An explicit tap wins over any saved screen still loading at unlock.
+    // A later navigation or session change must still cancel this read.
+    const navigation=++navigationVersion.current,session=identity.sessionActor;
+    restoredSession.current=session;
     const trade=await market.readSavedTrade(event);
     if(current()&&sessionRef.current===session&&navigationVersion.current===navigation&&!document.querySelector("dialog[open]")){
       openTrade(trade);

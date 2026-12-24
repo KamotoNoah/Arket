@@ -188,8 +188,9 @@ test("web trade buttons need no browser alert permission and only open owned tra
   const probe=await mount(page,{browser:"unsupported"});
   const id=await probe.evaluate(p=>p.tradeID);
   await page.evaluate(tag=>{
-    history.replaceState({preserved:true},"","?keep=1");
     location.hash="trade/"+tag;
+    // The new entry has its own state. Set it before hashchange is delivered.
+    history.replaceState({preserved:true},"","?keep=1"+location.hash);
   },noticeTag(id));
   await expect.poll(()=>probe.evaluate(p=>p.opened)).toEqual([id]);
   expect(await page.evaluate(()=>[location.search,location.hash,history.state])).toEqual(["?keep=1","",{preserved:true}]);
