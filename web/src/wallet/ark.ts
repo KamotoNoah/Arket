@@ -21,7 +21,7 @@ import {
   EsploraProvider,
   identityDescriptor,deriveDescriptorLeafPubKey,
   RestExecutorProvider,
-  timelockToSequence,watchExecutorContracts,
+  defaultEmulatorPubkey, timelockToSequence, watchExecutorContracts,
   RestOperatorProvider,
   RestIndexerProvider,
   type OnchainProvider,
@@ -836,7 +836,6 @@ export async function sdkPending(repository:Pick<Wallet["walletRepository"],"get
 }
 // Arkade Money's ordinary wallet contract parameters, shared by registration and seed restore.
 const walletRenewal = {renewalWindow: 30 * 60, maxFee: 1_000} as const;
-const mainnetExecutorEmulator = "0239c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e";
 
 // Seed restore needs the same contract parameters as the issuing wallet.
 // These local watches let the SDK scan rotated keys without registering any delegation.
@@ -844,11 +843,12 @@ export async function restoreExecutorFunds(wallet: Wallet, executor: Pick<RestEx
   const guard = () => { if (!current()) throw new Error("Wallet session changed during discovery."); };
   try {
     const [operator, service] = await Promise.all([wallet.getOperatorInfo(), executor.getInfo()]);
-    const emulatorPubkey = operator.network === "bitcoin" ? mainnetExecutorEmulator : undefined;
     if (service.network !== operator.network || service.operatorPubkey !== operator.signerPubkey ||
-        (emulatorPubkey && service.emulatorPubkey !== emulatorPubkey))
+        (service.emulatorPubkey !== undefined && service.emulatorPubkey !== defaultEmulatorPubkey(wallet.network)))
       throw new Error("Financial executor information differs from the wallet network.");
-    const keys = {operatorPubkey: service.operatorPubkey, batchCosignerPubkey: service.batchCosignerPubkey, emulatorPubkey};
+    // The base watch lets SDK restore scan both the current operator template
+    // and its pinned historical emulator templates. An emulator-only watch misses current funds.
+    const keys = {operatorPubkey: operator.signerPubkey, batchCosignerPubkey: service.batchCosignerPubkey};
     const sequence = (value: bigint) => timelockToSequence({type: value < 512n ? "blocks" : "seconds", value});
     guard();
     await watchExecutorContracts(wallet, keys, {...walletRenewal, exitDelay: sequence(operator.unilateralExitDelay),
@@ -972,8 +972,7 @@ export async function connectArk(
       if (!executorProvider || spending?.delegating?.() !== true) return Promise.resolve();
       registration ??= (async () => {
         const executor = await wallet.getExecutorManager();
-        await executor?.registerRenewal(walletRenewal,
-          NETWORK === "mainnet" ? {emulatorPubkey: mainnetExecutorEmulator} : undefined);
+        await executor?.registerRenewal(walletRenewal);
       })().finally(() => { registration = undefined; });
       return registration;
     };

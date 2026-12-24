@@ -396,8 +396,9 @@ Recovery verifies the descriptor and script before installing that payout addres
 Wallet funding inputs and change retain their actual SDK contract type, including
 executor contracts and delegated outputs found during phrase recovery.
 
-Seed restore watches the ordinary executor contracts shared by Arket and Arkade Money.
-The SDK scans ordinary and executor addresses together, including rotated receive keys.
+Seed restore watches the operator-based executor contracts shared by Arket and Arkade Money.
+From those watches the SDK also scans its pinned historical emulator addresses,
+including rotated receive keys. The executor no longer needs to advertise an emulator key.
 Discovery grants no renewal permission. A vault marker records a successful scan for
 the configured provider. Authenticated reservation restoration proceeds independently.
 
@@ -458,8 +459,9 @@ approval. A database failure leaves the wallet's inputs reserved for the origina
 
 Offline renewal uses the executor on Mainnet and Mutinynet. Arket registers its
 ordinary receive contract with Arkade Money's 30-minute renewal window and 1,000-sat
-fee cap per renewal. Pausing offline renewal stops new registrations. Existing watches
-keep their original terms.
+fee cap per renewal. The current operator signs the renewal path alone and enforces
+the destination and fee policy in its software. Pausing offline renewal stops new
+registrations. Existing watches keep their original terms.
 Trade escrow uses separate permissions for its current outpoints. A saved
 approval can renew those outputs while both wallets are offline. The next
 replacement requires a fresh signature from an unlocked participant.

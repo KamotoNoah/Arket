@@ -623,7 +623,7 @@ export function WalletPanel({
         </Section>
         {import.meta.env.MODE==="native"&&installed&&<InstalledSettings/>}
         <Section title="Wallet maintenance"
-          help="Arkade can only return funds to this wallet. It never gets your keys. Trade funds and pending payments are excluded. Turning this off stops new registrations. Existing addresses keep their terms.">
+          help="The Ark operator can sign offline renewals without you. You trust it to return the funds to your wallet and respect the fee limit. Trade escrow is separate. Turning this off stops new registrations. Existing addresses keep their terms.">
           <label className="checkbox-field">
             <input type="checkbox" checked={pending.delegation===enablingService||pending.delegation!==pausingService&&state.delegationEnabled!==false} disabled={!!pending.delegation}
               aria-describedby="maintenance-fee" onChange={event=>{const enabled=event.target.checked;void run("delegation",enabled?enablingService:pausingService,()=>wallet.delegation(enabled));}}/>

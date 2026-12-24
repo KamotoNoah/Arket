@@ -3,7 +3,7 @@ import {test} from "node:test";
 import {
   ArkAddress, collectBatchRegistrations, collectContracts, DelegateVtxo, deriveDescriptorLeafCompressedPubKey, ExecutorContractHandler, HDDescriptorProvider,
   InMemoryContractRepository, InMemoryBatchRegistrationRepository, InMemoryWalletRepository, MnemonicIdentity,
-  RestOperatorProvider, RestExecutorProvider, RestIndexerProvider, Transaction, Wallet,
+  RestOperatorProvider, RestExecutorProvider, RestIndexerProvider, timelockToSequence, Transaction, Wallet,
 } from "@arkade-os/sdk";
 import {arkFixtureInfo} from "../../test/ark-fixture";
 import {arkOnly, arkSnapshot, restoreExecutorFunds} from "./ark";
@@ -26,30 +26,40 @@ for (const network of ["bitcoin", "mutinynet"] as const) {
     if (mainnet) {
       operator.forfeitAddress = "bc1qzzdzp5c443vsetzatf2ra6hku322y7e5aq50rs";
       operator.signerPubkey = "038202bebddeb1f7442803897a85eaf3ce9254d07df0172fc3725ab5f0d097779c";
+      operator.unilateralExitDelay = "605184";
+      operator.boardingExitDelay = "7776256";
     }
+    // Executor v0.0.10 no longer advertises a standalone emulator.
     const service = {
-      version: "fixture", network, operatorPubkey: operator.signerPubkey, batchCosignerPubkey: operator.forfeitPubkey,
-      emulatorPubkey: "0239c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e",
+      version: "v0.0.10", network, operatorPubkey: operator.signerPubkey,
+      batchCosignerPubkey: mainnet ? "020d3db2200cf50254c66424b4ef06f5b62f5606ba45636c54a372bacad4f0a515" : operator.forfeitPubkey,
     };
     t.mock.method(globalThis, "fetch", async (url: string) => {
+      if (String(url) === "https://executor.invalid/v1/info") return Response.json(service);
       assert.equal(String(url), "https://operator.invalid/v1/info");
       return Response.json(operator);
     });
     const phrase = "abandon ".repeat(11) + "about";
     const identity = () => MnemonicIdentity.fromMnemonic(phrase, {isMainnet: mainnet});
     const descriptors = await HDDescriptorProvider.create(identity(), new InMemoryWalletRepository());
-    const outputs = [0, 3].map(index => {
+    const historicalEmulator = mainnet ? "0239c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e" :
+      "03f823b9b2febc81f4af967e77aed2f541cbd3397c6d8f5a72e32eb7b471af889a";
+    const exitDelay = timelockToSequence({type: "seconds", value: BigInt(operator.unilateralExitDelay)});
+    // The same receive key has distinct addresses under the two renewal templates.
+    const outputs = [0, 3].flatMap(index => {
       const descriptor = descriptors.materializeDescriptorAt(index);
       const pubkey = deriveDescriptorLeafCompressedPubKey(descriptor);
       const owner = Uint8Array.from(pubkey);
       if (index !== 0) owner[0] = 2; // SDK registration of a rotated receive key.
-      const params = ExecutorContractHandler.serializeParams({
-        template: "renewal", owner, exitDelay: (1 << 22) + 4, maxFee: 1_000, renewalWindow: 1800,
-        operatorPubKey: Buffer.from(service.operatorPubkey, "hex"), batchCosignerPubKey: Buffer.from(service.batchCosignerPubkey, "hex"),
-        emulatorPubKey: mainnet ? Buffer.from(service.emulatorPubkey, "hex") : undefined,
+      return [undefined, Buffer.from(historicalEmulator, "hex")].map(emulatorPubKey => {
+        const params = ExecutorContractHandler.serializeParams({
+          template: "renewal", owner, exitDelay, maxFee: 1_000, renewalWindow: 1800,
+          operatorPubKey: Buffer.from(service.operatorPubkey, "hex"), batchCosignerPubKey: Buffer.from(service.batchCosignerPubkey, "hex"),
+          emulatorPubKey,
+        });
+        const script = ExecutorContractHandler.createScript(params);
+        return {descriptor, script, coin: fundOutput(script.pkScript, index)};
       });
-      const script = ExecutorContractHandler.createScript(params);
-      return {descriptor, script, coin: fundOutput(script.pkScript, index)};
     });
     // The current executor-enabled SDK can also import funds sent to a
     // delegated address in another wallet. No authorization or service is needed.
@@ -97,12 +107,17 @@ for (const network of ["bitcoin", "mutinynet"] as const) {
       assert.deepEqual(await collectBatchRegistrations(wallet.intentRepository!), []);
       assert.deepEqual((await wallet.getSpendableVtxos()).map(coin => coin.txid).sort(), [payout.txid, delegated.coin.txid].sort());
       await assert.rejects(restoreExecutorFunds(wallet, {getInfo: async () => ({...service, network: "wrong"})}, () => true), /network/);
-      await restoreExecutorFunds(wallet, {getInfo: async () => service}, () => true);
-      await restoreExecutorFunds(wallet, {getInfo: async () => service}, () => true);
+      await assert.rejects(restoreExecutorFunds(wallet, {getInfo: async () => ({...service, operatorPubkey: operator.forfeitPubkey})}, () => true), /network/);
+      await assert.rejects(restoreExecutorFunds(wallet, {getInfo: async () => ({...service, emulatorPubkey: operator.forfeitPubkey})}, () => true), /network/);
+      assert.deepEqual(await collectContracts(wallet.contractRepository, {type: ["executor"]}), []);
+      await restoreExecutorFunds(wallet, executorProvider, () => true);
+      assert.equal((await wallet.getSpendableVtxos()).length, coins.length);
+      const priorExecutor = {getInfo: async () => ({...service, emulatorPubkey: historicalEmulator})};
+      await restoreExecutorFunds(wallet, priorExecutor, () => true);
       const snapshot = await arkSnapshot(wallet);
       assert.equal(registration.mock.calls.length, 0);
-      assert.equal(snapshot.availableSats, "100000");
-      assert.equal(snapshot.coins.length, 4);
+      assert.equal(snapshot.availableSats, "150000");
+      assert.equal(snapshot.coins.length, 6);
       assert.deepEqual(ArkAddress.decode(await wallet.getAddress()).pkScript, wallet.offchainTapscript.pkScript);
       for (const {script, coin, descriptor} of [...outputs, delegated]) {
         const [row] = await collectContracts(wallet.contractRepository, {script: coin.script});

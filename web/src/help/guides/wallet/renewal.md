@@ -12,9 +12,9 @@ If a renewal would return less than the minimum, your wallet can combine those s
 
 ## Which funds can the renewal service cover?
 
-The service covers eligible funds at registered addresses. Turn on **Allow Arkade to renew funds** in **Settings → Wallet settings**. If registration fails, choose **Retry registration**.
+Arket automatically registers eligible wallet addresses so Arkade can renew funds while your wallet is closed. You can manage **Allow Arkade to renew funds** in **Settings → Wallet settings**. If registration fails, choose **Retry registration**.
 
-The service can only renew funds back to your wallet. It never gets your keys. Each renewal through this service can cost up to **1,000 sats**.
+The Ark operator can sign offline renewals without you. It never gets your wallet keys. You trust its software to return the funds to your wallet and charge at most **1,000 sats** per renewal. Trade escrow has separate signing rules.
 
 Turning this off stops new registrations. Addresses already registered keep their existing terms. Open Arket regularly so it can renew any funds the service doesn’t cover.
 
