@@ -9,6 +9,7 @@ on:
         required: true
 jobs:
   build:
+    name: build (${{ matrix.network }})
     runs-on: arket-linux
     timeout-minutes: 90
     strategy:
@@ -40,7 +41,7 @@ jobs:
             '{network:$n,coordinator:$c,service:$s,origin:$o,onionOrigin:$i}')"
           npm ci --no-audit --no-fund
           npm run build -- --outDir dist/web
-          test "$(grep -c "$ONION" dist/web/assets/*.js)" -ge 1
+          grep -rq -- "$ONION" dist/web/assets/
           ( cd server && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$OLDPWD/dist/arket-${NETWORK}-linux-amd64" ./cmd/arket )
           ./dist/arket-${NETWORK}-linux-amd64 -h 2>&1 | grep -q -- -onion-relays
           tar -czf "dist/${NETWORK}-web.tar.gz" -C dist/web .
