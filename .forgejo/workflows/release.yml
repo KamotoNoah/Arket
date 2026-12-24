@@ -40,12 +40,12 @@ jobs:
           export ARKET_WEB_RELEASE="$(jq -cn --arg n "$NETWORK" --arg c "$COORDINATOR" --arg s "$SERVICE" --arg o "$SITE" --arg i "$ONION" \
             '{network:$n,coordinator:$c,service:$s,origin:$o,onionOrigin:$i}')"
           npm ci --no-audit --no-fund
-          npm run build -- --outDir dist/web
-          grep -rq -- "$ONION" dist/web/assets/
+          npm run build -- --outDir "$PWD/dist/web"
+          grep -rq -- "$ONION" "$PWD/dist/web/assets/"
           ( cd server && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$OLDPWD/dist/arket-${NETWORK}-linux-amd64" ./cmd/arket )
           ./dist/arket-${NETWORK}-linux-amd64 -h 2>&1 | grep -q -- -onion-relays
-          tar -czf "dist/${NETWORK}-web.tar.gz" -C dist/web .
-          cd dist && rm -rf web && sha256sum * > "SHA256SUMS-${NETWORK}.txt"
+          tar -czf "dist/${NETWORK}-web.tar.gz" -C "$PWD/dist/web" .
+          sha256sum dist/*.tar.gz dist/arket-*-linux-amd64 > "dist/SHA256SUMS-${NETWORK}.txt"
       - name: Publish to the release
         env:
           NETWORK: ${{ matrix.network }}
