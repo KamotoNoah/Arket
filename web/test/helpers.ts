@@ -268,7 +268,8 @@ export async function interruptPublication(page:Page,f:Awaited<ReturnType<typeof
   await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(page,{role:"buyer"});await confirmOffer(page);
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
-  await expect(page.getByRole("alert")).toContainText("Fixture funding unavailable");
+  await expect(page.getByRole("alert")).toContainText("The trade service is temporarily unavailable. Check progress before trying again.");
+  await expect(page.getByRole("alert")).not.toContainText("Fixture funding unavailable");
   const keys=deriveKeys(phrase);
   try{
     const submissions=()=>{

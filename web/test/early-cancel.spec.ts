@@ -30,11 +30,6 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
  const maker=await makerContext.newPage(),taker=await takerContext.newPage(),errors:string[]=[];
  const phrases=new Map<typeof maker,string>();let restoredContext:Awaited<ReturnType<typeof browser.newContext>>|undefined;
  for(const page of [maker,taker])page.on("pageerror",error=>errors.push(error.message));
- const openRoom=async(page:typeof maker,id:string)=>{
-  if(await page.locator(`[data-trade-state][data-trade-id="${id}"]`).isVisible())return;
-  await expect(page.locator(`[data-trade-state][data-trade-id="${id}"]`).or(page.locator(`[data-activity-trade="${id}"]`)).first()).toBeVisible();
-  if(!await page.locator(`[data-trade-state][data-trade-id="${id}"]`).isVisible()&&await page.locator(`[data-activity-trade="${id}"]`).isVisible())await page.locator(`[data-activity-trade="${id}"]`).click();
- };
  const unlock=async(page:typeof maker)=>{const field=page.getByLabel("Wallet password",{exact:true}),open=page.locator("[data-application].is-unlocked");await field.or(open).first().waitFor();if(!await open.isVisible()){await field.fill("fixture-only-password");await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();}await navigate(page,"Trades");};
  try{
   await setupParticipants([maker,taker],async page=>{
@@ -103,7 +98,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   }
   await expect.poll(async()=>(await f.trade(id)).state).toBe("refunding");
   restorePayoutDelivery?.();
-  if(drop){await cancelPage.reload();drop=false;await unlock(cancelPage);await openRoom(cancelPage,id);}
+  if(drop){await cancelPage.reload();drop=false;await unlock(cancelPage);await openSavedTrade(cancelPage,id);}
   await expect.poll(async()=>details(await f.trade(id)).earlyCancellation?.returns[actor]?.observed,{timeout:45000}).toBeTruthy();
   const afterPenalty=await f.trade(id);let submitted=f.calls.submitArk;
   verifyTradeConsent(checkpointTrade(afterPenalty));expect(details(afterPenalty).locks).toEqual(details(before).locks);
@@ -129,6 +124,9 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
    const next=await publishDraft(cancelPage);
    expect(next.id).not.toBe(id);
    await confirmTradeAction(cancelPage,"Close offer");
+   // Closing the review only authorizes the return. Wait for the coordinator
+   // to observe this offer's own settlement before checking the rendered state.
+   await expect.poll(async()=>(await f.trade(next.id)).state,{timeout:30000}).toBe("withdrawn");
    await expect(next.room).toHaveAttribute("data-trade-state","withdrawn");
    expect(details(await f.trade(id)).earlyCancellation?.returns[peerActor]).toBeUndefined();
    expect(f.calls.submitArk).toBe(submitted+2);submitted=f.calls.submitArk;
@@ -143,7 +141,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   }else if(canceller==="taker")await unlock(peerPage);
   else{await navigate(peerPage,"Trades");}
   const collect=peerPage.getByRole("button",{name:/^Return my [\d,]+ sats$/});
-  await openRoom(peerPage,id);
+  await openSavedTrade(peerPage,id);
   await expect(collect).toBeEnabled({timeout:approvalRace?45000:5000});expect(f.calls.submitArk).toBe(submitted);
   const registrations=f.calls.register;
   if(swept){
@@ -195,6 +193,8 @@ test("the buyer can observe a complete seller pairing with the seller offline",a
  const f=await boardingFixture({clockOffset:60-3*3600,verifyArkScripts:true});
  const makerContext=await browser.newContext(),buyerContext=await browser.newContext({viewport:{width:390,height:844}});
  const maker=await makerContext.newPage(),buyer=await buyerContext.newPage();
+ let resumeBuyer!:()=>void;
+ const sellerOffline=new Promise<void>(resolve=>{resumeBuyer=resolve;});
  try{
   for(const page of [maker,buyer]){
    await page.goto(f.url);await createWallet(page);await connectWallet(page);
@@ -215,28 +215,44 @@ test("the buyer can observe a complete seller pairing with the seller offline",a
   // Ark accepts pairing while its index is unavailable to the coordinator.
   // Interrupt the maker's fallback after the wallet observes the output.
   const beforePairing=f.calls.finalizeArk;
-  let conditional="",fallback="";
+  const {maker:seller,taker}=await f.trade(id);
+  let buyerAttempted=false;
+  let conditional="";
+  const fallbacks:string[]=[];
   const stop=f.serviceHook(async(request,phase)=>{
    const input=JSON.parse(request.payload);
-   if(request.operation==="execute"&&input.authorization.command.phase==="finalize"){
-    if(phase==="request"){conditional=JSON.stringify(input.completion);f.vtxoOutage(true);}
-    if(phase==="reply")f.vtxoOutage(false);
+   if(request.operation==="execute"&&input.authorization.command.phase==="finalize"&&
+      input.completion?.command.trade_id===id&&input.completion.command.actor===seller){
+    if(phase==="request"){
+     conditional=JSON.stringify(input.completion);
+     // The coordinator also retries in the background. Keep its index
+     // offline while both wallets can still observe the output independently.
+     f.coordinatorVtxoOutage(true);
+    }
    }
-   if(phase==="request"&&request.operation==="command"&&input.command?.action==="complete"){
-    fallback=JSON.stringify(input);return false;
+   if(phase==="request"&&request.operation==="command"&&input.command?.action==="complete"&&input.command.trade_id===id){
+    // Both wallets can observe the same output. Only the seller must replay
+    // its exact conditional command. Hold the buyer's independent observation
+    // until the seller has left, even if the buyer reaches the relay first.
+    if(input.command.actor===taker){buyerAttempted=true;return sellerOffline;}
+    fallbacks.push(JSON.stringify(input));
+    return false;
    }
   });
   await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
   await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(beforePairing+1);
-  await expect.poll(()=>fallback,{timeout:15000}).toBeTruthy();
-  expect(fallback).toBe(conditional);
+  await expect.poll(()=>fallbacks.length,{timeout:15000}).toBeGreaterThan(0);
   const pairing=details(await f.trade(id));
   expect(pairing.outcome).toBe("pairing");
   const pairedOutput=JSON.parse(pairing.pairingConsent!.command.payload).operation;
   expect(pairedOutput).toMatch(/^[0-9a-f]{64}$/);
   await expect.poll(()=>f.coins.some(coin=>coin.outpoint.txid===pairedOutput&&coin.outpoint.vout===0)).toBe(true);
   await maker.goto("about:blank");
+  await expect.poll(()=>buyerAttempted,{timeout:15000}).toBe(true);
   stop();
+  f.coordinatorVtxoOutage(false);
+  expect(new Set(fallbacks)).toEqual(new Set([conditional]));
+  resumeBuyer();
   await expect(buyer.getByRole("button",{name:"Check progress",exact:true})).toHaveCount(0);
   await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
   expect(f.calls.finalizeArk).toBe(beforePairing+1);
@@ -253,5 +269,5 @@ test("the buyer can observe a complete seller pairing with the seller offline",a
   await buyer.reload();await unlockWallet(buyer);await openSavedTrade(buyer,id);
   await expect(buyer.getByRole("button",{name:/^I've sent /})).toBeEnabled();
   expect(f.calls.finalizeArk).toBe(beforePairing+1);
- }finally{await makerContext.close();await buyerContext.close();await f.close();}
+ }finally{resumeBuyer();await makerContext.close();await buyerContext.close();await f.close();}
 });

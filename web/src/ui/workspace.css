@@ -194,179 +194,25 @@
   gap: var(--s3);
 }
 
-.trade-detail {
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--r2);
-  background: var(--surface);
-  align-self: start;
-  scroll-margin-top: var(--s6);
-}
-.trade-detail > .settings-section,
-.trade-detail > .disclosure {
-  padding-inline: var(--s6);
-}
-.trade-detail > .disclosure {
-  border-top: 0;
-}
-.detail-navigation {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-  padding: var(--s3) var(--s5);
-  border-bottom: 1px solid var(--border);
-}
-.detail-context { display: flex; flex-wrap: nowrap; min-width: 0; align-items: center; justify-content: flex-end; gap: var(--s2) var(--s3); text-align: right; white-space: nowrap; }
-.detail-heading { display: flex; align-items: center; min-width: 0; flex: 1; gap: var(--s3); }
-.detail-title { min-width: 0; flex: 1; }
-.detail-title h2 { display: flex; align-items: baseline; gap: var(--s2); max-width: 100%; margin: 0; font-size: var(--type-size-section); line-height: var(--type-leading-heading); white-space: nowrap; }
-.detail-title h2 > span:first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.detail-amount { color: var(--text); font-size: var(--type-size-label); font-weight: var(--type-weight-semibold); font-variant-numeric: var(--type-figures-data); white-space: nowrap; flex: none; }
-.detail-payment-context { margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--type-size-meta); font-weight: var(--type-weight-regular); }
-.detail-heading .button { width: 40px; min-width: 40px; padding: 0; }
-.trade-offline { color: var(--caution); }
-.trade-number { color: var(--muted); font-size: var(--type-size-meta); font-variant-numeric: var(--type-figures-data); }
-.detail-navigation .button {
-  flex-shrink: 0;
-  padding-inline: 0;
-}
 .load-more {
   margin-top: var(--s5);
   width: 100%;
 }
-/* Trade-specific structure. Observed facts and exact consent remain separate. */
-.trade-introduction {
-  --trade-portrait: 96px;
-  padding: var(--s5) var(--s6);
-  display: grid;
-  gap: var(--s3);
-  border-bottom: 1px solid var(--border);
-}
-.trade-window { justify-self: end; }
-.trade-window:empty { display: none; }
-.trade-personas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--s8); width: 100%; max-width: 560px; margin: var(--s3) auto var(--s2); }
-.trade-personas.is-single { grid-template-columns: minmax(0, 1fr); }
-.trade-persona { position: relative; display: flex; flex-direction: column; justify-content: center; gap: var(--s1); min-height: var(--trade-portrait); min-width: 0; padding-left: calc(var(--trade-portrait) + var(--s4)); }
-.trade-persona .identity { display: contents; }
-.trade-persona .identity-portrait { --portrait-size: var(--trade-portrait); position: absolute; top: 50%; left: 0; transform: translateY(-50%); }
-.trade-persona .identity-name { min-width: 0; max-width: none; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; color: var(--text); font-size: var(--type-size-body); line-height: var(--type-leading-ui); }
-.trade-persona > span:not(.identity) { color: var(--muted); font-size: var(--type-size-meta); }
-.trade-taker-waiting {
-  display: flex;
-  align-items: center;
-  justify-self: center;
-  gap: var(--s2);
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--type-size-label);
-}
-.trade-taker-waiting::before {
-  content: "";
-  flex: 0 0 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--faint);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .trade-taker-waiting::before { animation: taker-wait 2.6s ease-in-out infinite; }
-  @keyframes taker-wait {
-    0%, 100% { opacity: .55; }
-    50% { opacity: 1; }
-  }
-}
-.trade-introduction.is-conversation { --trade-portrait: 72px; padding-block: var(--s4); gap: var(--s3); }
-.trade-introduction.is-conversation .trade-personas { margin-block: 0; }
-.trade-terms {
-  display: grid;
-  gap: var(--s3);
-  padding: var(--s4) var(--s6);
-  border-bottom: 1px solid var(--border);
-}
-.trade-terms > * { width: 100%; max-width: 560px; margin-inline: auto; }
-.trade-terms .value-list { margin-block: 0; gap: var(--s2); }
-.trade-terms.is-compact {
-  padding-block: var(--s3);
-  gap: 0;
-}
-.trade-terms.is-compact .trade-principal strong {
-  font-size: var(--type-size-summary);
-}
-.trade-principal {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: var(--s5);
-}
-.trade-principal > div {
-  display: grid;
-  gap: var(--s2);
-  min-width: 0;
-}
-.trade-principal > div:last-child {
-  text-align: right;
-}
-.trade-principal span {
-  font-size: var(--type-size-meta);
-  color: var(--faint);
-}
-.trade-principal strong {
-  display: inline-flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0 var(--s1);
-  font-size: var(--type-size-amount);
-  letter-spacing: var(--type-tracking-heading);
-  font-weight: var(--type-weight-medium);
-  white-space: nowrap;
-}
-.trade-principal small {
-  font-size: var(--type-size-label);
-  letter-spacing: normal;
-  font-weight: var(--type-weight-regular);
-  color: var(--faint);
-}
-.trade-principal .trade-estimate-note { display: block; margin-top: var(--s1); line-height: var(--type-leading-ui); }
-.trade-payment-terms { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s4); padding-block: var(--s2); font-size: var(--type-size-label); color: var(--muted); }
-.trade-payment-terms strong { display: inline; color: var(--text); font-weight: var(--type-weight-medium); }
-.trade-payment-method { display: inline-flex; align-items: center; gap: var(--s2); }
-.trade-payment-method > svg { width: 24px; height: 24px; }
-.trade-payment-method .method-asset { width: 28px; height: 28px; }
-.trade-principal > div:first-child strong { justify-content: flex-start; }
-.trade-principal > div:last-child strong { justify-content: flex-end; }
-.trade-principal > div:last-child strong { font-size: var(--type-size-section); color: var(--muted); font-weight: var(--type-weight-regular); }
 .trade-actions {
   /* Deliberately not sticky: a persistent Lock/Publish button above the fold
      would invite approval while the amounts still sit below it. */
-  padding: var(--s4) var(--s6);
+  padding-block: var(--s3);
   display: grid;
-  gap: var(--s4);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
   justify-items: center;
   text-align: center;
 }
 .trade-actions:empty { padding: 0; border: 0; }
-/* Reserve the button row and the line that becomes the chat deadline.
-   A slow-operation hint grows below the bar without moving it. */
-.trade-actions[data-trade-state="matched"] { --chat-deadline-space: 2rem; }
-@container (max-width: 580px) {
-  .trade-actions[data-trade-state="matched"] { --chat-deadline-space: 1.5rem; }
-}
-.trade-actions .trade-progress-copy {
+.trade-actions:not(.is-conversation) .trade-progress-copy {
   min-block-size: 48px;
   align-content: center;
 }
-.trade-actions[data-trade-state="matched"] .trade-action-feedback {
-  min-block-size: calc(48px + var(--chat-deadline-space));
-  align-content: start;
-  gap: var(--s1);
-}
-.trade-actions[data-release] .trade-progress-copy { min-block-size: 3lh; }
-.trade-actions[data-release] > .trade-action-feedback:only-child {
-  min-block-size: calc(3lh + 48px + var(--s3));
-  align-content: start;
-}
-/* Match the space previously taken by the chat deadline. */
-.trade-actions[data-trade-state="releasing"][data-release] { margin-block-start: 1.5rem; }
 .trade-next-action {
   color: var(--text);
   scroll-margin-block: calc(var(--topbar, 56px) + var(--s3)) calc(84px + env(safe-area-inset-bottom));
@@ -427,20 +273,6 @@
   .trade-offer-controls .trade-action-help { gap: var(--s2); }
   .trade-offer-controls .trade-action-help .button { white-space: nowrap; padding-inline: var(--s2); }
 }
-.trade-actions > .receipt {
-  padding: var(--s2) 0;
-  width: min(100%, 480px);
-  justify-items: center;
-  gap: var(--s3);
-}
-.trade-actions > .receipt > svg { justify-self: center; width: 28px; height: 28px; }
-.trade-actions > .receipt .value-list { width: 100%; text-align: left; }
-.trade-actions > .receipt > .button { margin-top: var(--s2); }
-.trade-actions.is-conversation {
-  padding-block: var(--s4);
-  gap: var(--s3);
-  border-bottom: 1px solid var(--border);
-}
 .trade-actions > .feedback { display: grid; gap: var(--s3); width: min(100%, 560px); margin: 0; text-align: left; }
 .trade-actions > .feedback .button { justify-self: start; }
 .trade-actions > .feedback strong { margin: 0; }
@@ -452,109 +284,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--s2) var(--s4);
-}
-.trade-chat-area {
-  padding: var(--s4) var(--s6);
-}
-.trade-chat-area > * { max-width: 560px; margin-inline: auto; }
-.trade-chat-area > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-  margin-bottom: var(--s4);
-}
-.trade-chat-area > header .help-label { margin-inline-end: auto; }
-/* Give the action row to the transcript. Reserve the future chat deadline
-   so the composer stays still when the other trader comes back. */
-.trade-actions[data-trade-state="matched"]:empty { border-bottom-color: transparent; }
-.trade-actions[data-trade-state="matched"]:empty::before { content: ""; min-block-size: var(--chat-deadline-space); }
-/* Fit a short exchange without moving the composer as messages arrive.
-   Leave room for the keyboard on short screens. */
-.chat-history {
-  --compact-chat: clamp(84px, 19dvh, 160px);
-  display: flex;
-  flex-direction: column;
-  min-height: var(--compact-chat);
-  margin-bottom: var(--s2);
-}
-@media (min-height: 580px) {
-  .trade-actions[data-trade-state="matched"]:empty + .trade-chat-area .chat-history,
-  .chat-history.is-locked { min-height: calc(var(--compact-chat) + 48px); }
-}
-.chat-history > .chat-hint {
-  margin-block-end: var(--s2);
-  font-size: var(--type-size-label);
-  line-height: var(--type-leading-reading);
-}
-.chat-transcript {
-  position: relative;
-  flex: 1 0 54px;
-  min-height: 0;
-  overflow: auto;
-  overflow-anchor: none;
-  scrollbar-gutter: stable;
-  display: flex;
-  flex-direction: column;
-  gap: var(--s2);
-}
-.chat-transcript[tabindex="0"] { overscroll-behavior: contain; }
-.chat-transcript.is-expanded { flex-basis: auto; max-height: min(55dvh, 560px); }
-.chat-transcript > .caption:only-child { margin-block: auto; text-align: center; }
-.chat-message {
-  flex-shrink: 0;
-  align-self: flex-start;
-  max-width: 90%;
-  padding: var(--s3) var(--s4) var(--s4);
-  background: var(--raised);
-  border-radius: var(--r1);
-  color: var(--text);
-  font-size: var(--type-size-label);
-  line-height: var(--type-leading-reading);
-  overflow-wrap: anywhere;
-}
-.chat-message.is-own {
-  align-self: flex-end;
-  background: var(--accent-soft);
-}
-.chat-message-author {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  margin-bottom: var(--s2);
-}
-.chat-message-author .copy-detail {
-  margin: calc(-1 * var(--s2)) 0 calc(-1 * var(--s2)) auto;
-  padding: var(--s2);
-  min-height: 36px;
-}
-.chat-transcript .chat-message.is-own {
-  display: flex;
-  flex-direction: row-reverse;
-  flex-wrap: wrap-reverse;
-  align-items: baseline;
-  gap: var(--s1) var(--s3);
-  padding-block: var(--s2);
-}
-.chat-message > p {
-  max-inline-size: var(--type-measure);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-.chat-compose {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: var(--s3);
-}
-.dispute-evidence {
-  display: grid;
-  grid-template-columns: minmax(0, 560px);
-  justify-content: center;
-  gap: var(--s5);
-  padding: var(--s5) var(--s6);
-  border-top: 1px solid var(--border);
 }
 .dispute-opener {
   display: grid;
@@ -818,96 +547,13 @@
   font-size: var(--type-size-meta);
   text-transform: capitalize;
 }
-@media (max-width: 1100px) {
-  .trade-principal strong {
-    font-size: var(--type-size-summary);
-  }
-}
-@media (max-width: 900px) {
-  .trade-detail {
-    width: 100%;
-  }
-}
 @media (max-width: 700px) {
-  .trade-workspace {
-    margin-top: var(--s5);
-  }
-  .trade-detail {
-    border-radius: var(--r1);
-  }
-  .detail-navigation {
-    padding: var(--s2) var(--s4);
-  }
-  .trade-introduction,
-  .trade-terms,
-  .trade-actions,
-  .dispute-evidence {
-    padding: var(--s5) var(--s4);
-  }
-  .trade-chat-area { padding: var(--s3) var(--s4); }
-  .trade-detail > .settings-section,
-  .trade-detail > .disclosure {
-    padding-inline: var(--s4);
-  }
-  .trade-introduction { --trade-portrait: 64px; }
-  .trade-introduction.is-conversation { --trade-portrait: 48px; padding-block: var(--s3); }
-  .trade-persona { padding-left: calc(var(--trade-portrait) + var(--s2)); }
-  .trade-personas { gap: var(--s2); }
-  .trade-personas.is-waiting { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
-  .trade-persona .identity-name { font-size: var(--type-size-meta); }
-  .trade-personas.is-single { --trade-portrait: 72px; }
-  .trade-personas.is-single .identity-name { font-size: var(--type-size-label); }
-  .trade-introduction { gap: var(--s3); padding-block: var(--s4); }
-  .trade-terms { gap: var(--s2); padding-block: var(--s3); }
-  .trade-actions { padding-block: var(--s4); }
-  .detail-heading { gap: var(--s2); }
-  .detail-title h2 { font-size: var(--type-size-body); }
-  .detail-navigation { align-items: center; }
-  .detail-context { gap: var(--s1); }
-  .trade-number { flex-basis: 100%; }
-  .trade-principal strong {
-    font-size: var(--type-size-summary);
-  }
-  .trade-principal {
-    gap: var(--s3);
-  }
-  .trade-actions > .button {
-    width: 100%;
-  }
+  .trade-workspace { margin-top: var(--s5); }
   .evidence-choice {
     grid-template-columns: 1fr;
   }
-  .chat-compose .button {
-    justify-self: end;
-  }
   .arbiter-page {
     padding: var(--s6) var(--s4);
-  }
-}
-@media (max-width: 350px) {
-  /* A 320px phone has to show the blocking funding action without scrolling, so
-     the room tightens its rhythm instead of shrinking the amounts. */
-  .trade-introduction {
-    padding-block: var(--s4);
-  }
-  .trade-terms {
-    padding-block: var(--s3);
-  }
-  .trade-actions {
-    padding-block: var(--s3);
-  }
-  .trade-personas.is-single {
-    --trade-portrait: 60px;
-  }
-  .trade-terms .value-list {
-    gap: var(--s1);
-  }
-  .trade-principal {
-    align-items: start;
-    flex-direction: column;
-  }
-  .trade-principal > div:last-child {
-    text-align: left;
   }
 }
 .trade-working {
@@ -929,8 +575,7 @@
 @keyframes trade-working { from { transform: translateX(0); } to { transform: translateX(185%); } }
 @media (prefers-reduced-motion: reduce) {
   .balance-loading i { animation: none; opacity: .6; } .trade-working::after { animation: none; } }
-.chat-message .identity { margin: 0; }
-.chat-message .identity-portrait { width: 22px; height: 22px; flex-basis: 22px; }
+
 .offer-wizard{display:grid;gap:24px}
 .offer-step{display:grid;gap:20px;min-width:0}
 .offer-step[aria-label="Offer review"]{gap:var(--s3)}
@@ -1100,10 +745,6 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
 
 .offer-side legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
-.trade-deadline{font-size:var(--type-size-meta);color:var(--muted);font-variant-numeric:tabular-nums;white-space:normal;max-width:100%}
-.trade-deadline.is-warn{color:#e8b34b}
-.trade-deadline.is-urgent{color:var(--danger,#e07070)}
-.trade-deadline.is-expired{color:var(--danger,#e07070);font-weight: var(--type-weight-semibold)}
 
 
 
@@ -1154,7 +795,6 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
 
 .method-trigger-assets { display: flex; gap: var(--s1); flex-shrink: 0; }
 .method-trigger strong { white-space: normal; text-align: left; min-width: 0; }
-.trade-payment-method { flex-wrap: wrap; gap: var(--s3); }
 
 /* Branches meet a single rail on either side of the signing block. */
 .signing-flow { margin: 0; min-width: 0; }
@@ -1247,7 +887,7 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
   cursor: pointer;
 }
 .contract-description-consent input { flex-shrink: 0; }
-.trade-signing-review.form-stack { gap: var(--s3); }
+.trade-signing-review.form-stack { gap: var(--s3); overflow-wrap: anywhere; }
 .signing-review-actions { display: flex; flex-direction: column; gap: var(--s2); }
 
 

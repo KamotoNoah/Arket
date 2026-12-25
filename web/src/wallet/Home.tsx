@@ -1,10 +1,10 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { BookOpen, ChevronRight, Eye, EyeOff, Plus, RefreshCw } from "lucide-react";
 import { MarketArrow, marketArrowPress } from "../ui/MarketArrow";
 import { sats, type Trade } from "../protocol";
 import type { Attention } from "../trade/attention";
 import { TradeListRow } from "../trade/TradeLists";
-import { Button } from "../ui/controls";
+import { Button, HelpTip } from "../ui/controls";
 import type { WalletState } from "./types";
 
 export function HomeBalance({
@@ -42,34 +42,54 @@ export function HomeBalance({
   const plain = recovering || state.ordinaryCheckNeeded || long;
   const heading = state.discoveryRequired ? "Funds found so far"
     : unverified && balance !== undefined ? "Last known balance" : showTotal ? "Wallet balance" : "Available balance";
+  const amount = useRef<HTMLDivElement>(null);
+  const lastValue = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const previous = lastValue.current;
+    lastValue.current = hideAmounts ? undefined : balance;
+    if (!previous || !balance || previous === balance || hideAmounts || !amount.current?.getClientRects().length || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const motion = amount.current.animate([
+      { opacity: .45, translate: "0 5px" },
+      { opacity: 1, translate: "0 -1px", offset: .75 },
+      { translate: "0 0" },
+    ], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
+    return () => motion?.cancel();
+  }, [balance, hideAmounts]);
   return (
     <section className="balance-overview" aria-label="Ark wallet">
-      <div className="home-balance" data-illustrated={!plain} data-long={long}>
-        <div className="balance-heading">
-          <h1>{heading}</h1>
-          <Button variant="quiet" className="icon-button" aria-label={hideAmounts ? "Show amounts on Home" : "Hide amounts on Home"} onClick={onToggle}>
-            {hideAmounts ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-          </Button>
-          {checking && balance !== undefined && <span className="balance-sync" role="status" aria-label="Updating balance">
-            <RefreshCw className="pending-icon" aria-hidden="true" />
-          </span>}
-          {retry && <Button variant="quiet" className="icon-button" aria-label="Retry balance update" onClick={onRetry}>
-            <RefreshCw aria-hidden="true" />
-          </Button>}
+      <div className="balance-scene">
+        <div className="home-balance" data-illustrated={!plain} data-long={long}>
+          {!plain && <div className="ark-water" aria-hidden="true">
+            <div><img alt="" src="/assets/brand/boat.webp"/><i/></div>
+          </div>}
+          <div className="balance-heading">
+            <h1>{heading}</h1>
+            <Button variant="quiet" className="icon-button" aria-label={hideAmounts ? "Show amounts on Home" : "Hide amounts on Home"} onClick={onToggle}>
+              {hideAmounts ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+            </Button>
+            {checking && balance !== undefined && <span className="balance-sync" role="status" aria-label="Updating balance">
+              <RefreshCw className="pending-icon" aria-hidden="true" />
+            </span>}
+            {retry && <Button variant="quiet" className="icon-button" aria-label="Retry balance update" onClick={onRetry}>
+              <RefreshCw aria-hidden="true" />
+            </Button>}
+          </div>
+          <div ref={amount} className="amount-large" data-wallet-total={balance !== undefined && balance === total ? "" : undefined}
+            data-wallet-balance={balance !== undefined && balance === availableSats ? "" : undefined} aria-busy={checking}>
+            {balance === undefined
+              ? checking ? <span className="balance-loading" role="status" aria-label="Checking wallet balance"><i/><i/><i/></span>
+                : <span aria-label="Balance unavailable">—</span>
+              : <>{display(balance)}<span>sats</span></>}
+          </div>
+          {BigInt(state.reservedSats ?? "0") > 0n && !state.marketRecoveryRequired &&
+            <div className="home-reserved">Reserved · {display(state.reservedSats!)} sats
+              <HelpTip label="Reserved funds">These sats are set aside for active trades or pending payments and aren't available to spend.</HelpTip>
+            </div>}
         </div>
-        <div className="amount-large" data-wallet-total={balance !== undefined && balance === total ? "" : undefined}
-          data-wallet-balance={balance !== undefined && balance === availableSats ? "" : undefined} aria-busy={checking}>
-          {balance === undefined
-            ? checking ? <span className="balance-loading" role="status" aria-label="Checking wallet balance"><i/><i/><i/></span>
-              : <span aria-label="Balance unavailable">—</span>
-            : <>{display(balance)}<span>sats</span></>}
-        </div>
+        {children}
       </div>
-      {children}
       {(checking && (total === undefined || total === "0") || note) && <p className="balance-note" aria-hidden={!note}>{note}</p>}
       <dl className="balance-details">
-        {BigInt(state.reservedSats ?? "0") > 0n && !state.marketRecoveryRequired &&
-          <div><dt>Reserved</dt><dd>{display(state.reservedSats!)} sats</dd></div>}
         {receiving && incoming &&
           <div><dt>Incoming · {conversion && conversion.phase !== "completed" ? conversion.stage : receiving.stage}</dt>
             <dd>{display(receiving.pendingSats)} sats</dd></div>}
@@ -86,8 +106,9 @@ export function HomeBalance({
 }
 
 export function HomeMarket({
-  onMarket, onCreateOffer, draftPending, liveTrades, publicOffers, actorFor, priorities, onOpenTrade, onAllTrades, hideAmounts, showGuide,
+  onMarket, onBrowse, onCreateOffer, draftPending, liveTrades, publicOffers, actorFor, priorities, onOpenTrade, onAllTrades, hideAmounts, showGuide,
 }: {
+  onBrowse?: () => void;
   onMarket: (direction: "buy" | "sell") => void;
   onCreateOffer?: () => void;
   draftPending?: boolean;
@@ -104,57 +125,47 @@ export function HomeMarket({
   // from display text or turn a waiting row into a payment prompt.
   const first = liveTrades[0];
   const next = first && (priorities?.get(first.id)?.rank ?? 5) < 5 ? first : undefined;
-  const remaining = next ? liveTrades.slice(1) : liveTrades;
-  const hasList = remaining.length > 0 || publicOffers.length > 0;
+  const hasList = liveTrades.length > 0 || publicOffers.length > 0;
   const all = <Button variant="quiet" onClick={onAllTrades} aria-label="View all trades">View all <ChevronRight aria-hidden="true" /></Button>;
   const row = (trade: Trade, offer = false) => (
-    <TradeListRow key={trade.id} trade={trade} actor={actorFor?.(trade)} attention={priorities?.get(trade.id)}
+    <TradeListRow home key={trade.id} trade={trade} actor={actorFor?.(trade)} attention={priorities?.get(trade.id)}
       offer={offer} highlight={trade === next} hideAmounts={hideAmounts} onOpen={() => onOpenTrade?.(trade)} />
   );
 
   return <>
-    {next &&
-      <section className="home-priority" aria-label="Trade in progress">
-        <div className="home-section-heading"><h2>{next.state === "matched" && next.maker_role === "buyer" && next.maker === actorFor?.(next)
-          ? "Trade in progress" : "Needs your attention"}</h2>{!hasList && all}</div>
-        {row(next)}
+    {hasList && <section className="home-trades" aria-label="Your trades">
+      <div className="home-section-heading"><h2>Your trades</h2>{all}</div>
+      {liveTrades.length > 0 && <section aria-label={liveTrades.length === 1 ? "Trade in progress" : "Trades in progress"}>
+        {liveTrades.map(trade => row(trade))}
       </section>}
+      {publicOffers.length > 0 && <section aria-label="Your public offers">
+        {publicOffers.map(trade => row(trade, true))}
+      </section>}
+    </section>}
     <section className="wallet-market-entry" aria-labelledby="home-market-title">
       <header className="home-market-heading">
         <h2 id="home-market-title">Marketplace</h2>
-        {onCreateOffer && <Button onClick={onCreateOffer}>{draftPending?"Open pending offer":<><Plus aria-hidden="true" />Create offer</>}</Button>}
+        {onBrowse && <Button variant="quiet" onClick={onBrowse}>Browse <ChevronRight aria-hidden="true"/></Button>}
       </header>
       <div className="wallet-market-actions">
         <Button variant="quiet" className="home-market-action" data-side="buy" {...marketArrowPress} onClick={() => onMarket("buy")}
           aria-labelledby="home-market-buy" aria-describedby="home-market-sellers">
           <MarketArrow side="buy" />
           <span id="home-market-buy">Buy Bitcoin</span>
-          <small id="home-market-sellers">Find a seller</small>
+          <small className="sr-only" id="home-market-sellers">Find a seller</small>
         </Button>
         <Button variant="quiet" className="home-market-action" data-side="sell" {...marketArrowPress} onClick={() => onMarket("sell")}
           aria-labelledby="home-market-sell" aria-describedby="home-market-buyers">
           <MarketArrow side="sell" />
           <span id="home-market-sell">Sell Bitcoin</span>
-          <small id="home-market-buyers">Find a buyer</small>
+          <small className="sr-only" id="home-market-buyers">Find a buyer</small>
         </Button>
       </div>
-      {showGuide && !next && !hasList &&
+      {onCreateOffer && <Button className="home-create" onClick={onCreateOffer}>{draftPending?"Open pending offer":<><Plus aria-hidden="true" />Create offer</>}</Button>}
+      {showGuide && !hasList &&
         <a className="home-guide" href="#help/start/animal-names">
           <BookOpen aria-hidden="true" />A new face for every trade<ChevronRight aria-hidden="true" />
         </a>}
     </section>
-    {hasList &&
-      <section className="home-trades" aria-label="Your trades">
-        {remaining.length > 0 &&
-          <section aria-label={remaining.length === 1 ? "Trade in progress" : "Trades in progress"}>
-            <div className="home-section-heading"><h2>{next ? "Other trades" : "Your trades"}</h2>{all}</div>
-            {remaining.map(trade => row(trade))}
-          </section>}
-        {publicOffers.length > 0 &&
-          <section aria-label="Your public offers">
-            <div className="home-section-heading"><h2>Your offers</h2>{!remaining.length && all}</div>
-            {publicOffers.map(trade => row(trade, true))}
-          </section>}
-      </section>}
   </>;
 }

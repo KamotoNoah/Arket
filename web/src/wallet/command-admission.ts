@@ -1,5 +1,6 @@
 import { WalletStorageError, FinancialBusy, FinancialPending, RecoveryFailure, WalletPaymentPending, PublishRefusal, WalletRefusal, type WalletCommand, type WalletReply, type WalletState } from "./types";
 import {PaymentAmountError,type Trade} from "../protocol";
+import {ServiceError} from "../service-error";
 import {timings} from "./timings";
 
 // A posted command can still be in transit when another tab asks to take
@@ -64,10 +65,62 @@ export function offerAvailability(action:string):action is "pause"|"resume"|"dis
 const safeErrorPattern =
   /^(This wallet is open|This browser already|A vault already|Incorrect password|Check the recovery|Use a password|Unlock your wallet|Create or restore|Bitcoin |Current Bitcoin|Saved Bitcoin|Claim this browser|The vault identity|Browser storage|Could not read|Recovery (verification|exit|wallet|has no|verifier|relay|record)|Verify both recovery|Writer coordination|Financial |Submission outcome|Finalization outcome)/;
 
+// A signed reply authenticates the sender, not its prose. Map coordinator
+// codes before checking locally written messages, including for a refused
+// contribution that wraps the original error after saving its disposition.
+const verificationFailed="Your wallet couldn’t verify this trade. If this continues, check Backup & recovery.";
+function serviceMessage({status,code,message}:ServiceError){
+  if(status===408||status>=500)return "The trade service is temporarily unavailable. Check progress before trying again.";
+  const renewalPending="Escrow renewal is awaiting confirmation. Check progress again shortly.";
+  switch(code){
+    case "standing_admission":case "standing_changed":return verificationFailed;
+    case "trade_disabled":return "Trading is unavailable on this coordinator. Try again later.";
+    case "spending_disabled":case "direct_funding_unavailable":return "The coordinator can’t process funding right now. Check progress before trying again.";
+    case "take_unobserved":case "pairing_unobserved":case "writer_unobserved":
+      return "The coordinator hasn’t confirmed the saved transaction on Ark. Check progress again shortly.";
+    case "publish_unobserved":return "The coordinator couldn’t verify your deposit on Ark yet. Check progress again shortly. Don’t send another deposit.";
+    case "draft_expired":return "This draft has expired. Create a new offer.";
+    case "offer_expired":return "This listing has expired. Check the offer before trying to renew it.";
+    case "funding_expired":return "The funding window has closed. Check the trade for the next step.";
+    case "trade_terms":
+      if(message.endsWith("The trade limits or fees changed. Reopen the offer and review its terms."))
+        return "The trade limits or fees changed. Refresh market settings and review your offer again.";
+      if(message.endsWith("Review the listing deadline and publish again."))
+        return "Review the listing deadline and publish again.";
+      return "The coordinator couldn’t accept these terms. Reopen the offer and review its price, fees and timing.";
+    case "revision_changed":return "This trade changed. Reopen it and review the latest details.";
+    case "trade_state":
+      if(message.endsWith("exact Ark funding is not currently available."))
+        return "The exact Ark funding is not currently available. Check progress again shortly.";
+      return "This action isn’t available in the current trade state. Reopen the trade to check its progress.";
+    case "renewal_fee_changed":
+      if(message.includes("The Ark fee changed before registration."))
+        return "The Ark fee changed before registration. Review the new fee before approving renewal again.";
+      if(message.endsWith("Escrow renewal is awaiting confirmation from Ark."))return renewalPending;
+      return "The approved Ark fee or wallet input is unavailable. Review the renewal again.";
+    case "refresh_pending":case "renewal_pending":return renewalPending;
+    case "writer_busy":return "This device couldn’t take control of the trade. Continue on your other device or wait for its session to end.";
+    case "writer_stale":return "Trade access changed. Reopen the trade to check its progress before continuing.";
+    case "writer_expired":return "This device’s trade access expired. Reopen the trade to refresh access.";
+    case "writer_uncertain":return "An earlier transaction still needs confirmation on Ark. Check progress on the device that started it.";
+    case "writer_intent_conflict":return "The coordinator couldn’t match this request to the saved transaction. Check progress on the device that started it.";
+    case "writer_not_submitted":return "The coordinator hasn’t received the original transaction. Check the saved payment before continuing.";
+    case "financial_inputs_reserved":return "These funds are reserved for another operation. Check your wallet activity before trying again.";
+    case "recovery_invalid":case "recovery_not_saved":return "The coordinator couldn’t verify the saved trade records. Check Backup & recovery before continuing.";
+    case "channel_busy":return "The coordinator is still processing this request. Wait for its reply.";
+    case "session_changed":case "session_required":return "Reconnect to the coordinator, then check your trade before continuing.";
+  }
+  if(status===401||status===403)return "The coordinator couldn’t verify your access. Reconnect and reopen the trade.";
+  if(status===429)return "The coordinator is busy. Wait a moment before trying again.";
+  return "The coordinator declined this request. Reopen the trade to check its current status.";
+}
+
 export function walletErrorMessage(error:unknown){
+  if(error instanceof ServiceError)return serviceMessage(error);
+  if(error instanceof Error&&error.cause instanceof ServiceError)return serviceMessage(error.cause);
   const message=error instanceof Error?error.message:"";
   if((error as {code?:string})?.code==="standing_admission"||/\b(?:standings?|reputation)\b/i.test(message))
-    return "Your wallet couldn’t verify this trade. If this continues, check Backup & recovery.";
+    return verificationFailed;
   const safe=error instanceof WalletStorageError||error instanceof RecoveryFailure||error instanceof PaymentAmountError||error instanceof FinancialPending||error instanceof WalletRefusal||
     (error as {code?:string})?.code==="standing_pending"||safeErrorPattern.test(message);
   return safe ? message : undefined;
@@ -81,7 +134,10 @@ export function classifyCommandError(id:string,error:unknown,state:WalletState){
     publishIssue:error instanceof PublishRefusal?error.issue:undefined,
     storageIssue:error instanceof WalletStorageError?error.issue:undefined,
     recoveryIssue:error instanceof RecoveryFailure?error.issue:undefined,
-    error:walletErrorMessage(error)??"Arket could not complete this request.",
+    // A transport deadline says nothing about whether a payment was made.
+    error:error instanceof DOMException&&error.name==="TimeoutError"
+      ?"The wallet didn’t receive a reply in time. Check progress before trying again."
+      :walletErrorMessage(error)??"Arket could not complete this request.",
   };
 }
 

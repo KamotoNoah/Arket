@@ -60,22 +60,37 @@ test("receive shares its exact QR, records distinct payments, and scans without 
     await receipt.getByRole("button",{name:"Done"}).click();
     await expect(view).toBeFocused();
     await expect(page.locator("[data-receive-code]")).toHaveText(request);
-    // Start with a blank preview, cancel, then scan the actual displayed QR
-    // (including its center logo). Both streams must stop on their own.
-    const camera=await page.evaluateHandle(async png=>{
-      const img=new Image();
-      img.src="data:image/png;base64,"+png;
-      await img.decode();
-      const canvas=document.createElement("canvas");
-      canvas.width=canvas.height=320;
+    const normal=(await qr.screenshot()).toString("base64");
+    const enlarge=page.getByRole("button",{name:"Enlarge QR code",exact:true});
+    await enlarge.click();
+    const zoom=page.getByRole("dialog",{name:"Receive QR code"});
+    const expanded=(await zoom.getByRole("img",{name:"Receive address QR code"}).screenshot()).toString("base64");
+    await page.keyboard.press("Escape");
+    await expect(zoom).toHaveCount(0);
+    await expect(enlarge).toBeFocused();
+    // Start with a blank preview, cancel, then scan both displayed QRs.
+    // The branded and enlarged images must resolve to the exact shared text.
+    const camera=await page.evaluateHandle(async pngs=>{
+      const images=await Promise.all(pngs.map(async png=>{
+        const img=new Image();
+        img.src="data:image/png;base64,"+png;
+        await img.decode();
+        return img;
+      }));
+      let canvas:HTMLCanvasElement;
       const tracks:MediaStreamTrack[]=[];
       Object.defineProperty(navigator.mediaDevices,"getUserMedia",{value:async()=>{
-        const stream=canvas.captureStream(10);
+        canvas=document.createElement("canvas");
+        canvas.width=canvas.height=320;
+        const stream=canvas.captureStream(0);
         tracks.push(...stream.getTracks());
         return stream;
       }});
-      return {tracks,scan:()=>canvas.getContext("2d")!.drawImage(img,0,0,320,320)};
-    },(await qr.screenshot()).toString("base64"));
+      return {tracks,scan:(index:number)=>{
+        canvas.getContext("2d")!.drawImage(images[index],0,0,320,320);
+        (tracks.at(-1) as CanvasCaptureMediaStreamTrack).requestFrame();
+      }};
+    },[normal,expanded]);
     const states=()=>camera.evaluate(({tracks})=>tracks.map(track=>track.readyState));
     const scan=page.getByRole("button",{name:"Scan",exact:true});
     const recipient=page.getByLabel("Recipient",{exact:true});
@@ -86,9 +101,15 @@ test("receive shares its exact QR, records distinct payments, and scans without 
     await expect(recipient).toHaveValue("");
     await scan.click();
     await expect.poll(states).toEqual(["ended","live"]);
-    await camera.evaluate(({scan})=>scan());
+    await camera.evaluate(({scan})=>scan(0));
     await expect(recipient).toHaveValue(request);
     await expect.poll(states).toEqual(["ended","ended"]);
+    await recipient.clear();
+    await scan.click();
+    await expect.poll(states).toEqual(["ended","ended","live"]);
+    await camera.evaluate(({scan})=>scan(1));
+    await expect(recipient).toHaveValue(request);
+    await expect.poll(states).toEqual(["ended","ended","ended"]);
     await expect(page.getByLabel("Camera preview")).toHaveCount(0);
     await expect(body).not.toHaveAttribute("data-native-detector");
 

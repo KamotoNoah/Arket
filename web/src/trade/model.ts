@@ -53,6 +53,9 @@ export type DisputeRefresh={proof:string;message:string;forfeits:string[];feeSat
 export type EscrowRenewalSponsor={coin:ProofInput;script:string;feeSats:number};
 type DisputeRefreshProof={commitmentTxid:string;locks:LockedOutput[];refreshedAt:number;signature:string};
 export type BitcoinAncestorFees={feeSats:number;children:string[];budget:{id:string;limit:number}};
+// Retry timing is advisory. Only the original lock and observed payout
+// determine whether the maker's deposit has actually been spent.
+type MakerBondClaim={at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean;timelockRetryAt?:number};
 // The coordinator's JSON field names are checked against this recorded shape.
 // Settlement plans may attach their own transient choices below.
 type RecordedTradeDetails={latestMatchAt:number;paymentOptions:import("./payment-timing").PaymentOption[];reserve:number;swift?:SWIFTProfile;escrowExpiresAt?:number;followUpAt?:number;followUpFlaggedAt?:number;contractDescription?:string;minimumFiat:string;premiumBps?:number;directFunding:DirectFundingTerms;fundingDeadline?:number;
@@ -70,8 +73,8 @@ type RecordedTradeDetails={latestMatchAt:number;paymentOptions:import("./payment
     observed?:{txid:string;blockHash:string;height:number}[]};
   outcome?:"withdrawal"|"refund"|"dispute"|"pairing"|"early_refund";
   rollover?:{operation:string};
-  expiryReturn?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};
-  earlyCancellation?:{penalty?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};consent:SignedTradeCommand;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
+  expiryReturn?:MakerBondClaim;
+  earlyCancellation?:{penalty?:MakerBondClaim;consent:SignedTradeCommand;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
   paymentReport?:SignedTradeCommand;renewedRelease?:true;
   renewalHistory?:{consent:SignedTradeCommand;proof:DisputeRefreshProof}[];readinessProof?:DisputeRefreshProof;readinessRenewal?:SignedTradeCommand;dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeRotations?:SignedTradeCommand[];statementDeadline?:number;disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
   bitcoinRecoveryRuling?:string;approvers?:RulingApprovers;rulingSelection?:{consentDigest:string;signature:string};executor?:"buyer"|"seller";allocation?:Allocation;rulingConsents?:Record<string,SignedTradeCommand>;

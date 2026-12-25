@@ -11,7 +11,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { coordinatorRecoveryBytes } from "./coordinator-recovery";
 import {queueRecovery,saveRecovery,recoveryRecord} from "./recovery-store";
 import { hex } from "../protocol";
-import {FinancialPending,ProviderConfirmationRequired} from "./types";
+import {FinancialPending,ProviderConfirmationRequired,WalletRefusal} from "./types";
 import {serviceTiming,timings} from "./timings";
 const request={signedArkTx:"fixture",checkpointTxs:["fixture"]};
 const vector = JSON.parse(
@@ -428,6 +428,19 @@ test("an interrupted transport checks the payment, while proven unsent work stay
   }finally{writer.close();serviceReply=original;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}
 });
 
+test("offline exit can distinguish an unanswered writer status from a coordinator refusal",async()=>{
+  const keys=deriveKeys(newPhrase()),client=session(keys),original=serviceReply;
+  try{
+    let calls=0;
+    serviceReply=async()=>{calls++;throw new Error("private network detail");};
+    await assert.rejects(client.status(),error=>
+      error instanceof WalletRefusal&&!("code" in error)&&!error.message.includes("private"));
+    assert.equal(calls,2);
+    serviceReply=async()=>Response.json({code:"writer_busy",message:"another device"},{status:409});
+    await assert.rejects(client.status(),{code:"writer_busy"});
+  }finally{client.close();serviceReply=original;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}
+});
+
 test("unreadable dispatch replies remain uncertain without another transmission or invented receipt",async()=>{
   const keys=deriveKeys(newPhrase()),client=session(keys,{scope:tradeScope(keys)}),original=serviceReply;
   try{
@@ -441,7 +454,7 @@ test("unreadable dispatch replies remain uncertain without another transmission 
         assert.ok(!error.message.includes("private"));return true;
       });
       assert.equal(calls,1,"parsing failure never repeats the financial effect");
-      await assert.rejects(client.status(),error=>!(error instanceof FinancialPending)&&/trade service is unavailable/.test(String(error)));
+      await assert.rejects(client.status(),error=>error instanceof WalletRefusal&&!("code" in error)&&/trade service is unavailable/.test(error.message));
     }
   }finally{serviceReply=original;keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);}
 });

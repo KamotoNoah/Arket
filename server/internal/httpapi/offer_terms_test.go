@@ -166,7 +166,17 @@ func TestOfferDraftDeletionExpiryAndReservations(t *testing.T) {
 			terms.DraftExpiresAt = time.Now().Unix() - 1
 			market.PutDetails(&expired, terms)
 			api.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET details=$2 WHERE id=$1`, expired.Id, expired.Details)
-			maker.call(t, "command", tradeSigned(maker, expired, "publish", market.TradePayload{Locks: d.Locks}), 409, nil)
+			for _, action := range []wire.TradeCommandAction{"funding", "publish"} {
+				var refusal wire.Failure
+				payload := market.TradePayload{Locks: d.Locks}
+				if action == "funding" {
+					payload.Operation = d.Locks[0].Txid
+				}
+				maker.call(t, "command", tradeSigned(maker, expired, action, payload), 409, &refusal)
+				if refusal.Code != "draft_expired" {
+					t.Fatalf("expired draft %s: %s", action, refusal.Code)
+				}
+			}
 			page, err := api.Store.Snapshot(ctx, []string{maker.actor}, false, "", false, "")
 			if err != nil {
 				t.Fatal(err)

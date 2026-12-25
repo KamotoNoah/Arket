@@ -2,6 +2,7 @@ import {useDeviceAccess,useWalletActions,usePrivatePhrase} from "./wallet-action
 import {receiveProgress,type FundingRequest} from "../trade/funding-request";
 import {CopyOutpoint} from "../ui/CopyOutpoint";
 import {WalletSigningReview} from "./WalletSigningReview";
+import {PaymentMark} from "../ui/SuccessSplash";
 import {ConnectionSettings} from "../ConnectionChoice";
 import {HelpMenu} from "../help/HelpMenu";
 import {InstalledSettings} from "../ui/InstalledSettings";
@@ -101,7 +102,7 @@ export function WalletPanel({
   onWallet,
   onSettings,
   settingsSection: settingsTab = "menu",
-  onMarket,
+  onMarket, onBrowse,
   onCreateOffer,
   draftPending,
   topUp, onTopUp,
@@ -122,6 +123,7 @@ export function WalletPanel({
   onWallet?:()=>void;
   onSettings: (section?:SettingsSection) => void;
   settingsSection?: SettingsSection;
+  onBrowse?: () => void;
   onMarket: (direction: "buy" | "sell") => void;
   onCreateOffer?: () => void;
   draftPending?: boolean;
@@ -319,7 +321,6 @@ export function WalletPanel({
   const canPreviewLightning=newLightning&&state.connected&&walletTotal==="0"&&!state.ordinaryCheckNeeded&&!state.marketRecoveryRequired;
   const canOpenSend=canSend||canPreviewLightning||state.connected&&state.marketRecoveryRequired&&BigInt(walletTotal??"0")>0n;
   const openingPaused=state.preparation?.phase==="paused"&&(online||state.discoveryRequired);
-  const hasTrades = liveTrades.length > 0 || publicOffers.length > 0;
   function accountRecovery(){
     const paused=state.preparation?.phase==="paused";
     return <section className="form-stack" aria-label="Account recovery">
@@ -477,7 +478,7 @@ export function WalletPanel({
   ];
   return (
     <>
-      <div hidden={view !== "wallet"} className="wallet-overview" data-has-trades={hasTrades}>
+      <div hidden={view !== "wallet"} className="wallet-overview">
         <div className="home-wallet">
         <HomeBalance state={state} online={online} hideAmounts={hideAmounts} onToggle={onToggleAmounts} onRetry={()=>void wallet.prepare(true)}
           tradePending={tradePending}>
@@ -575,7 +576,7 @@ export function WalletPanel({
         ))}
         </div>
         {view === "wallet" && (
-          <HomeMarket onMarket={onMarket} onCreateOffer={onCreateOffer} draftPending={draftPending} onOpenTrade={onOpenTrade} onAllTrades={onAllTrades}
+          <HomeMarket onBrowse={onBrowse} onMarket={onMarket} onCreateOffer={onCreateOffer} draftPending={draftPending} onOpenTrade={onOpenTrade} onAllTrades={onAllTrades}
             liveTrades={liveTrades} publicOffers={publicOffers} actorFor={actorFor} priorities={priorities} hideAmounts={hideAmounts}
             showGuide={walletTotal === "0" && state.connected && !state.marketRecoveryRequired && !state.discoveryRequired &&
               !tradePending && !conversionActive && !BigInt(state.receiving?.pendingSats ?? "0")} />
@@ -1177,7 +1178,7 @@ export function WalletPanel({
           ) : state.payment?.observed &&
             state.payment.id !== previousPayment ? (
             <div className="receipt" role="status">
-              <Check aria-hidden="true" />
+              <PaymentMark/>
               <h3>Bitcoin sent</h3>
               <strong>{sats(state.payment.amount)} sats</strong>
               <code>{state.payment.address}</code>

@@ -1,10 +1,10 @@
 import {installed,mobileShell} from "../installed";
 import {watchReceipts} from "./receive-observations";
 import type {WalletActivity} from "./activity";
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useId,useRef,useState} from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { Check, ChevronDown, ChevronRight, Clock3, Copy } from "lucide-react";
-import { Button, Field, Notice } from "../ui/controls";
+import { Check, ChevronDown, ChevronRight, Clock3, Copy, Maximize2, Share2 } from "lucide-react";
+import { Button, Dialog, Field, Notice } from "../ui/controls";
 import { PaymentMark } from "../ui/SuccessSplash";
 import { ActivityReceipt } from "./ActivityView";
 
@@ -31,8 +31,7 @@ export function DefaultReceiveCode({ark,bitcoin,lnurl,receipt,amount="",onAmount
   if(requested && valid)params.set("amount",(requested/100000000).toFixed(8));
   const code=bitcoin || lightning || requested ? `bitcoin:${bitcoin??""}?${params}` : ark;
   return <>
-    <p className="receive-instruction">Scan or share to receive {requested&&valid ? <strong>{requested.toLocaleString()} sats</strong> : "bitcoin"}.</p>
-    {valid ? <ReceiveCode value={code} label="payment request"/> : <p role="status">Enter a positive whole amount in sats.</p>}
+    {valid ? <ReceiveCode value={code} label="payment request" requested={requested}/> : <p role="status">Enter a positive whole amount in sats.</p>}
     {!active && onAmount && <details className="receive-amount"><summary>{amount ? `${amount} sats` : "Set an amount"}<ChevronDown aria-hidden="true"/></summary>
       <Field label="Amount in sats (optional)"><input inputMode="numeric" placeholder="Sender chooses" value={amount} onChange={event=>onAmount(event.target.value)}/></Field>{requested>0 && valid && onInvoice && <Button onClick={onInvoice}>Include Lightning invoice</Button>}</details>}
   </>;
@@ -42,15 +41,29 @@ export function ReceiveCode({
   value,
   label = "address",
   variant = "primary",
+  requested,
 }: {
   value: string;
   label?: "address" | "invoice" | "LNURL" | "payment request";
   variant?: "primary" | "secondary";
+  requested?: number;
 }) {
   const [copied, setCopied] = useState(""),
     [failed, setFailed] = useState(false);
   const [shareError,setShareError]=useState(false);
+  const [expanded,setExpanded]=useState(false);
+  const instruction=useId();
   const canShare=mobileShell||typeof navigator.share==="function"&&(!navigator.canShare||navigator.canShare({text:value}));
+  async function copy(){
+    setFailed(false);
+    setCopied("");
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(value);
+    } catch {
+      setFailed(true);
+    }
+  }
   async function share(){
     setShareError(false);
     try{
@@ -59,40 +72,39 @@ export function ReceiveCode({
     }catch(error){if(!(error instanceof DOMException&&error.name==="AbortError"))setShareError(true);}
   }
   const symbol=<>
-    <QRCodeSVG className="payment-qr" value={value} size={320} level="H" marginSize={4}
-      role="img" aria-label={`Receive ${label} QR code`}/>
-    <span className="qr-fox" aria-hidden="true"><img src="/assets/brand/fox.svg" alt=""/></span>
+    <span className="receive-plate">
+      <QRCodeSVG className="payment-qr" value={value} size={320} level="H" marginSize={4}
+        role="img" aria-label={`Receive ${label} QR code`}/>
+      <span className="qr-fox" aria-hidden="true"><img src="/assets/brand/fox.svg" alt=""/></span>
+    </span>
+    {requested!==undefined && <span className="receive-instruction" id={instruction}>
+      {requested ? <span><small>Requested amount</small><strong>{requested.toLocaleString()} <span>sats</span></strong></span> : "Scan or share to receive bitcoin."}
+      {canShare && <Share2 size={17} aria-hidden="true"/>}
+    </span>}
   </>;
   return (
     <div className="payment-code">
       {canShare
-        ? <button type="button" className="receive-symbol" aria-label={`Share ${label}`} title={`Share ${label}`} onClick={share}>{symbol}</button>
+        ? <button type="button" className="receive-symbol" aria-label={`Share ${label}`} title={`Share ${label}`}
+            aria-describedby={requested!==undefined?instruction:undefined} onClick={share}>{symbol}</button>
         : <div className="receive-symbol">{symbol}</div>}
       <code className="payment-address" data-receive-code title={value} tabIndex={0}>
         {value}
       </code>
-      <Button
-        variant={variant}
-        onClick={async () => {
-          setFailed(false);
-          setCopied("");
-          try {
-            await navigator.clipboard.writeText(value);
-            setCopied(value);
-          } catch {
-            setFailed(true);
-          }
-        }}
-      >
-        {copied === value ? (
-          <Check aria-hidden="true" />
-        ) : (
-          <Copy aria-hidden="true" />
-        )}
-        {copied === value
-          ? `${label[0].toUpperCase()+label.slice(1)} copied`
-          : `Copy ${label}`}
-      </Button>
+      <div className="receive-actions">
+        <Button variant={variant} aria-live="polite" data-copied={copied===value} onClick={copy}>
+          {copied===value ? <Check aria-hidden="true"/> : <Copy aria-hidden="true"/>}
+          {copied===value ? `${label[0].toUpperCase()+label.slice(1)} copied` : `Copy ${label}`}
+        </Button>
+        <Button className="icon-button" aria-label="Enlarge QR code" title="Enlarge QR code"
+          aria-haspopup="dialog" onClick={()=>setExpanded(true)}>
+          <Maximize2 size={18} aria-hidden="true"/>
+        </Button>
+      </div>
+      {expanded && <Dialog open title="Receive QR code" onClose={()=>setExpanded(false)}>
+        <QRCodeSVG className="receive-large-qr" value={value} size={560} level="H" marginSize={4}
+          role="img" aria-label={`Receive ${label} QR code`}/>
+      </Dialog>}
       {shareError&&<p role="status">Sharing is unavailable. Use Copy instead.</p>}
       {failed && (
         <Notice tone="danger">

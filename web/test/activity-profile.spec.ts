@@ -125,6 +125,12 @@ test("Activity profile: substantial SDK history and trade observations",async({b
     expect(sdk.calls.vtxos-receiptIndexerBefore).toBe(0);
     expect((await run({kind:"stats"})).publishes).toBe(receiptBefore.publishes);
     const retainedBefore=await profiler.collect();
+    // An SSE response is followed by SDK synchronization of 10,000 outputs
+    // before the observer is notified. Include that work in the profile.
+    const waitForHint=(kind:string,previous:number)=>expect.poll(
+      async()=>(await run({kind:"stats"})).hints,
+      {timeout:15000,message:"Waiting for the SDK to process the "+kind+" update"},
+    ).toBeGreaterThan(previous);
     const updates=[];let incoming=sdk.coin;
     for(const kind of ["incoming","spent","status","burst during read"]){
       const before=await run({kind:"stats"}),indexerBefore=sdk.calls.vtxos;
@@ -134,8 +140,10 @@ test("Activity profile: substantial SDK history and trade observations",async({b
       if(kind==="status")changed.isSwept=true;
       await profiler.start();
       let latestID=changed.outpoint.txid;
+      const hinted=performance.now();
       await sdk.hint(changed,kind==="burst during read"?4:1,kind==="spent");
-      await expect.poll(async()=>(await run({kind:"stats"})).hints).toBeGreaterThan(before.hints);
+      await waitForHint(kind,before.hints);
+      const hintMs=performance.now()-hinted;
       expect((await run({kind:"stats"})).sdkReads).toBe(before.sdkReads); // Activity closed: hints stay lazy.
       if(kind==="burst during read")await run({kind:"hold history"});
       const pending=run({kind:"read",ids,txid:changed.outpoint.txid});
@@ -144,7 +152,7 @@ test("Activity profile: substantial SDK history and trade observations",async({b
         await expect.poll(async()=>(await run({kind:"stats"})).historyEntered).toBe(true);
         const during=(await run({kind:"stats"})).hints,late=sdk.addCoin(3456);latestID=late.outpoint.txid;
         await sdk.hint(late,3);
-        await expect.poll(async()=>(await run({kind:"stats"})).hints).toBeGreaterThan(during);
+        await waitForHint("late burst",during);
         await run({kind:"release history"});
       }
       const first=await pending;
@@ -158,7 +166,7 @@ test("Activity profile: substantial SDK history and trade observations",async({b
       expect(after.swapPages-before.swapPages).toBe(0);
       expect(after.reservationRecords-before.reservationRecords).toBe(0);
       if(kind==="incoming"||kind==="burst during read")expect(fresh.rowIDs.some((id:string)=>id.startsWith(latestID))).toBe(true);
-      updates.push({kind,contractSnapshots:after.contractSnapshots-before.contractSnapshots,contractRows:after.contractRows-before.contractRows,nativeReservationReads:after.nativeReservationReads-before.nativeReservationReads,indexerReads:sdk.calls.vtxos-indexerBefore,firstMs:first.elapsedMs,sdkReads:after.sdkReads-before.sdkReads,
+      updates.push({kind,hintMs,contractSnapshots:after.contractSnapshots-before.contractSnapshots,contractRows:after.contractRows-before.contractRows,nativeReservationReads:after.nativeReservationReads-before.nativeReservationReads,indexerReads:sdk.calls.vtxos-indexerBefore,firstMs:first.elapsedMs,sdkReads:after.sdkReads-before.sdkReads,
         vtxoCursorRows:after.vtxoCursorRows-before.vtxoCursorRows,vtxoReads:after.vtxoReads-before.vtxoReads,vtxoValueRows:after.vtxoValueRows-before.vtxoValueRows,vtxoKeyRows:after.vtxoKeyRows-before.vtxoKeyRows,vtxoReadBytes:after.vtxoReadBytes-before.vtxoReadBytes,
         vtxoWrites:after.vtxoWrites-before.vtxoWrites,vtxoWriteBytes:after.vtxoWriteBytes-before.vtxoWriteBytes,
         swapPages:after.swapPages-before.swapPages,reservationPages:after.reservationPages-before.reservationPages,reservationRecords:after.reservationRecords-before.reservationRecords,reservationBytes:after.reservationBytes-before.reservationBytes,terminalSwapPages:after.terminalSwapPages-before.terminalSwapPages,

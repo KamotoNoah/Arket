@@ -36,6 +36,17 @@ test("the publication tracker ends at match or withdrawal",()=>{
   assert.equal(offerStage(trade("a","1",state)),undefined);
 });
 
+test("an expiry timelock is shown only for a pending coordinator return",()=>{
+ const pending=trade("a","1","withdrawing");
+ const expiryReturn={at:100,operation:"expiry",arkTx:"test",checkpoint:"test",timelockRetryAt:200};
+ const details=JSON.stringify({expiryReturn});
+ assert.equal(tradeStatus({...pending,details}),"Waiting for Bitcoin block time");
+ assert.equal(tradeStatus(pending,"maker",{expiryReturn}),"Waiting for Bitcoin block time");
+ assert.equal(tradeStatus({...pending,state:"withdrawn",details}),"Withdrawn");
+ assert.equal(tradeStatus(pending,"maker",{expiryReturn:{...expiryReturn,observed:true}}),"Returning your deposit");
+ for(const details of [undefined,"{","{}"])assert.equal(tradeStatus({...pending,details}),"Returning your deposit");
+});
+
 test("a confirmed independent cancellation goes to that participant's history only",()=>{
  const d={outcome:"early_refund",earlyCancellation:{returns:{maker:{observed:"exact-return"}}}};
  const value=trade("a","9","refunding",JSON.stringify(d));

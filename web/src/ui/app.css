@@ -1,8 +1,6 @@
 @import "./typography.css";
 @import "./persona-choice.css";
 
-/* One presentation system. Desktop: 224px navigation + 64px gutters leaves
-   1152px at 1440; selected trades use a 304px index + 24px gap + fluid detail. */
 :root {
   color-scheme: dark;
   --background: #111113;
@@ -35,10 +33,10 @@
   --s12: 48px;
   --r1: 8px;
   --r2: 10px;
-  --r3: 12px;
-  --nav: 224px;
+  --r3: 16px;
+  --bottom-nav: calc(56px + max(6px, env(safe-area-inset-bottom)));
   --topbar: 66px;
-  --content: 1200px;
+  --content: 1024px;
   --fast: 150ms;
   --move: 200ms;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -191,6 +189,7 @@ form {
 .button:disabled, .button[aria-disabled="true"] {
   opacity: 0.55;
 }
+.button:is(.button-primary, .button-secondary, .button-danger) { border-radius: 99px; }
 .button-primary, .button-primary:disabled {
   background: var(--text);
   color: var(--on-primary);
@@ -578,104 +577,115 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
 @media (max-width: 700px) {
   .account-controls { gap: 0; }
 }
+.is-unlocked {
+  --gutter: clamp(14px, 4.1vw, 44px);
+  --bottom-space: max(6px, env(safe-area-inset-bottom));
+}
+.is-unlocked .shell-topbar, .is-unlocked .shell-content {
+  max-width: var(--content);
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+.is-unlocked .shell-topbar { border-bottom: 0; }
+.is-unlocked .shell-content {
+  padding-block: 14px calc(var(--bottom-nav) + var(--s6));
+  min-height: calc(100dvh - var(--topbar));
+  outline-offset: -2px;
+}
+.is-unlocked .shell-content:where(:has(.settings-page:not([hidden])), [aria-label="Activity"], [aria-label="Your trades"]) { max-width: 832px; }
 .shell-sidebar {
   position: fixed;
-  inset: var(--topbar) auto 0 0;
-  width: var(--nav);
-  overflow-y: auto;
-  padding: var(--s5) var(--s4);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
+  inset: auto 0 0;
+  padding: 4px 5px var(--bottom-space);
+  border-top: 1px solid var(--border);
   background: var(--background);
   z-index: 10;
 }
 .shell-sidebar > nav {
-  position: relative;
   display: grid;
-  gap: var(--s1);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  max-width: 780px;
+  margin-inline: auto;
 }
 .shell-sidebar > nav button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 51px;
   border: 0;
   background: transparent;
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  position: relative;
-  text-align: start;
-  min-height: 46px;
-  padding: var(--s3);
-  border-radius: var(--r1);
+  padding: 3px 0;
+  border-radius: var(--r2);
   color: var(--muted);
-  font-size: var(--type-size-reading);
-  transition: color var(--fast), background-color var(--fast);
+  font-size: .8125rem;
+  font-weight: var(--type-weight-medium);
+  line-height: 1.2;
+  outline-offset: -2px;
 }
-.shell-sidebar > nav button[aria-current] {
-  color: var(--text);
-  font-weight: var(--type-weight-semibold);
+.shell-sidebar > nav button[aria-current] { color: var(--accent); }
+.shell-sidebar > nav button[aria-current]::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  width: 20px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
 }
-.shell-sidebar > nav button[aria-current] svg { stroke-width: 2.25; }
-@media (hover: hover) {
-  .shell-sidebar > nav button:hover { background: var(--surface); color: var(--text); }
-}
-.shell-sidebar > nav button svg {
-  transform-origin: 50% 60%;
-  width: 18px;
-  height: 18px;
-  position: relative;
-  z-index: 1;
-}
-.shell-sidebar > nav button > span {
-  position: relative;
-  z-index: 1;
-}
+.shell-sidebar > nav svg { width: 21px; height: 21px; stroke-width: 1.8; }
+.shell-sidebar > nav button:active { background: var(--raised); }
 .nav-count {
-  margin-left: auto;
-  min-width: 20px;
-  padding-inline: 6px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  text-align: center;
-  font-size: var(--type-size-meta);
-  font-variant-numeric: var(--type-figures-data);
-  color: var(--faint);
-  position: relative;
-  z-index: 1;
+  position: absolute;
+  top: 0;
+  inset-inline-start: calc(50% + 9px);
+  font-size: .75rem;
+  padding-inline: 3px;
+  color: var(--accent);
+  background: var(--background);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
 }
-.shell-sidebar > nav button[aria-current] .nav-count {
-  color: var(--text);
-  border-color: var(--control);
-}
-.sidebar-footnote {
-  margin-top: auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.sidebar-footnote .connection-dot { margin-inline: var(--s3); }
-.sidebar-footnote .help-menu-trigger { display: none; }
+.sidebar-footnote { display: none; }
 .settings-page .help-menu-trigger { margin: 0; padding-inline: var(--s2); }
+@media (min-width: 600px) {
+  .shell-sidebar > nav button { flex-direction: row; gap: 9px; font-size: 1rem; }
+  .nav-count { position: static; background: var(--raised); min-width: 20px; padding: 2px 4px; }
+}
 @media (min-width: 881px) and (min-height: 541px) {
-  .sidebar-footnote .help-menu-trigger {
-    display: inline-flex;
-    gap: var(--s3);
-    padding-inline: var(--s3);
-    font-size: var(--type-size-reading);
-    font-weight: var(--type-weight-medium);
+  .shell-sidebar { padding-inline: 98px; }
+  .sidebar-footnote {
+    position: absolute;
+    inset-inline-end: max(10px, (100% - var(--content))/2);
+    top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
+  .sidebar-footnote .help-menu-trigger { padding-inline: 6px; margin: 0; }
   .settings-page .help-menu-trigger { display: none; }
-  .account-controls :is(.wallet-lock, .trade-updates-trigger) {
-    width: auto;
-    padding-inline: var(--s3);
-  }
+  .account-controls :is(.wallet-lock, .trade-updates-trigger) { width: auto; padding-inline: var(--s3); }
   .wallet-lock > span, .trade-updates-label { display: inline; }
 }
-.shell-content {
-  max-width: calc(var(--content) + 64px);
-  padding: var(--s8);
-  margin-left: var(--nav);
-  min-height: calc(100dvh - var(--topbar));
+@media (prefers-reduced-motion: no-preference) {
+  .shell-sidebar > nav button[aria-current]::before { animation: nav-mark .21s var(--ease); }
+  .shell-sidebar > nav button:active svg { scale: .92; }
+  .shell-sidebar > nav svg { transition: scale .16s var(--ease); }
+  @keyframes nav-mark { from { opacity: .3; scale: .5 1; } }
+}
+@media (hover: hover) and (pointer: fine) {
+  .shell-sidebar > nav button:not([aria-current]):hover { background: var(--surface); color: var(--text); }
+  @media (prefers-reduced-motion: no-preference) {
+    .shell-sidebar > nav button:not([aria-current]):hover svg { animation: nav-lift .33s var(--ease); }
+    .shell-sidebar > nav button:nth-child(2):not([aria-current]):hover svg { animation-name: nav-slide; }
+    .shell-sidebar > nav button:nth-child(4):not([aria-current]):hover svg,
+    .shell-sidebar > nav button:last-child:not([aria-current]):hover svg { animation-name: nav-turn; }
+    @keyframes nav-lift { 40% { translate: 0 -2px; } 78% { translate: 0 .25px; } }
+    @keyframes nav-turn { 43% { rotate: -15deg; } 79% { rotate: 2deg; } }
+    @keyframes nav-slide { 35% { translate: 2px 0; } 70% { translate: -.6px 0; } }
+  }
 }
 .page-title {
   display: flex;
@@ -1216,20 +1226,6 @@ body:has(dialog[open]) {
   padding-top: var(--s4);
   border-top: 1px solid var(--border);
 }
-@media (min-width: 1500px) {
-  .shell-content {
-    margin-right: auto;
-    margin-left: max(var(--nav), calc((100vw - var(--content)) / 2));
-  }
-}
-@media (max-width: 1100px) {
-  .shell-content {
-    padding: var(--s6);
-  }
-}
-@media (max-width: 900px) {
-  :root { --nav: 170px; }
-}
 @media (max-width: 700px) {
   :root { --topbar: 58px; }
   .shell-topbar {
@@ -1257,52 +1253,6 @@ body:has(dialog[open]) {
     padding: 0;
     line-height: 1.15;
     min-width: 60px;
-  }
-  .shell-sidebar {
-    inset: auto 0 0;
-    width: 100%;
-    padding: 5px var(--s2) max(var(--s2), env(safe-area-inset-bottom));
-    border: 0;
-    border-top: 1px solid var(--border);
-    background: var(--background);
-  }
-  .sidebar-footnote {
-    display: none;
-  }
-  .shell-sidebar > nav {
-    display: flex;
-    justify-content: space-around;
-    gap: 0;
-  }
-  .shell-sidebar > nav button {
-    flex: 1;
-    min-width: 0;
-    flex-direction: column;
-    justify-content: center;
-    gap: var(--s1);
-    font-size: var(--type-size-meta);
-    padding: var(--s1);
-    min-height: 52px;
-  }
-  .shell-sidebar > nav button svg {
-    width: 20px;
-    height: 20px;
-  }
-  .shell-sidebar > nav button > .nav-count {
-    position: absolute;
-    inset-block-start: var(--s1);
-    inset-inline-start: calc(50% + var(--s2));
-    min-width: 16px;
-    margin: 0;
-    padding-inline: var(--s1);
-    background: var(--background);
-    font-size: var(--type-size-meta);
-    line-height: var(--type-leading-heading);
-  }
-  .shell-content {
-    margin: 0;
-    padding: var(--s5) var(--s4) calc(92px + env(safe-area-inset-bottom));
-    min-height: calc(100dvh - var(--topbar));
   }
   .page-title {
     gap: var(--s4);
@@ -1410,44 +1360,11 @@ body:has(dialog[open]) {
 .quick-actions [aria-selected=true] {background:var(--accent-soft);color:var(--accent)}
 .quick-actions kbd {margin-inline-start:auto;color:var(--muted);font:inherit;font-size:0.85em}
 
-/* Keep all five navigation targets available beside the work on a short
-   phone or a narrow tablet. The rail can scroll if text has been enlarged. */
-@media (min-width: 701px) and (max-width: 880px), (min-width: 568px) and (max-height: 540px) {
-  :root { --nav: 76px; }
-  .shell-sidebar {
-    inset: var(--topbar) auto 0 0;
-    width: var(--nav);
-    padding: var(--s2) var(--s1);
-    border: 0;
-    border-inline-end: 1px solid var(--border);
-  }
-  .shell-sidebar > nav { display: grid; gap: var(--s1); }
-  .shell-sidebar > nav button {
-    flex-direction: column;
-    justify-content: center;
-    gap: var(--s1);
-    padding: var(--s1);
-    font-size: var(--type-size-meta);
-    min-height: 50px;
-  }
-  .shell-sidebar > nav button > .nav-count {
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline-start: calc(50% + var(--s2));
-    min-width: 16px;
-    margin: 0;
-    padding-inline: var(--s1);
-    background: var(--background);
-    line-height: var(--type-leading-heading);
-  }
-  .sidebar-footnote { align-self: center; }
-  .shell-content { margin-inline-start: var(--nav); }
-}
 @media (min-width: 568px) and (max-height: 540px) {
   :root { --topbar: 48px; }
   .is-unlocked .shell-topbar { padding-inline: var(--s4) var(--s2); }
   .is-unlocked .brand-wordmark { height: 34px; }
-  .shell-content { padding: var(--s3) var(--s4) var(--s6); }
+  .is-unlocked .shell-content { padding-top: var(--s3); }
   .page-title { margin-bottom: var(--s3); }
   .sidebar-footnote { display: none; }
 }

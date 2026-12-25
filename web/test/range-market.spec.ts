@@ -49,7 +49,12 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     const offer = taker.locator(`[data-offer-id="${id}"]`);
     const heading=taker.locator(".detail-navigation");
     await expect(offer).toContainText("$100.00–$200.00");
+    const homeRow=maker.locator(`[data-activity-trade="${id}"]`);
     if(outcome==="release"){
+      await navigate(maker,"Home");
+      await expect(homeRow).toContainText("2 payment methods");
+      await homeRow.click();
+      await expect(room).toHaveAttribute("data-trade-state","listed");
       const filters=taker.getByRole("button",{name:"Filters",exact:true});
       await filters.click();
       await taker.getByLabel("Filter currency",{exact:true}).selectOption("USD");
@@ -162,6 +167,37 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     expect(funded.trade_window).toBe(fundedTerms.paymentOptions[0].seconds);
     expect(fundedTerms.deadline!-fundedTerms.paymentReadyAt!).toBe(fundedTerms.paymentOptions[1].seconds);
     if (outcome === "release") {
+      await navigate(maker,"Home");
+      await expect(homeRow).toContainText("Wise");
+      await homeRow.click();
+      await expect(room).toHaveAttribute("data-trade-state","funded");
+      if(width===1440){
+        // Reserve a desktop scrollbar gutter even in headless Chromium.
+        const bar=buyer.locator(".shell-sidebar");
+        await bar.evaluate(el=>{el.style.insetInlineEnd="15px";});
+        await buyer.setViewportSize({width,height:450});
+        const field=buyer.getByRole("textbox",{name:"Message",exact:true});
+        await field.evaluate(el=>{
+          const bar=document.querySelector(".shell-sidebar")!.getBoundingClientRect();
+          window.scrollBy({top:el.getBoundingClientRect().bottom-bar.top+4,behavior:"instant"});
+          el.focus({preventScroll:true});
+        });
+        await field.fill("First line\nSecond line\nThird line");
+        await expect.poll(()=>field.evaluate(el=>
+          document.querySelector(".shell-sidebar")!.getBoundingClientRect().top-el.getBoundingClientRect().bottom
+        )).toBeGreaterThanOrEqual(7);
+        await field.clear();
+        await bar.evaluate(el=>{el.style.removeProperty("inset-inline-end");});
+        await buyer.setViewportSize({width,height:900});
+      }else{
+        await buyer.setViewportSize({width:320,height:568});
+        await buyer.evaluate(()=>window.scrollTo({top:0,behavior:"instant"}));
+        const report=buyer.getByRole("button",{name:"I've sent 123.46 USD",exact:true});
+        await expect.poll(()=>report.evaluate(el=>
+          document.querySelector(".shell-sidebar")!.getBoundingClientRect().top-el.getBoundingClientRect().bottom
+        )).toBeGreaterThanOrEqual(0);
+        await buyer.setViewportSize({width,height:844});
+      }
       await buyer.getByRole("button", { name: "I've sent 123.46 USD", exact: true }).click();
       await buyer.getByRole("button", { name: "Confirm payment sent", exact: true }).click();
       await confirmTradeAction(seller, "Release Bitcoin");

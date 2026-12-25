@@ -17,15 +17,29 @@
   border-bottom: 1px solid var(--border);
   transition: background-color var(--fast) var(--ease);
 }
-.trade-history-row.is-priority {
-  --row-background: var(--surface);
-  border: 0;
-  border-radius: var(--r2);
-  padding-inline: var(--s3);
-  min-height: 78px;
-}
 .trade-history-row:is(:hover, :focus-visible) { --row-background: var(--surface); }
-.trade-history-row.is-priority:is(:hover, :focus-visible) { --row-background: var(--raised); }
+.home-trades .trade-history-row {
+  --portrait-size: clamp(38px, 6cqi, 54px);
+  grid-template-columns: auto minmax(0, 1fr) fit-content(38%) 14px;
+  gap: clamp(9px, 2cqi, 20px);
+  min-height: clamp(70px, 10dvh, 94px);
+  padding: 10px 0;
+}
+.home-trades section:last-child .trade-history-row:last-child { border-color: transparent; }
+.home-trade-arrow { width: 14px; height: 14px; color: var(--muted); }
+.home-trade-label, .home-trade-label .identity-name { color: var(--muted); font-size: var(--type-size-label); }
+.home-trades .trade-row-action .status-label {
+  font-size: clamp(1rem, 2cqi, 1.1875rem);
+  color: var(--text);
+  font-weight: 600;
+}
+.home-trades .trade-row-action time { color: var(--caution); }
+.home-trades .trade-row-amount strong { font-size: clamp(1rem, 2cqi, 1.1875rem); }
+@media (prefers-reduced-motion: no-preference) {
+  .history-personas .identity { transition: translate .32s var(--ease), rotate .32s var(--ease); }
+  .trade-history-row:hover .identity { translate: 0 -2px; rotate: 4deg; }
+  .trade-history-row:hover .identity + .identity { rotate: -4deg; }
+}
 .history-personas {
   display: flex;
   align-items: center;
@@ -63,15 +77,12 @@
 }
 .trade-row-action .status-label::before { content: none; }
 .trade-row-action .status-label svg { width: 14px; height: 14px; }
-.is-priority .trade-row-action strong { font-size: var(--type-size-label); font-weight: var(--type-weight-regular); }
 .is-priority .status-label { font-weight: var(--type-weight-semibold); }
 @media (max-width: 440px) {
   .trade-history-row { --portrait-size: 32px; gap: var(--s2); }
-  .trade-history-row.is-priority { padding-inline: var(--s2); }
 }
 @media (max-width: 360px), (min-width: 568px) and (max-width: 740px) and (max-height: 540px) {
   .trade-history-row { --portrait-size: 28px; gap: 6px; }
-  .trade-history-row.is-priority { padding-inline: var(--s2); }
   .trade-row-action, .trade-row-amount { font-size: var(--type-size-label); }
   .trade-row-amount small, .trade-row-action .status-label { font-size: .8125rem; }
 }
@@ -258,101 +269,9 @@
 .offer-money-fields input, .offer-price-fields input { font-variant-numeric: var(--type-figures-data); }
 .offer-rate { min-height: 70px; }
 
-/* Keep the trade and receipt on one reading measure. The identity, chat,
-   reviewed amounts and next action share the same edges. */
-.trade-detail {
-  width: min(100%, 608px);
-  margin-inline: auto;
-  background: transparent;
-  border: 0;
-  container-type: inline-size;
-}
-.detail-navigation { padding-inline: var(--s6); }
-.detail-heading .button { width: 44px; min-width: 44px; margin-inline-start: -10px; }
-.detail-title h2 {
-  flex-wrap: wrap;
-  white-space: normal;
-  row-gap: 2px;
-  font-size: var(--type-size-section);
-}
-.detail-title h2 > .detail-amount {
-  white-space: normal;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  font-weight: var(--type-weight-medium);
-  font-size: var(--type-size-reading);
-}
-.detail-payment-context { white-space: normal; overflow-wrap: anywhere; }
-.detail-context { flex-direction: column; align-items: flex-end; }
-.trade-number, .detail-payment-context, .trade-deadline { font-size: var(--type-size-label); }
-.trade-deadline small { color: inherit; font-size: inherit; }
-.trade-deadline:is(.is-urgent, .is-expired) { color: var(--negative); }
-.trade-deadline.is-warn { color: var(--caution); }
-.trade-introduction { --trade-portrait: 72px; }
-.trade-personas { align-items: stretch; gap: var(--s4); margin-block: var(--s2) 0; }
-.trade-persona .identity-name {
-  display: block;
-  overflow: visible;
-  font-weight: var(--type-weight-semibold);
-  font-size: var(--type-size-reading);
-  line-height: var(--type-leading-heading);
-}
-.trade-persona > span:not(.identity) { font-size: var(--type-size-label); }
-.trade-window { justify-self: start; line-height: var(--type-leading-ui); }
-.progress-rail {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: var(--s1);
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-.progress-rail li {
-  display: grid;
-  gap: 6px;
-  text-align: center;
-  color: var(--muted);
-  font-size: var(--type-size-label);
-}
-.progress-rail li::before {
-  content: "";
-  height: 3px;
-  background: var(--border);
-  border-radius: 2px;
-}
-.progress-rail .is-current { color: var(--text); font-weight: var(--type-weight-semibold); }
-.progress-rail :is(.is-current, .is-done)::before { background: var(--text); }
-.trade-principal { gap: var(--s3); }
-.trade-principal > div { gap: var(--s1); }
-.trade-principal span { font-size: var(--type-size-label); color: var(--muted); }
-.trade-principal strong { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: var(--type-figures-data); }
-.trade-principal > div:last-child { text-align: end; }
-.trade-principal > div:last-child strong { color: var(--text); font-weight: var(--type-weight-medium); }
-.trade-principal .trade-estimate-note { font-size: var(--type-size-meta); }
-.trade-payment-terms .trade-payment-method { min-height: 22px; }
-.trade-payment-terms .trade-payment-method .method-asset { width: 22px; height: 22px; }
-.trade-actions { gap: var(--s3); }
-.trade-actions > :is(.offer-rate, .method-choices, .form-field, .button-primary),
-.trade-actions > .receipt, .trade-actions > .receipt > .button-primary { width: 100%; }
-.trade-actions .offer-rate, .trade-actions .method-choices { text-align: start; }
-.trade-actions .method-choices label { flex: 1 1 16rem; min-height: 44px; padding: var(--s2); }
 .method-choices label:has(:checked) { background: var(--surface); border-color: var(--control); }
 .method-choices small { margin-inline-start: auto; color: var(--muted); font-variant-numeric: var(--type-figures-data); }
-.trade-actions > .receipt { max-width: 100%; }
-.trade-actions > .receipt h3 { font-size: var(--type-size-section); }
-.trade-actions > .receipt .value-list dd {
-  font-size: var(--type-size-reading);
-  font-weight: var(--type-weight-medium);
-  font-variant-numeric: var(--type-figures-data);
-}
-.trade-chat-area > header { margin-bottom: var(--s2); }
-.chat-message { background: var(--surface); border-radius: var(--r2); padding: var(--s3); }
-.chat-message > p { color: var(--text); font-size: var(--type-size-body); }
-.chat-message-author { margin-bottom: var(--s1); }
-.chat-message-author .identity-name { color: var(--muted); font-size: var(--type-size-label); }
-.chat-message-author .copy-detail { min-width: 44px; min-height: 44px; }
-.chat-compose > :is(.feedback, .chat-message) { grid-column: 1 / -1; }
-.chat-compose textarea, .case-compose textarea {
+.case-compose textarea {
   field-sizing: content;
   width: 100%;
   font-size: 1rem;
@@ -362,41 +281,6 @@
   resize: none;
   padding: var(--s3);
 }
-.chat-compose > .button { min-height: 48px; }
-@container (max-width: 580px) {
-  .trade-detail > :is(.detail-navigation, .trade-introduction, .trade-terms, .trade-actions, .trade-chat-area, .dispute-evidence, .disclosure, .settings-section) {
-    padding-inline: 0;
-  }
-  .trade-detail > .trade-room-instructions { width: 100%; }
-  .trade-introduction { --trade-portrait: 52px; padding-block: var(--s3); }
-  .trade-introduction.is-conversation { --trade-portrait: 44px; gap: var(--s2); padding-block: var(--s3); }
-  .trade-personas { gap: var(--s3); }
-  .trade-persona { padding-inline-start: calc(var(--trade-portrait) + var(--s2)); }
-  .trade-persona .identity-name { font-size: var(--type-size-label); }
-  .trade-persona > span:not(.identity), .progress-rail li { font-size: var(--type-size-meta); }
-  .trade-chat-area { padding-block: var(--s2); }
-  .trade-terms, .trade-actions, .trade-actions.is-conversation { padding-block: var(--s3); }
-  .trade-deadline, .detail-payment-context, .trade-number { font-size: .8125rem; }
-  .trade-principal span { font-size: .8125rem; }
-  .trade-principal .trade-estimate-note { margin-top: 0; }
-  .detail-title h2 { font-size: var(--type-size-reading); }
-  .detail-title h2 > .detail-amount { font-size: var(--type-size-label); }
-  .detail-navigation, .detail-heading { gap: 6px; }
-  .detail-navigation { padding-block: var(--s2); }
-  .chat-message { max-width: 92%; padding: var(--s2) var(--s3); }
-  .chat-message-author .identity-name { font-size: .8125rem; }
-}
-@container (max-width: 340px) {
-  .trade-personas:not(.is-single) { --trade-portrait: 40px; gap: var(--s2); }
-  .trade-persona .identity-name { font-size: .8125rem; }
-  .trade-persona > span:not(.identity) { font-size: var(--type-size-meta); }
-  .detail-title h2, .detail-payment-context { line-height: var(--type-leading-heading); }
-  .detail-title h2 > .detail-amount { flex-basis: 100%; }
-  .trade-deadline { font-size: var(--type-size-meta); }
-  .trade-principal strong { font-size: var(--type-size-section); }
-  .trade-principal small { font-size: var(--type-size-meta); }
-}
-
 /* An offer is still yours while paused. Put the same face and ID next to
    every set of management actions, even on compact screens. */
 .managed-offer .offer-person {

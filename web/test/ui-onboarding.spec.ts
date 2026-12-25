@@ -250,6 +250,19 @@ for(const width of [390,320])test(`Receive opens in the actual ${width}px phone 
     await expect(dialog.getByRole("heading",{name:"Receive Bitcoin",exact:true})).toBeFocused();await expect(dialog.locator("[data-receive-code]")).toBeInViewport({ratio:1});await expect(copy).toBeInViewport({ratio:1});
     const bounds=await dialog.boundingBox(),button=await copy.boundingBox();expect(button!.y+button!.height).toBeLessThanOrEqual(Math.min(844,bounds!.y+bounds!.height));
     await uiCapture(page,`receive/${width}`,"receive-ready",true);
+    const enlarge=dialog.getByRole("button",{name:"Enlarge QR code"});
+    for(const viewport of [{width,height:844},{width:568,height:width}]){
+      await page.setViewportSize(viewport);
+      const normal=await dialog.locator(".payment-qr").boundingBox();
+      await enlarge.tap();
+      const zoom=page.getByRole("dialog",{name:"Receive QR code"});
+      const code=zoom.getByRole("img",{name:"Receive payment request QR code"});
+      await expect(code).toBeInViewport({ratio:1});
+      expect((await code.boundingBox())!.width).toBeGreaterThan(normal!.width);
+      await zoom.getByRole("button",{name:"Close Receive QR code"}).tap();
+      await expect(enlarge).toBeFocused();
+    }
+    await page.setViewportSize({width,height:844});
     const address=receiveArkAddress((await dialog.locator("[data-receive-code]").textContent())!);await copy.focus();const scroll=await page.evaluate(()=>scrollY);
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
     await expect(copy).toBeFocused();expect(await page.evaluate(()=>scrollY)).toBe(scroll);

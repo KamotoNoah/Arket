@@ -536,6 +536,17 @@ test("payment responds immediately and only shows progress after a quarter secon
   expect(await chat.boundingBox()).toEqual(position);
 });
 
+test("an expired deposit waiting on Bitcoin time needs no open wallet",async({page})=>{
+  await page.clock.install();
+  await page.goto("/?frame=1&state=withdrawing&scenario=stale");
+  await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","withdrawing");
+  await expect(page.locator("#trade-next-action")).toContainText("Bitcoin block time");
+  await page.clock.fastForward(60*60*1000);
+  await expect(page.locator("#trade-next-action")).toContainText("Arket retries automatically");
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await expect(page.getByText(/Still working|Keep Arket open|Your full deposit is available/)).toHaveCount(0);
+});
+
 test("agreed returns show progress and delayed guidance to the seller",async({page})=>{
   await page.clock.install();
   await page.goto("/?frame=1&state=refunding&maker=buyer&viewer=seller");
@@ -739,7 +750,7 @@ test("the first short message stays compact and the composer follows the keyboar
   await expect(input).toHaveValue(text);
 });
 
-for(const width of [320,390,768,1100])test(`trade conversation keeps payment above chat and amounts last at ${width}px`,async({browser,baseURL})=>{
+for(const width of [320,390,768,1100])test(`trade conversation keeps payment details above chat, confirmation below and amounts last at ${width}px`,async({browser,baseURL})=>{
   const context=await browser.newContext({baseURL,viewport:{width,height:844},reducedMotion:"reduce",timezoneId:"Asia/Tokyo"}),check=await isolate(context),page=await context.newPage();
   try{
     for(const state of ["draft","insufficient-funds","buyer-funded"]){
@@ -773,9 +784,13 @@ for(const width of [320,390,768,1100])test(`trade conversation keeps payment abo
     }
     await expect(page.getByRole("list",{name:"Trade progress"})).toHaveCount(0);
     const actions=page.getByRole("region",{name:"Next trade action",exact:true});
-    const positions=await Promise.all([actions,chat,terms].map(part=>part.boundingBox()));
+    const report=page.getByRole("button",{name:/^I've sent /});
+    await expect(actions.getByRole("heading")).toContainText("Pay $100.00 via ACH transfer");
+    await expect(report).toBeInViewport({ratio:1});
+    const positions=await Promise.all([actions,chat,report,terms].map(part=>part.boundingBox()));
     expect(positions[0]!.y+positions[0]!.height).toBeLessThanOrEqual(positions[1]!.y+1);
     expect(positions[1]!.y+positions[1]!.height).toBeLessThanOrEqual(positions[2]!.y+1);
+    expect(positions[2]!.y+positions[2]!.height).toBeLessThanOrEqual(positions[3]!.y+1);
     await expect(page.getByRole("button",{name:"Ask to cancel",exact:true})).not.toBeVisible();
     const summary=page.locator("summary",{hasText:"More trade options"});
     await summary.click();await expect(page.getByRole("button",{name:"Ask to cancel",exact:true})).toBeVisible();
@@ -1269,8 +1284,16 @@ test("the exchange distinguishes a report from a release and never replays deliv
       await expect(pair.locator(".exchange-bitcoin > *")).toHaveCount(1);
       const [left,right,mark]=await Promise.all([pair.locator(".identity-portrait").first(),
         pair.locator(".identity-portrait").last(),pair.locator(".exchange-bitcoin")].map(el=>el.boundingBox()));
-      expect(Math.abs(mark!.x+mark!.width/2-(left!.x+left!.width+right!.x)/2)).toBeLessThan(1);
-      expect(Math.abs(mark!.y+mark!.height/2-(left!.y+left!.height/2))).toBeLessThan(1);
+      const x=mark!.x+mark!.width/2,y=mark!.y+mark!.height/2;
+      if(scene==="complete"){
+        expect(x).toBeGreaterThan(left!.x+left!.width/2);
+        expect(x).toBeLessThan(left!.x+left!.width);
+        expect(y).toBeGreaterThan(left!.y+left!.height/2);
+        expect(y).toBeLessThan(left!.y+left!.height);
+      }else{
+        expect(Math.abs(x-(left!.x+left!.width+right!.x)/2)).toBeLessThan(1);
+        expect(Math.abs(y-(left!.y+left!.height/2))).toBeLessThan(1);
+      }
     }
     expect(await pair.evaluate(node=>node.getAnimations({subtree:true}).length)).toBe(0);
   }
@@ -1316,7 +1339,11 @@ test("only live completion delivers the coin toward the buyer, from either persp
     });
     expect((await offset())*(viewer==="buyer"?-1:1)).toBeGreaterThan(4);
     await pair.evaluate(row=>row.getAnimations({subtree:true}).forEach(animation=>animation.finish()));
-    expect(Math.abs(await offset())).toBeLessThan(1);
+    const recipient=pair.locator(".identity-portrait").nth(viewer==="buyer"?0:1);
+    const bounds=(await recipient.boundingBox())!,mark=(await pair.locator(".exchange-bitcoin").boundingBox())!;
+    const distance=(mark.x+mark.width/2-bounds.x-bounds.width/2)*(viewer==="buyer"?1:-1);
+    expect(distance).toBeGreaterThan(bounds.width/4);
+    expect(distance).toBeLessThan(bounds.width/2);
   }
   await page.emulateMedia({reducedMotion:"reduce"});
   await page.reload();

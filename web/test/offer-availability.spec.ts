@@ -196,6 +196,18 @@ test("short funded listing stays private and returns its bond through lost publi
   expect(f.calls.submitArk).toBe(0);
   await page.clock.setFixedTime(new Date());
   await dialog.getByRole("button",{name:"Update rate",exact:true}).click();
+  const refuseDiscard=f.serviceHook(async(request,phase)=>{
+    if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="discard"){
+      await f.fulfillService(request,503,{code:"unavailable",message:"private discard details"});
+      return false;
+    }
+  });
+  await dialog.getByRole("button",{name:"Save revised draft"}).click();
+  await expect(dialog).toContainText("The trade service is temporarily unavailable.");
+  await expect(dialog).not.toContainText("private discard details");
+  expect(JSON.parse((await f.trade(original)).details!).discardedAt).toBeFalsy();
+  expect(f.calls.submitArk).toBe(0);
+  refuseDiscard();
   await dialog.getByRole("button",{name:"Save revised draft"}).click();
   await expect(dialog).toHaveCount(0);
   await expect(room).not.toHaveAttribute("data-trade-id",original);

@@ -145,7 +145,8 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
     }
    });
    await confirmTradeAction(pages[1],/^Lock [0-9,]+ sats$/);
-   await expect(pages[1].getByRole("alert")).toContainText("Fixture observed contribution notification unavailable");
+   await expect(pages[1].getByRole("alert")).toContainText("The trade service is temporarily unavailable. Check progress before trying again.");
+   await expect(pages[1].getByRole("alert")).not.toContainText("Fixture observed contribution notification unavailable");
    expect(conditional).toBeTruthy();expect(fallback).toBe(conditional);
    const saved=await serviceRead<{trades:Trade[]}>(pages[1],"snapshot",{listed:false}),trade=saved.trades.find(trade=>trade.state==="matched")!;
    const operation=JSON.parse(details(trade).pairingConsent!.command.payload).operation;expect(operation).toBeTruthy();
@@ -174,7 +175,8 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
     }
    });
    await confirmTradeAction(pages[1],/^Lock [0-9,]+ sats$/);
-   await expect(pages[1].getByRole("alert")).toContainText("Fixture contribution reservation unavailable");
+   await expect(pages[1].getByRole("alert")).toContainText("The trade service is temporarily unavailable. Check progress before trying again.");
+   await expect(pages[1].getByRole("alert")).not.toContainText("Fixture contribution reservation unavailable");
    expect(operation).toBeTruthy();
    expect(f.calls.submitArk).toBe(2);stop();
    for(const page of pages){await page.reload();await unlockWallet(page);await navigate(page,"Market");}

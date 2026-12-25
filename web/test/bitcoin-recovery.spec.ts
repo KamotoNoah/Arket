@@ -3,6 +3,7 @@ import {
   createWallet,configureRecovery,restoreWallet,unlockWallet,connectWallet,waitForExitCoverage,
 } from "./helpers";
 import {openDisclosure,openSettingsSection,navigate} from "../../scripts/live-browser";
+import {observeWallet,walletState} from "../../scripts/live-lightning";
 import {uiCapture} from "./ui-review";
 import {test,expect as standardExpect,type Page} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
@@ -21,6 +22,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
  const routes=async(context:typeof first)=>{await context.route("https://**",route=>route.abort());await context.route("https://mempool.mutinynet.arkade.sh/api/**",async route=>{const response=await fetch(f.bitcoinURL+new URL(route.request().url()).pathname.replace(/^\/api/,""),{method:route.request().method(),body:route.request().postData()??undefined});await route.fulfill({status:response.status,body:await response.text(),contentType:response.headers.get("content-type")??"text/plain",headers:{"Access-Control-Allow-Origin":"*"}});});};
  try{
   await routes(first);
+  if(mode==="review navigation")await observeWallet(first);
   if(mode==="review navigation"||mode==="maturity")await first.addInitScript((holdQuote:boolean)=>{
     const app=window as typeof window&{armReview:()=>void;reviewHeld:boolean;releaseReview:()=>void},Native=Worker;
     let armed=false,held:unknown,worker:Worker;
@@ -34,7 +36,15 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
   },mode==="maturity");
   let page=await first.newPage();await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
   await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable exit access",exact:true}).click();await connectWallet(page);
-  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
+  await navigate(page,"Home");
+  // Opening Receive starts an independent Bitcoin deposit poll. Keep the
+  // navigation test's request counter specific to reviewing the exit.
+  let address:string;
+  if(mode==="review navigation")address=(await walletState(page)).address!;
+  else{
+    await page.getByRole("button",{name:"Receive",exact:false}).click();
+    address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
+  }
   const unpublished=mode.startsWith("unpublished root");
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000,0,unpublished);
   await waitForExitCoverage(page,1);
@@ -88,7 +98,9 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
     await navigate(page,"Market");const main=page.getByRole("main",{name:"Market",exact:true});await expect(main).toBeFocused();const scroll=await page.evaluate(()=>scrollY);
     await page.evaluate(()=>(window as typeof window&{releaseReview:()=>void}).releaseReview());
     const hidden=page.locator('[aria-label="Unilateral exit"]');await expect(hidden.getByRole("button",{name:"Review unilateral exit",exact:true,includeHidden:true})).toBeEnabled();
-    await expect(main).toBeFocused();expect(await page.evaluate(()=>scrollY)).toBe(scroll);expect(f.calls.bitcoin).toBe(bitcoin);
+    await expect(main).toBeFocused();expect(await page.evaluate(()=>scrollY)).toBe(scroll);
+    const extra=f.bitcoinRequests.slice(bitcoin).map(path=>path.replace(/[a-z0-9]{25,}/gi,"…"));
+    expect(f.calls.bitcoin,`Unexpected Bitcoin requests during navigation: ${extra.join(", ")}`).toBe(bitcoin);
     expect(f.calls.register+f.calls.submitArk+f.calls.finalizeArk+f.calls.bitcoinBroadcast).toBe(0);return;
   }
   await expect(recovery.getByLabel("Saved Bitcoin output")).toBeVisible();

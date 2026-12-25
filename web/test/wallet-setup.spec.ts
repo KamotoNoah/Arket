@@ -15,7 +15,7 @@ test("welcome and locked views do not load the wallet worker before authorizatio
     const page=await context.newPage();let starts=0;
     page.on("worker",()=>{starts++;});
     await page.goto("/");
-    await expect(page.getByRole("heading",{name:"A Market on the Ark"})).toBeVisible();
+    await expect(page.getByRole("heading",{name:"Trade bitcoin. Keep your keys."})).toBeVisible();
     expect(starts).toBe(0);
     // Count uncompressed JS so this also catches regressions behind a proxy.
     const scripts=await page.evaluate(()=>performance.getEntriesByType("resource")
@@ -279,7 +279,7 @@ test("a storage failure offers retry without guessing whether the browser has a 
   expect(workers).toBe(0);
   await page.evaluate(()=>sessionStorage.setItem("retry-storage","yes"));
   await page.getByRole("button",{name:"Retry",exact:true}).click();
-  await expect(page.getByRole("heading",{name:"A Market on the Ark"})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Trade bitcoin. Keep your keys."})).toBeVisible();
   expect(workers).toBe(0);
 });
 

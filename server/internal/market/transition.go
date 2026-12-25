@@ -71,12 +71,14 @@ func ApplyRecordedCommand(t *wire.Trade, d *TradeDetails, signed wire.SignedTrad
 	return nil
 }
 
+var ErrDraftExpired = errors.New("This unfunded draft expired. Create a new offer.")
+
 // ProposeContribution binds the publication bond to the maker's signed draft.
 // Listing still requires observation of that output and admission of standing.
 func ProposeContribution(t wire.Trade, d TradeDetails, c wire.TradeCommand, p TradePayload, now int64) (wire.Trade, TradeDetails, error) {
 	refuse := func(reason string) (wire.Trade, TradeDetails, error) { return t, d, errors.New(reason) }
 	if DraftInactive(t, d, now) {
-		return refuse("this unfunded draft expired. Create a new offer.")
+		return t, d, ErrDraftExpired
 	}
 	if t.State != "draft" || c.Actor != t.Maker || (c.Action != "funding" && c.Action != "publish") ||
 		d.Outcome != "" || d.MakerBondPaired || len(d.Locks) != 0 {
@@ -290,7 +292,7 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 	if c.Action == "dispute" && !DisputeWindowOpen(currentDetails, lockedAt) {
 		return wire.Failure{Code: "dispute_too_early", Message: "A dispute can open after the maker funding window ends."}
 	} else if (c.Action == "funding" || c.Action == "publish") && DraftInactive(current, currentDetails, lockedAt) {
-		return wire.Failure{Code: "draft_expired", Message: "This unfunded draft expired. Create a new offer."}
+		return wire.Failure{Code: "draft_expired", Message: ErrDraftExpired.Error()}
 	} else if c.Action == "discard" && !CanDiscardDraft(current, currentDetails, c, commandGeneration(c)) {
 		return wire.Failure{Code: "trade_state", Message: "Funding is reserved. Keep this draft and resume its exact operation."}
 	} else if c.Action == "resume" && OfferExpired(currentDetails, lockedAt) {

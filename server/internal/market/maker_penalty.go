@@ -21,6 +21,7 @@ import (
 // transaction when the taker's claim commits, before any operator request.
 type MakerPenalty struct {
 	At              int64  `json:"at"`
+	TimelockRetryAt int64  `json:"timelockRetryAt,omitempty"` // scheduling only, never changes the signed At
 	Operation       string `json:"operation"`
 	ArkTx           string `json:"arkTx"`
 	Checkpoint      string `json:"checkpoint"`

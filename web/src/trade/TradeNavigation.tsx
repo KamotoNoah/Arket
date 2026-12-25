@@ -47,15 +47,16 @@ export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<
   const stamp=(at:number)=>new Date(at*1000).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"});
   const stamped=stamp(deadline);
   const payment=terms.deadline&&terms.deadline!==deadline
-    ? <small> · Payment window {now>=terms.deadline*1000?"ended":"ends"} {stamp(terms.deadline)}</small>:null;
+    ? <small className="trade-payment-limit">Payment window {now>=terms.deadline*1000?"ended":"ends"} {stamp(terms.deadline)}</small>:null;
   if(Math.floor(now/1000)>=deadline)return <span className="trade-deadline is-expired" role="timer">
-    Chat closed <small>({stamped})</small>{payment}
+    <span>Chat closed ({stamped})</span>{payment}
   </span>;
   const minutes=Math.max(1,Math.ceil(remaining/60000));
-  const text=minutes>=60?`${Math.floor(minutes/60)}h ${minutes%60}m left`:`${minutes}m left`;
   const urgency=minutes<=10?"is-urgent":window>0&&remaining<=window*500?"is-warn":"";
   return <span className={`trade-deadline ${urgency}`} role="timer">
-    Chat closes {stamped} <small>({text})</small>{payment}
+    <span>Chat closes {stamped}</span>
+    <small className="trade-time-left"><Clock3 size={14} aria-hidden="true"/>{formatWindow(minutes*60)} left</small>
+    {payment}
   </span>;
 }
 
@@ -79,6 +80,16 @@ function TradeNumber({id,offline}:{id:string;offline?:boolean}) {
   </>;
 }
 
+// Before a match, paymentMethod is only the first option in the offer.
+export function tradePaymentSummary(display:TradeDetails|Trade["listing_display"],selected?:string) {
+  if(!display)return;
+  if("paymentOptions" in display&&display.taker)return paymentMethodLabel(display.paymentMethod);
+  const methods="paymentOptions" in display?display.paymentOptions.map(o=>o.method):display.methods;
+  if(!methods?.length)return;
+  if(selected&&methods.includes(selected))return paymentMethodLabel(selected);
+  return methods.length===1?paymentMethodLabel(methods[0]):`${methods.length} payment methods`;
+}
+
 export type RoomNavigation={onBack:()=>void;backLabel:string;offline?:boolean};
 export function TradeNavigation({trade,actor,onBack,backLabel,offline,take}:RoomNavigation&{
   trade?:Trade;actor?:string;
@@ -90,9 +101,6 @@ export function TradeNavigation({trade,actor,onBack,backLabel,offline,take}:Room
   // A matched trade keeps the advertised range in its signed terms. Only the
   // agreed payment belongs on the room heading and on the eventual receipt.
   const minimum = !take?.fiat && !trade?.taker && display?.minimumFiat;
-  const methods = terms?.taker ? [terms.paymentMethod] :
-    terms?.paymentOptions.map(o=>o.method) ?? trade?.listing_display?.methods ?? [];
-  const method=take?.method&&methods.includes(take.method)?take.method:methods.length===1?methods[0]:undefined;
   return <header className="detail-navigation">
     <div className="detail-heading">
       <Button variant="quiet" onClick={onBack} aria-label={backLabel} title={backLabel}><ArrowLeft aria-hidden="true"/></Button>
@@ -102,7 +110,7 @@ export function TradeNavigation({trade,actor,onBack,backLabel,offline,take}:Room
           {fiat(take?.fiat ?? (trade.taker ? trade.fiat_minor : trade.maximum_fiat_minor ?? trade.fiat_minor), trade.fiat_currency)} {trade.fiat_currency}
         </span>}</h2>
         {display&&take!==null&&<p className="detail-payment-context">
-          {method ? paymentMethodLabel(method) : `${methods.length} payment methods`} · {premiumPercent(display.premiumBps)}
+          {tradePaymentSummary(display,take?.method)} · {premiumPercent(display.premiumBps)}
         </p>}
       </div>
     </div>

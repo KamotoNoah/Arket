@@ -127,6 +127,10 @@ func TestMakerPenaltySplitAndOperatorReply(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		checkpoint, err := ParsePSBT(claim.Checkpoint)
+		if err != nil || claim.At != maturity || int64(packet.UnsignedTx.LockTime) != maturity || int64(checkpoint.UnsignedTx.LockTime) != maturity {
+			t.Fatal("unmatched return does not enforce the signed bond maturity", err)
+		}
 		recipient, _ := AddressScript(terms.Maker.Address, terms.Operator)
 		outputs := packet.UnsignedTx.TxOut
 		if len(outputs) != 2 || outputs[0].Value != terms.Locks[0].Value || string(outputs[0].PkScript) != string(recipient) || outputs[1].Value != 0 {

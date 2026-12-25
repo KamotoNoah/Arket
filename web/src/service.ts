@@ -15,6 +15,8 @@ import {gzipSync} from "fflate";
 import { hex, toBase64, fromBase64, NETWORK, COORDINATOR } from "./protocol";
 import {diagnosticStage,diagnosticTap} from "./diagnostics/tap";
 import {decodeGzipText} from "./gzip";
+import {ServiceError} from "./service-error";
+export {ServiceError};
 import type { components } from "./api.gen";
 export type ServiceConnection = components["schemas"]["ServiceConnection"];
 type ServiceRequestHeader = components["schemas"]["ServiceRequestHeader"];
@@ -316,7 +318,6 @@ export class ServiceAssembly {
     this.reserved = 0;
   }
 }
-export class ServiceError extends Error{constructor(public status:number,public code:string,message:string){super(message);}}
 type ChangePage = {events:{seq:string;change:import("./protocol").Change}[];cursor:string;more:boolean};
 const sequence = (value:string)=>typeof value==="string" && /^(0|[1-9][0-9]{0,17})$/.test(value);
 

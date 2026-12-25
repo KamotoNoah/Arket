@@ -10,8 +10,16 @@ import (
 )
 
 func (s *Store) DueMakerPenalties(ctx context.Context, after string, now int64) ([]string, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT id FROM arket_v1.trades WHERE id>$1 AND ((state='refunding' AND (details::jsonb#>>'{earlyCancellation,penalty,at}')::bigint <= $2 AND details::jsonb#>>'{earlyCancellation,penalty,observed}' IS NULL) OR (state='withdrawing' AND details::jsonb->'expiryReturn' IS NOT NULL) OR (state='draft' AND details::jsonb->'rollover' IS NOT NULL) OR
-    (state IN ('listed','paused') AND taker IS NULL AND (details::jsonb->>'publicUntil')::bigint BETWEEN 1 AND $2 AND (details::jsonb->>'latestMatchAt')::bigint+(details::jsonb#>>'{directFunding,fundingWindow}')::bigint <= $2)) ORDER BY id LIMIT $3`, after, now, EscrowMonitorPageSize)
+	rows, err := s.Pool.Query(ctx, `SELECT id FROM arket_v1.trades WHERE id>$1 AND (
+		(state='refunding' AND (details::jsonb#>>'{earlyCancellation,penalty,at}')::bigint <= $2
+			AND details::jsonb#>>'{earlyCancellation,penalty,observed}' IS NULL
+			AND coalesce((details::jsonb#>>'{earlyCancellation,penalty,timelockRetryAt}')::bigint,0) <= $2)
+		OR (state='withdrawing' AND (details::jsonb#>>'{expiryReturn,at}')::bigint <= $2
+			AND coalesce((details::jsonb#>>'{expiryReturn,timelockRetryAt}')::bigint,0) <= $2)
+		OR (state='draft' AND details::jsonb->'rollover' IS NOT NULL)
+		OR (state IN ('listed','paused') AND taker IS NULL AND (details::jsonb->>'publicUntil')::bigint BETWEEN 1 AND $2
+			AND (details::jsonb->>'latestMatchAt')::bigint+(details::jsonb#>>'{directFunding,fundingWindow}')::bigint <= $2)
+	) ORDER BY id LIMIT $3`, after, now, EscrowMonitorPageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -30,16 +38,30 @@ func (s *Store) DueMakerPenalties(ctx context.Context, after string, now int64) 
 // A concurrent taker return can advance the revision while the operator is
 // responding. Reload under the row lock and change only the same penalty.
 func (s *Store) SaveMakerPenalty(ctx context.Context, id, operation, final string, observed bool) error {
-	return s.saveMakerPenalty(ctx, id, operation, final, observed, nil)
+	return s.saveMakerPenalty(ctx, id, operation, penaltyUpdate{final: final, observed: observed})
 }
 
 // Serialize registration and sweep recovery for the reserved maker bond.
 // A monitor must never clear the reservation while another submits it.
 func (s *Store) RegisterExpiredReturn(ctx context.Context, id, operation string, register func() (checkpoint string, swept bool, err error)) error {
-	return s.saveMakerPenalty(ctx, id, operation, "", false, register)
+	return s.saveMakerPenalty(ctx, id, operation, penaltyUpdate{register: register})
 }
 
-func (s *Store) saveMakerPenalty(ctx context.Context, id, operation, final string, observed bool, register func() (string, bool, error)) error {
+// SetMakerTimelockRetry records only an operator wait for the current step.
+// A delayed reply cannot postpone another monitor's progress.
+func (s *Store) SetMakerTimelockRetry(ctx context.Context, id string, current *market.MakerPenalty, retryAt int64) error {
+	return s.saveMakerPenalty(ctx, id, current.Operation, penaltyUpdate{current: current, retryAt: retryAt})
+}
+
+type penaltyUpdate struct {
+	final    string
+	observed bool
+	register func() (string, bool, error)
+	current  *market.MakerPenalty
+	retryAt  int64
+}
+
+func (s *Store) saveMakerPenalty(ctx context.Context, id, operation string, update penaltyUpdate) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -69,14 +91,20 @@ func (s *Store) saveMakerPenalty(ctx context.Context, id, operation, final strin
 	if p.Operation != operation {
 		return errors.New("penalty transaction changed")
 	}
-	if p.Observed || (!observed && p.FinalCheckpoint != "") {
+	if p.Observed {
 		return nil
 	}
-	if register != nil {
+	if current := update.current; current != nil {
+		if p.At != current.At || p.FinalCheckpoint != current.FinalCheckpoint || p.TimelockRetryAt != current.TimelockRetryAt {
+			return nil
+		}
+	} else if !update.observed && p.FinalCheckpoint != "" {
+		return nil
+	} else if update.register != nil {
 		if d.ExpiryReturn == nil || t.State != "withdrawing" || d.Outcome != "withdrawal" || d.ReleaseConsent != nil || d.Released != nil {
 			return errors.New("expired return reservation changed")
 		}
-		checkpoint, swept, err := register()
+		checkpoint, swept, err := update.register()
 		if err != nil {
 			return err
 		}
@@ -90,7 +118,7 @@ func (s *Store) saveMakerPenalty(ctx context.Context, id, operation, final strin
 		} else {
 			p.FinalCheckpoint = checkpoint
 		}
-	} else if observed {
+	} else if update.observed {
 		p.Observed = true
 		if d.ExpiryReturn != nil {
 			t.State = "withdrawn"
@@ -98,9 +126,19 @@ func (s *Store) saveMakerPenalty(ctx context.Context, id, operation, final strin
 			t.State = "refunded"
 		}
 	} else {
-		p.FinalCheckpoint = final
+		p.FinalCheckpoint = update.final
 	}
+	rescheduled := p.TimelockRetryAt != 0 && update.retryAt != 0
+	p.TimelockRetryAt = update.retryAt
 	market.PutDetails(&t, d)
+	if rescheduled {
+		// Wake the traders on entry and exit only. Moving the next probe
+		// must not invalidate in-flight commands or create notifications.
+		if _, err = tx.Exec(ctx, `UPDATE arket_v1.trades SET details=$2 WHERE id=$1`, id, t.Details); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
 	if err = tx.QueryRow(ctx, `UPDATE arket_v1.trades SET state=$2,details=$3,revision=revision+1 WHERE id=$1 RETURNING revision::text`, id, t.State, t.Details).Scan(&t.Revision); err != nil {
 		return err
 	}

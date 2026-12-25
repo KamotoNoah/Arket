@@ -2,8 +2,63 @@ import { test, expect, type Page } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { details } from "../src/trade/model";
 import { boardingFixture } from "./boarding-fixture";
-import {confirmOffer,prepareOfferReview,confirmTradeAction,navigate,openSettingsSection,openSavedTrade} from "../../scripts/live-browser";
+import {chooseOfferCurrency,confirmOffer,prepareOfferReview,confirmTradeAction,navigate,openSettingsSection,openSavedTrade,takeOffer} from "../../scripts/live-browser";
 import {interruptApproval,receiveArkAddress,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
+
+test("a narrow payment notice keeps the currency and copy control beside a long custom method",async({browser})=>{
+  test.setTimeout(60000);
+  const f=await boardingFixture(),method="W".repeat(40);
+  const buyer=await browser.newPage({viewport:{width:320,height:568},hasTouch:true}),seller=await browser.newPage();
+  try{
+    await setupParticipants([buyer,seller],async page=>{
+      await page.goto(f.url);
+      await createConnectedWallet(page);
+      await page.getByRole("button",{name:"Receive",exact:true}).click();
+      const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
+      await page.keyboard.press("Escape");
+      await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
+      await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");
+      await navigate(page,"Market");
+    });
+    await buyer.locator("header.page-title").getByRole("button",{name:"Create offer"}).click();
+    const dialog=buyer.getByRole("dialog",{name:"Create an offer"});
+    const next=dialog.getByRole("button",{name:"Continue",exact:true});
+    await dialog.getByRole("radio",{name:/Buy Bitcoin/}).check();
+    await next.click();
+    await chooseOfferCurrency(dialog,"CAD");
+    await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
+    await dialog.getByRole("button",{name:"Add custom method"}).click();
+    await dialog.getByLabel("Custom payment method",{exact:true}).fill(method);
+    await dialog.getByRole("button",{name:"Add method",exact:true}).click();
+    await dialog.getByLabel("Amount (CAD)",{exact:true}).fill("100");
+    await next.click();await next.click();await next.click();
+    await confirmOffer(buyer);
+    await confirmTradeAction(buyer,"Lock 5,000 sats and publish offer");
+    await seller.locator("[data-offer-id]").click();
+    await takeOffer(seller);
+    const copy=buyer.getByRole("button",{name:"Copy payment amount"});
+    await expect(copy).toBeVisible({timeout:30000});
+    await expect(copy).toBeInViewport({ratio:1});
+    expect(await buyer.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
+    await expect(buyer.locator(".trade-notice h3")).toContainText(`Pay 100.00 CAD via Custom · ${method}`);
+    await buyer.context().grantPermissions(["clipboard-write","clipboard-read"]);
+    await copy.tap();
+    expect(await buyer.evaluate(()=>navigator.clipboard.readText())).toBe("100.00");
+
+    await buyer.getByRole("button",{name:"I've sent 100 CAD"}).tap();
+    const review=buyer.getByRole("dialog",{name:"Confirm you sent the payment?"});
+    const body=review.locator(".dialog-body");
+    await expect(review.getByRole("button",{name:"About payout approval"})).toBeInViewport({ratio:1});
+    expect(await body.evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0);
+    await expect(review.locator(".value-list dd")).toHaveText(["104,500 sats","500 sats"]);
+    await review.getByRole("button",{name:"Confirm payment sent"}).tap();
+    await seller.setViewportSize({width:320,height:568});
+    await seller.getByRole("button",{name:"Release Bitcoin",exact:true}).click();
+    const release=seller.getByRole("dialog",{name:"Release Bitcoin?"});
+    await expect(release).toContainText(`100.00 CAD via Custom · ${method}`);
+    expect(await release.locator(".dialog-body").evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0);
+  }finally{await buyer.close();await seller.close();await f.close();}
+});
 
 // The payment-and-confirmation policy through the real browser → Go stack:
 // matching fixes the amount and the agreed four-hour-or-longer duration but

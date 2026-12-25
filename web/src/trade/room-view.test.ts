@@ -30,6 +30,29 @@ function project(scene:SceneID,{maker="seller",viewer="seller",feedback,terms:ch
 const lock={action:"lock",phase:"matched"} as const;
 const securing={stage:tradeProgressText.secure,intent:"secure",pending:true} as const;
 
+test("coordinator expiry is a passive wait even across the retry time, but a manual withdrawal still shows progress",()=>{
+  const at=LAB_TIME/1000-3600;
+  const claim={at,operation:"expiry",arkTx:"lab-only",checkpoint:"lab-only"};
+  const feedback={stage:tradeProgressText.withdraw,pending:true,intent:"withdraw"} as const;
+  const manual=project("withdrawing",{feedback});
+  assert.equal(manual.status?.working,true);
+  assert.equal(manual.message,tradeProgressText.withdraw);
+  const automatic=project("withdrawing",{feedback,terms:{expiryReturn:claim}});
+  assert.equal(automatic.status?.working,false);
+  assert.match(automatic.message!,/automatically/);
+  const expiryReturn={...claim,timelockRetryAt:LAB_TIME/1000+60};
+  for(const now of [LAB_TIME,LAB_TIME+86400000]){
+    const pending=project("withdrawing",{feedback,terms:{expiryReturn},now});
+    assert.match(pending.message!,/Bitcoin block time/);
+    assert.equal(pending.status?.working,false);
+    assert.equal(pending.closed,false);
+    assert.equal(pending.control,undefined);
+  }
+  const done=project("withdrawn",{terms:{expiryReturn:{...expiryReturn,observed:true}}});
+  assert.equal(done.status,undefined);
+  assert.equal(done.closed,true);
+});
+
 test("only live conversations suggest a payment step and closed trades have no chat",()=>{
   assert.match(project("funded",{viewer:"buyer"}).emptyChat!,/where to send/);
   assert.match(project("payment_sent",{viewer:"buyer"}).emptyChat!,/Don’t pay again/);

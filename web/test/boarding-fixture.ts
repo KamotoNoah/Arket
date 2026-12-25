@@ -116,7 +116,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   const forfeitCounts:number[]=[];
   let batch:{id:string;intent:SignedProof<Proof.RegisterMessage>;swept:boolean;pubkey:string;serverPubkey:string;serverNonces:Record<string,string>;commitment:Transaction;tree:TreeNode[];connectors:TreeNode[];events:unknown[]}|undefined;
   const emit=(event:unknown)=>{batch?.events.push(event);for(const response of stream)response.write(`data: ${JSON.stringify(event)}\n\n`);};
-  let dropFinalize=false, dropRegister=false, vtxoUnavailable=false;
+  let dropFinalize=false, dropRegister=false, vtxoUnavailable=false, coordinatorVtxoUnavailable=false;
   let loseBatchStream=false,nextBatchExpiry=604672;
   async function deposit(address:string,value=42000){
     address=address.replace(/^bitcoin:/,"");
@@ -380,7 +380,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         })});
       }
       if(url.pathname==="/fixture/vtxos"){
-        calls.coordinatorVtxos++;if(vtxoUnavailable){response.statusCode=503;return response.end("private fixture provider detail");}
+        calls.coordinatorVtxos++;if(vtxoUnavailable||coordinatorVtxoUnavailable){response.statusCode=503;return response.end("private fixture provider detail");}
         const options=await body();return json({Vtxos:coins.filter(coin=>options.Scripts?.includes(coin.script) || options.Outpoints?.some((point:{Txid:string;VOut:number})=>point.Txid===coin.outpoint.txid && point.VOut===coin.outpoint.vout)).map(coin=>({Txid:coin.outpoint.txid,VOut:coin.outpoint.vout,Amount:Number(coin.amount),ExpiresAt:new Date(Number(coin.expiresAt)*1000).toISOString(),Script:coin.script,CommitmentTxids:coin.commitmentTxids,SettledBy:coin.settledBy,Spent:coin.isSpent,Swept:coin.isSwept,Unrolled:coin.isUnrolled}))});
       }
       if(url.pathname==="/v1/indexer/script/subscribe")return json({subscriptionId:"fixture"});
@@ -464,6 +464,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
     };
     return {webFile:(name:string)=>join(webRoot,name),serviceRelay,serviceCalls,loseServiceAcks(value=true){serviceRelay.loseAcks=value;},pauseService:()=>rpc({Kind:"pause-service"}),resumeService:()=>rpc({Kind:"resume-service"}),disconnectServiceRelay:()=>serviceRelay.disconnect(),commandResult:async(command:unknown)=>(await rpc({Kind:"inspect-command",Command:command})).result!,async fulfillService(request:ServiceRequest,status:number,payload:unknown){const response:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:request.service,id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status,payload:JSON.stringify(payload)};for(const event of wrapServiceReply(response,arbiterKey,request.reply))serviceRelay.publish(event);},waitCommand(action:string){return new Promise<ServiceRequest>(resolve=>{const hook=async(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.action===action){serviceHooks.delete(hook);resolve(request);}};serviceHooks.add(hook);});},serviceHook(hook:(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>Promise<boolean|void>){serviceHooks.add(hook);return ()=>serviceHooks.delete(hook);},configuration:async()=>{const channel=new CoordinatorChannel(await(await fetch(ready.url!+"/service.json")).json());try{const config=await channel.call<import("../src/api.gen").components["schemas"]["WalletNetwork"]>("configuration");if(!config.feeAddress||!config.arbiter)throw new Error("Fixture financial configuration unavailable");return {...config,feeAddress:config.feeAddress,arbiter:config.arbiter};}finally{channel.close();}},trade:async(id:string)=>(await rpc({Kind:"inspect-trade",ID:id})).trade!,bitcoinURL:endpoint+"/api",arbiterKey,url:ready.url!,adminURL:ready.adminURL!,calls,bitcoinRequests,get registration(){return batch?.intent;},forfeitCounts,coins,info,fundVirtual,hint,quietHints:(value:boolean)=>{quietHints=value;},
       vtxoOutage(value:boolean){vtxoUnavailable=value;},
+      coordinatorVtxoOutage(value:boolean){coordinatorVtxoUnavailable=value;},
       holdArkSubmit(amount?:number){
         arkSubmitAmount=amount;
         const entered=new Promise<void>(resolve=>{arkSubmitEntered=resolve;});

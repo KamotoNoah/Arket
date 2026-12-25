@@ -3,5 +3,6 @@
 @import "./trading.css";
 @import "./market-refinements.css";
 @import "./wallet.css";
+@import "../wallet/payment-dialog.css";
 @import "../trade/exchange.css";
 @import "../trade/case-chat.css";

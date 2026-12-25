@@ -1,6 +1,6 @@
 import {sha256} from "@noble/hashes/sha2.js";
 import {measured,retainServiceAttempt} from "./recovery-store";
-import {coordinator,digest} from "../service";
+import {coordinator,digest,ServiceError} from "../service";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import type { components } from "../api.gen";
 import { COORDINATOR, NETWORK, hex } from "../protocol";
@@ -9,7 +9,7 @@ import { recoveryDigest } from "./recovery";
 import type {FinancialJournal,SubmitRecord} from "./financial";
 import type {PendingTx, Submit} from "./psbt";
 import {serviceTiming} from "./timings";
-import {FinancialPending,ProviderConfirmationRequired,type WalletState} from "./types";
+import {FinancialPending,ProviderConfirmationRequired,WalletRefusal,type WalletState} from "./types";
 import {signTrade} from "./keys";
 import {coordinatorRecovery,verifyCoordinatorReceipt} from "./coordinator-recovery";
 import type {RecoveryBundle} from "./recovery";
@@ -113,9 +113,11 @@ export class WriterSession {
     // conflict needs a new explicit action, never an automatic device takeover.
     const {operation,body}=request;
     const channel=await (this.options.access??coordinator)();
+    // A status lookup with no reply must stay uncoded. Independent Bitcoin
+    // recovery treats a coordinator refusal code as a reason to stop offline.
     const missingReply=()=>operation==="execute"
       ? Object.assign(new ProviderConfirmationRequired(),{code:"writer_unavailable"})
-      : new Error("The trade service is unavailable. This saved operation is retained.");
+      : new WalletRefusal("The trade service is unavailable. This saved operation is retained.");
     const response=await channel.withAttempt(operation,body,async(send,snapshot)=>{
       if(request.operation==="execute"){
         const {operation_id,phase}=request.body.authorization.command;
@@ -142,7 +144,7 @@ export class WriterSession {
         ? new ProviderConfirmationRequired()
         : result.code==="financial_not_started"
         ? new FinancialPending("This payment step hasn’t been sent. You can retry the saved step.")
-        : new Error(`Writer coordination: ${typeof result.message === "string" ? result.message : "the request was rejected."}`);
+        : new ServiceError(response.status,result.code,`Writer coordination: ${typeof result.message === "string" ? result.message : "the request was rejected."}`);
       throw Object.assign(error,{code:result.code});
     }
     guard();
@@ -209,7 +211,7 @@ export class WriterSession {
     if(!this.current(journal))return false;
     if(writerError&&!writer){
       if(writerError.code==="writer_stale")return this.acquire(operation);
-      throw Object.assign(new Error(`Writer coordination: ${writerError.message}`),{code:writerError.code});
+      throw new ServiceError(409,writerError.code,`Writer coordination: ${writerError.message}`);
     }
     if(!writer||writerError||writer.fence!=="1"||!this.owns(writer)||writer.active_operation!==""||
       !(Date.parse(writer.expires_at)>Date.now()))return false;

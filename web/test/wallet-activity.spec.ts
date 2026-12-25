@@ -108,7 +108,7 @@ for(const width of [1440,390])test(`wallet payments isolate a marketplace outage
     sdk.serviceHook(async(request,phase)=>{if(request.operation==="snapshot"&&phase==="request"&&JSON.parse(request.payload).history){await sdk.fulfillService(request,503,{code:"unavailable",message:"The trade service is unavailable."});return false;}});
     await page.reload();await unlockWallet(page);await connectWallet(page);
     await roots.started;
-    const before={...sdk.calls};
+    const before={...sdk.calls},tips=sdk.bitcoinKinds["maintenance tip"]??0;
     await navigate(page,"Activity");
     const retry=page.getByRole("button",{name:"Retry history",exact:true});
     await expect(retry).toBeVisible();
@@ -122,7 +122,10 @@ for(const width of [1440,390])test(`wallet payments isolate a marketplace outage
     await page.getByRole("tab",{name:"Wallet payments",exact:true}).click();
     await expect(retry).toBeHidden();
     if(process.env.ARKET_UI_REVIEW)await uiReflow(page,"activity/service-outage",`wallet-${width}`);
-    expect(sdk.calls.effects).toBe(0);expect(sdk.calls.bitcoin).toBe(before.bitcoin);
+    // The SDK retries its chain-tip lookup even with Activity closed.
+    // No payment, address, root or transaction read may be added by the tabs.
+    expect(sdk.calls.effects).toBe(0);
+    expect(sdk.calls.bitcoin-before.bitcoin).toBe((sdk.bitcoinKinds["maintenance tip"]??0)-tips);
   }finally{roots?.release();await context.close();}
 });
 type ActivityFixtureWindow=Window&{

@@ -133,6 +133,15 @@ function Expression({ index, facing }: { index: number; facing?: Facing }) {
   );
 }
 
+// Reuse the identity without mounting (and decoding) an animal for each
+// message in a conversation.
+export function PersonaName({publicKey,appearance,short}:{
+  publicKey:string;appearance?:string;short?:boolean;
+}){
+  const {name}=faceFor(appearance??publicKey).persona;
+  return <span className="identity-name" title={name}>{short?shortName(name):name}</span>;
+}
+
 export function Persona({
   publicKey,
   appearance,
@@ -188,11 +197,7 @@ export function Persona({
           index={moodPortraitIndex(person.portraitIndex, person.expressionIndex, mood)}
         />
       </span>
-      {name && (
-        <span className="identity-name" title={person.name}>
-          {name === "short" ? shortName(person.name) : person.name}
-        </span>
-      )}
+      {name && <PersonaName publicKey={publicKey} appearance={appearance} short={name === "short"} />}
     </span>
   );
 }

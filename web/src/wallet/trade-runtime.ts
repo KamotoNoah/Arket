@@ -96,6 +96,10 @@ import {recoveryDigest,decodeRecovery,recoveryBundle,type RecoveryBundle} from "
 type PayoutResult={prepared?:Trade;complete?:()=>Promise<Trade>};
 export type SavedCommand={transport?:SavedServiceAttempt;id:string;signed:SignedTradeCommand;status:"pending"|"done"|"rejected";receipt?:Receipt;inputsRefused?:true;takeRefresh?:DisputeRefresh};
 
+function retryableOfferRequest(action:TradeCommand["action"]){
+  return action==="funding"||action==="publish"||offerAvailability(action);
+}
+
 export function availabilityHint(saved:SavedCommand){
   const command=saved.signed.command;
   if(saved.status==="pending"&&offerAvailability(command.action))
@@ -183,6 +187,12 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
     const result=JSON.parse(response.payload);
     if(response.status>=400){
       const code=result?.code??"unavailable",message="Financial trade: "+(result?.message??"platform is unavailable; the exact operation is retained.");
+      // A signed temporary refusal is cached under this request ID. Retain
+      // the signed offer command and check its receipt before a fresh attempt.
+      // Lost replies and failed receipt lookups keep their original attempt.
+      if(saved&&response.operation==="command"&&response.status===503&&result?.code==="unavailable"&&
+        retryableOfferRequest(saved.signed.command.action))
+        await writeCommandRefusal(saved,{status:"pending",transport:undefined},guard);
       if(saved&&await retainRefusal(saved,{status:response.status,code}))
         throw new SavedCommandRefusal(response.status,code,message);
       throw new ServiceError(response.status,code,message);
@@ -371,13 +381,18 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
       return recordRefusal(saved,{status:"pending",transport:undefined});
     }
     if(action==="complete"&&code==="pairing_unobserved")return recordRefusal(saved,{status:"pending",transport:undefined});
+    // An authenticated negative observation is cached for the lifetime of
+    // its service request. Keep the exact signed notification and existing
+    // deposit, but ask for a fresh observation on the next check.
+    if(action==="publish"&&code==="publish_unobserved")
+      return recordRefusal(saved,{status:"pending",transport:undefined});
     if(action==="chat"&&["chat_full","chat_closed","trade_state"].includes(code)){
       await recordRefusal(saved,{status:"rejected"});
       throw new SavedChatRefusal(code==="chat_full"
         ?"This conversation has reached its size limit. Your unsent message is available to edit."
         :"The trade service declined this message. Your unsent message is available to edit.");
     }
-    if(action==="funding"&&code==="standing_admission"||
+    if(action==="funding"&&(code==="standing_admission"||code==="draft_expired")||
       action==="standing"&&code==="standing_changed"||
       code==="revision_changed"&&["funding","publish","match","complete","prepared","standing","accept_ruling","evidence"].includes(action))
       return recordRefusal(saved,{status:"rejected"});
@@ -427,7 +442,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
   }
   async function lookupReceipt(saved:SavedCommand){
     const c=saved.signed.command;
-    if(!saved.transport&&!savedTake(saved)&&!payoutPhase(saved)&&
+    if(!saved.transport&&!(saved.status==="pending"&&retryableOfferRequest(c.action))&&!savedTake(saved)&&!payoutPhase(saved)&&
       !(saved.signed.recovery&&(c.action==="pair_bond"&&JSON.parse(c.payload).securePrincipal||
         c.action==="standing"||c.action==="payout"||
         (c.action==="withdraw"||c.action==="renew_escrow"||c.action==="cancel_early"||c.action==="return_cancelled")&&JSON.parse(c.payload).refresh)))return undefined;
@@ -480,7 +495,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
     try{return (await sendReceipt(saved)).trade;}
     catch(error){
       if(!(error instanceof ServiceError&&tradeChanged(error))&&
-        !(action==="funding"&&commandConflict(error,"standing_admission"))&&
+        !(action==="funding"&&(commandConflict(error,"standing_admission")||commandConflict(error,"draft_expired")))&&
         !(action==="pair_bond"&&commandConflict(error,"funding_expired")))throw error;
     }
   }
@@ -1103,7 +1118,7 @@ export function tradeSession(s:Session){
     if(!recovered)throw recoveryNeeded();
     const current=await call<Trade>("trade",{id:trade.id});guard();verifyTerms(current);
     if(current.id!==trade.id||BigInt(current.revision)<BigInt(trade.revision))
-      throw new Error("Couldn’t verify the current offer. Reopen the trade to check its terms.");
+      throw new WalletRefusal("Couldn’t verify the current offer. Reopen the trade to check its terms.");
     if(current.state!=="draft"||current.revision!==trade.revision||inactiveDraft(current)||
       details(current).generation!==member.generation||details(current).makerConsent.signature!==details(trade).makerConsent.signature)return current;
     try{return await funding(trade,member);}
@@ -1121,7 +1136,7 @@ export function tradeSession(s:Session){
     });
     const savedSubmit=savedOperation?.stages.get("submit");
     if(!savedOperation&&trade.state==="draft"&&details(trade).operator!==walletNetwork.signer.slice(2))
-      throw new Error("Ark changed its signing key. Create a new offer.");
+      throw new WalletRefusal("Ark changed its signing key. Create a new offer.");
     const standing=savedSubmit?.stage==="submit"&&savedSubmit.funding
       ?savedSubmit.funding.standing:await admitStanding(trade.id);
     emitProgress("publish",trade,{funding:true});
@@ -1138,12 +1153,13 @@ export function tradeSession(s:Session){
       requireIdle(trade);
       const freshDraft=trade.state==="draft"&&member.actor===trade.maker;
       id=await connection.fundTrade(member,trade,standing,{...execution,async authorize(){
-        if(!await authority(trade,undefined,freshDraft?"fresh":undefined))throw new Error("This trade is active on another device. Its saved operation is retained.");
+        if(!await authority(trade,undefined,freshDraft?"fresh":undefined))
+          throw new WalletRefusal("This device couldn’t take control of the offer. Check for a pending deposit on the device that started it before trying again.");
       }});
     }else{
       id=savedOperation.id;
       if(savedOperation.status==="uncertain"){
-        if(!await authority(trade,id))throw new Error("Continue this trade's exact saved contribution on its active device.");
+        if(!await authority(trade,id))throw new WalletRefusal("Continue this trade’s saved deposit on the device that started it.");
         await connection.resume(id,execution);
       }
     }
@@ -1254,7 +1270,10 @@ export function tradeSession(s:Session){
       if(pending?.operation!==id||recoveryDigest({locks:pending.locks})!==recoveryDigest({locks})){
         try{current=await post(current,"funding",{operation:id,locks,standing:funding.standing});}
         catch(error){
-          if(commandConflict(error,"standing_admission"))throw new FundingAdmissionRefused(error,guard);
+          // Only an authenticated, locally recorded refusal of the reservation
+          // can retire a prepared submit. A late publish reply never does.
+          if(commandConflict(error,"standing_admission")||commandConflict(error,"draft_expired"))
+            throw new FundingAdmissionRefused(error,guard);
           if(!reviewed||!commandConflict(error,"revision_changed"))throw fundingRefusal(error,"funding_expired");
           current=await call<Trade>("trade",{id:tradeID});verifyTerms(current);
           const evidence=details(current),accepted=evidence.funding?.[actor];
@@ -2162,18 +2181,18 @@ export function tradeSession(s:Session){
     const {member,terms}=await memberFor(trade);
     if(action==="renew_offer"){
       const d=terms,rate=request.rate;
-      if(d.operator!==walletNetwork.signer.slice(2))throw new Error("Ark changed its signing key. Create a new offer.");
+      if(d.operator!==walletNetwork.signer.slice(2))throw new WalletRefusal("Ark changed its signing key. Create a new offer.");
       const direct=["listed","paused"].includes(trade.state)&&!d.outcome;
       if(!direct&&(trade.state!=="withdrawn"||d.outcome!=="withdrawal")||trade.maker!==member.actor||trade.taker||d.taker||!d.publicUntil||Date.now()<d.publicUntil*1000||!rate||rate.currency!==trade.fiat_currency)
-        throw new Error("Renewal needs the returned deposit and a current offer price.");
+        throw new WalletRefusal("Renewal needs the returned deposit and a current offer price.");
       verifyRate(rate,d.arbiter,true);
       const limits=walletNetwork.offerPolicy?.offerLimits;
       if(!limits||listingPolicyIssue(limits,trade.fiat_currency,d.paymentOptions.map(o=>o.method),d.premiumBps??0,d.publicDuration)||
         BigInt(trade.maximum_fiat_minor!)>BigInt(limits.maxFiatMinor)||!sameSignedFields(trade.economics,walletNetwork.offerPolicy?.economics))
-        throw new Error("Trade limits, fees or deposits have changed. Create a new offer to review the current terms.");
+        throw new WalletRefusal("Trade limits, fees or deposits have changed. Create a new offer to review the current terms.");
       requireIdle(trade);
       if(!direct)await claimStanding(trade);
-      if(!await authority(trade))throw new Error("Continue this offer on its active device.");
+      if(!await authority(trade))throw new WalletRefusal("Continue this offer on its active device.");
       const replacement={...member,generation:crypto.randomUUID()};
       const {payout:_priorPayout,...previous}=JSON.parse(d.makerConsent.command.payload);
       const payload={...previous,renewFrom:d.generation,generation:replacement.generation,rate,
@@ -2183,7 +2202,7 @@ export function tradeSession(s:Session){
       if(d.directFunding?.autoPairSellerMaxSats)payload.directFunding={fundingWindow:d.directFunding.fundingWindow};
       if(direct){
         if(depositSats(BigInt(payload.principal),trade.economics)!==BigInt(trade.maker_bond_sats))
-          throw new Error("The current price changes the deposit. Withdraw it to renew at the new price.");
+          throw new WalletRefusal("The current price changes the deposit. Withdraw it to renew at the new price.");
         const template=rolloverTemplate(wallet,trade,{...d,generation:replacement.generation,maker:payload.person,latestMatchAt:payload.latestMatchAt});
         const {signer,raw}=escrowSigner(keys,member);
         try{
@@ -2193,7 +2212,7 @@ export function tradeSession(s:Session){
         }finally{raw.fill(0);}
       }
       const draft=await post(trade,"draft",payload);
-      if(draft.id!==trade.id||draft.state!=="draft"||details(draft).generation!==replacement.generation)throw new Error("Renewed offer changed. Check its current terms.");
+      if(draft.id!==trade.id||draft.state!=="draft"||details(draft).generation!==replacement.generation)throw new WalletRefusal("Renewed offer changed. Check its current terms.");
       const {member:renewed}=await memberFor(draft);
       return direct?draft:publish(draft,renewed);
     }

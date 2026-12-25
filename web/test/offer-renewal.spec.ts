@@ -28,8 +28,37 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
     await prepareOfferReview(page,{role:buyer?"buyer":"seller"});
     await expect(page.getByText("Reserved for automatic funding")).toHaveCount(buyer?0:1);
     await confirmOffer(page);
-    await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
     let room=page.locator("[data-trade-state]");
+    if(recovery==="withdrawal"){
+      await expect(room).toHaveAttribute("data-trade-state","draft");
+      const id=await room.getAttribute("data-trade-id");
+      const before=f.calls.submitArk;
+      // First the wallet observes a live lease on a different device. Then
+      // the coordinator refuses a new claim. Neither may reach Ark.
+      let busy=false;
+      const release=f.serviceHook(async(request,phase)=>{
+        if(phase!=="request"||request.operation!=="writer")return;
+        const {command}=JSON.parse(request.payload);
+        if(command.scope?.trade_id!==id)return;
+        if(command.action==="claim"){
+          await f.fulfillService(request,409,{code:busy?"writer_busy":"writer_stale",message:"private writer details"});
+        }else if(command.action==="status"){
+          await f.fulfillService(request,200,{device:"ab".repeat(32),fence:"1",active_operation:"",expires_at:new Date(Date.now()+120000).toISOString()});
+        }else return;
+        return false;
+      });
+      await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+      await expect(room.getByRole("alert")).toContainText("This device couldn’t take control of the offer.");
+      busy=true;
+      await confirmTradeAction(page,"Review publishing again");
+      await expect(room.getByRole("alert")).toContainText("This device couldn’t take control of the trade.");
+      await expect(room).not.toContainText(/private writer details|Arket could not complete this request/);
+      expect(f.calls.submitArk).toBe(before);
+      release();
+      await confirmTradeAction(page,"Review publishing again");
+      await expect(room).toHaveAttribute("data-trade-state","listed");
+      expect(f.calls.submitArk).toBe(before+1);
+    }else await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
     await expect(room).toHaveAttribute("data-trade-state","listed");
     const id=(await room.getAttribute("data-trade-id"))!,original=details(await f.trade(id));
     if(!buyer)expect(original.directFunding?.autoPairSellerMaxSats).toBe("100000");
@@ -82,6 +111,8 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
       return current.state==="listed"&&details(current).generation!==original.generation;
     },{timeout:20000}).toBe(true);
     const renewed=details(await f.trade(id));
+    expect(renewed.expiryReturn).toBeUndefined();
+    expect(renewed.rollover).toBeUndefined();
     expect(renewed.locks).toHaveLength(1);
     expect(renewed.locks[0]).toMatchObject({role:"maker_bond",value:5000,vout:0});
     expect(renewed.locks[0].txid).not.toBe(original.locks[0].txid);

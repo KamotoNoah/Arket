@@ -91,6 +91,9 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     const paused=checkingFunds&&wallet.preparation?.phase==="paused";
     // Only the seller executes a normal release or agreed return. Each
     // participant still handles their own early cancellation leg.
+    // A pre-signed expiry return belongs to the coordinator. Unlike an
+    // interactive withdrawal it never needs an open, unlocked wallet.
+    const automaticReturn=trade.state==="withdrawing"&&d.expiryReturn&&!d.expiryReturn.observed?d.expiryReturn:undefined;
     const active=settling?role==="seller"||!!working:busy||verifyingSecurity||trade.state==="withdrawing";
     const running=checkingFunds?!paused:active&&!failed&&!connectionProblem&&(wallet.connected||openingWallet);
     const secureMessage=sellerMaker?commandText.lock:tradeProgressText.secure;
@@ -120,6 +123,9 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
 
     function nextAction(){
       if(!visible||closed)return;
+      if(automaticReturn)return automaticReturn.timelockRetryAt
+        ?"Your deposit is waiting for Bitcoin block time to pass the timelock. This can take several blocks. Arket retries automatically, even if you close the app."
+        :"Your offer expired. Arket will return your deposit automatically. You can close the app.";
       if(savedTake)return progress?.stage;
       if(verifyingSecurity){
         if(failed)return "Securing this trade is paused.";
@@ -181,7 +187,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     }
 
     const message=nextAction();
-    const status=message?{message,working:running,
+    const status=message?{message,working:!automaticReturn&&running,
       label:verifyingSecurity?"Securing trade funds":checkingFunds?"Checking available funds":undefined}
       :undefined;
     const control=busy?undefined:

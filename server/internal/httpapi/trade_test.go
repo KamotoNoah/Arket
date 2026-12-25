@@ -400,8 +400,13 @@ func fundedBuyerListing(t *testing.T, network *wire.WalletNetwork) (*API, *brows
 		t.Fatal("initial funding retry changed its exact receipt")
 	}
 	draft = receipt.Trade
-	reader.coins = []types.Vtxo{{Outpoint: types.Outpoint{Txid: locked.Txid, VOut: 0}, Script: locked.Script, Amount: uint64(locked.Value), ExpiresAt: time.Now().Add(30 * 24 * time.Hour)}}
 	publish := tradeSigned(maker, draft, "publish", market.TradePayload{Locks: []market.Lock{locked}})
+	var unobserved wire.Failure
+	maker.call(t, "command", publish, 409, &unobserved)
+	if unobserved.Code != "publish_unobserved" {
+		t.Fatalf("missing publication deposit: %s", unobserved.Code)
+	}
+	reader.coins = []types.Vtxo{{Outpoint: types.Outpoint{Txid: locked.Txid, VOut: 0}, Script: locked.Script, Amount: uint64(locked.Value), ExpiresAt: time.Now().Add(30 * 24 * time.Hour)}}
 	maker.call(t, "command", publish, 200, &receipt)
 	listed := receipt.Trade
 	reads := reader.reads

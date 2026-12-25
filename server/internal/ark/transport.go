@@ -4,13 +4,18 @@ import (
 	"arket/server/internal/deployment"
 	"context"
 	"errors"
+	"regexp"
+	"strconv"
 	"sync"
 	"time"
 
+	arkv1 "github.com/arkade-os/arkd/api-spec/protobuf/gen/ark/v1"
 	"github.com/arkade-os/arkd/pkg/client-lib/client"
 	grpcclient "github.com/arkade-os/arkd/pkg/client-lib/client/grpc"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"github.com/btcsuite/btcd/btcec/v2"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Only exact, browser-signed bytes reach this public SDK client. No wallet keys,
@@ -79,6 +84,45 @@ func (t *Transport) SubmitTx(ctx context.Context, tx string, cps []string) (stri
 }
 func (t *Transport) FinalizeTx(ctx context.Context, id string, cps []string) error {
 	return t.client.FinalizeTx(ctx, id, cps)
+}
+
+// The public Ark client has no authoritative block clock in GetInfo. Use
+// the operator's own observation, only for this exact time-based closure.
+// A transport that drops ErrorDetails can still carry the full diagnostic.
+var lockedClosure = regexp.MustCompile(`^FORFEIT_CLOSURE_LOCKED \(11\): (?:closure is CLTV locked, )?([0-9]+) > ([0-9]+) \(block ?time\)$`)
+
+func ForfeitBlockTime(err error, at int64) (int64, bool) {
+	st, ok := status.FromError(err)
+	if !ok || at <= 0 || st.Code() != codes.FailedPrecondition {
+		return 0, false
+	}
+	var target, current string
+	for _, detail := range st.Details() {
+		if d, ok := detail.(*arkv1.ErrorDetails); ok {
+			if d.Code != 11 || d.Name != "FORFEIT_CLOSURE_LOCKED" || d.Metadata["type"] != "time" {
+				return 0, false
+			}
+			target, current = d.Metadata["locktime"], d.Metadata["current_locktime"]
+			break
+		}
+	}
+	if target == "" && current == "" {
+		match := lockedClosure.FindStringSubmatch(st.Message())
+		if match == nil {
+			return 0, false
+		}
+		target, current = match[1], match[2]
+	}
+	// Ark serializes numeric metadata via JSON, sometimes in exponent form.
+	lock, err := strconv.ParseFloat(target, 64)
+	if err != nil || lock != float64(at) {
+		return 0, false
+	}
+	block, err := strconv.ParseFloat(current, 64)
+	if err != nil || block < 0 || block >= lock || block != float64(int64(block)) {
+		return 0, false
+	}
+	return int64(block), true
 }
 
 func (t *Transport) HasPending(ctx context.Context, proof string) (bool, error) {

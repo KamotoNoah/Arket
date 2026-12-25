@@ -32,9 +32,19 @@ const labels:Record<Trade["state"],string>={
  cancelling:"Cancellation requested",refunding:"Returning locked funds",refunded:"Cancelled",disputed:"Dispute open",
  adjudicating:"Settling dispute",resolved:"Dispute settled",
 };
-export const tradeStatus=(trade:Trade,actor?:string,parsed?:Pick<TradeDetails,"outcome"|"earlyCancellation">)=>{
- if(trade.state!=="refunding"||!closedTrade(trade,actor,parsed))return labels[trade.state];
- const early=(parsed??JSON.parse(trade.details!)).earlyCancellation;
+export const tradeStatus=(trade:Trade,actor?:string,parsed?:Pick<TradeDetails,"outcome"|"earlyCancellation"|"expiryReturn">)=>{
+ const label=labels[trade.state];
+ if(trade.state!=="withdrawing"&&trade.state!=="refunding")return label;
+ if(!parsed&&trade.details){
+  try{parsed=JSON.parse(trade.details);}catch{return label;}
+ }
+ if(!parsed)return label;
+ if(trade.state==="withdrawing"){
+  const claim=parsed.expiryReturn;
+  return claim?.timelockRetryAt&&!claim.observed?"Waiting for Bitcoin block time":label;
+ }
+ if(!closedTrade(trade,actor,parsed))return label;
+ const early=parsed.earlyCancellation;
  return early?.makerTimeout&&!early.penalty?.observed?"Funds returned · compensation pending":"Cancelled";
 };
 export const statusTone=(trade:Pick<Trade,"state">)=>trade.state==="matched"?"caution":["funded","completed","withdrawn"].includes(trade.state)?"positive":["payment_sent","releasing","withdrawing"].includes(trade.state)?"accent":"neutral";

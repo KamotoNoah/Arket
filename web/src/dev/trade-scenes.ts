@@ -108,6 +108,12 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
   const d:TradeDetails={reserve:labOfferPolicy.escrowReserve,minimumFiat:"10000",paymentOptions,...(mixed?{swift:{currency:"EUR",route:"EUR wire",hours:72}}:{}),publicDuration:86400,draftExpiresAt:Math.floor(now/1000)+1800,...(scene.state!=="draft"?{publicUntil:Math.floor(now/1000)+86400}:{}),paymentMethod:paymentOptions[0].method,latestMatchAt:unmatched?Math.floor(now/1000)+86400+1800:matchedAt+(selection.scene==="bond-settled"?300:86400),directFunding:{fundingWindow,...(selection.maker==="buyer"?{autoPairBuyer:true}:{})},rate,generation:"lab-not-a-funding-generation",maker,...(!unmatched?{taker,acceptedRate:rate,matchedAt,deadline:matchedAt+window,fundingDeadline:matchedAt+fundingWindow,takerConsent:labCommand("match",taker.actor),...(!noShow&&selection.scene!=="partial-refund"&&(scene.state!=="matched"||selection.scene==="seller-funded")?{makerBondPaired:true as const}:{})}:{}),arbiter:hex(schnorr.getPublicKey(rateKey)),operator:publicKey(10),feeAddress:"lab-not-a-fee-address",delay:4096,locks:[],makerConsent:labCommand("draft",maker.actor)};
   if(selection.scene==="funding-pending"||selection.scene==="outcome-unknown")d.funding={[actor]:{operation:"lab-saved-deposit",locks:[]}};
   if(scene.state==="withdrawing"||scene.state==="withdrawn")d.outcome="withdrawal";
+  if(scene.state==="withdrawing"&&selection.scenario==="stale"){
+    const at=Math.floor(now/1000)-1200;
+    d.latestMatchAt=at-fundingWindow;
+    d.publicUntil=d.latestMatchAt-1800;
+    d.expiryReturn={at,operation:"lab-expiry",arkTx:"lab-only",checkpoint:"lab-only",timelockRetryAt:at+1800};
+  }
   if(scene.state==="cancelling"){
     const requester=selection.scene==="cancel-requested"?actor:(actor===maker.actor?taker:maker).actor;
     d.cancellation=labCommand("cancel",requester);d.cancellationState="funded";

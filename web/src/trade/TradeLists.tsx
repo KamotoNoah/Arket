@@ -5,13 +5,13 @@ import {ActivityDays,ActivityTime} from "../ui/ActivityDates";
 import type {Trade} from "../protocol";
 import {sats} from "../protocol";
 import {Button,Dialog,Empty,HelpTip,Notice} from "../ui/controls";
-import {Persona} from "../ui/Persona";
+import {Persona,PersonaName} from "../ui/Persona";
 import {freshRate} from "./rates";
 import {fiat,quotedOfferRange,type ExchangeRate,currencies,paymentMethodLabel,expiredOffer,premiumPercent} from "./catalog";
 import type {TradeDetails} from "./model";
 import {listingDisplay} from "./listings";
 import {offerActions,savedOfferChange,type AvailabilityState} from "./offer-actions";
-import {ListingClock} from "./TradeNavigation";
+import {ListingClock,tradePaymentSummary} from "./TradeNavigation";
 import {participantRole,readTradeDetails,sameReviewTerms} from "./lifecycle";
 import {MethodAsset,PaymentMethodFilter,premiumExplanation} from "./PaymentMethod";
 import {matchesPaymentFilter} from "./payment-id";
@@ -358,7 +358,10 @@ export function MarketOffers({
               </span>
               <span className="market-price">
                 <strong className="market-amount">{amount} <span className="market-currency">{trade.fiat_currency}</span></strong>
-                <span className="market-premium"><span className="sr-only">Premium </span>{premiumPercent(view.premiumBps)}</span>
+                <span className="market-premium">
+                  <span className="sr-only">Premium </span>{premiumPercent(view.premiumBps)}
+                  <small aria-hidden={!view.premiumBps}>{!view.premiumBps ? "At market" : view.premiumBps > 0 ? "Above market" : "Below market"}</small>
+                </span>
               </span>
               <OfferMethods methods={methods} />
               <span className="market-expiry" data-ending-soon={endingSoon||undefined}><ListingClock compact end={view.publicUntil} now={now}/></span>
@@ -593,6 +596,7 @@ export function TradeListRow({
   offer = false,
   attention,
   highlight = false,
+  home = false,
   hideAmounts = false,
   history = false,
 }: {
@@ -602,6 +606,7 @@ export function TradeListRow({
   offer?: boolean;
   attention?: Attention;
   highlight?: boolean;
+  home?: boolean;
   hideAmounts?: boolean;
   history?: boolean;
 }) {
@@ -614,6 +619,8 @@ export function TradeListRow({
   // the observed balance change, which can include fees or a dispute award.
   const completedRole = history && trade.state === "completed" ? participantRole(trade, actor) : undefined;
   const principalSign = completedRole === "buyer" ? "+" : completedRole === "seller" ? "−" : "";
+  const partner = home && people.own ? people.peer : undefined;
+  const payment = home && tradePaymentSummary(parsed ?? trade.listing_display);
   const status = <TradeStatus {...{trade, actor, parsed, attention, offer, highlight}} />;
   return (
     <button
@@ -622,8 +629,9 @@ export function TradeListRow({
       data-activity-trade={trade.id}
       onClick={onOpen}
     >
-      <span className="history-personas" aria-label={people.own && people.peer ? "You and your trading partner" : undefined}>
-        {people.own ? <>
+      <span className="history-personas" aria-label={!partner && people.own && people.peer ? "You and your trading partner" : undefined}>
+        {partner ? <Persona publicKey={partner.actor} appearance={partner.appearance} name={false} tint
+          mood={closed ? "serene" : myTurn ? "curious" : "attentive"} /> : people.own ? <>
           <Persona publicKey={people.own.actor} appearance={people.own.appearance} name={false} tint
             facing={people.peer ? "right" : undefined}
             mood={closed ? "serene" : myTurn ? "attentive" : "curious"} />
@@ -635,11 +643,20 @@ export function TradeListRow({
           <Handshake aria-hidden="true" />}
       </span>
       <span className="trade-row-action">
-        {highlight && status}
-        <strong>{action} <small><span aria-hidden="true">· </span><span className="sr-only">Trade ID </span>{trade.id.slice(-6)}</small></strong>
-        {history ? <span className="trade-history-status">
-          {status}<ActivityTime at={tradeEventTime(trade)}/>
-        </span> : !highlight && status}
+        {home ? <>
+          {status}
+          <span className="home-trade-label">
+            {partner && <><PersonaName publicKey={partner.actor} appearance={partner.appearance} short/> · </>}
+            {action}
+            {payment && <> · {payment}</>}
+            <span className="sr-only"> · Trade ID {trade.id.slice(-6)}</span>
+          </span>
+        </> : <>
+          <strong>{action} <small><span aria-hidden="true">· </span><span className="sr-only">Trade ID </span>{trade.id.slice(-6)}</small></strong>
+          {history ? <span className="trade-history-status">
+            {status}<ActivityTime at={tradeEventTime(trade)}/>
+          </span> : status}
+        </>}
       </span>
       <span className="trade-row-amount">
         {hideAmounts ? <span aria-label="Amounts hidden">•••••</span> : <>
@@ -648,6 +665,7 @@ export function TradeListRow({
             `${principalSign || (estimatedTrade(trade) ? "≈ " : "")}${sats(trade.principal_sats)} sats`}</small>
         </>}
       </span>
+      {home && <ChevronRight className="home-trade-arrow" aria-hidden="true"/>}
     </button>
   );
 }

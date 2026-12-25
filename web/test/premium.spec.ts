@@ -49,6 +49,7 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
   const saved=page.locator(`[data-owned-offer="${id}"]`);await expect(saved.locator(".offer-fiat")).toHaveText(compact);
   await saved.getByRole("button",{name:"Resume offer",exact:true}).click();await expect(saved.getByRole("button",{name:"Pause offer",exact:true})).toBeVisible();
   await navigate(other,"Market");const offer=other.locator(`[data-offer-id="${id}"]`);await expect(offer).toContainText(compact);
+  await expect(offer.getByRole("button")).toHaveAccessibleName(premium==="+5"?/Premium \+5%\s*Above market/:/Premium -5%\s*Below market/);
   await uiCapture(other,`premium/${role}`,"market",true);
   await offer.click();
   await reviewFundedTake(other);

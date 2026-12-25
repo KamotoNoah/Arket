@@ -59,7 +59,7 @@ IDBObjectStore.prototype.add=function(value,key){
   await phraseGrid.focus();
   await page.getByRole('button',{name:'Back',exact:true}).click();await expect(page.getByRole('button',{name:'Create wallet',exact:true})).toBeFocused();expect(await hasSignIn(page)).toBe(false);
   await page.getByRole('button',{name:'Create wallet',exact:true}).click();await expect(phraseGrid).toBeVisible();
-  await page.reload();await expect(page.getByRole('heading',{name:'A Market on the Ark',exact:true})).toBeVisible();expect(await hasSignIn(page)).toBe(false);
+  await page.reload();await expect(page.getByRole('heading',{name:'Trade bitcoin. Keep your keys.',exact:true})).toBeVisible();expect(await hasSignIn(page)).toBe(false);
   await page.getByRole('button',{name:'Create wallet',exact:true}).click();await expect(phraseGrid).toBeFocused();const saved=await readRecoveryPhrase(page);
   await uiCapture(page,'phrase-first','phrase-concealed',true);await ack.check();await next.click();await protect.fill('short');
   await page.getByRole('button',{name:'Save and open wallet',exact:true}).click();expect(await protect.evaluate(el=>(el as HTMLInputElement).validity.tooShort)).toBe(true);expect(await hasSignIn(page)).toBe(false);

@@ -291,6 +291,12 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 				}
 				return false
 			}
+			if c.Action == "publish" {
+				// The wallet may already have observed this deposit. The
+				// signed notification can be checked again without funding twice.
+				failure = &applicationError{409, "publish_unobserved", "The publication deposit could not be verified on Ark."}
+				return false
+			}
 			reject("exact Ark funding is not currently available.")
 			return false
 		}
@@ -506,6 +512,10 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		})
 	case "publish", "funding":
 		next, proposed, err := market.ProposeContribution(t, d, c, p, time.Now().Unix())
+		if errors.Is(err, market.ErrDraftExpired) {
+			failure = &applicationError{409, "draft_expired", err.Error()}
+			return
+		}
 		if err != nil {
 			reject(err.Error())
 			return

@@ -1922,8 +1922,9 @@ self.onmessage = (
     const owner=keys,session=state.sessionActor,action=command.action;
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession("Financial wallet session changed."),
       guard=>tradeCommands(owner!,session!,{guard,access:coordinator}).availability(command.trade,action,command.retryRevision),
-      error=>error instanceof Error&&error.message.startsWith("Financial ")?error.message:
-        action==="discard"?"Financial the draft deletion result is unknown. Retry to check the exact saved result.":`Financial checking whether your offer ${action==="pause"?"paused":"resumed"}. Retry to check the exact saved result.`);
+      error=>walletErrorMessage(error)??(action==="discard"
+        ?"The draft deletion result is unknown. Retry to check the saved result."
+        :`Checking whether your offer ${action==="pause"?"paused":"resumed"}. Retry to check the saved result.`));
     return;
   }
   if(command.method==="tradeObserved"){

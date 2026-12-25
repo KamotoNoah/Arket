@@ -206,9 +206,9 @@ export function useWalletAccess(state:WalletState,ready:boolean) {
           </>
         ) : cover ? (
           <>
-            <h1>{locked ? "Welcome back." : "A Market on the Ark"}</h1>
+            <h1>{locked ? "Welcome back." : <>Trade bitcoin. <br/>Keep your keys.</>}</h1>
             <p>{locked ? installed ? "Unlock the wallet saved on this device." : "Unlock the wallet saved in this browser."
-              : <>Buy and sell Bitcoin directly with people. <span>You hold the keys.</span></>}</p>
+              : "Buy and sell directly with other people, right from your Ark wallet."}</p>
             {state.logoutError && <Notice tone="caution">{state.logoutError}</Notice>}
             {feedback("setup")}
             {locked ? (
@@ -253,6 +253,7 @@ export function useWalletAccess(state:WalletState,ready:boolean) {
                   });
                 }}>{busy ? progress : "Create wallet"}</Button>
                 <Button disabled={busy} onClick={() => chooseSetup("restore")}>Restore wallet</Button>
+                <a className="setup-guide" href="#help/start/first-trade">How Arket works</a>
               </div>
             )}
             {import.meta.env.MODE==="native" && mobileShell && <ConnectionSettings/>}

@@ -548,7 +548,7 @@ func (a *API) MonitorEscrow(ctx context.Context) {
 		}
 		penalties, err := a.Store.DueMakerPenalties(ctx, penaltyAfter, a.now())
 		if err != nil {
-			slog.Warn("Could not list maker penalties", "error", err)
+			slog.Warn("Could not list maker bond operations", "error", err)
 		}
 		for _, id := range penalties {
 			penaltyAfter = id
@@ -556,7 +556,7 @@ func (a *API) MonitorEscrow(ctx context.Context) {
 			err := a.advanceMakerPenalty(run, id)
 			cancel()
 			if err != nil {
-				slog.Warn("Maker penalty pending", "trade", id, "error", err)
+				slog.Warn("Maker bond operation pending", "trade", id, "error", err)
 			}
 		}
 		if err == nil && len(penalties) < store.EscrowMonitorPageSize {

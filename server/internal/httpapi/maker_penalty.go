@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"arket/server/internal/ark"
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
 	"context"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil/psbt"
@@ -51,14 +53,15 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 	if p == nil {
 		return nil
 	}
-	if p.Observed || a.now() < p.At {
+	if p.Observed || a.now() < max(p.At, p.TimelockRetryAt) {
 		return nil
 	}
 	if d.Arbiter != a.TradeAuthority.PublicKey {
 		return errors.New("maker penalty authority differs")
 	}
 	if err = a.Offchain.Ready(ctx); err != nil {
-		return err
+		// A failed network preflight says nothing about this closure.
+		return a.clearMakerWait(ctx, id, p, err)
 	}
 	observed := func() error {
 		if d.Rollover != nil {
@@ -78,18 +81,37 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 	if done, _ := a.Ark.Completed(ctx, p.Operation); done {
 		return observed()
 	}
+	if err := ctx.Err(); err != nil {
+		return a.clearMakerWait(ctx, id, p, err)
+	}
+	// Ark checks the closure during submission. A pending lookup or finalizer
+	// may also reject it. All three must keep the same reserved operation.
+	recheck := func(err error) error {
+		if block, locked := ark.ForfeitBlockTime(err, p.At); locked {
+			now := a.now()
+			retryAt := makerTimelockRetry(now, p.At, block)
+			if p.TimelockRetryAt == 0 {
+				slog.Info("Maker bond waiting for Ark block time", "trade", id, "unlock_at", p.At, "block_time", block, "retry_at", retryAt)
+			}
+			return a.Store.SetMakerTimelockRetry(ctx, id, p, retryAt)
+		}
+		return a.clearMakerWait(ctx, id, p, err)
+	}
 	if p.FinalCheckpoint == "" {
 		register := func() (string, bool, error) {
 			return a.registerMakerCheckpoint(ctx, t, d, p)
 		}
 		if d.ExpiryReturn != nil {
-			if err = a.Store.RegisterExpiredReturn(ctx, id, p.Operation, register); err != nil || p.FinalCheckpoint == "" {
-				return err
+			if err = a.Store.RegisterExpiredReturn(ctx, id, p.Operation, register); err != nil {
+				return recheck(err)
+			}
+			if p.FinalCheckpoint == "" {
+				return nil
 			}
 		} else {
 			signed, _, err := register()
 			if err != nil {
-				return err
+				return recheck(err)
 			}
 			if d.Rollover != nil {
 				saved, err := a.Store.SaveRolloverCheckpoint(ctx, id, p.Operation, signed)
@@ -100,16 +122,40 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 				return err
 			}
 		}
+		p.TimelockRetryAt = 0
 	}
 	if err = a.Offchain.FinalizeTx(ctx, p.Operation, []string{p.FinalCheckpoint}); err != nil {
-		return err
+		return recheck(err)
 	}
 	// If indexing is already complete, publish the result on this pass.
 	// Otherwise the saved checkpoint and operation stay with the monitor.
 	if done, _ := a.Ark.Completed(ctx, p.Operation); done {
 		return observed()
 	}
-	return nil
+	return a.clearMakerWait(ctx, id, p, ctx.Err())
+}
+
+func (a *API) clearMakerWait(ctx context.Context, id string, p *market.MakerPenalty, cause error) error {
+	if p.TimelockRetryAt == 0 || ctx.Err() == context.Canceled {
+		return cause
+	}
+	// A timed-out probe exhausted its own budget. Give only the conditional
+	// status update a short deadline. All Ark calls stay on the original one.
+	if ctx.Err() == context.DeadlineExceeded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+	}
+	return errors.Join(cause, a.Store.SetMakerTimelockRetry(ctx, id, p, 0))
+}
+
+// Wall time only schedules the next probe. Start with the operator's reported
+// gap and increase the delay during a stall, capped at five minutes.
+// Only Ark can accept the signed transaction.
+func makerTimelockRetry(now, at, block int64) int64 {
+	const minute = int64(time.Minute / time.Second)
+	delay := max(at-block, (now-at)/2)
+	return now + min(5*minute, max(2*minute, delay))
 }
 
 func (a *API) registerMakerCheckpoint(ctx context.Context, t wire.Trade, d market.TradeDetails, p *market.MakerPenalty) (string, bool, error) {

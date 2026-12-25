@@ -3,8 +3,8 @@ import {PersonaChoice} from "./PersonaChoice";
 import {CHAIN} from "../deployment";
 import {diagnosticStage} from "../diagnostics/tap";
 import {captureTradeReview,depositTerms,fundingReviewState,isFundingAction,reviewAfterRenewalApproval,tradeReviewIsCurrent,type TradeReview} from "./signing";
-import {formatWindow,timeLeft,useNow,useProgressDelay} from "../ui/time";
-import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethodLabel,isCryptoPayment,premiumLabel,premiumPercent,exchangeRateLabel,type ExchangeRate,type OfferTerms} from "./catalog";
+import {formatWindow,useNow,useProgressDelay} from "../ui/time";
+import {fiat,paymentAmount,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethodLabel,isCryptoPayment,premiumLabel,premiumPercent,exchangeRateLabel,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {marketRates} from "./client";
 import {takeRateUsable,verifyRate} from "./rates";
 import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,type ComponentProps,type ReactNode} from "react";
@@ -26,14 +26,14 @@ import {
 } from "./model";
 import {ESCROW_RENEWAL_WINDOW_MS,sameReviewTerms} from "./lifecycle";
 import { sats, type Trade } from "../protocol";
-import { Persona } from "../ui/Persona";
+import { Persona, PersonaName } from "../ui/Persona";
 import { freshPersonaAppearance } from "../ui/animals/identity.mjs";
 import {closedTrade,estimatedTrade,tradePeople} from "./view";
 import {tradeRoomStatus,type RoomCommand,type RoomFailure} from "./room-view";
 import {chatDeadline} from "./payment-timing";
 import {DeadlineChip,TradeNavigation,TradeWorking,type RoomNavigation} from "./TradeNavigation";
 import { Button, Dialog, Disclosure, Empty, Field, HelpTip, Notice } from "../ui/controls";
-import { Check, Copy, Maximize2, Minimize2 } from "lucide-react";
+import { ArrowUp, Check, CircleCheck, Copy, LockKeyhole, Maximize2, Minimize2 } from "lucide-react";
 import {appVisible,mobileShell} from "../installed";
 import {TradeExchange} from "./TradeExchange";
 import {ArbiterChat} from "./CaseChat";
@@ -576,6 +576,8 @@ function ReadyTradeRoom({
   const lockedDeposit = d.locks.some(lock=>lock.role===bondRole) ? BigInt(actor===trade.maker?trade.maker_bond_sats:trade.taker_bond_sats) : 0n;
   const early=d.earlyCancellation,earlyLeg=early?.returns[actor],cancelledByMe=early?.consent.command.actor===actor;
   const makerTimeout=early?.makerTimeout===true;
+  const penaltyWait=makerTimeout&&!!early.penalty?.timelockRetryAt&&!early.penalty.observed&&
+    <p role="status">The maker’s deposit is waiting for Bitcoin block time to pass the timelock. Arket will retry automatically.</p>;
   const retryEarly=actionError?.action==="cancel_early"&&(guide.cancelEarly||makerTimeoutAvailable)?"cancel_early":
     actionError?.action==="return_cancelled"&&d.outcome==="early_refund"&&!earlyLeg?"return_cancelled":undefined;
   const earlyReturn=useMemo(()=>earlyReturnSummary(trade,actor,d),[trade,actor,d]);
@@ -734,7 +736,8 @@ function ReadyTradeRoom({
       if(!field||field!==document.activeElement)return;
       const keyboard=viewport?viewport.offsetTop+viewport.height:innerHeight;
       const nav=document.querySelector(".shell-sidebar")?.getBoundingClientRect();
-      const bottom=nav&&nav.width===innerWidth?Math.min(keyboard,nav.top):keyboard;
+      // A desktop scrollbar can make the fixed bottom bar narrower than the window.
+      const bottom=nav?.height?Math.min(keyboard,nav.top):keyboard;
       const overlap=field.getBoundingClientRect().bottom+8-bottom;
       if(overlap>0)window.scrollBy({top:overlap,behavior:"instant"});
     }
@@ -874,18 +877,38 @@ function ReadyTradeRoom({
       </div>
     </Disclosure>
   );
-  const banking=mobileShell&&visible&&guide.next==="review-payment"&&state.connected&&
+  const paymentReady=visible&&guide.next==="review-payment"&&state.connected&&
     !connectionProblem&&confirmed&&chatReady&&!chatError&&!!d.deadline&&!d.paymentReport&&!d.outcome&&!d.cancellation&&!d.dispute;
+  const banking=mobileShell&&paymentReady;
   const {copied,copyDetail}=useBankingReturn(visible&&role&&!closed?state.accountID:undefined,
     trade,messageList,atBottom,conversation&&!!chatView&&!chatReady&&!chatError);
+  const paymentHeading=()=>{
+    if(busy||failure||!conversation)return;
+    // Never prompt a payment from a cached trade while the live status or
+    // the conversation is still unconfirmed. A past payment remains reportable.
+    if(paymentReady&&control?.action==="paid"&&!control.disabled)return <>
+      Pay {paymentAmount(trade.fiat_minor,trade.fiat_currency)} via {paymentMethodLabel(d.paymentMethod)}
+      <Button variant="quiet" aria-label="Copy payment amount"
+        onClick={()=>void copyDetail("amount",minorText(trade.fiat_minor,trade.fiat_currency))}>
+        {copied==="amount"?<Check size={16} aria-hidden="true"/>:<Copy size={16} aria-hidden="true"/>}
+      </Button>
+    </>;
+    if(guide.next==="check-receipt")return <>
+      {isCryptoPayment(d.paymentMethod)?"Check your wallet":"Check your account"}
+      <HelpTip label="checking payment">Check your own account for the full payment. A screenshot or chat message isn’t proof of payment.</HelpTip>
+    </>;
+    if(guide.next==="wait-release")return <><CircleCheck size={17} aria-hidden="true"/>Payment reported</>;
+    if(guide.next==="share-instructions"||guide.next==="wait-report"||guide.matched&&role==="seller"&&canChat&&!actionStatus)
+      return <><LockKeyhole size={16} aria-hidden="true"/>Bitcoin locked</>;
+    if(guide.next==="wait-maker"&&!actionStatus)return "Trade matched";
+  };
+  const paymentTitle=paymentHeading();
+  const timeLimit=!takePending&&<DeadlineChip state={trade.state} terms={d} now={now}/>;
+  const progressDisplay=actionStatus&&<TradeProgress {...actionStatus}/>;
   const chat = conversation && (
         <section key="chat" className="trade-chat-area" aria-label="Chat">
           <header>
-            <div className="help-label"><h3>Chat</h3><HelpTip label="trade chat">Only you and the other trader can read this chat. In a dispute, you can share the full saved chat with the arbiter or keep it private.</HelpTip></div>
-            {banking&&<Button variant="quiet" aria-label="Copy payment amount" onClick={()=>void copyDetail("amount",minorText(trade.fiat_minor,trade.fiat_currency))}>
-              {fiat(trade.fiat_minor,trade.fiat_currency)} {trade.fiat_currency}
-              {copied==="amount"?<Check size={16} aria-hidden="true"/>:<Copy size={16} aria-hidden="true"/>}
-            </Button>}
+            <div className="help-label"><h3><LockKeyhole size={13} aria-hidden="true"/>Encrypted chat</h3><HelpTip label="trade chat">Only you and the other trader can read this chat. In a dispute, you can share the full saved chat with the arbiter or keep it private.</HelpTip></div>
             {(chatOverflows||chatExpanded)&&<Button className="icon-button" variant="quiet"
               aria-label={chatExpanded?"Collapse chat":"Expand chat"} aria-expanded={chatExpanded} aria-controls={chatLogID}
               onClick={()=>setChatExpanded(!chatExpanded)}>
@@ -919,11 +942,10 @@ function ReadyTradeRoom({
                   {message.actor===actor
                     ? <small className={message===draft.saving||message.pending?"caption":"sr-only"}>You{message===draft.saving?" · saving…":message.pending?" · queued":""}</small>
                     : <div className="chat-message-author">
-                    <Persona
+                    <PersonaName
                       publicKey={message.actor}
                       appearance={message.actor===d.maker.actor?d.maker.appearance:d.taker?.appearance}
-                      name="short"
-                      tint
+                      short
                     />
                     {banking&&<Button variant="quiet" className="copy-detail" aria-label="Copy payment details from message"
                       onClick={()=>void copyDetail(message.id,message.text)}>
@@ -961,16 +983,19 @@ function ReadyTradeRoom({
                     composer.current?.focus({preventScroll:true});
                   }}>Edit unsent message</Button>}
               </div>)}
-              <textarea ref={composer} aria-label="Message" placeholder="Message" rows={1}
-                disabled={!chatReady&&!loaded} value={draft.text} maxLength={2000}
-                onChange={event=>thread.edit(event.target.value)}/>
-              <Button
-                type="submit"
-                onMouseDown={event=>event.preventDefault()}
-                disabled={!canSubmitChat || !!draft.saving || !draft.text.trim()}
-              >
-                Send
-              </Button>
+              <div className="chat-input">
+                <textarea ref={composer} aria-label="Message" placeholder="Message" rows={1}
+                  disabled={!chatReady&&!loaded} value={draft.text} maxLength={2000}
+                  onChange={event=>thread.edit(event.target.value)}/>
+                <Button
+                  type="submit"
+                  aria-label="Send"
+                  onMouseDown={event=>event.preventDefault()}
+                  disabled={!canSubmitChat || !!draft.saving || !draft.text.trim()}
+                >
+                  <ArrowUp size={20} aria-hidden="true"/>
+                </Button>
+              </div>
             </form>}
 
         </section>
@@ -985,6 +1010,7 @@ function ReadyTradeRoom({
     return <>{heading}<section className="trade-actions"><div className="receipt">
       <h3>The funding window ended</h3>
       <p>You missed the deadline to secure the trade.</p>
+      {penaltyWait}
       <dl className="value-list"><div><dt>{settled?"Deposit forfeited":"Deposit subject to penalty"}</dt><dd>{sats(String(makerPenalty(trade)))} sats</dd></div></dl>
       <Button variant="quiet" onClick={onWallet}>Open wallet</Button>
     </div></section></>;
@@ -1045,7 +1071,7 @@ function ReadyTradeRoom({
             {waitingForMatch && <p className="trade-taker-waiting" role="status">Waiting for a taker</p>}
           </div>
         )}
-        {!takePending&&<div className="trade-window"><DeadlineChip state={trade.state} terms={d} now={now}/></div>}
+        {!conversation&&<div className="trade-window">{timeLimit}</div>}
       </header>
       {showAmounts && (!takePending||pendingQuote) && amounts}
       {!conversation && !settling && !showAmounts && makerInstructions}
@@ -1059,7 +1085,11 @@ function ReadyTradeRoom({
         data-locked-outputs={d.locks.length}
         aria-label="Next trade action"
       >
-        {actionStatus&&<TradeProgress {...actionStatus}/>}
+        {conversation?<div className="trade-notice">
+          {paymentTitle&&<h3>{paymentTitle}</h3>}
+          {progressDisplay}
+          {timeLimit}
+        </div>:progressDisplay}
         {paused&&<Notice tone="caution" role="status">Wallet checks are paused. <Button onClick={onWallet}>Open wallet</Button></Notice>}
         {draftInactive?<p role="status">This draft has expired. Create a new offer.</p>
           :retiredDraft&&<p role="status">Ark changed its signing key. Create a new offer.</p>}
@@ -1116,27 +1146,9 @@ function ReadyTradeRoom({
             {retryFunding==="publish"?"Review publishing again":retryFunding==="lock"?"Review funding again":fundingLabel}
           </Button>
         )}
-        {control?.action==="paid" && (
-          <Button
-            variant="primary"
-            disabled={control.disabled}
-            onClick={() => ask("paid")}
-          >
-            I've sent {sentAmount} {trade.fiat_currency}
-          </Button>
-        )}
         {quietRenewalDue&&role&&currentRenewal&&
           <Button disabled={busy||!state.connected} onClick={()=>setShowRenewalReview(true)}>Review escrow renewal fee</Button>}
         {!d.dispute&&renewalNotice}
-        {control?.action==="release" && (
-          <Button
-            variant="primary"
-            disabled={control.disabled}
-            onClick={() => ask("release")}
-          >
-            Release Bitcoin
-          </Button>
-        )}
         {control?.action==="retract" ? (
           <Button onClick={() => void run("retract")}>Withdraw my request</Button>
         ) : control?.action==="refund" && (
@@ -1189,6 +1201,7 @@ function ReadyTradeRoom({
               <div><dt>{early.penalty?.observed?"Compensation received":"Compensation pending"}</dt><dd>{sats(String(peerCompensation))} sats</dd></div>
             </dl>
             {!early.penalty?.observed&&<p>The maker missed the funding deadline. Your share of their deposit will appear in Activity once confirmed.</p>}
+            {penaltyWait}
             <Button variant="quiet" onClick={onWallet}>Open wallet</Button>
           </div>
         )}
@@ -1280,6 +1293,14 @@ function ReadyTradeRoom({
         {trade.state==="matched"&&makerTimeoutAvailable&&helpActions}
       </section>
       {chat}
+      {control?.action==="paid"&&<Button className="trade-payment-action" variant="primary"
+        disabled={control.disabled} onClick={()=>ask("paid")}>
+        I've sent {sentAmount} {trade.fiat_currency}
+      </Button>}
+      {control?.action==="release"&&<Button className="trade-payment-action" variant="primary"
+        disabled={control.disabled} onClick={()=>ask("release")}>
+        Release Bitcoin
+      </Button>}
       {trade.state==="matched"
         ? !makerTimeoutAvailable&&(buyerApproval?<Disclosure title="More trade options">{helpActions}</Disclosure>:helpActions)
         : !busy&&helpActions}
@@ -1487,9 +1508,7 @@ function ReadyTradeRoom({
               <div><dt>Your contribution returned</dt><dd>{sats(String(closure.ownReturn))} sats</dd></div>
               <div><dt>Your share of the maker’s deposit</dt><dd>{sats(String(closure.compensation))} sats</dd></div>
             </dl>
-            <p>{unlockAt&&unlockAt*1000>now
-              ?<>The maker’s deposit unlocks {timeLeft(unlockAt,now)} (<time dateTime={new Date(unlockAt*1000).toISOString()}>{new Date(unlockAt*1000).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"})}</time>). </>
-              :unlockAt?"The maker’s deposit is already unlocked. ":""}Your share appears in your wallet once the Ark provider confirms the payout.</p>
+            <p>{unlockAt?<>Bitcoin block time must pass <time dateTime={new Date(unlockAt*1000).toISOString()}>{new Date(unlockAt*1000).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"})}</time> before the maker’s deposit can be spent. Block time can lag behind your clock. </>:null}Your share appears in your wallet once the Ark provider confirms the payout.</p>
           </>:cancellation?<>
             <p>Cancel before payment is ready and pay a {sats(String(cancellation.penalty))}-sat penalty. This cannot be undone.</p>
             <p>The other trader receives {sats(String(cancellation.compensation))} sats and the platform receives {sats(String(cancellation.platformFee))} sats.</p>

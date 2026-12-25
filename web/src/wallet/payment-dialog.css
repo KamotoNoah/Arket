@@ -1,0 +1,103 @@
+/* Keep the QR and the payment details on one quiet surface. */
+.dialog:has(> .dialog-body > :is(.receive-content, .send-entry, .receive-large-qr)) {
+  background: var(--background);
+}
+.dialog:has(> .dialog-body > :is(.receive-content, .send-entry, .receive-large-qr)) > .dialog-heading {
+  align-items: center;
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.dialog:has(> .dialog-body > .send-entry) { max-width: 490px; }
+@media (min-height: 541px) {
+  .dialog:has(> .dialog-body > [data-receive-panel]) { max-width: 410px; }
+}
+
+/* Only the mark sits over the high-correction QR. The four-module margin stays clear. */
+.receive-plate { position: relative; display: block; }
+.receive-plate .qr-fox {
+  width: 16%;
+  border-radius: 50%;
+  background: var(--surface);
+}
+.receive-symbol:has(.receive-instruction) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  border-radius: var(--r3);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--border);
+}
+.receive-symbol:has(.receive-instruction) .payment-qr { border-radius: var(--r3) var(--r3) 0 0; }
+.receive-symbol .receive-instruction {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  padding: var(--s3);
+  font-size: var(--type-size-label);
+  line-height: var(--type-leading-ui);
+  text-wrap: balance;
+  color: var(--muted);
+}
+.receive-instruction svg { flex: none; color: var(--accent); }
+.receive-instruction strong {
+  display: block;
+  margin-top: var(--s1);
+  font-size: var(--type-size-summary);
+  line-height: var(--type-leading-heading);
+  letter-spacing: var(--type-tracking-display);
+  overflow-wrap: anywhere;
+}
+.receive-instruction strong span { font-size: .72em; font-weight: var(--type-weight-medium); }
+.receive-content .payment-address:not(:focus) { text-align: center; }
+.receive-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  gap: var(--s2);
+}
+.receive-actions .button { padding-inline: var(--s2); min-height: 48px; }
+.receive-actions .icon-button { width: 48px; }
+.receive-actions [data-copied="true"] { background: var(--positive-bg); color: var(--positive); }
+/* Leave room for the close control and keep all four QR margins in view. */
+.dialog:has(> .dialog-body > .receive-large-qr) {
+  width: min(680px, 100vw - 8px, 100dvh - 60px);
+  max-width: none;
+  max-height: calc(100dvh - 8px);
+}
+.dialog:has(> .dialog-body > .receive-large-qr) > .dialog-heading {
+  padding: 4px 6px 0 var(--s4);
+}
+.dialog-body:has(> .receive-large-qr) { padding: 4px; }
+.receive-large-qr {
+  width: 100%;
+  height: auto;
+  justify-self: center;
+  border-radius: var(--r3);
+}
+@media (min-width: 560px) and (max-height: 540px) {
+  .receive-feedback:not(:empty) ~ .payment-code > .receive-actions { grid-area: 3 / 2; }
+  .receive-symbol .receive-instruction { padding: var(--s2); }
+}
+
+.send-entry .recipient-label .button { color: var(--accent); }
+.send-entry .payment-options .button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.send-entry .payment-review {
+  border-radius: var(--r3);
+  padding: var(--s4);
+  background: var(--surface);
+}
+.send-entry .payment-funds { padding-inline: var(--s1); }
+.send-entry .receipt .payment-mark { width: 64px; height: 64px; margin: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .send-entry .receipt, .send-entry .payment-review, .receive-actions [data-copied="true"] svg {
+    animation: splash-rise var(--move) var(--ease) both;
+  }
+  .send-entry .payment-mark path {
+    stroke-dasharray: 1;
+    animation: payment-check 240ms var(--ease) both;
+  }
+}

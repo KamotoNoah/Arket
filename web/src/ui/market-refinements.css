@@ -25,7 +25,16 @@
   font-size: var(--type-size-label);
   letter-spacing: normal;
 }
-.market-row .market-premium { color: var(--muted); }
+.market-row .market-premium {
+  display: grid;
+  gap: 2px;
+  color: var(--text);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1.15;
+}
+.market-premium small { color: var(--muted); font-weight: 400; font-size: .8125rem; }
 .market-expiry[data-ending-soon] .listing-clock { color: var(--caution); }
 
 /* One explanation for the column, with a full touch target. */
@@ -40,7 +49,7 @@
 .market-columns .help-content { text-align: start; }
 @container (min-width: 600px) {
   .market-book :is(.market-row, .market-columns) {
-    grid-template-columns: 64px minmax(158px, 1fr) 76px minmax(0, 1.6fr) 92px 14px;
+    grid-template-columns: 64px minmax(158px, 1fr) 88px minmax(0, 1.6fr) 92px 14px;
   }
 }
 @container (max-width: 344px) {
@@ -50,4 +59,66 @@
 @container (max-width: 279px) {
   .market-row .market-amount { font-size: var(--type-size-reading); }
   .market-currency { font-size: var(--type-size-meta); }
+}
+
+.trade-page-title .button > span { display: inline-flex; gap: 6px; align-items: center; }
+.trade-page-title[data-market] {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.trade-page-title[data-market] h1 { font-size: clamp(1.375rem, 3.5vw, 1.9rem); }
+.trade-page-title[data-market] .button {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--text);
+  min-height: clamp(108px, 15dvh, 153px);
+  padding-inline: 5%;
+  display: grid;
+  justify-content: start;
+  justify-items: start;
+  align-content: center;
+  gap: 4px;
+  text-align: start;
+  white-space: normal;
+  border: 0;
+  border-radius: var(--r3);
+  font-size: clamp(1.125rem, 2.2vw, 1.55rem);
+  letter-spacing: -.01em;
+}
+.trade-page-title[data-market] .button:hover { background: var(--raised); }
+.trade-page-title[data-market] .button img {
+  position: absolute;
+  z-index: -1;
+  right: 0;
+  width: 58%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 42%;
+  mask-image: linear-gradient(90deg,transparent,black 36%);
+}
+.trade-page-title[data-market] .button small {
+  color: var(--muted);
+  font-size: clamp(.875rem, 1.7vw, 1rem);
+  font-weight: 400;
+  max-width: 19ch;
+  text-wrap: balance;
+}
+@media (max-width: 430px) {
+  .trade-page-title[data-market] .button img { width: 53%; }
+  .trade-page-title[data-market] .button span { max-width: 15ch; }
+  .trade-page-title[data-market] .button small { max-width: 15ch; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .trade-page-title[data-market] img { transition: scale .55s var(--ease); }
+  .trade-page-title[data-market] button:is(:hover,:focus-visible) img { scale: 1.04; }
+}
+@container (min-width: 600px) {
+  .market-book .market-row { min-height: clamp(64px, 8.1dvh, 84px); }
+  .market-row .market-amount { font-size: 1.25rem; }
+  .market-row :is(.market-side, .market-premium, .market-method) { font-size: 1rem; }
+  .market-method img { width: 20px; height: 20px; }
 }

@@ -32,11 +32,15 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     expect(marketBounds.width).toBe(balanceBounds.width);
     expect(marketBounds.y).toBeGreaterThan(balanceBounds.y+balanceBounds.height);
     if(width===1689){
-      const sidebar=(await page.getByRole("complementary").filter({has:page.getByRole("navigation",{name:"Main navigation"})}).boundingBox())!;
-      const leftGutter=balanceBounds.x-(sidebar.x+sidebar.width);
+      const leftGutter=balanceBounds.x;
       const rightGutter=width-(marketBounds.x+marketBounds.width);
       expect(Math.abs(leftGutter-rightGutter)).toBeLessThanOrEqual(1);
     }
+    const bar=page.getByRole("navigation",{name:"Main navigation"});
+    const barBox=(await bar.boundingBox())!;
+    expect(barBox.y).toBeGreaterThanOrEqual(marketBounds.y+marketBounds.height);
+    expect(barBox.width).toBeGreaterThan(barBox.height);
+    await expect(wallet.getByRole("button",{name:/QR/})).toHaveCount(0);
     await uiCapture(page,`home/${width}`,"empty",true);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
     const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
@@ -51,9 +55,19 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
       range.selectNodeContents(element);
       return range.getBoundingClientRect().toJSON();
     });
-    const artwork = (await picture.boundingBox())!;
+    const artwork = (await picture.locator(".ark-water").boundingBox())!;
     expect(amountText.left).toBeGreaterThan(artwork.x);
     expect(amountText.right).toBeLessThan(artwork.x + artwork.width * .58);
+    await page.emulateMedia({reducedMotion:"no-preference"});
+    const boat=wallet.locator(".ark-water img");
+    await expect.poll(()=>boat.evaluate(image=>(image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await page.mouse.move(0,0);
+    await picture.hover();
+    const movement=()=>picture.evaluate(el=>el.getAnimations({subtree:true}).map(a=>(a as CSSAnimation).animationName));
+    expect(await movement()).toEqual(expect.arrayContaining(["lantern","reflection"]));
+    await page.emulateMedia({reducedMotion:"reduce"});
+    expect(await movement()).not.toContain("lantern");
+    await expect(wallet.getByRole("button",{name:"Receive",exact:true})).toHaveCount(1);
     const send = wallet.getByRole("button",{name:"Send",exact:true});
     const receive = wallet.getByRole("button",{name:"Receive",exact:true});
     const sendOffset = async () => (await send.boundingBox())!.y - (await wallet.boundingBox())!.y;
@@ -78,6 +92,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     // Six movements stay off Home: they belong to Activity's own page.
     await navigate(page,"Activity");
     await page.getByRole("tab",{name:"Wallet payments",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Available balance"})).toHaveCount(0);
     const activity=page.getByRole("region",{name:"Wallet activity"});
     await expect(activity.locator("[data-wallet-activity-id]")).toHaveCount(6);
     await expect(activity.locator('[data-direction="in"] > svg').first()).toHaveCSS("color","rgb(162, 217, 178)");
@@ -270,6 +285,7 @@ test("Home shows the saved balance during a held SDK read and refreshes in place
     await uiCapture(page,"home/loading","resolved",true);
     await navigate(page,"Activity");
     await page.getByRole("tab",{name:"Wallet payments",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Available balance"})).toHaveCount(0);
     const activity=page.getByRole("region",{name:"Wallet activity"});
     await expect(activity.locator("[data-wallet-activity-id]")).toContainText("42,000");
     await expect.poll(()=>page.evaluate(async()=>{

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {classifyCommandError,commandAdmission,commandContention,handoverAdmission} from "./command-admission";
 import {FinancialBusy,FinancialPending,RecoveryFailure,WalletPaymentPending,WalletRefusal} from "./types";
+import {ServiceError} from "../service";
 import type {Trade} from "../protocol";
 
 const trade = {} as Trade; // Only the action affects contention.
@@ -12,6 +13,48 @@ test("trade verification errors keep internal account details out of the message
     Object.assign(new Error("internal detail"),{code:"standing_admission"})]){
     assert.equal(classifyCommandError("1",error,state).error,"Your wallet couldn’t verify this trade. If this continues, check Backup & recovery.");
   }
+});
+
+test("coordinator refusals explain the next step without exposing reply text or authorizing a retry",()=>{
+  const state={status:"unlocked",connected:true} as const;
+  for(const [status,code,expected] of [
+    [409,"publish_unobserved",/verify your deposit on Ark/],
+    [409,"standing_admission",/Backup & recovery/],
+    [409,"writer_unobserved",/confirmed the saved transaction/],
+    [409,"renewal_fee_changed",/Review the renewal again/],
+    [409,"draft_expired",/draft has expired/],
+    [409,"funding_expired",/funding window has closed/],
+    [409,"writer_busy",/other device/],
+    [409,"writer_stale",/Trade access changed/],
+    [409,"writer_expired",/access expired/],
+    [409,"writer_uncertain",/needs confirmation on Ark/],
+    [409,"writer_intent_conflict",/match this request to the saved transaction/],
+    [409,"writer_not_submitted",/Check the saved payment/],
+    [409,"trade_state",/current trade state/],
+    [409,"revision_changed",/latest details/],
+    [400,"trade_terms",/price, fees and timing/],
+    [503,"unavailable",/temporarily unavailable/],
+    [409,"unknown",/coordinator declined/],
+  ] as const){
+    const refusal=new ServiceError(status,code,"Financial trade: private server detail");
+    for(const error of [refusal,new Error(refusal.message,{cause:refusal})]){
+      const reply=classifyCommandError("publish",error,state);
+      assert.match(reply.error,expected);
+      assert.doesNotMatch(reply.error,/private|Financial|could not complete this request/);
+      assert.equal(reply.pending,undefined);
+      assert.equal(reply.publishIssue,undefined);
+    }
+  }
+});
+
+test("a deadline gives a safe next step without claiming whether the request was accepted",()=>{
+  const state={status:"unlocked",connected:true} as const;
+  const error=new DOMException("Financial private detail","TimeoutError");
+  const reply=classifyCommandError("publish",error,state);
+  assert.match(reply.error,/didn’t receive a reply in time. Check progress/);
+  assert.doesNotMatch(reply.error,/private/);
+  assert.equal(reply.pending,undefined);
+  assert.equal(reply.publishIssue,undefined);
 });
 
 test("metadata and reads do not inherit the trade funding gate",()=>{

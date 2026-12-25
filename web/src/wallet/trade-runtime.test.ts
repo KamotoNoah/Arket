@@ -42,7 +42,76 @@ import {ed25519} from "@noble/curves/ed25519.js";
 import {coordinatorRecoveryBytes} from "./coordinator-recovery";
 import {decodeRecovery,type RecoveryBundle} from "./recovery";
 import {sha256} from "@noble/hashes/sha2.js";
-import {commandAdmission} from "./command-admission";
+import {commandAdmission,walletErrorMessage} from "./command-admission";
+
+test("draft expiry retires only a definitively refused funding reservation, never a publication",async()=>{
+  const keys=deriveKeys(newPhrase());
+  for(const [action,status] of [["funding",409],["funding",503],["publish",409]] as const){
+    const id=crypto.randomUUID(),actor=tradeIdentity(keys,id).actor;
+    const command:TradeCommand={trade_id:id,actor,action,expected_revision:"1",command_id:crypto.randomUUID(),
+      network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({operation:"01".repeat(32)})};
+    const signed={command,signature:signTrade(tradeCommandBytes(command),keys,id)};
+    const saved:SavedCommand={id:tradeCommandSlot(command),signed,status:"pending"};
+    const channel=serviceUnit(async()=>Response.json({code:"draft_expired",message:"private detail"},{status}));
+    const owner=tradeCommands(keys,"01".repeat(32),{access:async()=>channel});
+    await assert.rejects(owner.sendReceipt(saved,true),error=>{
+      assert.match(walletErrorMessage(error)??"",status===503?/temporarily unavailable/:/draft has expired/);
+      return true;
+    });
+    const row=await read<SavedCommand>("commands",saved.id);
+    assert.ok(row);
+    assert.deepEqual(row.signed,signed);
+    assert.equal(row.status,action==="funding"&&status===409?"rejected":"pending");
+    if(row.status==="pending")assert.ok(row.transport);
+  }
+});
+
+for(const [action,status,code] of [
+  ["publish",409,"publish_unobserved"],["publish",503,"unavailable"],["funding",503,"unavailable"],
+] as const)test(`${action} checks for a receipt and retries the exact command after ${code}`,async()=>{
+  const keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),actor=tradeIdentity(keys,id).actor;
+  const payload=action==="publish"?{locks:[{role:"maker_bond",txid:"01".repeat(32),vout:0}]}:{operation:"01".repeat(32)};
+  const command:TradeCommand={trade_id:id,actor,action,expected_revision:"2",command_id:crypto.randomUUID(),
+    network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify(payload)};
+  const signed={command,signature:signTrade(tradeCommandBytes(command),keys,id)};
+  const saved:SavedCommand={id:tradeCommandSlot(command),signed,status:"pending"};
+  const receipt={command_id:command.command_id,trade:{id,state:action==="publish"?"listed":"draft",revision:"3"}};
+  const attempts:string[]=[];
+  let lookups=0;
+  const channel=serviceUnit(async(operation,options)=>{
+    if(operation==="receipt"){
+      lookups++;
+      return lookups===1?Response.json({code:"unavailable"},{status:503}):Response.json({code:"not_found"},{status:404});
+    }
+    assert.equal(operation,"command");
+    assert.deepEqual(JSON.parse(options.body as string),signed);
+    return attempts.at(-1)===attempts[0]
+      ?Response.json({code,message:"private observation error"},{status})
+      :Response.json(receipt);
+  });
+  const send=channel.send.bind(channel);
+  channel.send=async attempt=>{
+    if(attempt.request.operation==="command")attempts.push(attempt.request.id);
+    return send(attempt);
+  };
+  const owner=tradeCommands(keys,"01".repeat(32),{access:async()=>channel});
+  await assert.rejects(owner.sendReceipt(saved,true),error=>{
+    assert.match(walletErrorMessage(error)??"",status===409?/verify your deposit on Ark/:/temporarily unavailable/);
+    return true;
+  });
+  const retry=await read<SavedCommand>("commands",saved.id);
+  assert.ok(retry);
+  assert.deepEqual(retry.signed,signed);
+  assert.equal(retry.status,"pending");
+  assert.equal(retry.transport,undefined);
+  await assert.rejects(owner.sendReceipt(retry),{status:503});
+  assert.equal(attempts.length,1,"a failed receipt check must not trigger another command");
+  assert.deepEqual(await owner.sendReceipt(retry),receipt);
+  assert.equal(lookups,2);
+  assert.equal(attempts.length,2);
+  assert.notEqual(attempts[0],attempts[1]);
+  assert.equal((await read<SavedCommand>("commands",saved.id))?.status,"done");
+});
 
 test("saved match renews transport only after an authenticated funding refusal",async t=>{
  const f=await earlyCancelFixture("buyer","buyer");
@@ -854,20 +923,25 @@ test("a session change before direct receipt transaction admission leaves its ex
  }finally{f.close();}
 });
 
-for(const mode of ["definitive refusal","lost result"] as const)
+for(const mode of ["definitive refusal","lost result","unavailable","lost then receipt unavailable"] as const)
 test(`resume retry preserves its command and scopes transport refresh: ${mode}`,async()=>{
  const f=await tradeCryptoFixture("seller"),member=f.sellerMember,keys=f.seller;
  const d={...f.data,taker:undefined,takerConsent:undefined,locks:f.data.locks.filter(lock=>lock.role==="maker_bond")};
  const trade={...f.trade,state:"paused" as const,taker:undefined,details:JSON.stringify(d)};
  await writeMember(member);
- let available=false;
+ let available=false,lookups=0;
  const bodies:string[]=[],ids:string[]=[],retained=new Map<string,Awaited<ReturnType<ReturnType<typeof serviceUnit>["send"]>>>();
  const channel=serviceUnit(async operation=>{
   if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
   if(operation==="authorize")return new Response(null,{status:204});
   if(operation==="trade")return Response.json(trade);
-  if(operation==="receipt")return Response.json({code:"not_found"},{status:404});
-  if(!available&&mode==="lost result")throw new TypeError("Lost resume result");
+  if(operation==="receipt"){
+   lookups++;
+   if(!available&&mode==="lost then receipt unavailable")return Response.json({code:"unavailable"},{status:503});
+   return Response.json({code:"not_found"},{status:404});
+  }
+  if(!available&&mode==="unavailable")return Response.json({code:"unavailable"},{status:503});
+  if(!available&&mode.startsWith("lost"))throw new TypeError("Lost resume result");
   return available?Response.json({command_id:"fixture",trade:{...trade,state:"listed",revision:"6"}}):Response.json({code:"trade_state",message:"Exact funding is not currently available."},{status:409});
  });
  const send=channel.send.bind(channel);
@@ -881,12 +955,16 @@ test(`resume retry preserves its command and scopes transport refresh: ${mode}`,
  };
  try{
   const commands=tradeCommands(keys,"01".repeat(32),{access:async()=>channel});
-  if(mode==="lost result")await assert.rejects(commands.availability(trade,"resume"),/Lost resume result/);
+  if(mode.startsWith("lost"))await assert.rejects(commands.availability(trade,"resume"),/Lost resume result/);
+  else if(mode==="unavailable")await assert.rejects(commands.availability(trade,"resume"),{status:503});
   else{const refused=await commands.availability(trade,"resume");assert.equal(refused.trade?.state,"paused");assert.ok(refused.availabilityFailure);}
+  if(mode==="lost then receipt unavailable")await assert.rejects(commands.availability(trade,"resume"),{status:503});
+  const before=lookups;
   available=true;
   const resumed=await commands.availability(trade,"resume");assert.equal(resumed.trade?.state,"listed");
   assert.equal(bodies.length,2);assert.equal(bodies[0],bodies[1]);
-  if(mode==="lost result")assert.equal(ids[0],ids[1]);else assert.notEqual(ids[0],ids[1]);
+  if(mode==="unavailable")assert.equal(lookups,before+1);
+  if(mode.startsWith("lost"))assert.equal(ids[0],ids[1]);else assert.notEqual(ids[0],ids[1]);
  }finally{f.close();}
 });
 

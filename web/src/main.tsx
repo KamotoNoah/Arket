@@ -49,16 +49,17 @@ import {currentFunding,type FundingRequest} from "./trade/funding-request";
 import {AppHeader} from "./ui/AppHeader";
 import "./ui/session.css";
 
-// Only a direct activation gets feedback, including another tap on the same tab.
+// Keep the label and hit area still while the new icon settles.
 function animateNavIcon(button: HTMLButtonElement) {
   const icon = button.querySelector("svg");
-  if (!icon || window.matchMedia("(prefers-reduced-motion: reduce)").matches || icon.getAnimations().length) return;
-  icon.animate?.([
-    { transform: "none", easing: "ease-out" },
-    { transform: "translateY(-1px) rotate(-6deg)", offset: .32, easing: "ease-in-out" },
-    { transform: "rotate(3deg)", offset: .68, easing: "ease-in-out" },
+  const previous = button.parentElement?.querySelector("[aria-current]");
+  if (!icon || previous === button || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const direction = previous && previous.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_PRECEDING ? 1 : -1;
+  icon.animate([
+    { transform: `translate(${direction * 4}px, 1px) scale(.94)` },
+    { transform: `translate(${-direction * .6}px, -.5px) scale(1.035)`, offset: .64 },
     { transform: "none" },
-  ], { duration: 240 });
+  ], { duration: 260, easing: "cubic-bezier(.22,.69,.28,1)" });
 }
 
 export default function Session({identity,online,hideHomeAmounts,onToggleAmounts,dismissRestore}:{
@@ -450,6 +451,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
             view={route === "Home"?"wallet":route === "Settings"?"settings":undefined}
             topUp={receivingForTrade} onTopUp={setFunding}
             settingsSection={settingsSection} onSettings={openSettingsScreen}
+            onBrowse={()=>{setMarketFilter(defaultMarketFilter);setPage("Market");}}
             onMarket={direction => {setMarketFilter(filter=>({...filter,direction}));setPage("Market");}}
             onCreateOffer={openOffer} draftPending={!!creating}
             priorities={market.priorities}
@@ -462,17 +464,19 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
           />
         </div>
         <div hidden={route !== "Market" && route !== "Trades" && route !== "Activity" && route!=="Home"}>
-          <header className="page-title trade-page-title" hidden={route!=="Market"&&!(tradesRoute&&!showTrade)}>
+          <header className="page-title trade-page-title" data-market={route==="Market"||undefined} hidden={route!=="Market"&&!(tradesRoute&&!showTrade)}>
             <div>
               <h1>{tradesRoute?"Your trades":"Buy & sell Bitcoin"}</h1>
             </div>
             {(route === "Market"||tradesRoute&&!showTrade) && (
               <Button
                 variant={route==="Market"&&!creating?"secondary":"primary"}
+                aria-label={creating?"Open pending offer":"Create offer"}
                 onClick={openOffer}
               >
-                <Plus aria-hidden="true" />
-                {creating?"Open pending offer":"Create offer"}
+                {route==="Market" && <img src="/assets/help/market-ark.webp" alt=""/>}
+                <span><Plus aria-hidden="true" />{creating?"Open pending offer":"Create offer"}</span>
+                {route==="Market" && <small>{creating?"Review your draft":"Set your price and terms"}</small>}
               </Button>
             )}
           </header>
