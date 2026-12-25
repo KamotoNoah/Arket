@@ -42,8 +42,12 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build -- --outDir "$PWD/dist/web"
           grep -rq -- "$ONION" "$PWD/dist/web/assets/"
-          ( cd server && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$OLDPWD/dist/arket-${NETWORK}-linux-amd64" ./cmd/arket )
+          tags=""; [ "$NETWORK" = mainnet ] && tags="-tags arket_mainnet"
+          ( cd server && CGO_ENABLED=0 go build $tags -buildvcs=false -trimpath \
+              -ldflags "-s -w -X main.packagedDescriptor=$(printf %s "$ARKET_WEB_RELEASE" | base64 -w0)" \
+              -o "$OLDPWD/dist/arket-${NETWORK}-linux-amd64" ./cmd/arket )
           ./dist/arket-${NETWORK}-linux-amd64 -h 2>&1 | grep -q -- -onion-relays
+          ./dist/arket-${NETWORK}-linux-amd64 -h 2>&1 | grep -q -- "default \"$SITE,$ONION\""
           tar -czf "dist/${NETWORK}-web.tar.gz" -C "$PWD/dist/web" .
           sha256sum dist/*.tar.gz dist/arket-*-linux-amd64 > "dist/SHA256SUMS-${NETWORK}.txt"
       - name: Publish to the release
