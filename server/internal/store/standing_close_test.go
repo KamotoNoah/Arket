@@ -52,6 +52,14 @@ func TestStandingWindowCloseReceipt(t *testing.T) {
 		}
 		return []byte{0xcd}, nil
 	}
+	stale := claim
+	stale.Payload = `{"count":1,"blinded":"ab","standingRevision":"0"}`
+	refused, err := s.Standing(ctx, stale, proof, archive, sign)
+	must(err)
+	if refused.Status != 409 || calls != 0 {
+		t.Fatalf("stale claim reached issuer: status %d, calls %d", refused.Status, calls)
+	}
+	claim.Payload = `{"count":1,"blinded":"ab","standingRevision":"1"}`
 	failed, err := s.Standing(ctx, claim, proof, archive, sign)
 	must(err)
 	if failed.Status != 409 {

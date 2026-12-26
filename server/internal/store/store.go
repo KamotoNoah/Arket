@@ -86,14 +86,22 @@ func (s *Store) InitializeSchema(ctx context.Context) error {
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186201)`); err != nil {
 		return err
 	}
-	// Initialize all required tables and indexes in one transaction. Opening
-	// an existing store checks the schema without modifying financial tables.
-	var initialized bool
-	if err = tx.QueryRow(ctx, `SELECT to_regclass('arket_v1.trades') IS NOT NULL`).Scan(&initialized); err != nil {
+	// Avoid taking a DDL lock when the private window counters already exist.
+	var initialized, counters bool
+	if err = tx.QueryRow(ctx, `SELECT to_regclass('arket_v1.trades') IS NOT NULL,
+ (SELECT count(*)=2 FROM pg_attribute WHERE attrelid=to_regclass('arket_v1.standing_windows')
+  AND attname IN ('extra','forfeited') AND NOT attisdropped)`).Scan(&initialized, &counters); err != nil {
 		return err
 	}
 	if !initialized {
 		if _, err = tx.Exec(ctx, schema); err != nil {
+			return err
+		}
+	} else if !counters {
+		// Keep existing pass counts and start tracking additional points from here.
+		if _, err = tx.Exec(ctx, `ALTER TABLE arket_v1.standing_windows
+ ADD COLUMN IF NOT EXISTS extra bigint NOT NULL DEFAULT 0 CHECK (extra >= 0),
+ ADD COLUMN IF NOT EXISTS forfeited boolean NOT NULL DEFAULT false`); err != nil {
 			return err
 		}
 	}
@@ -123,7 +131,7 @@ SELECT key,device,fence,expires_at FROM arket_v1.wallet_writers LIMIT 0;
 SELECT key,command_id,digest,status,result FROM arket_v1.writer_commands LIMIT 0;
 SELECT key,operation_id,phase,digest,completed,effect_started,effect_result,effect_timing,input_points,account_key FROM arket_v1.writer_operations LIMIT 0;
 SELECT serial FROM arket_v1.standing_spent LIMIT 0;
-SELECT window_key,count,revision,closed,close_actor,close_command,close_account,close_archive FROM arket_v1.standing_windows LIMIT 0;
+SELECT window_key,count,extra,forfeited,revision,closed,close_actor,close_command,close_account,close_archive FROM arket_v1.standing_windows LIMIT 0;
 SELECT trade_id,actor,window_key,operation,writer_key,outcome FROM arket_v1.standing_window_trades LIMIT 0`)
 	if err != nil {
 		return fmt.Errorf("coordinator schema is incomplete: %w", err)

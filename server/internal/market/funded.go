@@ -364,6 +364,7 @@ type TradePayload struct {
 	Cipher           string                   `json:"cipher,omitempty"`
 	Commitment       string                   `json:"commitment,omitempty"`
 	Standing         *StandingWindowEnvelope  `json:"standing,omitempty"`
+	StandingRevision *string                  `json:"standingRevision,omitempty"`
 	Count            int                      `json:"count,omitempty"`
 	Blinded          string                   `json:"blinded,omitempty"`
 

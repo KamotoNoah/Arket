@@ -13,8 +13,9 @@ export type StandingPass = { count: number; serial: string; signature: string };
 export type StandingKeys = Array<Record<string, unknown>>;
 type StandingTier = "New" | "Established" | "Veteran";
 
+export const veteranThreshold = 10;
 export function standingTier(count: number): StandingTier {
-  if (count >= 10) return "Veteran";
+  if (count >= veteranThreshold) return "Veteran";
   if (count >= 3) return "Established";
   return "New";
 }

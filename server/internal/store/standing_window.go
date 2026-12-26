@@ -72,7 +72,13 @@ func finishStandingWindowTrade(ctx context.Context, tx pgx.Tx, key, trade, actor
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE arket_v1.standing_windows SET revision=revision+1,count=CASE WHEN $2=-1 THEN 0 WHEN $2=1 THEN LEAST(count+1,$3) ELSE count END WHERE window_key=$1`, key, outcome, market.StandingKeyCount)
+	// Only the pass count selects an issuer. Extra points belong to this
+	// window alone. A loss also invalidates any carry held by the wallet.
+	_, err = tx.Exec(ctx, `UPDATE arket_v1.standing_windows SET revision=revision+1,
+ count=CASE WHEN $2=-1 THEN 0 WHEN $2=1 THEN LEAST(count+1,$3) ELSE count END,
+ extra=CASE WHEN $2=-1 THEN 0 WHEN $2=1 AND count=$3 THEN extra+1 ELSE extra END,
+ forfeited=forfeited OR $2=-1
+ WHERE window_key=$1`, key, outcome, market.StandingKeyCount)
 	return err
 }
 
@@ -199,11 +205,13 @@ type StandingClosure struct {
 }
 
 type StandingWindowStatus struct {
-	Closure  *StandingClosure `json:"closure,omitempty"`
-	Count    int              `json:"count"`
-	Revision string           `json:"revision"`
-	Ready    bool             `json:"ready"`
-	Closed   bool             `json:"closed"`
+	Closure   *StandingClosure `json:"closure,omitempty"`
+	Count     int              `json:"count"`
+	Extra     int64            `json:"extra"`
+	Forfeited bool             `json:"forfeited,omitempty"`
+	Revision  string           `json:"revision"`
+	Ready     bool             `json:"ready"`
+	Closed    bool             `json:"closed"`
 }
 
 // Only the granted trade persona can project its own standing window. This
@@ -215,13 +223,13 @@ func (s *Store) StandingStatus(ctx context.Context, trade, actor, key string) (*
 func (s *Store) standingStatus(ctx context.Context, trade, actor, key string, reconcile bool) (*StandingWindowStatus, error) {
 	var v StandingWindowStatus
 	var archive, receipt []byte
-	err := s.Pool.QueryRow(ctx, `SELECT w.count,w.revision::text,w.closed,
+	err := s.Pool.QueryRow(ctx, `SELECT w.count,w.extra,w.forfeited,w.revision::text,w.closed,
  NOT EXISTS(SELECT 1 FROM arket_v1.standing_window_trades p WHERE p.window_key=w.window_key AND p.outcome IS NULL), r.result,c.result
 FROM (SELECT trade_id,actor,window_key FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2 AND window_key=$3
  UNION SELECT trade_id,maker,standing_window FROM arket_v1.offer_cycles WHERE trade_id=$1 AND maker=$2 AND standing_window=$3) m JOIN arket_v1.standing_windows w USING(window_key)
 LEFT JOIN arket_v1.commands r ON r.actor=w.close_account AND r.command_id=w.close_archive AND r.status=202
 LEFT JOIN arket_v1.commands c ON c.actor=w.close_actor AND c.command_id=w.close_command AND c.status=200
-WHERE m.trade_id=$1 AND m.actor=$2 AND m.window_key=$3`, trade, actor, key).Scan(&v.Count, &v.Revision, &v.Closed, &v.Ready, &archive, &receipt)
+WHERE m.trade_id=$1 AND m.actor=$2 AND m.window_key=$3`, trade, actor, key).Scan(&v.Count, &v.Extra, &v.Forfeited, &v.Revision, &v.Closed, &v.Ready, &archive, &receipt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -259,8 +267,9 @@ WHERE m.trade_id=$1 AND m.actor=$2 AND m.window_key=$3`, trade, actor, key).Scan
 }
 
 // Mark a quiescent window closed only in the transaction that issues and
-// stores the exact blind-pass receipt. A stale count cannot close the window.
-func closeStandingWindow(ctx context.Context, tx pgx.Tx, key string, expectedCount int) error {
+// stores the exact blind-pass receipt. A later outcome can leave the pass
+// count unchanged. Check the revision too when the claim includes it.
+func closeStandingWindow(ctx context.Context, tx pgx.Tx, key string, expectedCount int, expectedRevision *string) error {
 	count, closed, err := lockStandingWindow(ctx, tx, key)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (closed || count != expectedCount) {
 		return errStandingWindow
@@ -268,7 +277,9 @@ func closeStandingWindow(ctx context.Context, tx pgx.Tx, key string, expectedCou
 	if err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE arket_v1.standing_windows SET closed=true WHERE window_key=$1 AND NOT EXISTS (SELECT 1 FROM arket_v1.standing_window_trades WHERE window_key=$1 AND outcome IS NULL)`, key)
+	tag, err := tx.Exec(ctx, `UPDATE arket_v1.standing_windows SET closed=true
+ WHERE window_key=$1 AND ($2::text IS NULL OR revision::text=$2)
+ AND NOT EXISTS (SELECT 1 FROM arket_v1.standing_window_trades WHERE window_key=$1 AND outcome IS NULL)`, key, expectedRevision)
 	if err == nil && tag.RowsAffected() != 1 {
 		return errStandingWindow
 	}

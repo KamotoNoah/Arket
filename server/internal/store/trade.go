@@ -718,7 +718,7 @@ func (s *Store) Standing(ctx context.Context, c wire.TradeCommand, proof market.
 	if !belongs || proof.Purpose != "close" {
 		return result(403, wire.Failure{Code: "standing_participant", Message: "This trade cannot close the shared reputation update."}), nil
 	}
-	if err := closeStandingWindow(ctx, tx, proof.Key, p.Count); err != nil {
+	if err := closeStandingWindow(ctx, tx, proof.Key, p.Count, p.StandingRevision); err != nil {
 		if errors.Is(err, errStandingWindow) {
 			return result(409, wire.Failure{Code: "standing_changed", Message: "The reputation update is not ready or its score changed."}), nil
 		}

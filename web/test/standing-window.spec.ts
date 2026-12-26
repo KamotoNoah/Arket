@@ -118,7 +118,7 @@ test("two matched trades reconcile one maker reputation without another admissio
   await expect(reputation.locator("summary")).toBeVisible();
   await expect(reputation.locator(".disclosure-content")).toBeHidden();
   await reputation.locator("summary").click();
-  await expect(reputation.getByText("New · 2/10",{exact:true})).toBeVisible();
+  await expect(reputation.getByText("New · 2 points",{exact:true})).toBeVisible();
   await expect(reputation).toContainText("This score is experimental. Arket doesn’t currently use it for trading.");
   await navigate(maker,"Home");
   await expect(reputation).toHaveCount(0);

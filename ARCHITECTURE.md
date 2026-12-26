@@ -1342,10 +1342,13 @@ and [the wallet's verification](web/src/trade/model.ts).
 Standing concurrency uses a temporary `standing_window` (`server/internal/market/standing_window.go`,
 `server/internal/store/standing_window.go`, `web/src/wallet/standing-window.ts`). One
 window shares an account's admitted standing (`New` or blind-signed RFC 9474 RSABSSA pass)
-across overlapping trades without an account-wide identifier or parallel passes: verified
-completion increments once (capped at 10), forfeiture resets to zero and neutral outcomes
-preserve the count. When no admitted participation remains outstanding, the window closes
-atomically with the replacement blind-pass receipt.
+across overlapping trades without an account-wide identifier or parallel passes.
+Each verified completion adds one point, forfeiture resets the score to zero and neutral
+outcomes preserve it. The signed pass proves up to Veteran at ten points. The coordinator
+reports additional points earned in the current window and whether a forfeiture occurred.
+The wallet carries the running total in its encrypted checkpoint. It never presents the
+extra points to a new window. Closing checks the observed revision so a late outcome
+cannot be missed when the tier stays the same.
 
 Each funding operation has its own standing record. Only one operation per
 trade and participant can remain open. Authorizing a losing take’s return
@@ -1359,9 +1362,7 @@ The standing window then owns a limit of five automatic retries for that request
 in a wallet session. The worker schedules the timers. Refreshing the displayed
 tier never resets the limit. Explicit retry or reopening can resume the saved claim.
 
-**Accepted tradeoff:** the coordinator can link trades admitted to the same temporary
-window while that window remains open; other traders see only the standing tier and
-distinct trade personas.
+Other traders see only the standing tier and distinct trade personas.
 
 ### Sufficient confirmation and background progress
 

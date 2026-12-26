@@ -2,7 +2,7 @@ import {ed25519} from "@noble/curves/ed25519.js";
 import {encrypt,getConversationKey} from "nostr-tools/nip44";
 import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
 import {COORDINATOR,NETWORK,hex} from "../protocol";
-import {blindStanding,finalizeStanding,standingTier,verifyStanding,type StandingPass,type StandingKeys,type StandingBlind} from "../trade/standing";
+import {blindStanding,finalizeStanding,standingTier,verifyStanding,veteranThreshold,type StandingPass,type StandingKeys,type StandingBlind} from "../trade/standing";
 import type {Receipt} from "../protocol";
 
 export class StandingClosurePending extends Error {
@@ -15,14 +15,30 @@ export type StandingWindowEnvelope={sender:string;box:string};
 export function validStandingEnvelope(value:StandingWindowEnvelope|undefined){
   return typeof value?.sender==="string"&&/^[a-f0-9]{64}$/.test(value.sender)&&typeof value.box==="string"&&value.box.length>0;
 }
-type WindowClaim={count:number;blinded:string;standing:StandingWindowEnvelope};
-export type WindowStatus={count:number;revision:string;ready:boolean;closed:boolean;closure?:{
+type WindowClaim={count:number;blinded:string;standing:StandingWindowEnvelope;standingRevision?:string};
+export type WindowStatus={count:number;extra?:number;forfeited?:boolean;revision:string;ready:boolean;closed:boolean;closure?:{
   archive:import("./coordinator-recovery").StoredCoordinatorRecovery;command:string;count:number;signature?:string;
 }};
-export type StandingWindowState={pass?:StandingPass;window?:{
-  secret:number[];count:number;opened:boolean;revision?:string;
+// Points above Veteran stay in the encrypted checkpoint, outside the pass.
+// The outer value is fixed on entry. The window holds the latest running total
+// above Veteran so repeated observations never add the same points twice.
+export type StandingWindowState={pass?:StandingPass;extra?:number;window?:{
+  secret:number[];count:number;extra?:number;opened:boolean;revision?:string;
   closing?:{trade:string;payload:WindowClaim;blind?:StandingBlind};
 }};
+
+function validExtra(extra:number,count:number){
+  return Number.isSafeInteger(extra)&&extra>=0&&extra<=Number.MAX_SAFE_INTEGER-veteranThreshold&&
+    (extra===0||count===veteranThreshold);
+}
+
+function observedExtra(state:StandingWindowState,status:WindowStatus){
+  const earned=status.extra??0;
+  const carried=status.forfeited||status.count<veteranThreshold?0:state.extra??0;
+  if(!validExtra(earned,status.count)||earned>Number(status.revision)||!validExtra(carried+earned,status.count)||
+      status.forfeited!==undefined&&typeof status.forfeited!=="boolean")throw new Error("Invalid reputation observation.");
+  return carried+earned||undefined;
+}
 
 // The signed offer or take may be shown to the other trader. Use a fresh
 // outer sender per proof so that consent does not reveal the standing key.
@@ -62,7 +78,9 @@ export function standingWindowState(options:{
     try{return sealStandingWindow(bytes,service,intent,trade,actor);}
     finally{bytes.fill(0);}
   };
-  async function saveReplacement(closing:NonNullable<NonNullable<StandingWindowState["window"]>["closing"]>,grant:Receipt["standing"]){
+  async function saveReplacement(window:NonNullable<StandingWindowState["window"]>,grant:Receipt["standing"]){
+    const {closing,extra}=window;
+    if(!closing||!validExtra(extra??0,closing.payload.count))throw new Error("Invalid reputation checkpoint.");
     const count=closing.payload.count;
     if(count===0){
       if(grant)throw new Error("Unexpected replacement reputation pass.");
@@ -70,7 +88,7 @@ export function standingWindowState(options:{
     }
     if(!closing.blind||!grant||grant.count!==count)throw new Error("The saved reputation receipt has no matching replacement pass.");
     const pass=await finalizeStanding(options.issuer,count,closing.blind,grant.signature);
-    await options.write({pass});
+    await options.write({pass,...(extra?{extra}:{})});
   }
   return {
     async admit(trade:string,actor:string){
@@ -79,7 +97,7 @@ export function standingWindowState(options:{
         const state=await options.read()??{};
         if(!state.window){
           if(state.pass&&!await verifyStanding(options.issuer,state.pass))throw new Error("The saved reputation pass does not verify.");
-          state.window={secret:Array.from(crypto.getRandomValues(new Uint8Array(32))),count:state.pass?.count??0,opened:false};
+          state.window={secret:Array.from(crypto.getRandomValues(new Uint8Array(32))),count:state.pass?.count??0,extra:state.extra,opened:false};
           await options.write(state);
         }
         const w=state.window;
@@ -105,11 +123,14 @@ export function standingWindowState(options:{
         if(w.revision!==undefined&&BigInt(status.revision)<BigInt(w.revision))return;
         if(!status.ready&&w.opened&&w.revision===status.revision&&w.count===status.count)return;
         // A delayed reply must not overwrite a later committed outcome.
+        w.extra=observedExtra(state,status);
         w.opened=true;w.count=status.count;w.revision=status.revision;
         state.pass=undefined;
         if(status.ready){
           const blind=status.count?await blindStanding(options.issuer,status.count):undefined;
-          w.closing={trade,payload:{count:status.count,blinded:blind?.blinded??"",standing:envelope(w.secret,service,{purpose:"close"},trade,actor)},blind};
+          // Another completion can change the points while the pass stays Veteran.
+          const revision=status.extra===undefined?{}:{standingRevision:status.revision};
+          w.closing={trade,payload:{count:status.count,...revision,blinded:blind?.blinded??"",standing:envelope(w.secret,service,{purpose:"close"},trade,actor)},blind};
         }
         await options.write(state);
         return w.closing;
@@ -127,14 +148,14 @@ export function standingWindowState(options:{
       if(!closing||closing.trade!==trade||receipt.trade.id!==trade)throw new Error("The saved reputation receipt belongs to another trade.");
       // A zero-count receipt has no blind signature to distinguish offer cycles.
       if(closing.payload.standing.box!==payload.standing.box)throw new Error("The saved reputation receipt belongs to another claim.");
-      await saveReplacement(closing,receipt.standing);
+      await saveReplacement(w,receipt.standing);
     });},
     recoverClosure(generation:string,checkpoint:StandingWindowState,grant:Receipt["standing"]){return ordered(async()=>{
       const w=(await options.read())?.window,archived=checkpoint.window;
       if(!w||hex(ed25519.getPublicKey(Uint8Array.from(w.secret)))!==generation)return;
       if(!archived?.closing||hex(ed25519.getPublicKey(Uint8Array.from(archived.secret)))!==generation)
         throw new Error("The replacement belongs to a different reputation record.");
-      await saveReplacement(archived.closing,grant);
+      await saveReplacement(archived,grant);
     });},
     recoverAdmission(expected:StandingWindowState,source:StandingWindowState,status:WindowStatus){return ordered(async()=>{
       const current=await options.read();
@@ -145,10 +166,11 @@ export function standingWindowState(options:{
           !/^\d{1,19}$/.test(status.revision))throw new Error("Invalid reputation observation.");
       if(status.closed){
         if(!window.closing||!status.closure||window.closing.payload.count!==status.count)throw new Error("The saved reputation receipt is missing.");
-        await saveReplacement(window.closing,status.closure.signature?{count:status.count,signature:status.closure.signature}:undefined);
+        await saveReplacement(window,status.closure.signature?{count:status.count,signature:status.closure.signature}:undefined);
       }else{
         if(current?.window?.opened&&current.window.secret.every((byte,i)=>byte===window.secret[i]))return false;
-        await options.write({window:{secret:window.secret,count:status.count,revision:status.revision,opened:true}});
+        await options.write({extra:source.extra,window:{secret:window.secret,count:status.count,
+          extra:observedExtra(source,status),revision:status.revision,opened:true}});
       }
       return true;
     });},
@@ -162,7 +184,8 @@ export function standingWindowState(options:{
     restore(checkpoint:StandingWindowState){return ordered(async()=>{
       const incoming=checkpoint.window;
       if(!incoming||!Array.isArray(incoming.secret)||incoming.secret.length!==32||incoming.secret.some(n=>!Number.isInteger(n)||n<0||n>255)||
-          !Number.isInteger(incoming.count)||incoming.count<0||incoming.count>options.issuer.length)
+          !Number.isInteger(incoming.count)||incoming.count<0||incoming.count>options.issuer.length||
+          !validExtra(incoming.extra??0,incoming.count)||!validExtra(checkpoint.extra??0,veteranThreshold))
         throw new Error("Saved reputation recovery is invalid.");
       if(checkpoint.pass&&!await verifyStanding(options.issuer,checkpoint.pass))throw new Error("Saved reputation pass does not verify.");
       const current=await options.read();
@@ -196,7 +219,8 @@ export function standingWindowState(options:{
     resumeRetries(){attempts=readFailures=0;},
     async projection(){
       const state=await options.read(),count=state?.window?.count??state?.pass?.count??0;
-      return {count,tier:standingTier(count)};
+      const extra=state?.window?state.window.extra:state?.extra;
+      return {count:count+(extra??0),tier:standingTier(count)};
     },
   };
 }

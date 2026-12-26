@@ -69,7 +69,7 @@ func TestStandingWindowAccounting(t *testing.T) {
 	admit("standing-test-a", 4)
 	admit("standing-test-b", 4)
 	admit("standing-test-b", 4) // repeated admission cannot add another obligation
-	refused(closeStandingWindow(ctx, tx, key, 4))
+	refused(closeStandingWindow(ctx, tx, key, 4, nil))
 	must(finishStandingWindowTrade(ctx, tx, key, "standing-test-a", actor, standingForfeit))
 	admit("standing-test-c", 0)
 	completed := wire.Trade{Id: "standing-test-b", Maker: actor, State: "completed"}
@@ -80,11 +80,58 @@ func TestStandingWindowAccounting(t *testing.T) {
 	withdrawn := wire.Trade{Id: "standing-test-c", Maker: actor, State: "withdrawn"}
 	market.PutDetails(&withdrawn, market.TradeDetails{})
 	must(applyStandingWindowOutcomes(ctx, tx, withdrawn))
-	refused(closeStandingWindow(ctx, tx, key, 0))
-	refused(closeStandingWindow(ctx, tx, key, 2))
-	must(closeStandingWindow(ctx, tx, key, 1))
+	refused(closeStandingWindow(ctx, tx, key, 0, nil))
+	refused(closeStandingWindow(ctx, tx, key, 2, nil))
+	must(closeStandingWindow(ctx, tx, key, 1, nil))
 	_, err = admitStandingWindowTrade(ctx, tx, key, "standing-test-c", actor, "fixture-operation", "fixture-writer")
 	refused(err)
+}
+
+func TestStandingWindowPrivatePoints(t *testing.T) {
+	s := standingTestStore(t)
+	ctx := t.Context()
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := strings.Repeat("d", 64)
+	const trade, actor = "standing-points", "fixture-buyer"
+	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture)
+VALUES ($1,'draft','buyer',$2,15000,'EUR',1000,$3,true)`, trade, actor, market.PolicyID)
+	must(err)
+	must(openStandingWindow(ctx, tx, key, 9))
+	finish := func(operation string, outcome standingOutcome, want StandingWindowStatus) {
+		t.Helper()
+		_, err := admitStandingWindowTrade(ctx, tx, key, trade, actor, operation, "writer")
+		must(err)
+		must(finishStandingWindowTrade(ctx, tx, key, trade, actor, outcome))
+		must(finishStandingWindowTrade(ctx, tx, key, trade, actor, outcome)) // replay
+		var got StandingWindowStatus
+		must(tx.QueryRow(ctx, `SELECT count,extra,forfeited,revision::text FROM arket_v1.standing_windows WHERE window_key=$1`, key).
+			Scan(&got.Count, &got.Extra, &got.Forfeited, &got.Revision))
+		if got != want {
+			t.Fatalf("%s: got %+v, want %+v", operation, got, want)
+		}
+	}
+	finish("tenth", standingEarn, StandingWindowStatus{Count: 10, Revision: "1"})
+	finish("eleventh", standingEarn, StandingWindowStatus{Count: 10, Extra: 1, Revision: "2"})
+	stale := "1"
+	if err := closeStandingWindow(ctx, tx, key, 10, &stale); !errors.Is(err, errStandingWindow) {
+		t.Fatalf("stale claim at the same pass count: %v", err)
+	}
+	finish("returned", standingPreserve, StandingWindowStatus{Count: 10, Extra: 1, Revision: "3"})
+	finish("twelfth", standingEarn, StandingWindowStatus{Count: 10, Extra: 2, Revision: "4"})
+	finish("loss", standingForfeit, StandingWindowStatus{Forfeited: true, Revision: "5"})
+	finish("new win", standingEarn, StandingWindowStatus{Count: 1, Forfeited: true, Revision: "6"})
+	current := "6"
+	must(closeStandingWindow(ctx, tx, key, 1, &current))
 }
 
 func TestStandingWindowRetakeAfterReturn(t *testing.T) {
@@ -128,12 +175,12 @@ VALUES ($1,'listed','buyer','maker',15000,'EUR',1000,$2,true)`, trade, market.Po
 	admit(first, "retry", "other-writer", errStandingWindow)
 	admit(first, "returned", writer, errStandingWindow)
 	must(finishStandingWindowTrade(ctx, tx, first, trade, actor, standingPreserve))
-	must(closeStandingWindow(ctx, tx, first, 4))
+	must(closeStandingWindow(ctx, tx, first, 4, nil))
 
 	admit(next, "fresh", writer, nil)
 	admit(next, "fresh", writer, nil)
 	must(finishStandingWindowTrade(ctx, tx, next, trade, actor, standingEarn))
-	must(closeStandingWindow(ctx, tx, next, 5))
+	must(closeStandingWindow(ctx, tx, next, 5, nil))
 	var preserved, earned int
 	must(tx.QueryRow(ctx, `SELECT
  count(*) FILTER (WHERE window_key=$3 AND outcome=0 AND operation IN ('returned','retry')),
@@ -170,7 +217,7 @@ func TestStandingWindowJoinAndCloseRace(t *testing.T) {
 	}()
 	go func() {
 		<-start
-		closeWindow <- pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error { return closeStandingWindow(ctx, tx, key, 3) })
+		closeWindow <- pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error { return closeStandingWindow(ctx, tx, key, 3, nil) })
 	}()
 	close(start)
 	joined, closed := <-join, <-closeWindow

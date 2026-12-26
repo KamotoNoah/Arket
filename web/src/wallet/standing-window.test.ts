@@ -46,6 +46,51 @@ test("overlapping admissions reuse one private key and a lost close reply recove
  assert.equal(next.initial.count,1);
 });
 
+test("Veteran points survive retries, closing, restore and a fresh window without entering a pass",async()=>{
+ const suite=RSABSSA.SHA384.PSS.Randomized();
+ const {publicKey,privateKey}=await suite.generateKey({modulusLength:2048,publicExponent:new Uint8Array([1,0,1])});
+ const issuer=Array(10).fill({...await crypto.subtle.exportKey("jwk",publicKey)});
+ let saved:StandingWindowState|undefined;
+ const owner=()=>standingWindowState({issuer,service:async()=>service,read:async()=>structuredClone(saved),write:async s=>{saved=structuredClone(s);}});
+ const first=owner(),{key}=open(await first.admit(a,actor));
+ const ready={count:10,extra:2,revision:"12",ready:true,closed:false};
+ const claim=(await first.observe(a,actor,ready,key))!;
+ assert.equal(claim.payload.standingRevision,"12");
+ assert.equal(claim.payload.count,10);
+ assert.ok(!("extra" in claim.payload));
+ const grant={count:10,signature:hex(await suite.blindSign(privateKey,unhex(claim.payload.blinded)))};
+ await first.complete(a,receipt(a,grant),claim.payload);
+ assert.deepEqual(await owner().projection(),{count:12,tier:"Veteran"});
+ const next=owner(),opening=open(await next.admit(b,actor));
+ assert.deepEqual(Object.keys(opening.initial).sort(),["count","serial","signature"]);
+ assert.equal(opening.initial.count,10);
+ const start=await next.checkpoint();
+ const update={...ready,ready:false,revision:"1",extra:1};
+ for(const invalid of [{extra:-1},{extra:1.5},{extra:2},{count:9},{extra:Number.MAX_SAFE_INTEGER}]){
+  await assert.rejects(next.observe(b,actor,{...update,...invalid},opening.key),/Invalid reputation observation/);
+ }
+ assert.equal((await next.projection()).count,12);
+ await next.observe(b,actor,update,opening.key);
+ await next.observe(b,actor,update,opening.key);
+ await next.observe(b,actor,{...update,revision:"2"},opening.key); // neutral outcome
+ assert.equal((await next.projection()).count,13);
+ const ending=(await next.observe(b,actor,{...ready,revision:"3"},opening.key))!;
+ const archived=await next.checkpoint();
+ const replacement={count:10,signature:hex(await suite.blindSign(privateKey,unhex(ending.payload.blinded)))};
+ saved=undefined;
+ await owner().restore(start);
+ await owner().recoverAdmission(start,archived,{...ready,revision:"3",ready:false});
+ assert.equal((await owner().projection()).count,14);
+ await owner().recoverClosure(opening.key,archived,replacement);
+ assert.equal((await owner().projection()).count,14);
+ const final=open(await owner().admit(a,actor));
+ // Even if ten more completions followed a missed forfeiture, discard the old points.
+ await owner().observe(a,actor,{...update,revision:"12",forfeited:true},final.key);
+ assert.equal((await owner().projection()).count,11);
+ await owner().observe(a,actor,{...update,count:0,extra:0,revision:"13",forfeited:true},final.key);
+ assert.deepEqual(await owner().projection(),{count:0,tier:"New"});
+});
+
 test("closure refusal leaves the active key available for the next trade",async()=>{
  let saved:StandingWindowState|undefined;
  const first=standingWindowState({issuer:[],service:async()=>service,read:async()=>structuredClone(saved),write:async state=>{saved=structuredClone(state);}});

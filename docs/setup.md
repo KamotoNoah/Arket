@@ -55,6 +55,8 @@ This fixture seeds simulated listings and disables coordinator settlement. Use t
 
 Start with a fresh database, browser or app profile and test phrase for `arket-market-v5`.
 The coordinator installs the schema in one transaction. Use `-check-schema` for a read-only check of the database identity and core trading schema. This check only needs the deployment database URL and the matching coordinator binary. It works without frontend assets, signing files or external providers.
+
+On upgrade, normal startup adds two columns to `arket_v1.standing_windows` for reputation beyond ten points. Run the coordinator with permission to alter that table before using the new read-only check. Keep the existing standing keys. Previously issued Veteran passes start at ten points.
 After a restore, run the check before accepting traffic. It verifies the tables
 and columns used by login, chat and trades, required keys and the event and
 recovery sequence defaults. It also checks that each writer can have only one

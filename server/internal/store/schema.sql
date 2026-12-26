@@ -86,6 +86,8 @@ CREATE TABLE arket_v1.standing_spent (serial text PRIMARY KEY);
 CREATE TABLE arket_v1.standing_windows (
  window_key text PRIMARY KEY,
  count integer NOT NULL CHECK (count BETWEEN 0 AND 10),
+ extra bigint NOT NULL DEFAULT 0 CHECK (extra >= 0),
+ forfeited boolean NOT NULL DEFAULT false,
  revision bigint NOT NULL DEFAULT 0,
  closed boolean NOT NULL DEFAULT false,
  close_actor text,

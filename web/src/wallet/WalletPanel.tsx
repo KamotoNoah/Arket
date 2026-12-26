@@ -657,7 +657,7 @@ export function WalletPanel({
           </Button>{feedback("receive")}
         </Section>}
         {view==="settings"&&state.standing&&<Disclosure title="Reputation">
-          <p>{state.standing.tier} · {state.standing.count}/10</p>
+          <p>{state.standing.tier} · {state.standing.count} {state.standing.count===1?"point":"points"}</p>
           <p className="caption">This score is experimental. Arket doesn’t currently use it for trading.</p>
         </Disclosure>}
         </>}
