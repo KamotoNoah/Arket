@@ -126,12 +126,38 @@ test("known SDK boarding contracts use bounded Bitcoin reads offline and exclude
   }
   let started!:()=>void,release!:()=>void,active=0,maximum=0,reads=0;
   const entered=new Promise<void>(resolve=>{started=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
-  const reading=knownBoardingInputs([...contracts,{...contracts[0],type:"default",params:{}},{...contracts[0],type:"escrow",params:{}}],f.keys.bitcoin,{async getCoins(address){
+  const reading=knownBoardingInputs([...contracts,{...contracts[0],type:"default",params:{}},{...contracts[0],type:"escrow",params:{}}],new InMemoryWalletRepository(),f.keys.bitcoin,{async getCoins(address){
    active++;reads++;maximum=Math.max(maximum,active);if(active===4)started();await gate;active--;return coins.get(address)!;
   }},f.feeWallet.network);
   await entered;assert.equal(maximum,4);release();const found=await reading;
   assert.equal(reads,5);assert.equal(found.length,5);assert.ok(found.every(value=>value.signingDescriptor===f.input.signingDescriptor));
  }finally{f.close();}
+});
+test("offline recovery distinguishes deposits from exits on a shared Ark and Bitcoin address",async()=>{
+ const f=await fixture(),repository=new InMemoryWalletRepository();
+ try{
+  const contract:Contract={...contractFor(f.script,f.input.signingDescriptor),type:"default",scope:"both"};
+  const address=f.script.onchainAddress(f.feeWallet.network);
+  const coins=[0,1,2,3].map(vout=>({txid:f.input.txid,vout,value:f.input.value,status:{confirmed:true}}));
+  const provider={async getCoins(requested:string){assert.equal(requested,address);return coins;}};
+  // Both an explorer deposit and an unrolled VTXO can have isUnrolled set.
+  // Another deposit may have arrived since the last SDK synchronization.
+  await repository.saveVtxos(address,coins.slice(0,3).map(coin=>({...coin,
+   script:contract.script,createdAt:new Date(),tapTree:f.script.encode(),
+   forfeitTapLeafScript:f.script.forfeit(),proofTapLeafScript:f.script.forfeit(),
+   status:{confirmed:true,fromExplorer:coin.vout!==1},isUnrolled:true,isSpent:coin.vout===2,
+  })));
+  const found=await knownBoardingInputs([contract],repository,f.keys.bitcoin,provider,f.feeWallet.network);
+  assert.deepEqual(found.map(coin=>coin.vout),[0,3]);
+  const sweep=await prepareBoardingRecovery(found[0],f.keys.bitcoin,f.feeWallet,f.provider,2);
+  assert.equal((await verifyExitGraph(sweep)).sweepAddress,f.feeWallet.address);
+  assert.equal(f.broadcasts.length,0);
+
+  repository.getVtxosForScriptPage=async()=>{throw new Error("Stored exits unavailable");};
+  let partial=false;
+  assert.deepEqual(await knownBoardingInputs([contract],repository,f.keys.bitcoin,provider,f.feeWallet.network,()=>{partial=true;}),[]);
+  assert.equal(partial,true);
+ }finally{await repository[Symbol.asyncDispose]();f.close();}
 });
 test("deposit recovery needs complete history; an exact saved boarding sweep retains its barrier after restore",async()=>{
  const f=await fixture(),records=new Map<string,{record:RecoveryRecord}>();try{
@@ -168,7 +194,7 @@ test("executor boarding deposit is discovered and its exact owner sweep verifies
  try{
   const address=f.script.onchainAddress(f.feeWallet.network);
   const contract={...contractFor(f.script,f.input.signingDescriptor),type:"executor",params:f.executorParams!};
-  const [found]=await knownBoardingInputs([contract],f.keys.bitcoin,{async getCoins(value){
+  const [found]=await knownBoardingInputs([contract],new InMemoryWalletRepository(),f.keys.bitcoin,{async getCoins(value){
    assert.equal(value,address);
    return [{txid:f.input.txid,vout:0,value:f.input.value,status:{confirmed:true}}];
   }},f.feeWallet.network);

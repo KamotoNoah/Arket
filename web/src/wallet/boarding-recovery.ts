@@ -1,4 +1,5 @@
 import {CSVMultisigTapscript,DefaultVtxo,DefaultContractHandler,ExecutorContractHandler,identityDescriptor,deriveDescriptorLeafPubKey,resolveDescriptorSigner,HDDescriptorProvider,InMemoryWalletRepository,
+ collectScriptVtxos,isVtxoSpent,scopeOf,type WalletRepository,
  MultisigTapscript,Transaction,VtxoScript,timelockToSequence,type Contract,type MnemonicIdentity,type OnchainWallet,type OnchainProvider,type Wallet} from "@arkade-os/sdk";
 import {hex,unhex} from "../protocol";
 import type {RecoveryRecord} from "./recovery";
@@ -9,9 +10,10 @@ export type BoardingInput={txid:string;vout:number;script:string;value:number;ta
 
 // HD discovery remains Wallet.restore. For known SDK contracts, public provider
 // reads suffice without opening a Wallet (whose constructor needs Ark info).
-export async function knownBoardingInputs(contracts:Contract[],identity:MnemonicIdentity,provider:Pick<OnchainProvider,"getCoins">,network:OnchainWallet["network"],onUnavailable?:()=>void){
+export async function knownBoardingInputs(contracts:Contract[],repository:WalletRepository,identity:MnemonicIdentity,provider:Pick<OnchainProvider,"getCoins">,network:OnchainWallet["network"],onUnavailable?:()=>void){
  const baseline=await identityDescriptor(identity),inputs:BoardingInput[]=[];
  const boarding=contracts.filter(contract=>contract.type==="boarding"||
+  (contract.type==="default"&&scopeOf(contract)==="both")||
   (contract.type==="executor"&&contract.params.template==="boarding"));
  for(let offset=0;offset<boarding.length;offset+=4){
   const batch=await Promise.all(boarding.slice(offset,offset+4).map(async contract=>{
@@ -22,7 +24,16 @@ export async function knownBoardingInputs(contracts:Contract[],identity:Mnemonic
    const signingDescriptor=hex(deriveDescriptorLeafPubKey(descriptor))===hex(script.options.pubKey)?descriptor:undefined;
    const address=script.onchainAddress(network);
    let coins:Awaited<ReturnType<OnchainProvider["getCoins"]>>;
-   try{coins=await provider.getCoins(address);}
+   try{
+    coins=await provider.getCoins(address);
+    if(coins.length&&scopeOf(contract)==="both"){
+     // An unrolled Ark output lands at this same Bitcoin address. Match the
+     // SDK's exclusions without contacting the Ark indexer during recovery.
+     const saved=await collectScriptVtxos(repository,contract.script);
+     const excluded=new Set(saved.filter(v=>isVtxoSpent(v)||(v.isUnrolled&&!v.status.fromExplorer)).map(v=>`${v.txid}:${v.vout}`));
+     coins=coins.filter(coin=>!excluded.has(`${coin.txid}:${coin.vout}`));
+    }
+   }
    catch(error){if(!onUnavailable)throw error;onUnavailable();return [];}
    return coins.map(coin=>{
     if(!/^[a-f0-9]{64}$/.test(coin.txid)||!Number.isSafeInteger(coin.vout)||coin.vout<0||!Number.isSafeInteger(coin.value)||coin.value<=0)

@@ -11,6 +11,29 @@ import {hex} from "../protocol";
 import {deriveKeys} from "./keys";
 import {newTradeMember} from "./trade";
 
+for (const cause of ["timeout", "lock"] as const) {
+  test(`executor identity read cancels on ${cause} and only restores ordinary funds in an open wallet`, async t => {
+    const deadline = new AbortController(), lifetime = new AbortController();
+    const restore = t.mock.fn(async () => {});
+    const wallet = {getOperatorInfo: async () => arkFixtureInfo(), restore} as unknown as Wallet;
+    const executor = new RestExecutorProvider("https://stalled.invalid");
+    t.mock.method(AbortSignal, "timeout", () => deadline.signal, {times: 1});
+    let cancelled = false;
+    t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+      await Promise.resolve();
+      if (cause === "lock") lifetime.abort();
+      else deadline.abort(new DOMException("Deadline", "TimeoutError"));
+      cancelled = init?.signal?.aborted === true;
+      throw new Error("Late transport failure");
+    });
+    const discovery = restoreExecutorFunds(wallet, executor, () => true, lifetime.signal);
+    if (cause === "lock") await assert.rejects(discovery, /session changed/);
+    else await assert.rejects(discovery, {name: "TimeoutError"});
+    assert.ok(cancelled);
+    assert.equal(restore.mock.callCount(), cause === "lock" ? 0 : 1);
+  });
+}
+
 function fundOutput(script: Uint8Array, index: number) {
   const funding = new Transaction({version: 2});
   funding.addInput({txid: "12".repeat(32), index});

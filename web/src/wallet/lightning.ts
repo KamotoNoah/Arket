@@ -388,8 +388,11 @@ export class ReceivingSession {
         });
       return typeof value==="function"?value.bind(target):value;
     }});
+    // Only Lightning swaps belong here. Bitcoin withdrawals use the wallet's
+    // reviewed batch and must never open the SDK's default Electrum route.
     const client=createSwapClient({wallet:sdkWallet,repository:connection.swaps,restoreFamilies:["rfq"],
-      discovery:NETWORK==="mainnet"?{network:"bitcoin",localCards:[{network:"bitcoin",card:mainnetSolver}]}:{network:"mutinynet"},policy:{drive:"manual"},corridors:{lightning:{decode:lightningInvoice}}});
+      discovery:NETWORK==="mainnet"?{network:"bitcoin",localCards:[{network:"bitcoin",card:mainnetSolver}]}:{network:"mutinynet"},
+      policy:{drive:"manual"},corridors:{lightning:{decode:lightningInvoice},onchain:{chain:null}}});
     this.client=client;
     this.subscription=client.onUpdate(update=>{
       if(this.client===client)void this.changed(update.swap.id.slice(4),update).catch(()=>{});

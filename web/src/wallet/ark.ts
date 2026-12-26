@@ -20,7 +20,7 @@ import {
   Wallet,
   EsploraProvider,
   identityDescriptor,deriveDescriptorLeafPubKey,
-  RestExecutorProvider,
+  RestExecutorProvider, READ_TIMEOUT_MS,
   defaultEmulatorPubkey, timelockToSequence, watchExecutorContracts,
   RestOperatorProvider,
   RestIndexerProvider,
@@ -847,10 +847,14 @@ const walletRenewal = {renewalWindow: 30 * 60, maxFee: 1_000} as const;
 
 // Seed restore needs the same contract parameters as the issuing wallet.
 // These local watches let the SDK scan rotated keys without registering any delegation.
-export async function restoreExecutorFunds(wallet: Wallet, executor: Pick<RestExecutorProvider, "getInfo">, current: () => boolean) {
-  const guard = () => { if (!current()) throw new Error("Wallet session changed during discovery."); };
+export async function restoreExecutorFunds(wallet: Wallet, executor: Pick<RestExecutorProvider, "getInfo">, current: () => boolean, lifetime?: AbortSignal) {
+  const guard = () => { if (lifetime?.aborted || !current()) throw new Error("Wallet session changed during discovery."); };
+  guard();
+  // Bound the executor queue and response together. A timeout still allows ordinary HD restore.
+  const deadline = AbortSignal.timeout(READ_TIMEOUT_MS);
+  const signal = lifetime ? AbortSignal.any([lifetime, deadline]) : deadline;
   try {
-    const [operator, service] = await Promise.all([wallet.getOperatorInfo(), executor.getInfo()]);
+    const [operator, service] = await Promise.all([wallet.getOperatorInfo(), executor.getInfo({signal})]);
     if (service.network !== operator.network || service.operatorPubkey !== operator.signerPubkey ||
         (service.emulatorPubkey !== undefined && service.emulatorPubkey !== defaultEmulatorPubkey(wallet.network)))
       throw new Error("Financial executor information differs from the wallet network.");
@@ -886,7 +890,9 @@ export async function connectArk(
   const contractRepository=sdkContracts(actor);
   const storedIntents=sdkIntents(actor);
   const intentRepository=transport.exclusions.share(durableSdkIntents(storedIntents,spending?.intentChanged));
+  const lifetime = new AbortController();
   async function close() {
+    lifetime.abort();
     try {
       await transport.maintenance?.close();
     } finally {
@@ -998,7 +1004,7 @@ export async function connectArk(
         const current = () => spending?.current?.() ?? true;
         discoveryReads=Promise.resolve();
         try{
-          if (executorProvider) await restoreExecutorFunds(wallet, executorProvider, current);
+          if (executorProvider) await restoreExecutorFunds(wallet, executorProvider, current, lifetime.signal);
           else await wallet.restore();
         }finally{discoveryReads=undefined;}
         if (!current()) throw new Error("Wallet session changed during discovery.");

@@ -1389,13 +1389,13 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       let partialDeposits=false;
       if(command.action==="review"){
         activity("Checking your Bitcoin deposits…");
-        const contracts=sdkContracts(owner.accountID);
+        const contracts=sdkContracts(owner.accountID),repository=sdkWalletRepository(owner.accountID);
         try {
-          const inputs = await knownBoardingInputs(await collectContracts(contracts, {type:["boarding","executor"]}), owner.bitcoin, provider, feeWallet.network,()=>{partialDeposits=true;});
+          const inputs = await knownBoardingInputs(await collectContracts(contracts, {type:["boarding","executor","default"]}), repository, owner.bitcoin, provider, feeWallet.network,()=>{partialDeposits=true;});
           requireCurrent();
           knownBoarding = inputs;
         }
-        finally{await contracts[Symbol.asyncDispose]();}
+        finally{await Promise.all([contracts[Symbol.asyncDispose](),repository[Symbol.asyncDispose]()]);}
       }
       const historyVerified=()=>!!state.recoveryVerified&&reader === readers.active;
       const fees = await readBitcoinFees(owner.accountID, owner.recovery, feeWallet);

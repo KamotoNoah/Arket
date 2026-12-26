@@ -1,5 +1,5 @@
 import {
-  isWalletContract, walletContractTypes,
+  isWalletContract, walletContractTypes, scopeOf, type ExtendedCoin,
   collectBatchRegistrations,collectContracts,iteratePages,Estimator,isVirtualCoin,isTerminalBatchRegistrationState,PENDING_BATCH_REGISTRATION_STATES,
   ArkAddress, classifyBoardingExpiry, type Transaction, VtxoManager, Proof,
   type Contract, type OperatorProvider, type BatchRegistration, type BatchFinalizationEvent, type BatchRegistrationRepository, type Wallet, VtxoScript, Ramps, type SettleParams,
@@ -17,13 +17,22 @@ export async function maintenanceContracts(wallet:Wallet){
   return new Map(contracts.map(contract=>[contract.script,contract]));
 }
 
+const sharedBoardingScript=(contract:Contract)=>contract.type==="default"&&scopeOf(contract)==="both";
+// The SDK hands restored boarding watches back to the owner. Live delegations
+// stay out of local selection. An executor renewal is never a Bitcoin input.
+const boardingOnlyScript=(contract:Contract)=>contract.type==="boarding"||
+  contract.type==="executor"&&contract.params.template==="boarding";
+
 // A local receipt describes an exact self-settlement. Unrelated batch credits
 // and mixed or unknown inputs cannot identify a renewal.
-export function maintenanceReceipt(proof:Transaction,contracts:ReadonlyMap<string,Contract>){
+export function maintenanceReceipt(proof:Transaction,contracts:ReadonlyMap<string,Contract>,intent:TradeIntent){
   if(proof.outputsLength!==1||proof.inputsLength<2)return;
   const inputs=Array.from({length:proof.inputsLength-1},(_,i)=>proof.getInput(i+1));
   const sources=inputs.map(input=>input.witnessUtxo&&contracts.get(hex(input.witnessUtxo.script)));
-  const boarding=sources.every(contract=>contract?.type==="boarding");
+  // A shared script alone cannot tell a Bitcoin deposit from an Ark renewal.
+  // Only the local presentation of a matching proof uses this classification.
+  const coalesced=intent.coalescedBoarding===true&&intent.proofTxId===proof.id;
+  const boarding=sources.every(contract=>contract&&(boardingOnlyScript(contract)||coalesced&&sharedBoardingScript(contract)));
   if(!boarding&&!sources.every(contract=>contract&&isWalletContract(contract)))return;
   const output=proof.getOutput(0),destination=output.script&&contracts.get(hex(output.script));
   if(!destination||!isWalletContract(destination)||output.amount===undefined)
@@ -37,7 +46,7 @@ export type ConversionReview={id:string;address:string;gross:string;fee:string;n
   inputs:{outpoint:string;value:string}[]};
 type ConversionPlan={params:SettleParams;binding:string;review:ConversionReview&{expiresAt:number}};
 class NoEligibleDeposits extends Error {}
-type TradeIntent=BatchRegistration&{tradePreparation?:string};
+type TradeIntent=BatchRegistration&{tradePreparation?:string;coalescedBoarding?:true};
 type DurableIntents=BatchRegistrationRepository&{closeUnsubmitted:(prepared:BatchRegistration)=>Promise<void>};
 
 // Explicit commands join the existing maintenance owner; startup and SDK
@@ -124,8 +133,9 @@ export function durableSdkIntents(repository:BatchRegistrationRepository,changed
         const attempted=previous.state!=="waiting_to_submit";
         if(attempted&&intent.state!==previous.state&&(intent.state==="waiting_to_submit"||intent.state==="cancelled"||intent.state==="batch_failed"))return;
       }
-      const scope=(previous as TradeIntent|undefined)?.tradePreparation;
-      await target.saveBatchRegistration(scope?{...intent,tradePreparation:scope} as TradeIntent:intent);
+      const prior=previous as TradeIntent|undefined;
+      await target.saveBatchRegistration({...intent,...(prior?.tradePreparation?{tradePreparation:prior.tradePreparation}:{}),
+        ...(prior?.coalescedBoarding?{coalescedBoarding:true}:{})});
       changed(intent.proofTxId);
     };
     const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
@@ -145,6 +155,7 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
 }){
   const lifetime=new AbortController();
   let manager:VtxoManager|undefined,work:Promise<string>|undefined,attemptID:string|undefined,boarding=false,round:AbortController|undefined;
+  let coalescedBoarding=false;
   let tradePreparation:{scope:string;params:SettleParams}|undefined;
   let approvedWithdrawal:WithdrawalPlan|undefined;
   let withdrawalFinalization:BatchFinalizationEvent|undefined;
@@ -203,7 +214,8 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
       await checkRegistration(repository,saved);
       // Persist the conservative attempted state before the first transmission.
       // A crash/lost reply stays excluded; no fresh signing session retries it.
-      const prepared={...saved,state:"waiting_for_batch" as const,...(tradePreparation?{tradePreparation:tradePreparation.scope}:{})};
+      const prepared:TradeIntent={...saved,state:"waiting_for_batch",...(tradePreparation?{tradePreparation:tradePreparation.scope}:{}),
+        ...(coalescedBoarding?{coalescedBoarding:true}:{})};
       attemptID=id;
       try{
         await repository.saveBatchRegistration(prepared);
@@ -261,18 +273,54 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
     })();
   }
   const settle=wallet.settle.bind(wallet);
-  function boardingExpiry(inputs:Awaited<ReturnType<Wallet["getBoardingUtxos"]>>){
-    const provider=wallet.onchainProvider;
-    return classifyBoardingExpiry(inputs,chainTip,provider.getMedianTimePast?.bind(provider));
+  // Observe the complete deposit list and let the SDK filter its own in-flight
+  // holds, delegations and historical delays in the same explorer pass.
+  // Explicit Bitcoin recovery owns addresses under older signers.
+  async function boardingGroups(){
+    guard();
+    if(!options.receiving())return [];
+    const signer=hex(wallet.operatorPubkey);
+    let inputs:ExtendedCoin[]=[];
+    const source=new Proxy(wallet,{get(target,name){
+      if(name==="getBoardingUtxosForSigners")return async()=>{
+        const groups=await target.getBoardingUtxosForSigners(new Set([signer]));
+        inputs=groups.flatMap(group=>group.coins);
+        return groups;
+      };
+      return Reflect.get(target,name,target);
+    }});
+    try{
+      const groups=await source.getSelectableBoardingUtxoGroups();
+      guard();if(!options.receiving()||signer!==hex(wallet.operatorPubkey))return [];
+      const chain=wallet.onchainProvider;
+      const {expired,unknown}=await classifyBoardingExpiry(inputs,chainTip,chain.getMedianTimePast?.bind(chain));
+      // A reservation can arrive during explorer I/O, after the SDK read its locks.
+      const locks=inputs.length?await repository.getLockedVtxoOutpoints():[];
+      guard();if(!options.receiving()||signer!==hex(wallet.operatorPubkey))return [];
+      const blocked=new Set([...locks,...expired,...unknown].map(p=>`${p.txid}:${p.vout}`));
+      const eligible=groups.filter(g=>g.serverPubKey===signer&&!g.shortDelay&&!g.delegated)
+        .map(group=>({...group,coins:group.coins.filter(c=>c.status.confirmed&&!blocked.has(`${c.txid}:${c.vout}`))}))
+        .filter(group=>group.coins.length);
+      const confirmed=(coin:ExtendedCoin)=>coin.status.confirmed;
+      options.boardingChanged?.({pendingSats:inputs.reduce((sum,coin)=>sum+BigInt(coin.value),0n).toString(),
+        deposits:inputs.map(coin=>({outpoint:`${coin.txid}:${coin.vout}`,value:Number(coin.value),confirmed:coin.status.confirmed})),
+        stage:!inputs.length?conversionView?.value.phase==="completed"?"Bitcoin conversion completed":"Waiting for Bitcoin":
+          conversionView?.value.phase==="paused"&&conversionView.value.id&&inputs.every(coin=>conversionView!.inputs.has(`${coin.txid}:${coin.vout}`))?"Bitcoin conversion is waiting for provider confirmation":
+          eligible.length?"Waiting for automatic conversion":unknown.length?"Waiting for Bitcoin maturity information":
+          !inputs.some(confirmed)?"Waiting for Bitcoin confirmation":
+          expired.length||groups.some(g=>g.shortDelay&&g.coins.some(confirmed))?"Bitcoin deposit needs recovery":
+          groups.some(g=>g.delegated&&g.coins.some(confirmed))?"Waiting for automatic conversion":"Bitcoin deposits are reserved by saved work"});
+      return eligible;
+    }catch(error){
+      if(!lifetime.signal.aborted&&options.current()&&options.receiving())options.boardingChanged?.({pendingSats:"0",stage:"Bitcoin receiving is unavailable",
+        error:"The Bitcoin provider could not check incoming funds. The SDK will retry; saved work is unchanged."});
+      throw error;
+    }
   }
   async function prepareConversion():Promise<ConversionPlan>{
+    const eligible=(await boardingGroups()).flatMap(g=>g.coins);
     guard();
     if(!options.receiving())throw new Error("Financial Bitcoin conversion is paused. Resume it before reviewing a batch.");
-    const inputs=await wallet.getBoardingUtxos();guard();
-    const {expired,unknown}=await boardingExpiry(inputs);
-    guard();
-    const blocked=new Set([...(await repository.getLockedVtxoOutpoints()),...expired,...unknown].map(p=>`${p.txid}:${p.vout}`));guard();
-    const eligible=inputs.filter(coin=>coin.status.confirmed&&!blocked.has(`${coin.txid}:${coin.vout}`));
     if(!eligible.length)throw new NoEligibleDeposits("Financial no confirmed, unreserved Bitcoin deposits are available to convert. Pending or expired deposits remain separate.");
     const info=await provider.getInfo();guard();
     if(info.network!==wallet.network.name||info.signerPubkey.slice(-64)!==hex(wallet.operatorPubkey))
@@ -325,11 +373,17 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
         const contract=byScript.get(script);
         if(typeof coin==="string"||("assets" in coin&&Array.isArray(coin.assets)&&coin.assets.length)||locked.has(`${coin.txid}:${coin.vout}`)||!contract)
           throw new Error("SDK maintenance cannot use escrow, swap or reserved inputs.");
-        if(contract.type==="boarding"){
+        // A default/both script can also hold an off-chain VTXO. Use the
+        // SDK's coin kind, then require the corresponding contract scope.
+        if(!isVirtualCoin(coin)){
+          if(!boardingOnlyScript(contract)&&!sharedBoardingScript(contract))
+            throw new Error("SDK maintenance requires a wallet boarding address for each Bitcoin deposit.");
+          if(sharedBoardingScript(contract))coalescedBoarding=true;
           boarding=true;boardingValue+=BigInt(coin.value);boardingInputs.push(coin);
-        }
+        }else if(!isWalletContract(contract))throw new Error("SDK maintenance requires wallet-owned Ark inputs.");
         inputValue+=BigInt(coin.value);
       }
+      if(boardingInputs.length!==params.inputs.length)coalescedBoarding=false;
       for(const [index,output] of params.outputs.entries()){
         outputValue+=output.amount;
         if(withdrawal&&index===0){
@@ -405,7 +459,7 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
       if((withdrawal||conversion)&&attemptID)throw Object.assign(new FinancialPending("This transaction is saved. Its funds stay reserved until the provider confirms whether it completed or was cancelled.",{cause:error}),{operationID:attemptID});
       throw error;
     }).finally(()=>{if(work===running){
-      round?.abort();round=undefined;withdrawalFinalization=undefined;work=undefined;attemptID=undefined;registrationEntered=false;boarding=false;approvedWithdrawal=undefined;approvedConversion=undefined;tradePreparation=undefined;
+      round?.abort();round=undefined;withdrawalFinalization=undefined;work=undefined;attemptID=undefined;registrationEntered=false;boarding=false;coalescedBoarding=false;approvedWithdrawal=undefined;approvedConversion=undefined;tradePreparation=undefined;
       if(conversionReview===conversion)conversionReview=undefined;
       options.settled?.();
       // Balance/history are display observations. They neither hold financial
@@ -413,7 +467,7 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
       void Promise.resolve().then(()=>{if(!lifetime.signal.aborted&&options.current())return options.refresh();}).catch(()=>{});
       // Reuse the receiving view once after completion. A completed batch proves
       // only its own inputs spent, not that every deposit has disappeared.
-      if(completedBoarding)boardingRefresh=Promise.resolve().then(()=>view.getSelectableBoardingUtxos()).catch(()=>{});
+      if(completedBoarding)boardingRefresh=Promise.resolve().then(boardingGroups).catch(()=>{});
     }});
     work=running;return running;
   }
@@ -429,42 +483,7 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
     if(name==="settle")return (...[params,callback,hooks]:Parameters<Wallet["settle"]>)=>maintain(params,callback,undefined,undefined,hooks);
     if(name==="onchainProvider")return onchain;
     if(name==="arkProvider")return batch;
-    // Keep the SDK's selection, including its in-flight input holds, while
-    // routing its one boarding read through this view's pause/progress boundary.
-    // This manager handles current-signer conversion. Explicit recovery owns historical Bitcoin addresses.
-    if(name==="getSelectableBoardingUtxoGroups")return undefined;
-    if(name==="getSelectableBoardingUtxos")return async()=>{
-      const inputs=await target.getSelectableBoardingUtxos.call(view);
-      // This SDK getter excludes live holds only, unlike its Ark selection.
-      // Apply the same persisted/shared exclusions before it constructs a batch.
-      const locked=new Set((await repository.getLockedVtxoOutpoints()).map(point=>`${point.txid}:${point.vout}`));guard();
-      const eligible=inputs.filter(coin=>!locked.has(`${coin.txid}:${coin.vout}`));
-      if(inputs.length&&!eligible.length&&!work)options.boardingChanged?.({pendingSats:inputs.reduce((sum,coin)=>sum+BigInt(coin.value),0n).toString(),stage:"Bitcoin deposits are reserved by saved work"});
-      return eligible;
-    };
-    if(name==="getBoardingUtxos")return async()=>{
-      guard();
-      if(!options.receiving())return [];
-      try{
-        const inputs=await target.getBoardingUtxos();guard();
-        if(!options.receiving())return [];
-        // The public SDK emits contract changes, not boarding snapshots. Forward
-        // its existing read; classification also uses its public manager API.
-        const {expired,unknown}=await boardingExpiry(inputs);
-        guard();if(!options.receiving())return [];
-        const eligible=inputs.some(coin=>coin.status.confirmed&&!expired.includes(coin)&&!unknown.includes(coin));
-        options.boardingChanged?.({pendingSats:inputs.reduce((sum,coin)=>sum+BigInt(coin.value),0n).toString(),
-          deposits:inputs.map(coin=>({outpoint:`${coin.txid}:${coin.vout}`,value:Number(coin.value),confirmed:coin.status.confirmed})),
-          stage:!inputs.length?conversionView?.value.phase==="completed"?"Bitcoin conversion completed":"Waiting for Bitcoin":
-            conversionView?.value.phase==="paused"&&conversionView.value.id&&inputs.every(coin=>conversionView!.inputs.has(`${coin.txid}:${coin.vout}`))?"Bitcoin conversion is waiting for provider confirmation":eligible?"Waiting for automatic conversion":
-            unknown.length?"Waiting for Bitcoin maturity information":inputs.some(coin=>coin.status.confirmed)?"Bitcoin deposit needs recovery":"Waiting for Bitcoin confirmation"});
-        return inputs;
-      }catch(error){
-        if(!lifetime.signal.aborted&&options.current()&&options.receiving())options.boardingChanged?.({pendingSats:"0",stage:"Bitcoin receiving is unavailable",
-          error:"The Bitcoin provider could not check incoming funds. The SDK will retry; saved work is unchanged."});
-        throw error;
-      }
-    };
+    if(name==="getSelectableBoardingUtxoGroups")return boardingGroups;
     if(name==="getVtxos")return async(...args:Parameters<Wallet["getVtxos"]>)=>{
       const contracts=await collectContracts(target.contractRepository, {type:[...walletContractTypes]});
       const scripts=new Set(contracts.map(c=>c.script)),locked=new Set((await repository.getLockedVtxoOutpoints()).map(p=>`${p.txid}:${p.vout}`));
@@ -530,7 +549,7 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
       const proof=readPSBT(saved.registerProof);
       const message=JSON.parse(saved.registerProofMessage) as {onchain_output_indexes?:number[]};
       if(message.onchain_output_indexes?.length)continue;
-      const receipt=maintenanceReceipt(proof,contracts);
+      const receipt=maintenanceReceipt(proof,contracts,saved);
       if(!receipt?.boarding)continue;
       if(proof.id!==saved.proofTxId)throw new FinancialPending("The saved Bitcoin conversion could not be authenticated. Its input reservations remain intact.");
       const {destination,gross,fee,amount,inputs}=receipt;

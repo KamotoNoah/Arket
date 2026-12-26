@@ -8,7 +8,7 @@ Two Arkade programs define Taproot spending paths. A third defines local payout 
 | `Escrow.ark` | The taker's contribution from funding and the maker's contribution after pairing |
 | `Release.ark` | The exact two-input sale payout, including release after renewal |
 
-Arket uses Arkade compiler 0.3.0 at build time. The application uses the native Ark libraries and generated path names. After editing a policy, run `npm run generate:contracts` and review both generated files. Builds and tests run `npm run check:contracts` to verify the output.
+Arket uses Arkade compiler 0.3.1 at build time. The application uses the native Ark libraries and generated path names. After editing a policy, run `npm run generate:contracts` and review both generated files. Builds and tests run `npm run check:contracts` to verify the output.
 
 The generator checks the compiler’s raw instructions for every named path, including key order, witness bindings and timelocks. It rejects extra leaves or instructions. For `Release.ark` it checks the exact transaction comparisons before emitting the native verifier. This policy runs locally before signing. Its implicit leaf is never installed in either Taproot tree.
 

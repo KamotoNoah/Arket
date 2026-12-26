@@ -3,7 +3,7 @@ import {fixtureSwap} from "./swap-record";
 import {
   collectBatchRegistrations,Wallet,OnchainWallet,RestOperatorProvider,RestIndexerProvider,EsploraProvider,
   InMemoryWalletRepository,InMemoryContractRepository,InMemoryBatchRegistrationRepository,ArkAddress,
-  HDDescriptorProvider,deriveDescriptorLeafPubKey,VtxoManager,
+  HDDescriptorProvider,deriveDescriptorLeafPubKey,VtxoManager,watchExecutorContracts,ExecutorContractHandler,timelockToSequence,
 } from "@arkade-os/sdk";
 import "fake-indexeddb/auto";
 import {test} from "node:test";
@@ -234,7 +234,7 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
 });
 
 for(const stop of ["pause","close"] as const)
-test(`SDK maintenance starts once and rejects a held boarding callback after ${stop}`,async t=>{
+test(`SDK maintenance starts once and rejects a held boarding callback after ${stop}`,{timeout:15000},async t=>{
  const f=await boardingFixture(),keys=deriveKeys(newPhrase()),endpoint=f.bitcoinURL.replace(/\/api$/,"");
  const repository=new InputExclusions(()=>undefined).share(durableSdkIntents(new InMemoryBatchRegistrationRepository()));
  const wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:keys.bitcoin,walletMode:"hd",settlementConfig:false,
@@ -242,7 +242,7 @@ test(`SDK maintenance starts once and rejects a held boarding callback after ${s
   storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:repository}});
  let release!:()=>void,entered!:()=>void,receiving=true,startupReads=0,publications=0;
  const read=new Promise<void>(resolve=>{entered=resolve;}),held=new Promise<void>(resolve=>{release=resolve;});
- t.mock.method(wallet,"getBoardingUtxos",async()=>{entered();await held;return [];});
+ t.mock.method(wallet,"getBoardingUtxosForSigners",async()=>{entered();await held;return [];});
  t.mock.method(VtxoManager.prototype,"getRecoverableBalance",async()=>{startupReads++;return {recoverable:0n,subdust:0n,includesSubdust:false,vtxoCount:0};});
  const owner=sdkMaintenance(wallet,wallet.arkProvider,repository,{current:()=>true,allowed:()=>true,receiving:()=>receiving,
   changed:()=>{publications++;},boardingChanged:()=>{publications++;},refresh:async()=>{},
@@ -377,6 +377,33 @@ async function conversionFixture(){
  return {f,raw,phrase,keys,wallet,stored,intents,walletRepository,contracts,owner,session,done,deposit,address,endpoint,
   async close(){session.current=false;await owner.close();await refreshing?.catch(()=>{});await wallet.dispose();await f.close();keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}};
 }
+
+for(const active of [false,true])test(`ordinary conversion with a ${active?"live":"restored"} executor boarding deposit`,{timeout:20000},async()=>{
+ const h=await conversionFixture();
+ try{
+  const info=await h.wallet.getOperatorInfo();
+  const contracts=await watchExecutorContracts(h.wallet,executorFixtureInfo(info.signerPubkey),{
+   renewalWindow:1800,maxFee:1000,exitDelay:timelockToSequence({type:"seconds",value:info.unilateralExitDelay}),
+   boardingExitDelay:timelockToSequence({type:"seconds",value:info.boardingExitDelay}),
+  },active?{template:"boarding",status:"active"}:undefined);
+  const script=ExecutorContractHandler.createScript(contracts.find(c=>c.params.template==="boarding")!.params);
+  const other=await h.f.deposit(script.onchainAddress(h.wallet.network),5000);
+  await h.owner.conversion("review");const review=h.session.states.at(-1)!.review!;
+  assert.equal(review.gross,active?"42000":"47000");
+  assert.equal(review.inputs.some(i=>i.outpoint===`${other.txid}:${other.vout}`),!active);
+  await h.owner.conversion("send",review.id);await h.done.promise;
+  const completed=h.session.states.at(-1)!;
+  assert.equal(completed.phase,"completed");
+  assert.equal(h.f.calls.finalize,1);
+  const reader=walletActivityReader(h.keys.accountID,arkHistory(h.wallet),()=>({operations:[]}));
+  try{
+   const {items}=await reader.read({account:h.keys.accountID,ids:[]});
+   const receipt=items.find(row=>row.id===completed.id);
+   assert.equal(receipt?.kind,"Bitcoin boarding");
+   assert.equal(receipt.amount,active?41900:46800);
+  }finally{reader.close();}
+ }finally{await h.close();}
+});
 
 for(const mode of ["approved","changed fee","changed inputs","expired review","cancelled","paused","lost reply","storage","reserved","session replaced"] as const)
 test(`SDK fee-reviewed Bitcoin conversion: ${mode}`,{timeout:45000},async t=>{
@@ -552,7 +579,7 @@ test(`automatic conversion reconciles current selection: ${scenario}`,{timeout:9
    await h.owner.conversion("review");const review=h.session.states.at(-1)!.review!;
    h.f.loseRegisterReply(true);await h.owner.conversion("send",review.id);await h.done.promise;
    const unknown=h.session.states.at(-1)!;assert.equal(unknown.phase,"paused");assert.ok(unknown.id);
-   h.f.loseRegisterReply(false);await h.f.deposit(h.address,1000);
+   h.f.loseRegisterReply(false);const second=await h.f.deposit(h.address,1000);
    if(scenario==="late inspection"){
     const read=h.intents.getBatchRegistrationsPage.bind(h.intents);let held=false;
     t.mock.method(h.intents,"getBatchRegistrationsPage",async(...[filter,page]:Parameters<typeof read>)=>{const result=await read(filter,page);if(!held&&filter?.states){held=true;entered.resolve();await gate.promise;}return result;});
@@ -565,9 +592,8 @@ test(`automatic conversion reconciles current selection: ${scenario}`,{timeout:9
    if(scenario==="disjoint review"){
     // A second reserved deposit remains outside an automatic batch. A review
     // on it must not be invalidated by unrelated SDK maintenance.
-    // Keep only that deposit in the review; the existing uncertain input stays fenced.
-    const previous=h.wallet.getBoardingUtxos.bind(h.wallet);
-    t.mock.method(h.wallet,"getBoardingUtxos",async()=> (await previous()).filter(coin=>coin.txid===h.deposit.txid));
+    assert.equal(selected.review?.gross,"1000");
+    h.session.inputs.push({txid:second.txid,vout:second.vout});
     await h.f.fundVirtual(ArkAddress.decode(await h.wallet.getAddress()).pkScript,5000);
     const ordinary=h.f.coins.find(coin=>!coin.isSpent&&coin.amount==="5000")!;ordinary.expiresAt=String(Math.floor(Date.now()/1000)+120);
     await (await h.wallet.getContractManager()).refreshVtxos({includeInactive:true,after:0});
@@ -588,8 +614,14 @@ for(const lostReply of [false,true])test(`conversion keeps one reviewed SDK plan
  const h=await conversionFixture();
  try{
   await h.f.deposit(h.address,5000);await h.owner.conversion("review");const review=h.session.states.at(-1)!.review!;
-  const read=h.wallet.getBoardingUtxos.bind(h.wallet);t.mock.method(h.wallet,"getBoardingUtxos",async()=>[...await read()].reverse());
+  const read=h.wallet.getBoardingUtxosForSigners.bind(h.wallet);let reordered=false;
+  t.mock.method(h.wallet,"getBoardingUtxosForSigners",async(...args:Parameters<typeof read>)=>
+   (await read(...args)).map(group=>{
+    if(group.coins.length===2)reordered=true;
+    return {...group,coins:[...group.coins].reverse()};
+   }));
   h.f.loseRegisterReply(lostReply);await h.owner.conversion("send",review.id);await h.done.promise;
+  assert.ok(reordered,"the SDK must read both deposits again after review");
   const result=h.session.states.at(-1)!;
   assert.equal(h.f.calls.register,1);assert.equal(h.f.calls.finalize,lostReply?0:1);
   assert.equal(result.phase,lostReply?"paused":"completed");assert.equal(result.review?.gross,"47000");assert.equal(result.review?.fee,"200");

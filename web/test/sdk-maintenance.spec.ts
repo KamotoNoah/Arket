@@ -130,6 +130,8 @@ test(`Bitcoin conversion after reload on Home preserves receiving ${receiving}`,
  test.setTimeout(60000);
  const a=await relayFixture(),b=await relayFixture();a.rejectWrites=b.rejectWrites=true;
  const f=await boardingFixture({recoveryRelays:[a.url,b.url]});
+ // Equal delays give the baseline key a shared Bitcoin and Ark script.
+ if(receiving==="paused")f.info.boardingExitDelay=f.info.unilateralExitDelay;
  const context=await browser.newContext(),page=await context.newPage();
  let writerRequests=0;
  f.serviceHook(async(request,phase)=>{if(phase==="request"&&(request.operation==="writer"||request.operation==="execute")){writerRequests++;return false;}});
@@ -258,6 +260,9 @@ test(`Bitcoin conversion review preserves ${mode}`,async({browser})=>{
  test.setTimeout(60000);
  const {observeWallet,walletState}=await import("../../scripts/live-lightning");
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}});
+ // A lost reply must restore the exact conversion even when the SDK
+ // retained a default/both contract instead of a dedicated boarding row.
+ if(mode==="lost reply and reload")f.info.boardingExitDelay=f.info.unilateralExitDelay;
  await observeWallet(context);await context.route("https://**",route=>route.abort());
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");

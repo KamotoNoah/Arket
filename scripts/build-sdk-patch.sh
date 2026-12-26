@@ -3,13 +3,13 @@ set -euo pipefail
 # npm pack records file permissions, including the build user's umask.
 umask 077
 cd "$(dirname "$0")/.."
-# Upstream commit 5547361 (sdk 0.5.24 / swap 0.1.26).
+# Upstream commit db877ca (sdk 0.5.25 / swap 0.1.27).
 # Apply the current wallet and swap contracts, storage schemas and recovery rules.
 work="$PWD/.local/sdk-patch-build"
 archive="$work/upstream.tgz"
 mkdir -p "$work" patches
-curl --fail --location --silent --show-error 'https://api.github.com/repos/arkade-os/ts-sdk/tarball/55473617c709a4b4260a8cac67a609ba359e361e' -o "$archive"
-printf '%s  %s\n' '522f6009d87831cf5ccc1654d721f161b8391a0c6efc78c8bfbdbd26065d8fc3' "$archive" | sha256sum --check
+curl --fail --location --silent --show-error 'https://api.github.com/repos/arkade-os/ts-sdk/tarball/db877ca5be41890b374e47852da17ea36d8e68db' -o "$archive"
+printf '%s  %s\n' 'dc18579fb94af2e3da87d321b0dd6c50ffb4c78eae2bff6f541d0e119ecd46d3' "$archive" | sha256sum --check
 rm -rf "$work/source"
 mkdir -p "$work/source"
 tar -xzf "$archive" --strip-components=1 -C "$work/source"

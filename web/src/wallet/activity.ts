@@ -178,7 +178,7 @@ async function intentHistory(wallet:Wallet,previous:Map<string,IntentEntry>,chan
     // Repository failures retry the read. A bad proof affects only its row.
     contracts??=await maintenanceContracts(wallet);
     try{
-      const receipt=maintenanceReceipt(proof,contracts);
+      const receipt=maintenanceReceipt(proof,contracts,intent);
       if(receipt)entries.set(id,{binding,row:{id,txid,createdAt,direction:"in",status:"observed",
         kind:receipt.boarding?"Bitcoin boarding":"Ark renewal",amount:Number(receipt.amount)}});
     }catch{}

@@ -1,11 +1,11 @@
 Arkade TypeScript SDK and Swap
 
-This application includes patched builds of @arkade-os/sdk 0.5.24 and
-@arkade-os/swap 0.1.26. The upstream package manifests declare the MIT license
+This application includes patched builds of @arkade-os/sdk 0.5.25 and
+@arkade-os/swap 0.1.27. The upstream package manifests declare the MIT license
 and identify the SDK author as Ark Labs and the Swap author as Arkade-OS.
 
 Upstream source for both releases:
-https://github.com/arkade-os/ts-sdk/tree/55473617c709a4b4260a8cac67a609ba359e361e
+https://github.com/arkade-os/ts-sdk/tree/db877ca5be41890b374e47852da17ea36d8e68db
 
 Arket's changes and build instructions are maintained in the Arket source
 repository at patches/sdk-durable-attempts.patch and scripts/build-sdk-patch.sh.
