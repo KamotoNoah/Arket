@@ -64,7 +64,7 @@ import type {BoardingInput} from "./boarding-recovery";
 import { ExitCollector } from "./exit-collector";
 import type {EscrowBinding} from "./contracts";
 import {tradeFollowUp,tradeRetention,failedTradeProgress,retainTradeFeedback,retainTradeContext as saveTradeContext} from "./trade-follow-up";
-import {tradeSession,tradeCommands,needsTradeDetails,availabilityHint,pendingOfferChange,type SavedCommand} from "./trade-runtime";
+import {tradeSession,tradeCommands,needsTradeDetails,availabilityHint,pendingOfferChange,pendingMakerPairing,type SavedCommand} from "./trade-runtime";
 import {discoverMatch} from "./pending-takes";
 import {recipientRecoveryRequired,installTradeMember} from "./trade";
 import {closedTrade} from "../trade/view";
@@ -183,6 +183,7 @@ function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
     syncBusy:()=>!current()||admission.busy(),
     enqueue:work=>{void admission.enqueue(work);},
     role:trade=>roleOf(trade,tradeActor(owner,trade.id)),
+    pendingPairing:(trade,actor)=>!!state.financialRecovery?.unresolved&&!!pendingMakerPairing(financialJournal,trade,actor),
     checkRenewal:async(id,generation)=>{
       if(!connection)await handle({method:"connect"});
       if(busy())throw new FinancialBusy("Waiting for the current wallet operation.");
@@ -1092,7 +1093,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       if(!active||connection!==active)throw new Error("Wallet session changed.");
     };
     guard();
-    const commands=tradeCommands(owner,session,{guard,access:coordinator}),member=await readMarket<TradeMember>("members",command.trade.id);guard();
+    const commands=tradeCommands(owner,session,{guard,access:coordinator,journal:financialJournal}),member=await readMarket<TradeMember>("members",command.trade.id);guard();
     const reviewed=details(command.trade);
     if(!member||member.actor!==tradeActor(owner,command.trade.id)||member.generation!==reviewed.generation)throw new Error("Financial restore this trade's exact wallet membership first.");
     let trade=command.trade;
@@ -1900,15 +1901,15 @@ self.onmessage = (
       "Message delivery is unconfirmed. Retry to check it.":"Could not verify the arbiter conversation. Reopen this dispute to try again.");
     return;
   }
-  if(command.method==="telegram"){
+  if(command.method==="telegram"||command.method==="webPush"){
     const owner=keys,observerID=state.sessionActor;
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),async guard=>{
-      const {telegramSettings}=await import("./telegram-service");
+      const {alertSettings}=await import("./alert-service");
       guard();
       const channel=await coordinator();
       guard();
-      return {telegram:await telegramSettings(channel,owner!,observerID!,command.request,guard)};
-    },error=>error instanceof ServiceError&&["telegram_settings","telegram_input","telegram_proof","telegram_unavailable"].includes(error.code)
+      return alertSettings(channel,owner!,observerID!,command,guard);
+    },error=>command.method==="webPush"?"Could not verify browser alert settings.":error instanceof ServiceError&&["telegram_settings","telegram_input","telegram_proof","telegram_unavailable"].includes(error.code)
       ?error.message:"Could not verify Telegram settings. Reopen this section to check the connection.");
     return;
   }
@@ -2000,7 +2001,7 @@ self.onmessage = (
    const owner=keys,session=state.sessionActor;
    void (async()=>{
     if(command.operation!=="configuration"&&(!owner||state.status!=="unlocked"))throw new Error("Unlock your wallet first.");
-    if(["command","writer","execute","admin","arbiter","case_chat"].includes(command.operation))throw new Error("Use the operation's existing approval owner.");
+    if(["command","writer","execute","admin","arbiter","case_chat","web_push","telegram"].includes(command.operation))throw new Error("Use the operation's existing approval owner.");
     const channel=await coordinator();let payload=command.payload;
     const guard=()=>{if(keys!==owner||state.sessionActor!==session)throw new Error("Wallet session changed.");};guard();
     if(command.operation==="snapshot"&&(payload as {recent?:boolean}).recent){
@@ -2019,6 +2020,11 @@ self.onmessage = (
       ?await readTradeWithMatchReceipt(detail.id,tradeActor(owner!,detail.id),input=>read("trade",input),guard)
       :operation==="trade"||operation==="chat"||operation==="snapshot"?await read(operation,payload):await channel.once(operation,payload,undefined,guard);
     guard();
+    // Retain authenticated individual reads before handing them to the page.
+    if(trading&&response.status===200&&(operation==="listing"||detail&&!detail.summary&&!detail.standing_actor)){
+      const trade=JSON.parse(response.payload) as Trade;
+      if(trade?.details)trading.observeFee(trade);
+    }
     self.postMessage({id,result:{service:response}});
    })().catch(error=>self.postMessage({id,error:error instanceof Error?error.message:"Service unavailable."}));return;
   }

@@ -43,6 +43,10 @@ func (s *Store) DueEscrows(ctx context.Context, after string, until int64) ([]st
 			OR (state='withdrawing' AND details::jsonb->>'outcome'='withdrawal'
 				AND details::jsonb ? 'releaseConsent' AND NOT details::jsonb ? 'released')
 			OR (state='refunding' AND details::jsonb @? '$.earlyCancellation.returns.* ? (@.batch == true && !exists (@.observed))')
+			OR (state='matched' AND details::jsonb->>'outcome'='pairing'
+				AND EXISTS (SELECT 1 FROM arket_v1.events e WHERE e.trade_id=trades.id AND e.revision=trades.revision
+					AND e.kind='trade_changed' AND e.action='pair_bond' AND e.actor=trades.maker
+					AND e.occurred_at <= now()-interval '30 seconds'))
 		)
 		ORDER BY id LIMIT $3`, after, until, EscrowMonitorPageSize, deployment.RetiredSignerKeys())
 	if err != nil {

@@ -4,7 +4,7 @@ import type {components} from "../api.gen";
 export type TradeUpdate = components["schemas"]["TradeUpdate"];
 export type TradeDestination = TradeUpdate | {trade_id:string};
 export type TradeCue=TradeUpdate|TradeReminder;
-export type TradeUpdatePage = { updates:TradeUpdate[]; next?:string };
+export type TradeUpdatePage = { updates:TradeUpdate[]; next?:string; cursor?:string };
 
 const titles = {
   draft:"Offer draft saved",

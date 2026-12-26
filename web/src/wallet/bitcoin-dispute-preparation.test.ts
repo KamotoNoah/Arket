@@ -30,11 +30,12 @@ const go=new (globalThis as any).Go();void go.run((await WebAssembly.instantiate
 
 const raw=(value:string)=>Transaction.fromRaw(Uint8Array.from(Buffer.from(value,"hex")));
 async function fixture(ancestors:boolean|"shared"=false,executor:"buyer"|"seller"="buyer"){
- const operator=SingleKey.fromRandomBytes(),arbiter=SingleKey.fromRandomBytes(),forfeit=SingleKey.fromRandomBytes();
+ const arbiterSecret=crypto.getRandomValues(new Uint8Array(32));
+ const operator=SingleKey.fromRandomBytes(),arbiter=SingleKey.fromPrivateKey(arbiterSecret),forfeit=SingleKey.fromRandomBytes();
  const info=ancestors===true?{operator:hex(await operator.xOnlyPublicKey()),operatorIdentity:operator,
   feeAddress:DefaultContractHandler.createScript(DefaultContractHandler.serializeParams({pubKey:await arbiter.xOnlyPublicKey(),serverPubKey:await operator.xOnlyPublicKey(),csvTimelock:{type:"seconds",value:2048n}})).address("tark",await operator.xOnlyPublicKey()).encode(),
   checkpointScript:hex(CSVMultisigTapscript.encode({pubkeys:[await forfeit.xOnlyPublicKey()],timelock:{type:"seconds",value:4096n}}).script)}:undefined;
- const f=await bitcoinDisputeFixture(executor,executor,undefined,0,undefined,100000,ancestors==="shared"?"shared":false,info,info?async outputs=>{
+ const f=await bitcoinDisputeFixture(executor,executor,undefined,0,arbiterSecret,100000,ancestors==="shared"?"shared":false,info,info?async outputs=>{
   const tx=new Transaction({version:3});tx.addInput({txid:hex(crypto.getRandomValues(new Uint8Array(32))),index:0});for(const output of outputs)tx.addOutput(output);return tx;
  }:undefined),keys=f[executor],a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url],keys.recovery);
  let rate=1,commands=0,fail=false,current=true,locked:{txid:string;vout:number}[]=[];

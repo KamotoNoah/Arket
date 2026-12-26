@@ -57,6 +57,10 @@ for(const [op,description] of Object.entries({
 }))add("offer."+op,description,id,{},true);
 add("trades","List this wallet's trades, drafts and offers",{},{history:"true for past trades",after:"Follow the next cursor even if the previous page was empty"});
 add("trade.show","Inspect current trade state, terms and available actions",id);
+add("trade.wait","Wait for a private trade update, including chat or case activity. Returns the latest update and a cursor without opening messages or advancing the trade.",id,{
+  after:"Cursor from a previous wait on this trade. Use 0 to read the latest update immediately.",
+  timeout:"Seconds to listen, 1–60 (default 25). An idle wait returns changed=false.",
+});
 add("trade.chat","Read encrypted trader chat",id,{after:"Last message ID from cursor"});
 add("trade.message","Send a message to the other trader",text,{},true);
 add("trade.case","Read private arbitrator messages",id,{after:"Last message ID from cursor"});
@@ -99,8 +103,10 @@ const rules:Record<string,Rule>={
     valid:(value:string)=>Number(value)>=-99.99&&Number(value)<=999,
     issue:"Use a percentage between -99.99 and 999 with up to two decimal places."},
   duration:seconds,funding:seconds,
+  timeout:{pattern:/^(?:[1-9]|[1-5][0-9]|60)$/,issue:"Use 1 to 60 whole seconds."},
 };
 function rule(c:Command,key:string):Rule|undefined{
+  if(c.name==="trade.wait"&&key==="after")return {pattern:/^(?:0|[1-9][0-9]{0,17})$/,issue:"Use the cursor from trade wait, or 0."};
   return key==="amount"&&c.name.startsWith("offer.")?fiat:rules[key];
 }
 

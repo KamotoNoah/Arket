@@ -39,7 +39,8 @@ export function resultReads(op:string,args:Args,result:Result,mode:"session"|"sh
   // in place. A payment receipt instead links to a separate status read.
   const conversation=op==="trade.chat"||op==="trade.case"||op==="trade.reply";
   let refresh:Read|undefined;
-  if(conversation){
+  if(op==="trade.wait")refresh=read("trade.show",args);
+  else if(conversation){
     const id=args.id??result.id;
     refresh=op==="trade.reply"?read("trade.case",{id}):read(op,{id,after:args.after});
   }else if(!readable(op)&&/^(trade|offer)\./.test(op)&&typeof result.state==="string"&&Array.isArray(result.actions)){

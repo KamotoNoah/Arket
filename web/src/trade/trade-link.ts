@@ -9,7 +9,7 @@ function subscribe(changed:()=>void){
 // Keep the fragment through unlock. Never put a trade ID in an external
 // URL or treat the link as permission to fetch a trade.
 function current(){
-  if(!installed)return /^#trade\/([0-9a-f]{64})$/.exec(location.hash)?.[1];
+  if(!installed)return location.hash==="#updates"?"updates":/^#trade\/([0-9a-f]{64})$/.exec(location.hash)?.[1];
 }
 export function useTradeLink(){
   return useSyncExternalStore(subscribe,current);

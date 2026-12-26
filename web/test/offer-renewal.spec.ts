@@ -9,7 +9,8 @@ import {confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferRevi
 for(const recovery of ["restart","lost reply","fresh restore","lost registration","lost finalization","withdrawal"] as const)
 test(`offer renewal transfers the deposit once and restores the full balance after ${recovery}`,async({browser})=>{
   test.setTimeout(120000);
-  const f=await boardingFixture({verifyArkScripts:true});
+  const indexedFees=recovery==="withdrawal"||recovery==="fresh restore";
+  const f=await boardingFixture({verifyArkScripts:true,indexedFees});
   const open=()=>browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});
   let context=await open();
   try{
@@ -128,6 +129,11 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
       return current.state==="listed"&&details(current).generation!==original.generation;
     },{timeout:20000}).toBe(true);
     const renewed=details(await f.trade(id));
+    if(indexedFees){
+      expect(original.feeIndex).toBe(0);
+      expect(renewed.feeIndex).toBe(1);
+      expect(renewed.feeAddress).not.toBe(original.feeAddress);
+    }
     expect(renewed.expiryReturn).toBeUndefined();
     expect(renewed.rollover).toBeUndefined();
     expect(renewed.locks).toHaveLength(1);

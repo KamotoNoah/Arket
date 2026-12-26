@@ -164,7 +164,7 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				return Result{}, err
 			}
 			d.FeeIndex = &index
-			d.FeeAddress, d.FeeKey, err = s.Treasury.Address(index)
+			d.FeeAddress, d.FeeKey, err = s.Treasury.Address(index, d.Operator)
 			if err != nil {
 				return Result{}, err
 			}

@@ -112,6 +112,14 @@ test("discovery searches across flags and descriptions and all examples parse",(
   }
 });
 
+test("a quiet wait offers a resumable wait and an immediate trade read",()=>{
+  const output=humanOutput("trade.wait",{id:"t",changed:false,cursor:"32"},{id:"t",timeout:"1",after:"23"},"daily");
+  assert.match(output,/Changed +no/);
+  assert.match(output,/trade wait --id t --after 32 --wallet daily/);
+  assert.match(output,/trade show --id t --wallet daily/);
+  assert.doesNotMatch(output,/--after 23|--timeout|trade sync/);
+});
+
 test("human balances, receipts and history show units, warnings and page boundaries",()=>{
   const balance=humanOutput("balance",{availableSats:"10000001",reservedSats:"0",partial:true,notice:"Refresh failed.",
     bitcoin:{pendingSats:"57",conversionEnabled:false}});

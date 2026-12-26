@@ -594,6 +594,11 @@ export const wallet = {
   send: (address:string,amount:string) => rpc({method:"send",address,amount}),
   checkPayment: (id:string) => rpc({method:"checkPayment",id}),
   prepareTradeExit: (request: import("./contracts").EscrowExitRequest) => rpc({ method:"prepareTradeExit",request }),
+  webPush:async(request:import("./types").WebPushRequest)=>{
+    const {webPush}=await send({method:"webPush",request});
+    if(!webPush)throw new Error("Browser alert settings are unavailable.");
+    return webPush;
+  },
   telegram:async(request:import("./telegram").TelegramRequest)=>{
     const {telegram}=await send({method:"telegram",request});
     if(!telegram)throw new Error("Telegram settings are unavailable. Reopen Settings to try again.");
@@ -636,14 +641,14 @@ export const wallet = {
     // Cancelling phrase-first setup must also discard its volatile worker.
     lockWorker("Wallet locked.",undefined,{terminate:state.status==="backup"});
   },
-  logout():Promise<void>{
+  logout(forgetAlerts?:(signal:AbortSignal)=>Promise<void>):Promise<void>{
     if(loggingOut)return loggingOut;
     if(deviceVaultBusy)return Promise.reject(new Error("Finish the current biometric request first."));
     const account=state.accountID;
     if(state.status!=="unlocked"||!account)return Promise.reject(new Error("Unlock your wallet first."));
     // Stop signing, subscriptions, retries and queued callers before storage I/O.
     lockWorker("Wallet logged out.",{status:"loading",connected:false,loggingOut:true},{terminate:true});
-    let removed=false;
+    let removed=false,alertWarning:string|undefined;
     const work=(async()=>{
       // Worker termination and Web Lock release can complete on separate turns.
       await navigator.locks.request(walletLockName(account),{signal:AbortSignal.timeout(walletLockWaitMs)},async lock=>{
@@ -652,13 +657,22 @@ export const wallet = {
           const vault=await loadVault();
           if(vault?.accountID===account)await deviceShell.invoke("device_vault",{action:"disable",binding:vaultDeviceBinding(vault)});
         }
+        if(forgetAlerts&&"serviceWorker" in navigator&&"PushManager" in globalThis){
+          const signal=AbortSignal.timeout(3000);
+          try{
+            await Promise.race([
+              forgetAlerts(signal),
+              new Promise((_,reject)=>signal.addEventListener("abort",()=>reject(signal.reason),{once:true})),
+            ]);
+          }catch{alertWarning="Couldn’t confirm alerts were removed. Turn off notifications for this site in your browser.";}
+        }
         await removeVault(account);
         removed=true;
       });
       // An installed app returns to its connection choice: the next wallet
       // never inherits the route, and nothing opens before it is made.
       await shell?.invoke<void>("leave_wallet",{});
-      update({status:"empty",connected:false});
+      update({status:"empty",connected:false,logoutError:alertWarning});
     })().catch(error=>{
       update(removed?
         {status:"empty",connected:false,logoutError:"Your saved sign-in was removed. Arket couldn’t open connection settings."}:

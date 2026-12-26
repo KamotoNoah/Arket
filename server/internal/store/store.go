@@ -468,14 +468,18 @@ func (r *tradeUpdateRow) project(seq, id string) *wire.TradeUpdate {
 		OccurredAt: r.at.UTC().Format(time.RFC3339Nano), Source: r.source, ViewerRole: wire.TradeUpdateViewerRole(*r.role)}
 }
 
-const TradeUpdatePageSize = 30
+type TradeUpdatePage struct {
+	Updates []wire.TradeUpdate `json:"updates"`
+	Next    string             `json:"next,omitempty"`
+	Cursor  string             `json:"cursor,omitempty"`
+}
 
 // The history page uses current persona grants and the original event audience.
 // The heads query uses the existing (trade_id,seq) index, one row per granted ID.
-func (s *Store) TradeUpdates(ctx context.Context, sessionHash string, before int64, ids []string) ([]wire.TradeUpdate, error) {
+func (s *Store) TradeUpdates(ctx context.Context, sessionHash string, before int64, ids []string) (TradeUpdatePage, error) {
 	const grants = `WITH grants AS (SELECT ARRAY(SELECT actor FROM arket_v1.session_actors WHERE token_hash=$1) AS actors) `
 	const private = `e.kind<>'listing_changed' AND e.occurred_at IS NOT NULL AND e.action IS NOT NULL AND e.state IS NOT NULL AND e.audience && g.actors`
-	query := grants + `SELECT e.seq::text,e.trade_id,` + updateColumns + `
+	query := grants + `SELECT ''::text,e.seq::text,e.trade_id,` + updateColumns + `
  FROM grants g
  CROSS JOIN LATERAL (SELECT id FROM arket_v1.trades WHERE maker=ANY(g.actors)
  UNION SELECT id FROM arket_v1.trades WHERE taker=ANY(g.actors)) requested
@@ -489,7 +493,9 @@ func (s *Store) TradeUpdates(ctx context.Context, sessionHash string, before int
 	}
 	args := []any{sessionHash, last}
 	if len(ids) != 0 {
-		query = grants + `SELECT e.seq::text,e.trade_id,` + updateColumns + `
+		// Start a live watch at the same snapshot as the private heads. A
+		// quiet trade must not replay days of unrelated public listings.
+		query = grants + `SELECT (SELECT max(seq)::text FROM arket_v1.events),e.seq::text,e.trade_id,` + updateColumns + `
  FROM unnest($2::text[]) requested(trade_id) JOIN arket_v1.trades t ON t.id=requested.trade_id CROSS JOIN grants g
  CROSS JOIN LATERAL (SELECT e.*,g.actors FROM arket_v1.events e WHERE e.trade_id=t.id AND ` + private + `
  ORDER BY e.seq DESC LIMIT 1) e ORDER BY e.seq DESC`
@@ -497,21 +503,26 @@ func (s *Store) TradeUpdates(ctx context.Context, sessionHash string, before int
 	}
 	rows, err := s.Pool.Query(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return TradeUpdatePage{}, err
 	}
 	defer rows.Close()
-	out := []wire.TradeUpdate{}
+	const pageSize = 30
+	page := TradeUpdatePage{Updates: []wire.TradeUpdate{}}
 	for rows.Next() {
 		var seq, id string
 		var update tradeUpdateRow
-		if err := rows.Scan(append([]any{&seq, &id}, update.dest()...)...); err != nil {
-			return nil, err
+		if err := rows.Scan(append([]any{&page.Cursor, &seq, &id}, update.dest()...)...); err != nil {
+			return TradeUpdatePage{}, err
 		}
 		if value := update.project(seq, id); value != nil {
-			out = append(out, *value)
+			page.Updates = append(page.Updates, *value)
 		}
 	}
-	return out, rows.Err()
+	if len(page.Updates) > pageSize {
+		page.Updates = page.Updates[:pageSize]
+		page.Next = page.Updates[pageSize-1].Seq
+	}
+	return page, rows.Err()
 }
 func (s *Store) Cursor(ctx context.Context) (int64, error) {
 	var seq int64

@@ -37,6 +37,10 @@ func (a *Authority) SignSellerPairing(ctx context.Context, p SellerPairing) (Sub
 // The peer gets a signed receipt for the replacement outpoint, never the
 // wallet's source transactions, signing metadata or change.
 func (a *Authority) SellerPairing(t wire.Trade, d TradeDetails, p TradePayload) (SellerPairing, error) {
+	return a.verifySellerPairing(t, d, p, false)
+}
+
+func (a *Authority) verifySellerPairing(t wire.Trade, d TradeDetails, p TradePayload, coSigned bool) (SellerPairing, error) {
 	var empty SellerPairing
 	if t.MakerRole != "seller" || d.Arbiter != a.PublicKey || d.Outcome != "pairing" || !d.ValidFundingTerms() ||
 		p.Payout == nil || p.SecurePrincipal != t.PrincipalSats || p.PairingConsent == nil || p.PairingConsent.Recovery != nil || p.PairingConsent.TakeObservation != nil ||
@@ -92,7 +96,11 @@ func (a *Authority) SellerPairing(t wire.Trade, d TradeDetails, p TradePayload) 
 		outputs = append(outputs, btcwire.NewTxOut(-remaining, change))
 	}
 	d.Locks = inputs
-	if err := validatePayout(t, d, *p.Payout, a.CheckpointScript, outputs, "", d.Maker.Key); err != nil {
+	required := []string{d.Maker.Key}
+	if coSigned {
+		required = append(required, a.PublicKey)
+	}
+	if err := validatePayout(t, d, *p.Payout, a.CheckpointScript, outputs, "", required...); err != nil {
 		return empty, err
 	}
 	bundle := *p.Payout

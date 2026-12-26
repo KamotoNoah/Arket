@@ -3,6 +3,7 @@ import { type ReactElement, lazy, Suspense, useEffect, useState, useSyncExternal
 import { createRoot } from "react-dom/client";
 import { followHelpLink, helpRoute, watchHelp, useHelpDialog, returnToArket } from "./help/navigation";
 import { StartupError } from "./ui/StartupError";
+import { watchInstallation } from "./installation";
 import "./ui/app.css";
 
 function HelpUnavailable() {
@@ -40,6 +41,15 @@ function Entry() {
   </div>;
 }
 
+if (import.meta.env.MODE !== "native") {
+  watchInstallation();
+  // A cold or locked window defers opening the inbox until normal unlock.
+  try{
+    navigator.serviceWorker?.addEventListener("message",event=>{
+      if(event.origin===location.origin&&event.data==="arket-trades-inbox")location.hash="updates";
+    });
+  }catch{/* Private browsing may deny service worker access. */}
+}
 const root = createRoot(document.getElementById("root")!);
 if (webRelease) root.render(<p className="startup loading-status" role="status">Checking the coordinator…</p>);
 void verifyWalletStartup(location.href).then(

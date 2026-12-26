@@ -36,7 +36,7 @@ func ParseTreasury(descriptor string) (*Treasury, error) {
 	return &Treasury{branch, descriptor}, nil
 }
 
-func (t *Treasury) Address(index uint32) (string, string, error) {
+func (t *Treasury) Address(index uint32, operator string) (string, string, error) {
 	child, err := t.branch.Derive(index)
 	if err != nil {
 		return "", "", err
@@ -46,7 +46,7 @@ func (t *Treasury) Address(index uint32) (string, string, error) {
 		return "", "", err
 	}
 	key := hex.EncodeToString(schnorr.SerializePubKey(pub))
-	address, err := ReceivingAddress(key, deployment.Signer[2:])
+	address, err := ReceivingAddress(key, operator)
 	return address, key, err
 }
 

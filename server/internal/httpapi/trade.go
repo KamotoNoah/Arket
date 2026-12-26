@@ -1022,55 +1022,33 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			return
 		}
 		if t.State == "matched" && d.Outcome == "pairing" && market.Role(t, c.Actor) != "" && d.Released != nil {
-			tx, err := market.ParsePSBT(d.Released.SignedArkTx)
-			if err != nil || p.Operation != tx.UnsignedTx.TxHash().String() {
+			lock, err := market.PairingLock(t, d)
+			if err != nil || lock.Txid != p.Operation {
 				reject("completion refers to another bond pairing.")
 				return
 			}
-			paired := d
-			paired.MakerBondPaired = true
-			pk, err := market.ContractScript(t, paired, "maker_bond")
-			if err != nil || (len(tx.UnsignedTx.TxOut) != 2 && (t.MakerRole != "seller" || len(tx.UnsignedTx.TxOut) != 3)) || hex.EncodeToString(tx.UnsignedTx.TxOut[0].PkScript) != hex.EncodeToString(pk) || tx.UnsignedTx.TxOut[0].Value != market.LockValue(t, paired, "maker_bond") {
-				reject("paired deposit differs.")
-				return
+			var observed, conflict bool
+			if a.Ark != nil {
+				if admission.observeOperation == "" && a.Offchain != nil && t.Taker != nil && c.Actor == *t.Taker && d.FundingDeadline > 0 && time.Now().Unix() >= d.FundingDeadline {
+					observed, conflict, err = a.resumePairing(ctx, t, d, lock, false)
+					if err != nil {
+						slog.Warn("recovering expired bond pairing", "error", err)
+					}
+				} else {
+					observed, err = a.observePairing(ctx, lock)
+				}
 			}
-			lock := market.Lock{Role: "maker_bond", Txid: p.Operation, Vout: 0, Value: tx.UnsignedTx.TxOut[0].Value, Script: hex.EncodeToString(pk)}
-			if a.Ark == nil {
+			if conflict {
+				// Only the taker can retire a conflicting sale and request
+				// the timeout return against the original contributions.
+				d.Outcome, d.Released, d.PairingConsent = "", nil, nil
+				break
+			}
+			if err != nil || !observed {
 				failure = &applicationError{409, "pairing_unobserved", "The paired deposit is awaiting exact Ark observation."}
 				return
 			}
-			point := types.Outpoint{Txid: lock.Txid, VOut: lock.Vout}
-			outputs := []ark.FundingOutput{{Outpoint: point, Script: lock.Script, Amount: uint64(lock.Value)}}
-			snapshot, err := a.Ark.FundingSnapshot(ctx, outputs)
-			coin, found := snapshot[point]
-			if admission.observeOperation == "" && err == nil && !found && a.Offchain != nil && t.Taker != nil && c.Actor == *t.Taker && d.FundingDeadline > 0 && time.Now().Unix() >= d.FundingDeadline {
-				recoveryErr := a.recoverPairing(ctx, p.Operation, *d.Released)
-				if recoveryErr != nil {
-					slog.Warn("recovering expired bond pairing", "error", recoveryErr)
-				}
-				// Finalization may have succeeded even if the reply was lost.
-				// Only the exact indexed output below can advance the trade.
-				snapshot, err = a.Ark.FundingSnapshot(ctx, outputs)
-				coin, found = snapshot[point]
-				if recoveryErr != nil && err == nil && !found && t.MakerRole == "seller" && a.sellerPairingConflicted(ctx, p.Operation, *d.Released) {
-					// No funds move here. The taker can now sign the usual
-					// timeout return against the original two contributions.
-					d.Outcome, d.Released, d.PairingConsent = "", nil, nil
-					break
-				}
-			}
-			if err != nil || !found || coin.Script != lock.Script || coin.Amount != uint64(lock.Value) || len(coin.Assets) != 0 {
-				failure = &applicationError{409, "pairing_unobserved", "The paired deposit is awaiting exact Ark observation."}
-				return
-			}
-			for i := range d.Locks {
-				if d.Locks[i].Role == "maker_bond" {
-					d.Locks[i] = lock
-				}
-			}
-			d.MakerBondPaired = true
-			d.Outcome = ""
-			d.Released = nil
+			market.RecordPairing(&d, lock)
 			break
 		}
 		next, err := market.ArkPayoutCompletion(t, d, c, p.Operation)

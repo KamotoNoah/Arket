@@ -47,11 +47,10 @@ test("SDK IndexedDB storage profile: address-scoped snapshots and sparse updates
 test("retained Activity pages reuse one SDK history snapshot; fresh inputs invalidate it",async({browser})=>{
   const context=await browser.newContext();
   try{
-    const page=await context.newPage();await page.goto("/");const phrase=await createWallet(page),sdk=await arkFixture(context,phrase,0);
+    const page=await context.newPage();await page.goto("/");const phrase=await createWallet(page),sdk=await arkFixture(context,phrase,0,false,{reopen:false});
     for(let i=0;i<74;i++)sdk.addCoin(1000+i,Number(sdk.coin.createdAt));
     // Scope I/O to the existing history fixture. The separate full-app journey
     // keeps SDK maintenance running; a global provider delta cannot isolate it.
-    await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
     await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
     const run=await profileReader(page,phrase,0),head=await run({kind:"read"});
     expect(head.items).toBe(50);expect(head.next).toBeTruthy();
@@ -81,10 +80,9 @@ test("Activity profile: substantial SDK history and trade observations",async({b
   test.setTimeout(300000);
   const context=await browser.newContext();let profiler:Awaited<ReturnType<typeof workerProfiler>>|undefined;
   try{
-    const page=await context.newPage();await page.goto("/");const phrase=await createWallet(page),sdk=await arkFixture(context,phrase,0);
-    // Only the profiling worker should observe these outputs. The app worker
-    // would collect their exit graphs and contribute unrelated provider calls.
-    await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
+    // Leave the app locked so only the profile worker can own the fixture
+    // subscription, collect outputs and contribute provider calls.
+    const page=await context.newPage();await page.goto("/");const phrase=await createWallet(page),sdk=await arkFixture(context,phrase,0,false,{reopen:false});
     await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
     for(let i=1;i<10000;i++)sdk.addCoin(1000+i);
     const run=await profileReader(page,phrase,1000);
@@ -201,8 +199,7 @@ test("Activity profile: one changed receipt among 1,001 signed Lightning records
   const context=await browser.newContext();
   try{
     const page=await context.newPage();await page.goto("/");const phrase=await createWallet(page);
-    const sdk=await arkFixture(context,phrase,0);
-    await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
+    const sdk=await arkFixture(context,phrase,0,false,{reopen:false});
     await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
     const run=await profileReader(page,phrase,1);
     const seed=await run({kind:"seed lightning history"});

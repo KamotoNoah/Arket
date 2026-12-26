@@ -25,25 +25,28 @@ func (s *Store) Notices(ctx context.Context, sessionHash, observer string, after
 					  AND ev.occurred_at IS NOT NULL AND ev.actor IS NOT NULL
 				) e JOIN arket_v1.trades t ON t.id=e.trade_id AND t.state=e.state
 			) n(action,state,occurred_at,source,role,from_maker,latest_revision)
-			WHERE role IS NOT NULL AND CASE
-				WHEN action='match' THEN source='peer' AND state='matched' AND latest_revision
-				WHEN action='chat' THEN source='peer' AND state IN ('matched','funded','payment_sent','cancelling')
-				WHEN action='payout' THEN state='funded' AND ((role='buyer' AND source='you') OR (role='seller' AND source='peer'))
-				WHEN action='paid' THEN source='peer' AND role='seller' AND state='payment_sent'
-				WHEN action='cancel' THEN source='peer' AND state='cancelling'
-				WHEN action='decline' THEN source='peer' AND state IN ('matched','funded','payment_sent')
-				WHEN action IN ('cancel_early','refund') THEN source='peer' AND state='refunding'
-				WHEN action='dispute' THEN source='peer' AND state='disputed'
-				WHEN action IN ('case_reply','open_bitcoin','ruling') THEN source='platform' AND state='disputed'
-				WHEN action='escrow_follow_up' THEN source='platform'
-				WHEN action='review' THEN source='platform' AND state IN ('disputed','refunded','withdrawn')
-				WHEN action='publish' THEN state='paused'
-				WHEN action='withdraw' THEN state='paused' OR (source='platform' AND state='withdrawn')
-				WHEN action='maker_penalty' THEN source='platform' AND state='refunded'
-				WHEN action='complete' THEN state IN ('completed','resolved','withdrawn','refunded')
-					OR (state='matched' AND source='peer' AND role='buyer' AND from_maker AND latest_revision)
-				ELSE false
-			END
+			WHERE `+noticeWorthy+`
 		) FROM live`, sessionHash, observer, after, expires).Scan(&cursor, &updated)
 	return cursor, updated, err
 }
+
+// Keep locked-session polling and browser push on the same private event policy.
+const noticeWorthy = `role IS NOT NULL AND CASE
+	WHEN action='match' THEN source='peer' AND state='matched' AND latest_revision
+	WHEN action='chat' THEN source='peer' AND state IN ('matched','funded','payment_sent','cancelling')
+	WHEN action='payout' THEN state='funded' AND ((role='buyer' AND source='you') OR (role='seller' AND source='peer'))
+	WHEN action='paid' THEN source='peer' AND role='seller' AND state='payment_sent'
+	WHEN action='cancel' THEN source='peer' AND state='cancelling'
+	WHEN action='decline' THEN source='peer' AND state IN ('matched','funded','payment_sent')
+	WHEN action IN ('cancel_early','refund') THEN source='peer' AND state='refunding'
+	WHEN action='dispute' THEN source='peer' AND state='disputed'
+	WHEN action IN ('case_reply','open_bitcoin','ruling') THEN source='platform' AND state='disputed'
+	WHEN action='escrow_follow_up' THEN source='platform'
+	WHEN action='review' THEN source='platform' AND state IN ('disputed','refunded','withdrawn')
+	WHEN action='publish' THEN state='paused'
+	WHEN action='withdraw' THEN state='paused' OR (source='platform' AND state='withdrawn')
+	WHEN action='maker_penalty' THEN source='platform' AND state='refunded'
+	WHEN action='complete' THEN state IN ('completed','resolved','withdrawn','refunded')
+		OR (state='matched' AND source='peer' AND role='buyer' AND from_maker AND latest_revision)
+	ELSE false
+END`

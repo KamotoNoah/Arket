@@ -133,7 +133,10 @@ export function humanOutput(op:string,value:unknown,args:Args={},wallet?:string)
   else if(row.pending===true)lines.push("Pending. Check status and history before trying again.");
   if(notice)lines.push(text(notice));
   lines.push("");
-  if(Array.isArray(row.items)){
+  if(op==="trade.wait"){
+    lines.push(...fields(row));
+    if(typeof row.cursor==="string")lines.push("",...readCommand("Wait again",{op,args:{id:args.id,after:row.cursor}},walletFlag));
+  }else if(Array.isArray(row.items)){
     const {items,next,...info}=row;
     if(!items.length)lines.push(op==="history"?"No activity on this page.":op==="book"?"No matching offers.":"No trades on this page.");
     for(const item of items)if(record(item)){

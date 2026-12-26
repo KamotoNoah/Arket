@@ -219,17 +219,46 @@ export async function resumeFinancial({owner:journal,id,value:submit}:LoadedPhas
     const descriptors=new Map(parsed.inputs.map(({checkpoint,script})=>[checkpoint.id,contracts[script].descriptor]));
     checkpoints=await Promise.all(pairs.map(async ({server,local})=>
       psbtString(await signFunding(server,descriptors.get(local.id)!))));
-  }else{
-    // Operators may reorder checkpoints or normalize PSBT metadata. Merge only
-    // retained participant signatures into the matching signed checkpoint.
-    const shares=new Map(submit.payment.checkpointTxs.map(financialPSBT).map(tx=>[tx.id,tx]));
-    checkpoints=pairs.map(({server,local})=>{
-      const signed=shares.get(local.id);
-      if(!signed)throw new Error("Financial trade exact checkpoint shares are missing.");
-      return psbtString(combineTapscriptSigs(signed,server));
-    });
-  }
+  }else checkpoints=paymentCheckpoints(submit.payment,pairs);
   await provider.finalizeTx(id,checkpoints);
+}
+
+// Operators may reorder checkpoints or normalize PSBT metadata. Merge only
+// retained participant signatures into the matching signed checkpoint.
+function paymentCheckpoints(payment:TradePayment,pairs:ReturnType<typeof matchCheckpoints>){
+  const shares=new Map(payment.checkpointTxs.map(financialPSBT).map(tx=>[tx.id,tx]));
+  return pairs.map(({server,local})=>{
+    const signed=shares.get(local.id);
+    if(!signed)throw new Error("Financial trade exact checkpoint shares are missing.");
+    return psbtString(combineTapscriptSigs(signed,server));
+  });
+}
+
+// After a lost submit reply a finalized pairing is no longer in Ark's pending
+// set. Import only operator signatures, onto the exact locally saved PSBTs.
+// In particular the indexer cannot supply replacement prevouts or leaves.
+async function indexedPairing(indexer:Pick<IndexerProvider,"getVirtualTxs">,parsed:ReturnType<typeof parseSubmit>,operator:string,current:()=>void):Promise<PendingTx>{
+  const originals=[parsed.tx,...parsed.inputs.map(input=>input.checkpoint)];
+  const signed:string[]=[];
+  for(let i=0;i<originals.length;i+=100){
+    current();
+    const batch=originals.slice(i,i+100);
+    const {txs,page}=await indexer.getVirtualTxs(batch.map(tx=>tx.id),{pageIndex:0,pageSize:100});
+    if(txs.length!==batch.length||page&&page.current<page.total)
+      throw new ProviderConfirmationRequired("Waiting for Ark to confirm the paired deposit.");
+    const replies=new Map(txs.map(financialPSBT).map(tx=>[tx.id,tx]));
+    for(const original of batch){
+      const remote=replies.get(original.id),tx=original.clone();
+      if(!remote)throw new TradeValidationError("Ark returned a different deposit transaction.");
+      for(let j=0;j<tx.inputsLength;j++){
+        const shares=remote.getInput(j).tapScriptSig?.filter(([key])=>hex(key.pubKey)===operator);
+        if(shares?.length!==1)throw new TradeValidationError("The paired deposit is missing the Ark signature.");
+        tx.updateInput(j,{tapScriptSig:shares},true);
+      }
+      signed.push(psbtString(tx));
+    }
+  }
+  return {arkTxid:parsed.tx.id,finalArkTx:signed[0],signedCheckpointTxs:signed.slice(1)};
 }
 
 // Local reads and archive imports accept the same trade phases. Input
@@ -499,7 +528,7 @@ export class FinancialJournal {
     const id=this.verifyPayment(request,payment);
     return this.prepare(id,{stage:"submit",protocol:"arket.market.v1",request,payment},current);
   }
-  async prepare(id: string, value: FinancialRecord,current:()=>void=()=>{},retained?:LoadedPhase) {
+  async prepare(id: string, value: FinancialRecord,current:()=>void=()=>{},retained?:LoadedPhase,source?:"observation") {
     if(value.stage==="superseded"&&(!this.operations.get(id)||!supersedesApproval(this.operations.get(id)!,this.operations.get(value.replacement))))
       throw new Error("Financial supersession needs the exact observed cooperative refund, renewed payout or ruling.");
     const phase=retained??await this.phase(id,value.stage);this.checkPhase(phase,id,value.stage);
@@ -525,7 +554,7 @@ export class FinancialJournal {
     // Event + known-unsent state commit together. Only locally created phase
     // records get this evidence. A remote record without it is always uncertain.
     const record = await queueRecovery(this.accountID, this.key, entityFor(id, value.stage), value,
-      value.stage !== "observed" && value.stage!=="superseded"&&value.stage!=="sale-retired",current,phase);
+      source!=="observation"&&value.stage !== "observed" && value.stage!=="superseded"&&value.stage!=="sale-retired",current,phase);
     const stages = new Map(this.operations.get(id)?.stages);
     // A reopened journal can be called without a prior full audit in fixtures.
     // Fetch just this operation's dependencies, never the account archive.
@@ -652,6 +681,38 @@ export class FinancialJournal {
       { state: "acknowledged" });
     this.changed();
   }
+  // The maker can close after submit, before storing finalize. If a peer or
+  // monitor completed this pairing, recover evidence only. Never dispatch,
+  // sign or treat a market receipt alone as proof of the Ark outputs.
+  recoverPairing(id:string,member:TradeMember,consent:SignedTradeCommand,indexer:Pick<IndexerProvider,"getVtxos"|"getVirtualTxs">,active:string,current:()=>void){
+    return this.run(async()=>{
+      current();
+      const op=this.operations.get(id);
+      if(op?.status!=="uncertain"||op.stages.has("finalize"))return;
+      const submit=op.stages.get("submit"),payment=submit?.stage==="submit"?submit.payment:undefined;
+      const prior=payment&&details(payment.snapshot);
+      if(submit?.stage!=="submit"||!payment||payment.purpose||payment.takeFunding||prior?.outcome!=="pairing"||
+        payment.snapshot.maker!==member.actor||payment.member.actor!==member.actor||payment.member.id!==member.id||
+        prior.generation!==member.generation||!sameRecoveryValue(prior.pairingConsent,consent)||
+        this.verifyPayment(submit.request,payment)!==id)
+        throw new TradeValidationError("The saved deposit differs from this trade's pairing approval.");
+      const parsed=parseSubmit(submit.request),operator=recordedOperator(submit,active);
+      if(payment.snapshot.maker_role==="buyer"){
+        const keys=[prior.maker.key,prior.arbiter];
+        verifyTapscriptSignatures(parsed.tx,0,keys);
+        verifyTapscriptSignatures(financialPSBT(payment.checkpointTxs[0]),0,keys);
+      }
+      const phase=await this.phase(id,"finalize");current();
+      if(phase.value)return;
+      const response=await this.response(id,phase)??await indexedPairing(indexer,parsed,operator,current);
+      current();
+      if(!await finalizationObserved(indexer,submit.request,response,operator))throw new ProviderConfirmationRequired();
+      current();
+      const finalCheckpointTxs=paymentCheckpoints(payment,matchCheckpoints(parsed,response.signedCheckpointTxs));
+      await this.prepare(id,finalRecord({arkTxid:id,finalCheckpointTxs},response),current,phase,"observation");
+      await this.recordObservation(id,submit,current);
+    });
+  }
   observe(id: string, observer: FinancialObserver,current:()=>void=()=>{},retained?:{submit:Extract<FinancialRecord,{stage:"submit"}>;final:Extract<FinancialRecord,{stage:"finalize"}>}): Promise<boolean> {
     const running = this.observations.get(id);
     if (running) return running;
@@ -674,6 +735,9 @@ export class FinancialJournal {
     const final = retained?.final ?? await this.saved(id, "finalize");
     if (submit?.stage !== "submit" || final?.stage !== "finalize") return false;
     if (!(await observer(submit.request,final.response,submit))) return false;
+    return this.recordObservation(id,submit,current,done);
+  }
+  private async recordObservation(id:string,submit:SubmitRecord,current:()=>void,done?:LoadedPhase){
     const trade=submit.payment;
     const saleUntil=saleReserveUntil(submit.funding),spentSale=reserveSpentBy(submit);
     await this.prepare(id, {stage:"observed",arkTxid:id,...trade&&!trade.takeFunding?{tradeID:trade.member.id}:{},

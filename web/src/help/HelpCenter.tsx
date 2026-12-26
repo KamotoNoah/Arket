@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { Brand } from "../ui/Brand";
 import { Button } from "../ui/controls";
+import { InstallAction } from "../ui/WebInstall";
 import { features, insideArket, overview, resolveGuide, searchGuides, topics, type Guide } from "./library";
 import { navigateToHelp, returnToArket, useHelpDialog } from "./navigation";
 import { CheckpointExample, FeeExample, PersonaPreview, SignatureExample, TradePartners, WalletRoutes } from "./TradeExample";
@@ -109,6 +110,7 @@ function Article({ guide, heading }: { guide: Guide; heading: Heading }) {
       <p className="guide-intro">{guide.intro}</p>
       {guide === overview.guide && <WalletRoutes />}
       {guide.id === "start/first-trade" && <TradePartners />}
+      {guide.id === "start/install" && import.meta.env.MODE !== "native" && <InstallAction />}
       {guide.id === "start/animal-names" && <PersonaPreview />}
       {guide.id === "market/deposits-fees" && <FeeExample />}
       {guide.id === "how/checkpoints" && <CheckpointExample />}

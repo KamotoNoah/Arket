@@ -186,10 +186,11 @@ func TestCaseChatScopedPrivateConversation(t *testing.T) {
 	// The initial send, retries and the other participant stay quiet.
 	// Only one private hint reaches the intended participant.
 	for _, viewer := range []*browser{buyer, seller, stranger} {
-		updates, err := db.TradeUpdates(ctx, tokenHash(viewer.token+viewer.channel.Hex()), 0, nil)
+		page, err := db.TradeUpdates(ctx, tokenHash(viewer.token+viewer.channel.Hex()), 0, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+		updates := page.Updates
 		if viewer == buyer {
 			if len(updates) != 1 || updates[0].Source != "platform" || updates[0].Action != "case_reply" || updates[0].ViewerRole != "buyer" {
 				t.Fatal("missing or duplicate private arbiter hint")

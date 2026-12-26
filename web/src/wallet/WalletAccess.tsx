@@ -17,7 +17,8 @@ type SetupMode = "choose" | "create" | "restore" | "import" | "words" | "restore
 // Keep setup and the optional post-restore notice across the unlock transition.
 // The signed-in wallet never receives a password or a recovery phrase.
 export function useWalletAccess(state:WalletState,ready:boolean) {
-  const tradeLink=useTradeLink();
+  const link=useTradeLink();
+  const tradeLink=link==="updates"?undefined:link;
   const {current,run,feedback,pending,errors,setErrors}=useWalletActions(state);
   const [mode, setMode] = useState<SetupMode>("choose");
   const [restoreKind,setRestoreKind]=useState<"arket"|"ordinary">("arket");

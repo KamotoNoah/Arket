@@ -13,10 +13,10 @@ import (
 	"arket/server/internal/wire"
 )
 
-func telegramSigned(b *browser, req store.TelegramRequest) telegramProof {
+func telegramSigned(b *browser, req store.TelegramRequest) alertProof {
 	raw, _ := json.Marshal(req)
-	p := telegramProof{Account: hex.EncodeToString(b.standingKey.Public().(ed25519.PublicKey)), At: time.Now().Unix(), Request: string(raw)}
-	p.Signature = hex.EncodeToString(ed25519.Sign(b.standingKey, p.bytes(fixtureService.Hex(), b.channel.Hex(), b.actor)))
+	p := alertProof{Account: hex.EncodeToString(b.standingKey.Public().(ed25519.PublicKey)), At: time.Now().Unix(), Request: string(raw)}
+	p.Signature = hex.EncodeToString(ed25519.Sign(b.standingKey, p.bytes("arket.telegram.v1", fixtureService.Hex(), b.channel.Hex(), b.actor)))
 	return p
 }
 

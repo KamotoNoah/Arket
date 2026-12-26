@@ -3,7 +3,7 @@ import {verifyActorMessage,verifyAuthorityMessage} from "./signatures";
 import {equalBytes} from "@noble/curves/utils.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
-  ArkAddress, DefaultVtxo, deriveDescriptorLeafPubKey,
+  ArkAddress, DefaultVtxo,
   Proof, OperatorKeyTweak, VtxoTaprootTree, getArkPsbtFields, setArkPsbtField,
   MultisigTapscript,
   P2A,
@@ -25,7 +25,7 @@ import {
   type Submit,
 } from "../wallet/psbt";
 import {POLICY,NETWORK,COORDINATOR,TradeValidationError,hex,unhex,type Trade} from "../protocol";
-import {releaseIdentity} from "../release";
+import {secp256k1} from "@noble/curves/secp256k1.js";
 import {CHAIN,knownSigner,signerSuccessor} from "../deployment";
 import type {components} from "../api.gen";
 import {validEscrowReserve,optionCoverage,selectedPayment,validPaymentDuration,type SWIFTProfile} from "./payment-timing";
@@ -421,19 +421,29 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
       !verifyAuthorityMessage(d.arbiter,timing.signature,timingProofBytes(trade.id,d.generation,timing)))
       throw new TradeValidationError("The platform's payment window could not be verified.");
   }
-  const descriptor=releaseIdentity?.treasuryDescriptor;
+  // The authenticated coordinator assigns a receiver once per offer. It has
+  // no say over the amounts computed from the signed economics above.
   let expectedFee=options?.feeAddress;
   if(d.feeIndex!==undefined){
-    if(!descriptor || !Number.isSafeInteger(d.feeIndex) || d.feeIndex<0 || d.feeIndex>=0x80000000) throw new TradeValidationError("Invalid treasury allocation.");
-    const pubKey=deriveDescriptorLeafPubKey(descriptor.replace("/*)",`/${d.feeIndex})`));
-    if(d.feeKey!==hex(pubKey))throw new TradeValidationError("Invalid treasury receiving key.");
-    expectedFee=receivingAddress(d.feeKey,d.operator);
-  } else if(descriptor||d.feeKey!==undefined) throw new TradeValidationError("Missing treasury allocation.");
-  else if(expectedFee!==undefined&&options?.operator&&d.operator!==options.operator){
-    if(expectedFee!==receivingAddress(d.arbiter,options.operator))throw new TradeValidationError("The platform receiving key differs.");
-    expectedFee=receivingAddress(d.arbiter,d.operator);
+    if(!Number.isSafeInteger(d.feeIndex)||d.feeIndex<0||d.feeIndex>=0x80000000)
+      throw new TradeValidationError("The platform fee address index is invalid.");
+    const key=d.feeKey;
+    if(typeof key!=="string"||!/^[0-9a-f]{64}$/.test(key)||key===d.operator||
+      key===d.maker.payoutKey||key===d.taker?.payoutKey||key===d.maker.key||key===d.taker?.key)
+      throw new TradeValidationError("The platform fee receiving key is invalid.");
+    try{
+      secp256k1.Point.fromHex("02"+key);
+      expectedFee=receivingAddress(key,d.operator);
+    }catch{throw new TradeValidationError("The platform fee receiving key is invalid.");}
+  }else{
+    if(d.feeKey!==undefined)throw new TradeValidationError("The platform fee address index is missing.");
+    if(expectedFee!==undefined&&options?.operator&&d.operator!==options.operator){
+      if(expectedFee!==receivingAddress(d.arbiter,options.operator))throw new TradeValidationError("The platform receiving key differs.");
+      expectedFee=receivingAddress(d.arbiter,d.operator);
+    }
+    expectedFee??=receivingAddress(d.arbiter,d.operator);
   }
-  if((options?.operator!==undefined&&!knownSigner(d.operator,options.operator))||(options?.arbiter!==undefined&&d.arbiter!==options.arbiter)||(expectedFee!==undefined&&d.feeAddress!==expectedFee)||(options?.delay!==undefined&&d.delay!==options.delay))
+  if((options?.operator!==undefined&&!knownSigner(d.operator,options.operator))||(options?.arbiter!==undefined&&d.arbiter!==options.arbiter)||d.feeAddress!==expectedFee||(options?.delay!==undefined&&d.delay!==options.delay))
     throw new TradeValidationError("The platform or fee terms differ from the saved trade.");
   if((d.makerBondPaired||d.outcome==="pairing")&&(options?.wallet!==undefined||d.pairingConsent!==undefined||d.outcome==="pairing")){
     const proof=d.pairingConsent,c=proof?.command;

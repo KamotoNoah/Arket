@@ -6,7 +6,7 @@ const fixtureChannel=serviceUnit((operation,options)=>serviceReply(operation,opt
 const access=async()=>fixtureChannel;
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
-import {needsTradeDetails,pendingOfferChange,tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
+import {needsTradeDetails,pendingMakerPairing,pendingOfferChange,tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
 import {tradeFollowUp} from "./trade-follow-up";
 import {pendingTakeFor} from "./pending-takes";
 import {PairingObservationPending,type TradeProgress} from "./types";
@@ -37,7 +37,7 @@ import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {arbiterCommand} from "./dispute";
 import {walletNetwork} from "./ark";
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
-import {FinancialJournal} from "./financial";
+import {FinancialJournal,localFinancialReservations} from "./financial";
 import {financialPSBT, psbtString, withholdCheckpoints} from "./psbt";
 import {signDisputeRefresh,signPayout} from "./trade";
 import {ed25519} from "@noble/curves/ed25519.js";
@@ -1424,6 +1424,8 @@ for(const mode of [
  "disconnect during tradePayout",
  "disconnect during complete",
  "disconnect during payout",
+ "buyer closed after submit",
+ "seller closed after submit",
  "seller fresh",
  "seller authorized reserve",
  "seller stale revision",
@@ -1433,6 +1435,7 @@ for(const mode of [
 ] as const)
 test(`single-pass sync survives mid-flow disconnects without duplicate Ark effects and refuses corrupted data: ${mode}`,async()=>{
  const seller=mode.startsWith("seller ");
+ const closedAfterSubmit=mode==="buyer closed after submit"||mode==="seller closed after submit";
  const mixed=seller?await sellerPairingFixture():undefined;
  if(mixed&&mode==="seller authorized reserve"){
   mixed.data.directFunding!.autoPairSellerMaxSats=mixed.trade.principal_sats;
@@ -1559,17 +1562,28 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
  const prepare=channel.prepare.bind(channel);
  channel.prepare=(op,payload)=>{const attempt=prepare(op,payload);attempt.request.digest=digest(JSON.stringify(payload));return attempt;};
 
- const journal=new FinancialJournal(maker.accountID,maker.recovery);
+ let journal=new FinancialJournal(maker.accountID,maker.recovery);
  const stages:TradeProgress[]=[];
+ let virtual:string[]=[],virtualReads=0,wrongChange=false;
  const wallet={
   ...f.wallet,
   identity:maker.bitcoin,
   operatorPubkey:await f.operator.xOnlyPublicKey(),
   async signerForDescriptor(){return maker.bitcoin;},
   indexerProvider:{
+   async getVirtualTxs(ids:string[]){
+    virtualReads++;
+    assert.ok(closedAfterSubmit&&seller,"use the retained operator receipt when available");
+    assert.deepEqual(ids,virtual.map(value=>financialPSBT(value).id));
+    return {txs:[...virtual].reverse()};
+   },
    async getVtxos({outpoints}:{outpoints:{txid:string;vout:number}[]}){
     const locks=details(currentTrade).locks;
     return {vtxos:outpoints.map(o=>{
+     if(o.txid===pairOperationID&&o.vout===1){
+      const change=pairingTx.getOutput(1);
+      return {...o,script:hex(change.script!),value:Number(change.amount)+Number(wrongChange)};
+     }
      const lock=locks.find(l=>l.txid===o.txid&&l.vout===o.vout)!;
      return {txid:o.txid,vout:o.vout,script:lock.script,value:lock.value,isSpent:false,isUnrolled:false};
     })};
@@ -1580,7 +1594,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
   contractRepository:{async getContractsPage(){return {items:[], page:{current:1,total:1}};}},
  } as unknown as import("@arkade-os/sdk").Wallet;
 
- const session=tradeSession({
+ const openSession=()=>tradeSession({
   keys:maker,
   device,
   sessionActor:"01".repeat(32),
@@ -1602,6 +1616,15 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
      withholdCheckpoints(payout),
      {destination:f.data.maker.address,member,snapshot:checkpointTrade(snapshot),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs},
     );
+    if(closedAfterSubmit){
+     const sign=async(raw:string)=>psbtString(await f.operator.sign(financialPSBT(raw)));
+     const finalArkTx=await sign(payout.signedArkTx);
+     if(seller)virtual=[finalArkTx,...await Promise.all(payout.checkpointTxs.map(sign))];
+     else await journal.saveResponse(pairOperationID,{arkTxid:pairOperationID,finalArkTx,
+       signedCheckpointTxs:await Promise.all(withholdCheckpoints(payout).checkpointTxs.map(sign))});
+     pairedReceipt(details(currentTrade).pairingConsent!);
+     throw new TypeError("Closed before saving finalize");
+    }
     if(mode==="disconnect during tradePayout"&&!failedOnce){
      failedOnce=true;
      throw new TypeError("Simulated network disconnect during tradePayout");
@@ -1643,7 +1666,57 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
   refresh:async()=>{},
  } as unknown as Parameters<typeof tradeSession>[0]);
 
+ let session=openSession();
  try{
+  if(closedAfterSubmit){
+   await assert.rejects(session.action({trade:currentTrade,action:seller?"lock":"sync"}),/Closed before saving finalize/);
+   session.close();
+   journal=new FinancialJournal(maker.accountID,maker.recovery,await localFinancialReservations(maker.accountID,maker.recovery));
+   session=openSession();
+   const follow=()=>session.followTrade(currentTrade);
+   const pending=()=>assert.equal(journal.operations.get(pairOperationID)?.status,"uncertain");
+   pending();
+   if(mixed){
+    const signed=virtual[1];
+    virtual[1]=mixed.released.checkpointTxs[0];
+    await assert.rejects(follow(),/missing the Ark signature/);
+    virtual[1]=signed;
+    wrongChange=true;
+    await assert.rejects(follow(),/observation differs/);
+    wrongChange=false;
+    pending();
+    assert.equal(await journal.saved(pairOperationID,"finalize"),undefined);
+   }
+   if(mixed){
+    // The other party can already have opened the payment window. There is
+    // no saved completion command and funded trades are normally passive.
+    const d=details(currentTrade);
+    d.payout=await signPayout(f.wallet,f.buyer,f.buyerMember,currentTrade);
+    await stampPaymentReady(f.arbiter,currentTrade.id,d,Math.floor(Date.now()/1000));
+    currentTrade={...currentTrade,state:"funded",revision:"7",details:JSON.stringify(d)};
+    const completed:Trade[]=[],failures:unknown[]=[];
+    const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>{void work();},
+      pendingPairing:(trade,actor)=>!!pendingMakerPairing(journal,trade,actor),sync:session.followTrade,
+      failed:(_,error)=>failures.push(error),completed:value=>completed.push(value)});
+    try{
+     await Promise.all([worker.observe(currentTrade),worker.observe(currentTrade)]);
+     await worker.observe(currentTrade);
+     assert.deepEqual(failures,[]);
+     assert.deepEqual(completed,[currentTrade]);
+    }finally{worker.close();}
+   }else assert.equal((await follow()).state,"funded");
+   assert.equal(journal.operations.get(pairOperationID)?.status,"observed");
+   const final=await journal.phase(pairOperationID,"finalize");
+   assert.equal(final.value?.stage,"finalize");
+   assert.equal(final.record?.dispatch,undefined,"recovered evidence is never a prepared dispatch");
+   assert.equal(virtualReads,seller?3:0);
+   assert.equal(pairBondCalls,1);
+   assert.equal(tradePayoutCalls,1);
+   assert.equal(resumeCalls,0);
+   assert.equal(completeCalls,0);
+   assert.equal(payoutCalls,seller?0:1);
+   return;
+  }
   if(seller){
    const lock=()=>session.action({trade:currentTrade,action:"lock"});
    if(mode==="seller fresh"||mode==="seller authorized reserve"){

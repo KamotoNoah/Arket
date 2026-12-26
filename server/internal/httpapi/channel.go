@@ -51,7 +51,7 @@ func validServiceHeader(in wire.ServiceRequestHeader, author, service nostr.PubK
 	switch in.Operation {
 	case "notices":
 		return in.Session == nil
-	case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "command", "take", "receipt", "writer", "execute", "chat", "case_chat", "changes", "telegram", "admin", "arbiter":
+	case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "command", "take", "receipt", "writer", "execute", "chat", "case_chat", "changes", "telegram", "web_push", "admin", "arbiter":
 	default:
 		return false
 	}
@@ -154,6 +154,12 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 				break
 			}
 			v, e := a.openSessionCall(ctx, proof, author.Hex())
+			failure = e
+			if e == nil {
+				respond(v)
+			}
+		case "web_push":
+			v, e := a.webPushCall(ctx, in.Service, author.Hex(), session.Actor, payload)
 			failure = e
 			if e == nil {
 				respond(v)
@@ -408,18 +414,10 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 					failure = &applicationError{400, "invalid_cursor", "Invalid trade updates page."}
 					break
 				}
-				updates, err := a.Store.TradeUpdates(ctx, session.Hash, before, p.Heads)
+				page, err := a.Store.TradeUpdates(ctx, session.Hash, before, p.Heads)
 				if err != nil {
 					failure = internalError(err)
 					break
-				}
-				page := struct {
-					Updates []wire.TradeUpdate `json:"updates"`
-					Next    string             `json:"next,omitempty"`
-				}{Updates: updates}
-				if len(updates) > store.TradeUpdatePageSize {
-					page.Updates = updates[:store.TradeUpdatePageSize]
-					page.Next = page.Updates[len(page.Updates)-1].Seq
 				}
 				respond(page)
 				break

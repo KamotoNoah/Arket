@@ -11,6 +11,7 @@ import { session } from "./session.ts";
 import { validate } from "./commands.ts";
 
 type Trade = { id: string; state: string; role?: string };
+type Wait = Trade & { changed: boolean; cursor: string; revision: string; update?: {action: string; source: string} };
 
 // Same disposable PostgreSQL, local relay and synthetic Ark provider as the
 // browser suite. Both wallets use temporary Chromium profiles and the real CLI.
@@ -30,8 +31,8 @@ test(`terminal trade with the ${role} as maker ends in ${outcome === "completed"
       password:async()=>password, backup:async()=>{}, phrase:async()=>assert.fail(),
       approve:async review=>{reviews.push((review as {action:string}).action);},
     });
-    async function call<T=Trade>(op:string,args:Record<string,string>={}){
-      const result = await app.run(op,args);
+    async function call<T=Trade>(op:string,args:Record<string,string>={},signal?:AbortSignal){
+      const result = await app.run(op,args,false,signal);
       assert.deepEqual(reviews.splice(0),validate(op,args).effect?[op]:[]);
       return result as T;
     }
@@ -71,7 +72,19 @@ test(`terminal trade with the ${role} as maker ends in ${outcome === "completed"
   await taker.fund();
   await taker.call("offer.take", ref);
   await taker.close();
-  if (role === "seller") await seller.call("trade.lock", ref);
+  assert.equal(validate("trade.wait", ref).effect, false);
+  const transfers = () => [fixture.calls.submitArk, fixture.calls.finalizeArk, fixture.calls.bitcoinBroadcast];
+  if (role === "seller") {
+    // The seller still owes the sale funds. Reading the latest event must
+    // leave that transfer for the separately approved lock command.
+    const before = transfers();
+    const latest = await seller.call<Wait>("trade.wait", { ...ref, after: "0", timeout: "5" });
+    assert.equal(latest.changed, true);
+    assert.equal(latest.role, "seller");
+    assert.equal(latest.state, "matched");
+    assert.deepEqual(transfers(), before);
+    await seller.call("trade.lock", ref);
+  }
   await seller.close();
   await buyer.call("trade.sync", ref);
   const state = async () => (await buyer.call<Trade>("trade.show", ref)).state;
@@ -84,17 +97,73 @@ test(`terminal trade with the ${role} as maker ends in ${outcome === "completed"
   }
   await checkTrades("funded");
   if (outcome === "completed") {
+    const before = transfers();
+    const start = performance.now();
+    const idle = await buyer.call<Wait>("trade.wait", { ...ref, timeout: "1" });
+    assert.equal(idle.changed, false);
+    assert.ok(performance.now() - start >= 900, "the wait returned before its timeout");
+    assert.equal(idle.id, ref.id);
+    assert.equal(idle.state, "funded");
+    assert.equal(idle.role, "buyer");
+    assert.match(idle.cursor, /^[1-9][0-9]*$/);
+    assert.equal(idle.revision, (await fixture.trade(ref.id)).revision);
+
+    // Start the peer action only once the watch has read its cursor. If
+    // subscription fails, propagate the wait's own error or deadline.
+    async function whileWatching<T>(action: () => Promise<T>, signal?: AbortSignal) {
+      let ready!: () => void;
+      const subscribed = new Promise<void>(resolve => { ready = resolve; });
+      const stop = fixture.serviceHook(async (request, phase) => {
+        if (phase === "reply" && request.operation === "changes" && JSON.parse(request.payload).after !== undefined) ready();
+      });
+      const waiting = buyer.call<Wait>("trade.wait", { ...ref, timeout: "15" }, signal);
+      try {
+        await Promise.race([subscribed, waiting.then(() => assert.fail("trade.wait ended before watching changes"))]);
+        return await Promise.all([waiting, action()]);
+      } finally { stop(); }
+    }
+    const controller = new AbortController();
+    await assert.rejects(whileWatching(async () => controller.abort(), controller.signal), {name: "AbortError"});
+
     const text = "Synthetic payment details";
-    const sent = await seller.call<{ status: string }>("trade.message", { ...ref, text });
+    const [notice, sent] = await whileWatching(() => seller.call<{ status: string }>("trade.message", { ...ref, text }));
     assert.equal(sent.status, "delivered");
     await seller.close();
+    assert.equal(notice.changed, true);
+    assert.equal(notice.id, ref.id);
+    assert.equal(notice.revision, idle.revision);
+    assert.ok(BigInt(notice.cursor) > BigInt(idle.cursor));
+    assert.equal(notice.update?.action, "chat");
+    assert.equal(notice.update?.source, "peer");
+    assert.ok(!JSON.stringify(notice).includes(text));
+    // The same message is discoverable even if it arrived between calls.
+    const replay = await buyer.call<Wait>("trade.wait", { ...ref, after: idle.cursor, timeout: "5" });
+    assert.deepEqual(replay, notice);
+    assert.deepEqual(transfers(), before);
     const chat = await buyer.call<{ messages: { text: string }[] }>("trade.chat", ref);
     assert.ok(chat.messages.some(m => m.text === text));
     assert.equal((await buyer.call("trade.paid", ref)).state, "payment_sent");
     await buyer.close();
     await seller.call("trade.release", ref);
   } else {
+    const prior = await buyer.call<Wait>("trade.wait", {...ref, after:"0"});
     assert.equal((await seller.call("trade.cancel", ref)).state, "cancelling");
+    // Deliver the pre-cancel head once, as if the peer's cancellation
+    // committed just before the wait's final participant read.
+    const stop = fixture.serviceHook(async (request, phase) => {
+      if(phase!=="request"||request.operation!=="changes"||!JSON.parse(request.payload).heads)return;
+      stop();
+      await fixture.fulfillService(request,200,{cursor:prior.cursor,updates:[{
+        seq:prior.cursor,trade_id:ref.id,state:"funded",viewer_role:"buyer",source:"you",action:"payout",
+      }]});
+      return false;
+    });
+    try {
+      const current = await buyer.call<Wait>("trade.wait", {...ref, after:"0"});
+      assert.equal(current.state,"cancelling");
+      assert.equal(current.update?.action,"cancel");
+      assert.ok(BigInt(current.cursor)>BigInt(prior.cursor));
+    } finally { stop(); }
     await buyer.call("trade.refund", ref);
     await seller.close();
     // The buyer agreed remotely. The seller must now execute that refund.

@@ -151,6 +151,54 @@ test("cancellation skips queued calls and suppresses replies for in-flight calls
   assert.deepEqual(response.result.structuredContent, []);
 });
 
+test("cancelling private trade waits frees the wallet and preserves reused request IDs", { timeout: 5000 }, async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const started = barrier();
+  const calls: string[] = [];
+  const server = mcp(async (op, args, signal) => {
+    if (op !== "trade.wait") {
+      calls.push(op);
+      assert.equal(signal, undefined);
+      return { op };
+    }
+    calls.push(args.id);
+    started.release();
+    assert.ok(signal);
+    await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    calls.push("aborted");
+    signal.throwIfAborted();
+  }, privateAccess, input, output);
+  input.write(JSON.stringify(call(1, "arket_trade_wait", { id: "running" })) + "\n");
+  await started.blocked;
+  input.end([
+    call(2, "arket_trade_wait", { id: "queued" }), cancel(2), cancel(1), call(1, "arket_balance"),
+  ].map(frame => JSON.stringify(frame) + "\n").join(""));
+  await server;
+  assert.deepEqual(calls, ["running", "aborted", "balance"]);
+  const response = JSON.parse(output.read().toString());
+  assert.equal(response.id, 1);
+  assert.deepEqual(response.result.structuredContent, { op: "balance" });
+});
+
+test("losing MCP output interrupts a trade wait during the EOF drain", { timeout: 5000 }, async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const started = barrier();
+  let waiting: AbortSignal | undefined;
+  const server = mcp(async (_op, _args, signal) => {
+    waiting = signal;
+    started.release();
+    await new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }));
+  }, privateAccess, input, output);
+  const stopped = assert.rejects(server, /MCP output closed/);
+  input.end(JSON.stringify(call(1, "arket_trade_wait", { id: "t" })) + "\n");
+  await started.blocked;
+  await setImmediate();
+  assert.equal(waiting?.aborted, false);
+  output.destroy();
+  await stopped;
+  assert.equal(waiting?.aborted, true);
+});
+
 test("public, locked, preview and action sessions only advertise usable tools and parameters", async () => {
   const list = async (access: Parameters<typeof mcp>[1]) =>
     (await exchange([request(1, "tools/list")], undefined, access))[0].result.tools;
@@ -163,6 +211,9 @@ test("public, locked, preview and action sessions only advertise usable tools an
   // Building an action-enabled catalog must not change the next session.
   await list(actions);
   const preview = await list(privateAccess);
+  const wait = preview.find((t: {name: string}) => t.name === "arket_trade_wait");
+  assert.equal(wait.annotations.readOnlyHint, true);
+  assert.equal("approval" in wait.inputSchema.properties, false);
   const send = preview.find((t: {name: string}) => t.name === "arket_send");
   assert.match(send.description, /Preview only/);
   assert.equal(send.annotations.destructiveHint,false);

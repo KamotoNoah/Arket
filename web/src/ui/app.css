@@ -189,7 +189,6 @@ form {
 .button:disabled, .button[aria-disabled="true"] {
   opacity: 0.55;
 }
-.button:is(.button-primary, .button-secondary, .button-danger) { border-radius: 99px; }
 .button-primary, .button-primary:disabled {
   background: var(--text);
   color: var(--on-primary);

@@ -8,6 +8,7 @@ import {
 } from "./helpers";
 import {ArkAddress,OnchainWallet,SingleKey,ArkadeContractHandler} from "@arkade-os/sdk";
 import {test,expect,type Page} from "@playwright/test";
+import jsQR from "jsqr";
 import {mkdir} from "node:fs/promises";
 import {boardingFixture} from "./boarding-fixture";
 import {lightningNetwork as fixture} from "./lightning-network";
@@ -508,24 +509,25 @@ test("a unified request keeps the Lightning quote bound to its selected LNURL",a
  }finally{await context.close();await f.close();}
 });
 
-test("default receive code carries the selected invoice and its exact sender amount",async({browser})=>{
+test("default receive code waits for Lightning, reuses the receiver and carries the selected invoice amount",async({browser})=>{
  const f=await boardingFixture(),context=await browser.newContext({viewport});
  const host="https://lnurl.mutinynet.arkade.sh";
  const expectedInvoice=fixtureInvoice("ab".repeat(32),1000);
- let boundAddress="",callbackAmount="",lookupStarted=false;
- let releaseLookup!:()=>void;
- const heldLookup=new Promise<void>(resolve=>{releaseLookup=resolve;});
+ let boundAddress="",callbackAmount="",lookups=0;
+ let releaseBinding!:()=>void;
+ const heldBinding=new Promise<void>(resolve=>{releaseBinding=resolve;});
  try{
   await context.grantPermissions(["clipboard-read","clipboard-write"]);
   await context.route(host+"/**",async route=>{
     const request=route.request(),url=new URL(request.url());
     const json=(value:unknown)=>route.fulfill({json:value,headers:{"access-control-allow-origin":"*"}});
     if(request.method()==="OPTIONS")return route.fulfill({status:204,headers:{"access-control-allow-origin":"*","access-control-allow-headers":"authorization,content-type","access-control-allow-methods":"GET,POST"}});
-    if(url.pathname==="/lnurl/address" && request.method()==="GET"){lookupStarted=true;await heldLookup;}
+    if(url.pathname==="/lnurl/address" && request.method()==="GET")lookups++;
     if(url.pathname==="/lnurl/address")return json(request.method()==="GET"?[]:{handle:"fixture",sessionLnurl:"fixture"});
     if(url.pathname==="/lnurl/domain")return json({allocationModes:["session"],requireApiKey:false});
     if(url.pathname==="/lnurl/address/fixture/arkade"){
       boundAddress=request.postDataJSON().arkadeAddress;
+      await heldBinding;
       return json({});
     }
     if(url.pathname.startsWith("/lnurl/"))return json({tag:"payRequest",callback:host+"/callback",minSendable:330000,maxSendable:100000000,metadata:"[]"});
@@ -536,41 +538,58 @@ test("default receive code carries the selected invoice and its exact sender amo
     return route.abort();
   });
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);
-  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
-  await expect.poll(()=>lookupStarted).toBe(true);
-  const codeText=page.locator("[data-receive-panel] [data-receive-code]");
-  await expect(codeText).toHaveText(/^bitcoin:tb1.*\?ark=tark1/i);
-  const localRequest=new URL((await codeText.textContent())!);
-  expect(localRequest.searchParams.has("lightning")).toBe(false);
-  await chooseReceiveFormat(page,"Ark");
-  await expect(codeText).toHaveText(localRequest.searchParams.get("ark")!);
-  await chooseReceiveFormat(page,"Bitcoin");
-  await expect(codeText).toHaveText("bitcoin:"+localRequest.pathname);
-  await expect(page.getByText("Opening Bitcoin receiving…",{exact:true})).toHaveCount(0);
-  await chooseReceiveFormat(page,"Unified");
-  // Hold the lookup through the first copy, then verify the updated request
-  // separately. A completed lookup changes both the QR and the button label.
+  await navigate(page,"Home");
+  const receive=page.getByRole("button",{name:"Receive",exact:true});
+  const panel=page.locator("[data-receive-panel]");
+  const codeText=panel.locator("[data-receive-code]");
   const copy=page.getByRole("button",{name:"Copy payment request",exact:true});
   const copied=page.getByRole("button",{name:"Payment request copied",exact:true});
-  async function copyRequest(){
-    const request=(await codeText.textContent())!;
-    await copy.click();
-    await expect(copied).toBeVisible();
-    expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(request);
-    return request;
+  // Even after claiming a receiver it cannot be paid until the wallet is bound.
+  for(let opening=0;opening<2;opening++){
+    if(opening)await page.keyboard.press("Escape");
+    await receive.click();
+    await expect.poll(()=>boundAddress).toMatch(/^tark1/);
+    await expect(page.getByText("Choose another QR format",{exact:true})).toBeVisible();
+    await expect(panel.locator("svg.payment-qr")).toHaveCount(0);
+    await expect(codeText).toHaveCount(0);
+    await expect(copy).toHaveCount(0);
   }
-  await expect(codeText).toHaveText(localRequest.href);
-  const first=await copyRequest();
-  releaseLookup();
-  await expect(codeText).toHaveText(/lightning=lnurl1/i);
-  await expect(copy).toBeVisible();
-  expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(first);
-  const initial=new URL(await copyRequest());
+  releaseBinding();
+  await expect(panel.getByRole("img",{name:"Receive payment request QR code"})).toBeVisible();
+  const first=(await codeText.textContent())!;
+  const initial=new URL(first);
+  expect(initial.pathname).toMatch(/^tb1/);
+  expect(initial.searchParams.get("ark")).toBe(boundAddress);
   expect(initial.searchParams.get("lightning")).toMatch(/^lnurl1/i);
+  await expect(panel.getByText("Scan or share to receive bitcoin onchain, via Lightning or via Arkade.",{exact:true})).toBeVisible();
+  await uiCapture(page,"lightning","unified-ready",true);
+  // Scan the actual pixels, including the fox, with the wallet's own reader.
+  for(const width of [320,390]){
+    await page.setViewportSize({width,height:844});
+    const png=await panel.locator(".receive-plate").screenshot();
+    const pixels=await page.evaluate(async encoded=>{
+      const image=new Image();
+      image.src="data:image/png;base64,"+encoded;
+      await image.decode();
+      const canvas=document.createElement("canvas");
+      canvas.width=image.width;canvas.height=image.height;
+      const ctx=canvas.getContext("2d")!;
+      ctx.drawImage(image,0,0);
+      return {width:image.width,height:image.height,data:Array.from(ctx.getImageData(0,0,image.width,image.height).data)};
+    },png.toString("base64"));
+    expect(jsQR(new Uint8ClampedArray(pixels.data),pixels.width,pixels.height)?.data).toBe(first);
+  }
+  await page.setViewportSize(viewport);
+  await copy.click();
+  await expect(copied).toBeVisible();
+  expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(first);
   await page.evaluate(()=>Object.defineProperty(navigator.clipboard,"writeText",{value:()=>Promise.reject(new Error("fixture unavailable"))}));
   await copied.click();
   await expect(page.getByRole("region",{name:"Receiving details"}).getByRole("alert")).toContainText("Could not copy");
   await expect(copy).toBeVisible();
+  await page.keyboard.press("Escape");
+  await receive.click();
+  await expect(codeText).toHaveText(first);
   await page.getByText("Set an amount",{exact:true}).click();
   await page.getByLabel("Amount in sats (optional)").fill("1234");
   const manual=new URL((await page.locator("[data-receive-code]").textContent())!);
@@ -578,9 +597,9 @@ test("default receive code carries the selected invoice and its exact sender amo
   expect(manual.searchParams.has("lightning")).toBe(false);
   await page.getByLabel("Amount in sats (optional)").fill("");
   await chooseReceiveFormat(page,"Lightning");
-  await expect(page.locator("[data-receive-code]")).toHaveText(/^lnurl1/i);
+  await expect(codeText).toHaveText(initial.searchParams.get("lightning")!);
+  expect(lookups).toBe(1);
   expect(callbackAmount).toBe("");
-  await chooseReceiveFormat(page,"Lightning");
   const bill=await invoice(page);
   expect(bill).toBe(expectedInvoice);
   await chooseReceiveFormat(page,"Unified");
@@ -591,7 +610,56 @@ test("default receive code carries the selected invoice and its exact sender amo
   expect(code.searchParams.get("ark")).toMatch(/^tark1/);
   expect(code.searchParams.get("ark")).toBe(boundAddress);
   expect(callbackAmount).toBe("1000000");
- }finally{releaseLookup();await context.close();await f.close();}
+ }finally{releaseBinding();await context.close();await f.close();}
+});
+
+test("a failed Lightning lookup leaves local receive routes available and can be retried in Unified",async({browser})=>{
+ const f=await fixture(),context=await browser.newContext({viewport});
+ let lookups=0,failLookup!:()=>void;
+ const heldLookup=new Promise<void>(resolve=>{failLookup=resolve;});
+ try{
+  await f.routes(context);
+  await context.route("https://lnurl.mutinynet.arkade.sh/lnurl/address",async route=>{
+    if(route.request().method()!=="GET" || ++lookups!==1)return route.fallback();
+    await heldLookup;
+    return route.fulfill({status:503,headers:{"access-control-allow-origin":"*"},json:{}});
+  });
+  const page=await context.newPage();await page.goto(f.url);await createWallet(page);
+  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
+  await expect.poll(()=>lookups).toBe(1);
+  const panel=page.locator("[data-receive-panel]");
+  const codeText=panel.locator("[data-receive-code]");
+  await chooseReceiveFormat(page,"Ark");
+  await expect(codeText).toHaveText(/^tark1/);
+  const ark=(await codeText.textContent())!;
+  await chooseReceiveFormat(page,"Bitcoin");
+  await expect(codeText).toHaveText(/^bitcoin:tb1/);
+  const bitcoin=(await codeText.textContent())!;
+  await expect(page.getByText("Opening Bitcoin receiving…",{exact:true})).toHaveCount(0);
+  await chooseReceiveFormat(page,"Unified");
+  await expect(codeText).toHaveCount(0);
+  failLookup();
+  await expect(panel.getByText("Scan or share to receive bitcoin onchain or via Arkade.",{exact:true})).toBeVisible();
+  const local=new URL((await codeText.textContent())!);
+  expect(local.protocol+local.pathname).toBe(bitcoin);
+  expect(local.searchParams.get("ark")).toBe(ark);
+  expect(local.searchParams.has("lightning")).toBe(false);
+  const retry=page.getByRole("button",{name:"Retry Lightning",exact:true});
+  await retry.click();
+  await expect(codeText).toHaveText(/lightning=lnurl1/i);
+  await expect(retry).toHaveCount(0);
+  expect(lookups).toBe(2);
+
+  // A new unlock must confirm the binding again, even for the same wallet.
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
+  await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
+  await unlockWallet(page,false);
+  await navigate(page,"Home");
+  await page.getByRole("button",{name:"Receive",exact:true}).click();
+  await expect(codeText).toHaveText(/lightning=lnurl1/i);
+  expect(lookups).toBe(3);
+ }finally{failLookup();await context.close();await f.close();}
 });
 
 test("SDK Lightning underfunding withholds the preimage until the full quote is funded",async({browser})=>{

@@ -1,9 +1,9 @@
 import {installed,mobileShell} from "../installed";
 import {watchReceipts} from "./receive-observations";
 import type {WalletActivity} from "./activity";
-import {useEffect,useId,useRef,useState} from "react";
+import {useEffect,useId,useRef,useState,type ReactNode} from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { Check, ChevronDown, ChevronRight, Clock3, Copy, Maximize2, Share2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Clock3, Copy, Maximize2, RefreshCw, Share2 } from "lucide-react";
 import { Button, Dialog, Field, Notice } from "../ui/controls";
 import { PaymentMark } from "../ui/SuccessSplash";
 import { ActivityReceipt } from "./ActivityView";
@@ -11,13 +11,14 @@ import { ActivityReceipt } from "./ActivityView";
 import { useNow } from "../ui/time";
 import type { WalletState } from "./types";
 
-export function DefaultReceiveCode({ark,bitcoin,lnurl,receipt,amount="",onAmount,onInvoice}:{
+export function DefaultReceiveCode({ark,bitcoin,lnurl,waitingForLightning,receipt,amount="",onAmount,onInvoice}:{
   ark:string;
   amount?:string;
   onInvoice?:()=>void;
   onAmount?:(value:string)=>void;
   bitcoin?:string;
   lnurl?:string;
+  waitingForLightning?:boolean;
   receipt?:WalletState["lightning"];
 }){
   const deadline=receipt?.expiresAt===undefined ? undefined : receipt.expiresAt*1000;
@@ -30,8 +31,16 @@ export function DefaultReceiveCode({ark,bitcoin,lnurl,receipt,amount="",onAmount
   if(lightning)params.set("lightning",lightning);
   if(requested && valid)params.set("amount",(requested/100000000).toFixed(8));
   const code=bitcoin || lightning || requested ? `bitcoin:${bitcoin??""}?${params}` : ark;
+  const methods=bitcoin
+    ? lightning ? "onchain, via Lightning or via Arkade" : "onchain or via Arkade"
+    : lightning ? "via Lightning or via Arkade" : "via Arkade";
+  const caption=requested
+    ? <span><small>Requested amount</small><strong>{requested.toLocaleString()} <span>sats</span></strong></span>
+    : `Scan or share to receive bitcoin ${methods}.`;
   return <>
-    {valid ? <ReceiveCode value={code} label="payment request" requested={requested}/> : <p role="status">Enter a positive whole amount in sats.</p>}
+    {waitingForLightning ? <p className="loading-status" role="status"><RefreshCw className="pending-icon" aria-hidden="true"/>Getting your Lightning QR code…</p>
+      : valid ? <ReceiveCode value={code} label="payment request" caption={caption} level={lightning && !requested ? "Q" : "H"}/>
+      : <p role="status">Enter a positive whole amount in sats.</p>}
     {!active && onAmount && <details className="receive-amount"><summary>{amount ? `${amount} sats` : "Set an amount"}<ChevronDown aria-hidden="true"/></summary>
       <Field label="Amount in sats (optional)"><input inputMode="numeric" placeholder="Sender chooses" value={amount} onChange={event=>onAmount(event.target.value)}/></Field>{requested>0 && valid && onInvoice && <Button onClick={onInvoice}>Include Lightning invoice</Button>}</details>}
   </>;
@@ -41,12 +50,15 @@ export function ReceiveCode({
   value,
   label = "address",
   variant = "primary",
-  requested,
+  caption,
+  level = "H",
 }: {
   value: string;
   label?: "address" | "invoice" | "LNURL" | "payment request";
   variant?: "primary" | "secondary";
-  requested?: number;
+  caption?: ReactNode;
+  // Q keeps the combined LNURL request legible at phone widths with the fox.
+  level?: "H" | "Q";
 }) {
   const [copied, setCopied] = useState(""),
     [failed, setFailed] = useState(false);
@@ -73,12 +85,12 @@ export function ReceiveCode({
   }
   const symbol=<>
     <span className="receive-plate">
-      <QRCodeSVG className="payment-qr" value={value} size={320} level="H" marginSize={4}
+      <QRCodeSVG className="payment-qr" value={value} size={320} level={level} marginSize={4}
         role="img" aria-label={`Receive ${label} QR code`}/>
       <span className="qr-fox" aria-hidden="true"><img src="/assets/brand/fox.svg" alt=""/></span>
     </span>
-    {requested!==undefined && <span className="receive-instruction" id={instruction}>
-      {requested ? <span><small>Requested amount</small><strong>{requested.toLocaleString()} <span>sats</span></strong></span> : "Scan or share to receive bitcoin."}
+    {caption && <span className="receive-instruction" id={instruction}>
+      {caption}
       {canShare && <Share2 size={17} aria-hidden="true"/>}
     </span>}
   </>;
@@ -86,7 +98,7 @@ export function ReceiveCode({
     <div className="payment-code">
       {canShare
         ? <button type="button" className="receive-symbol" aria-label={`Share ${label}`} title={`Share ${label}`}
-            aria-describedby={requested!==undefined?instruction:undefined} onClick={share}>{symbol}</button>
+            aria-describedby={caption?instruction:undefined} onClick={share}>{symbol}</button>
         : <div className="receive-symbol">{symbol}</div>}
       <code className="payment-address" data-receive-code title={value} tabIndex={0}>
         {value}

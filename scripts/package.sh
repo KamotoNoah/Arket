@@ -19,8 +19,8 @@ if [[ -n ${ARKET_WEB_RELEASE:-} || -n ${ARKET_WEB_PROXY_PREVIEW:-} ]]; then
     import {parseWebProxyPreview,parseWebRelease} from "./web/src/release.ts";
     const {ARKET_WEB_RELEASE:fixed,ARKET_WEB_PROXY_PREVIEW:preview}=process.env;
     if(fixed && preview) throw new Error("Choose either a fixed browser release or a proxied preview.");
-    const {network,coordinator,service,treasuryDescriptor,origin,onionOrigin}=fixed?parseWebRelease(fixed):parseWebProxyPreview(preview);
-    const identity={network,coordinator,service,treasuryDescriptor,origin,onionOrigin,proxyPreview:!fixed};
+    const {network,coordinator,service,origin,onionOrigin}=fixed?parseWebRelease(fixed):parseWebProxyPreview(preview);
+    const identity={network,coordinator,service,origin,onionOrigin,proxyPreview:!fixed};
     console.log(network,coordinator,Buffer.from(JSON.stringify(identity)).toString("base64"));
   ')
   read -r network coordinator pin <<<"$profile"

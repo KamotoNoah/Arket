@@ -5,6 +5,7 @@ import {subscribeWallet,wallet} from "../web/src/wallet/client";
 import {payer,recipientInvoice} from "../web/src/wallet/lnurl-payer";
 import {FinancialPending,WalletStorageError} from "../web/src/wallet/types";
 import {market} from "./market";
+import {waitForTrade} from "./trade-wait";
 import {history} from "./history";
 
 type Args=Record<string,string>;
@@ -44,6 +45,7 @@ async function submitted(key:"conversion"|"withdrawal"|"lightningSend"|"renewal"
     await new Promise(resolve=>setTimeout(resolve,150));
   }
 }
+let waiting:AbortController|undefined;
 async function operation(op:string,a:Args):Promise<unknown>{
   const confirm=a.confirm==="true";
   switch(op){
@@ -55,6 +57,17 @@ async function operation(op:string,a:Args):Promise<unknown>{
     case "import":await wallet.restore(a.phrase,a.password);return state().accountID;
     case "unlock":await wallet.unlock(a.password);return status();
     case "lock":wallet.lock();return status();
+    case "trade.wait":{
+      if(waiting)throw Error("A trade wait is already active.");
+      const session=state().sessionActor;
+      if(!session)throw Error("Unlock a wallet first.");
+      const controller=waiting=new AbortController();
+      const stop=subscribeWallet(()=>{
+        if(state().sessionActor!==session)controller.abort(Error("Wallet session changed."));
+      });
+      try{return await waitForTrade(a,session,controller.signal);}
+      finally{stop();waiting=undefined;}
+    }
     case "waitForLock":
       if(state().status!=="unlocked")return;
       return new Promise<void>(resolve=>{
@@ -199,10 +212,12 @@ async function operation(op:string,a:Args):Promise<unknown>{
 declare global{
   interface Window{
     arketReady:()=>boolean;
+    arketCancelWait:()=>void;
     arketTerminal:(op:string,args:Args)=>Promise<{value?:unknown;error?:string;code?:string}>;
   }
 }
 window.arketReady=()=>state().status!=="loading";
+window.arketCancelWait=()=>waiting?.abort();
 window.arketTerminal=async(op,args)=>{
   try{
     const issue=state().openingIssue;

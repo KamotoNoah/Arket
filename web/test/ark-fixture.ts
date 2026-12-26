@@ -56,8 +56,8 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
     if(url.pathname==="/v1/indexer/vtxos") {
       calls.vtxos++;
       if(beforeVtxos)await beforeVtxos();
-      const matches = coins.filter(c=>url.searchParams.getAll("scripts").includes(c.script) ||
-        url.searchParams.getAll("outpoints").includes(`${c.outpoint.txid}:${c.outpoint.vout}`));
+      const scripts=new Set(url.searchParams.getAll("scripts")),outpoints=new Set(url.searchParams.getAll("outpoints"));
+      const matches=coins.filter(c=>scripts.has(c.script)||outpoints.has(`${c.outpoint.txid}:${c.outpoint.vout}`));
       return route.fulfill({json:{vtxos:matches}});
     }
     if(url.pathname.endsWith("/chain")) {

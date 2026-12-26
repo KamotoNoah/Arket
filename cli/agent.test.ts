@@ -79,7 +79,22 @@ test("MCP wallet permissions, exact approval and a retained Ark receipt after re
   const sent=await agent.run("send",{...inputs,approval}) as {id:string};
   assert.ok(sent.id);
   await assert.rejects(agent.run("send",{...inputs,approval}),/used/);
+  const offer={role:"seller",currency:"USD",amount:"100",method:"ach"};
+  const draft=await agent.run("offer.create",offer) as {approval:string};
+  const {id}=await agent.run("offer.create",{...offer,approval:draft.approval}) as {id:string};
   await agent.close();
+  assert.equal(fixture.calls.submitArk,1);
+  // Restart under the read-only MCP launcher with no action permission.
+  const [alert]=await cli(["mcp"],JSON.stringify({
+    jsonrpc:"2.0",id:1,method:"tools/call",params:{_meta,name:"arket_trade_wait",arguments:{id,after:"0"}},
+  })+"\n");
+  const latest=alert.result.structuredContent;
+  assert.equal(latest.id,id);
+  assert.equal(latest.changed,true);
+  assert.equal(latest.state,"draft");
+  assert.equal(latest.update.action,"draft");
+  assert.equal(latest.role,"seller");
+  assert.ok(!("approval" in latest));
   assert.equal(fixture.calls.submitArk,1);
   const [receipt]=await cli(["payment","--id",sent.id,"--json"]);
   assert.equal(receipt.id,sent.id);

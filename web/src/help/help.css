@@ -207,6 +207,7 @@
 }
 .guide-contents a:hover { color: var(--text); text-decoration: underline; text-underline-offset: .16em; }
 .guide-intro { margin-top: var(--s3); font-size: 1.125rem; text-wrap: pretty; color: var(--text); }
+.guide-intro + :is(.button, [role="status"]) { margin-top: var(--s4); }
 .guide-body { margin-top: var(--s6); container-type: inline-size; }
 .guide-body > .guide-figure:first-child { margin-top: 0; }
 .guide-body h2 { margin-block: var(--s8) var(--s2); }

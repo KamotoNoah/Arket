@@ -229,6 +229,13 @@ func checkTradePayout(trade wire.Trade, matchedTakeReturn bool, c wire.WriterCom
 	if err != nil || d.Generation != c.Scope.Generation {
 		return errors.New("payout generation changed")
 	}
+	// The monitor may have finished this exact spend while the writer was
+	// waiting on its input lock. Recover via observation, never dispatch again.
+	if d.MakerBondPaired && c.Scope.Actor == trade.Maker && slices.ContainsFunc(d.Locks, func(l market.Lock) bool {
+		return l.Role == "maker_bond" && l.Txid == c.OperationId && l.Vout == 0
+	}) {
+		return store.ErrObservedPairing
+	}
 	if err := checkWriterCompletion(trade, d, c, completion, finalCheckpoints); err != nil {
 		return err
 	}

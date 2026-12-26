@@ -29,6 +29,7 @@ import (
 type API struct {
 	MarketPrices              *marketprice.Cache
 	TelegramUsername          func() string
+	WebPushPublicKey          string
 	AdminWebDir               string
 	AdminKey                  string
 	Service                   *ServiceChannel

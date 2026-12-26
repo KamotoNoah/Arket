@@ -101,7 +101,7 @@ test("Android stages only matching prebuilt wallets and rebuilds locally by defa
   }
   for (const file of [".gitignore", "package.json", "scripts/native-android.sh", "scripts/native-web.sh",
     "scripts/artifact-root.mjs", "scripts/native-onion.mjs", "scripts/native-edition.mjs", "scripts/native-bootstrap.mjs",
-    "web/src/relay-url.ts", "web/src/treasury-pin.ts", "native/tauri.conf.json",
+    "web/src/relay-url.ts", "native/tauri.conf.json",
     "native/cli/package.json", "native/cli/package-lock.json"])
     put(join(repo, file), readFileSync(new URL("../" + file, import.meta.url)));
   const wallet = join(repo, ".local/native-web");
@@ -192,31 +192,16 @@ test("the local coordinated archive rejects three matching descriptors for a dif
   }
 });
 
-test("web and installed treasury pins must match, including the BIP86 network", t => {
+test("coordinator fee configuration stays out of installed wallet assets", t => {
   const directory = mkdtempSync(join(tmpdir(), "arket-native-treasury-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const webPath = join(directory, "web.json");
-  const nativePath = join(directory, "native.json");
-  const branch = (coin, prefix) => `tr([01234567/86'/${coin}'/0']${prefix}ABC/0/*)`;
-  for (const [network, coin, prefix, otherPrefix] of [
-    ["mutinynet", 1, "tpub", "xpub"],
-    ["mainnet", 0, "xpub", "tpub"],
-  ]) {
-    const pin = branch(coin, prefix);
-    const check = (webPin, nativePin) => run("--check-installed",
-      write(webPath, { ...web, network, treasuryDescriptor: webPin }),
-      write(nativePath, { ...android, network, treasuryDescriptor: nativePin }));
-    assert.equal(check(pin, pin).status, 0);
-    for (const mismatch of [[pin, undefined], [undefined, pin], [pin, pin.replace("ABC", "DEF")]]) {
-      const result = check(...mismatch);
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, /same treasury descriptor/);
-    }
-    for (const invalid of [branch(1 - coin, prefix), branch(coin, otherPrefix)]) {
-      const result = check(invalid, invalid);
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, /treasury descriptor for the selected network/);
-    }
+  for (const network of ["mutinynet","mainnet"]) {
+    const webPath = write(join(directory,"web.json"), {...web, network});
+    const nativePath = write(join(directory,"native.json"), {...android, network, treasuryDescriptor:"coordinator only"});
+    const output = join(directory,"output.json");
+    assert.equal(run("--check-installed",webPath,nativePath).status,0);
+    assert.equal(run(nativePath,output).status,0);
+    assert.equal("treasuryDescriptor" in JSON.parse(readFileSync(output,"utf8")),false);
   }
 });
 

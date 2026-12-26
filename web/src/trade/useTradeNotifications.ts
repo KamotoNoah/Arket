@@ -2,12 +2,12 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import type {Trade} from "../protocol";
 import {appVisible,installed as native,mobileShell,desktopShell} from "../installed";
 import {discreetAlerts} from "../installed-settings";
-import {armTradeSync,keepingTradeSync,takeLockedInbox} from "../wallet/client";
+import {wallet,armTradeSync,keepingTradeSync,takeLockedInbox} from "../wallet/client";
 import {installedReminders} from "./installed-reminders";
 import {personaIcon} from "../ui/Persona";
 import {tradePeople} from "./view";
 import {tradeNotifications,type TradeNotice} from "./notifications";
-import {browserNotifications} from "./browser-notifications";
+import {browserNotifications,pushExpiry} from "./browser-notifications";
 import {clearTradeLink,useTradeLink} from "./trade-link";
 import {noticeTag,noticeTarget} from "./notice-target";
 import type {TradeReminder} from "./attention";
@@ -86,7 +86,7 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],owne
   useEffect(()=>{
     if(!actor||!link)return;
     clearTradeLink(link);
-    setTap({owner:actor,tag:link});
+    setTap(link==="updates"?{owner:actor}:{owner:actor,tag:link});
   },[actor,link]);
   const activation=useMemo(()=>{
     if(!tap||tap.owner!==actor||!ready)return;
@@ -117,7 +117,7 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],owne
     const show=async({kind,event}:TradeNotice)=>{
       const ticket=++generation;
       const trade=event&&latest.current.find(row=>row.id===event.trade_id);
-      const portrait=!discreetAlerts.get()&&trade&&event&&"seq" in event?await icon(trade,event):undefined;
+      const portrait=!(browser&&pushExpiry()>Date.now()/1000)&&!discreetAlerts.get()&&trade&&event&&"seq" in event?await icon(trade,event):undefined;
       if(ticket!==generation||!away())return;
       target=event?.trade_id;
       tag=mobileShell&&target?noticeTag(target):undefined;
@@ -127,6 +127,12 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],owne
     };
     return {
       browser,
+      // A browser permission prompt may outlive this unlock. Never ask a
+      // replacement wallet to sign the preceding session's subscription.
+      async webPush(input:Parameters<typeof wallet.webPush>[0]){
+        if(wallet.snapshot().sessionActor!==actor)throw Error("Wallet session changed.");
+        return wallet.webPush(input);
+      },
       listen(){
         let listening=true;
         const consumeTap=async()=>{
@@ -160,6 +166,12 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],owne
     };
   },[actor,plan]);
 
+  useEffect(()=>{
+    if(!actor||!alerts?.browser?.granted()||!pushExpiry())return;
+    let current=true;
+    void import("./web-push").then(({maintainPush})=>maintainPush(alerts.webPush,()=>current)).catch(()=>{});
+    return ()=>{current=false;};
+  },[actor,alerts]);
   const active=!!alerts&&trades.some(trade=>!["draft","paused","completed","withdrawn","refunded","resolved"].includes(trade.state));
   useEffect(()=>{
     if(!alerts)return;

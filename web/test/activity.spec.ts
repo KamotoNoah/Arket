@@ -102,9 +102,17 @@ for(const mode of ["large blocked history","failed history","unknown discovery",
    expect(maxHeld).toBeLessThanOrEqual(4);
    console.info(JSON.stringify({fixture:"active startup with held recovery discovery",closedIdentities:1000,activeGrants:1,startupHistoryRequests:0,startupSummaryRequests:0,maxHeldRecoveryGrants:maxHeld,liveNetwork:false}));
   }else if(mode==="paged history"){
+   // A page can require 50 signed grants in batches of four. Start the
+   // rendering assertion once the wallet actually requests that page.
+   const waitForPage=(pageNumber:number)=>expect.poll(
+    ()=>({historyReads,grants:grants.length,authorized:granted.size,summaries:summaries.length}),
+    {timeout:12000,message:`Waiting for history request ${pageNumber} after authorization`},
+   ).toMatchObject({historyReads:pageNumber});
+   await waitForPage(1);
    await expect(page.locator("[data-activity-trade]")).toHaveCount(50);
    expect(new Set(grants).size).toBe(grants.length);expect(historyReads).toBe(1);
    await page.getByRole("button",{name:"More history",exact:true}).click();
+   await waitForPage(2);
    await expect(page.locator("[data-activity-trade]")).toHaveCount(75);
    expect(grants).toHaveLength(76);expect(historyReads).toBe(2);
    expect(summaries.length).toBeGreaterThan(0);expect(summaries.length).toBeLessThanOrEqual(75);expect(new Set(summaries).size).toBe(summaries.length);expect(fullReads).toEqual([]);

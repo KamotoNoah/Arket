@@ -11,7 +11,7 @@ on:
         options: [all, android, linux, windows, macos, ios]
         default: all
       web_descriptor:
-        description: Public web descriptors keyed by the selected networks, including any treasuryDescriptor
+        description: Public web descriptors keyed by the selected networks
         required: true
       descriptor:
         description: Native descriptors keyed by the selected networks

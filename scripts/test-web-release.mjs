@@ -4,6 +4,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
 import {brotliDecompressSync,gunzipSync} from "node:zlib";
+import {SeedIdentity} from "@arkade-os/sdk";
 import {chromium,expect} from "@playwright/test";
 
 async function localEntry(){
@@ -11,11 +12,17 @@ async function localEntry(){
   catch(error){if(error.code!=="ENOENT")throw error;}
 }
 
-async function checkAssets(root){
+async function checkAssets(root,network){
   const files=await readdir(root,{recursive:true});
   for(const name of ["index.html","admin.html","exit-verify.wasm","wasm_exec.js"])
     assert.ok(files.includes(name),`Missing release asset ${name}`);
   assert.ok(!files.includes("trade-lab.html"));
+  assert.match(await readFile(join(root,"index.html"),"utf8"),/rel="manifest" href="\/manifest\.json"/);
+  assert.doesNotMatch(await readFile(join(root,"admin.html"),"utf8"),/rel="manifest"/);
+  const manifest=JSON.parse(await readFile(join(root,"manifest.json"),"utf8"));
+  assert.equal(manifest.name,network==="mainnet"?"Arket":"Arket Mutinynet");
+  assert.equal(manifest.short_name,network==="mainnet"?"Arket":"Arket Test");
+  for(const {src} of manifest.icons)assert.ok(files.includes(src.slice(1)),`Missing install icon ${src}`);
   for(const extension of [".br",".gz"]){
     const decode=extension===".br"?brotliDecompressSync:gunzipSync;
     const compressed=files.filter(name=>name.endsWith(extension));
@@ -76,8 +83,12 @@ try{
     execFileSync("sha256sum",["--check",archive+".tar.gz.sha256"],{cwd:".local"});
     execFileSync("tar",["-xzf",join(process.cwd(),".local",archive+".tar.gz"),"-C",dir]);
     const origins=profile.onionOrigin?profile.origin+","+profile.onionOrigin:profile.origin;
-    const identity=["-origin",origins,"-service-pubkey",profile.service,"-treasury-descriptor",profile.treasuryDescriptor??""];
+    const identity=["-origin",origins,"-service-pubkey",profile.service];
     assert.equal(execFileSync(join(dir,archive,"arket"),["-release-profile",...identity],{encoding:"utf8"}).trim(),name+" "+profile.coordinator);
+    const descriptor=isMainnet=>SeedIdentity.fromSeed(crypto.getRandomValues(new Uint8Array(64)),{isMainnet}).descriptor;
+    const indexed=["-release-profile",...identity,"-treasury-descriptor"];
+    assert.equal(execFileSync(join(dir,archive,"arket"),[...indexed,descriptor(name==="mainnet")],{encoding:"utf8"}).trim(),name+" "+profile.coordinator);
+    assert.throws(()=>execFileSync(join(dir,archive,"arket"),[...indexed,descriptor(name!=="mainnet")],{stdio:"pipe"}));
     const wrongOnion=testOnions.find(url=>url!==profile.onionOrigin);
     for(const origin of [profile.origin+","+wrongOnion,...(profile.onionOrigin?[profile.origin]:[])])
       assert.throws(()=>execFileSync(join(dir,archive,"arket"),["-release-profile","-origin",origin],{stdio:"pipe"}));
@@ -85,7 +96,7 @@ try{
       assert.throws(()=>execFileSync(join(dir,archive,"arket"),["-release-profile",...mismatch],{stdio:"pipe"}));
     }
     webDirs[name]=join(dir,archive,"web");
-    await checkAssets(webDirs[name]);
+    await checkAssets(webDirs[name],name);
     assert.deepEqual(await localEntry(),initialEntry,"Release package overwrote the local preview");
     assert.throws(()=>execFileSync(join(dir,archive,"arket"),["-trade-lab"],{stdio:"pipe",timeout:3000}),/Trade Lab runs separately/);
   }

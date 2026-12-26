@@ -13,7 +13,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
@@ -79,6 +81,7 @@ type request struct {
 	Executor                                 bool
 	BitcoinDisputes                          bool
 	Telegram                                 bool
+	WebPush                                  bool
 }
 type response struct {
 	Trade      *apiwire.Trade    `json:"trade,omitempty"`
@@ -275,7 +278,7 @@ func main() {
 				}
 			}
 		case "serve":
-			out = serve(req.Endpoint, req.Signer, req.Script, req.Key, req.WebRoot, req.RecoveryRelays, req.ServiceRelays, req.Executor, req.BitcoinDisputes, req.Telegram)
+			out = serve(req.Endpoint, req.Signer, req.Script, req.Key, req.WebRoot, req.RecoveryRelays, req.ServiceRelays, req.Executor, req.BitcoinDisputes, req.Telegram, req.WebPush)
 		case "build":
 			proof, err := psbt.NewFromRawBytes(strings.NewReader(req.Proof), true)
 			if err != nil {
@@ -749,7 +752,7 @@ func (f fixtureTransport) RefreshDispute(ctx context.Context, cosigner *btcec.Pr
 func (f fixtureTransport) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, fee int64, rotation *ark.SignerRotation) error {
 	return ark.CheckSponsoredRenewalFee(ctx, f, proof, coins, fee, rotation)
 }
-func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRelays, serviceRelays []string, executor, bitcoinDisputes, telegramEnabled bool) response {
+func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRelays, serviceRelays []string, executor, bitcoinDisputes, telegramEnabled, pushEnabled bool) response {
 	target, err := url.Parse(endpoint)
 	if err != nil || target.Scheme != "http" || target.Hostname() != "127.0.0.1" {
 		return response{Error: "fixture requires a loopback operator"}
@@ -792,6 +795,12 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 	if err != nil {
 		return response{Error: "fixture database unavailable"}
 	}
+	if descriptor := os.Getenv("ARKET_FIXTURE_TREASURY"); descriptor != "" {
+		db.Treasury, err = market.ParseTreasury(descriptor)
+		if err != nil {
+			return response{Error: "invalid fixture treasury"}
+		}
+	}
 	fixtureStore = db
 	if db.InitializeSchema(ctx) != nil {
 		return response{Error: "fixture schema unavailable"}
@@ -819,6 +828,18 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 		WalletNetwork: &apiwire.WalletNetwork{Signer: signer, ArkURL: origin + "/ark", BitcoinURL: origin + "/bitcoin/api", BoardingEnabled: true, LightningEnabled: true, Fixture: true}}
 	if telegramEnabled {
 		api.TelegramUsername = func() string { return "ArketFixtureBot" }
+	}
+	if pushEnabled {
+		// Exercise registration with a disposable application public key.
+		// The fixture never starts a sender or contacts any push provider.
+		vapid, err := ecdh.P256().GenerateKey(rand.Reader)
+		if err != nil {
+			return response{Error: "fixture browser alert key unavailable"}
+		}
+		api.WebPushPublicKey = base64.RawURLEncoding.EncodeToString(vapid.PublicKey().Bytes())
+		if db.InitializeWebPush(ctx, api.WebPushPublicKey) != nil {
+			return response{Error: "fixture browser alert storage unavailable"}
+		}
 	}
 	if executor {
 		url := origin + "/executor"

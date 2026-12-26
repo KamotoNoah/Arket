@@ -1,9 +1,8 @@
 import { sha3_256 } from "@noble/hashes/sha3.js";
 import { loopbackHost, onionHost, onionRelayURLs, parseRelayURL, relayKey, validOnionHost, webRelayURLs } from "./relay-url.ts";
-import { validateTreasuryPin } from "./treasury-pin.ts";
 import type {components} from "./api.gen.ts";
 type Network=components["schemas"]["DeploymentNetwork"];
-type ReleaseIdentity={network:Network;coordinator:string;service:string;treasuryDescriptor?:string};
+type ReleaseIdentity={network:Network;coordinator:string;service:string};
 type WebProxyPreview=ReleaseIdentity&{backupAuthRelay?:string};
 type WebRelease={origin:string;onionOrigin?:string}&ReleaseIdentity;
 const v3Onion = (host: string) => validOnionHost(host, sha3_256);
@@ -62,8 +61,7 @@ export function parseWebRelease(raw:string):WebRelease{
     if(!onion||onion.protocol!=="http:"||onion.origin!==onionOrigin||onion.port==="0"||!v3Onion(onion.hostname))
       throw new Error(invalid);
   }
-  validateTreasuryPin(value.network, value.treasuryDescriptor);
-  return {origin:value.origin,...(onionOrigin?{onionOrigin}:{}),treasuryDescriptor:value.treasuryDescriptor,
+  return {origin:value.origin,...(onionOrigin?{onionOrigin}:{}),
     network:value.network,coordinator:value.coordinator,service:value.service};
 }
 
@@ -72,14 +70,13 @@ export function parseWebProxyPreview(raw:string):WebProxyPreview{
   let value:WebProxyPreview;
   try{value=JSON.parse(raw);}catch{throw new Error(invalid);}
   if(!value||value.network!=="mutinynet"||!validReleaseIdentity(value))throw new Error(invalid);
-  const {backupAuthRelay,treasuryDescriptor}=value;
-  validateTreasuryPin(value.network,treasuryDescriptor);
+  const {backupAuthRelay}=value;
   if(backupAuthRelay!==undefined){
     const relay=parseRelayURL(backupAuthRelay);
     if(!(relay.protocol==="wss:"||relay.protocol==="ws:"&&["127.0.0.1","localhost","[::1]"].includes(relay.hostname)))
       throw new Error("Invalid proxy preview backup relay identity.");
   }
-  return {network:value.network,coordinator:value.coordinator,service:value.service,treasuryDescriptor,backupAuthRelay};
+  return {network:value.network,coordinator:value.coordinator,service:value.service,backupAuthRelay};
 }
 
 // The wallet stores one canonical recovery address per relay. Resolve its

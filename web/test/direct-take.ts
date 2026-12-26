@@ -96,7 +96,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
   `competing ${makerRole==="seller"?"buyer-taker deposits":"seller-taker principal and deposits"} return independently from a fresh profile${swept?" after a sweep":""}`,
   {timeout:120000},async({mock})=>{
   globalThis.indexedDB=new IDBFactory();
-  const f=await boardingFixture({verifyArkScripts:true});
+  const f=await boardingFixture({verifyArkScripts:true,indexedFees:!swept});
   const endpoint=f.bitcoinURL.replace(/\/api$/,""),profiles:Awaited<ReturnType<typeof profile>>[]=[];
   try {
     const route=await (await fetch(f.url+"/service.json")).json() as ServiceConnection;
@@ -123,6 +123,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,bitcoinTakes:true}}),{code:"trade_payload"});
     const draft=await makerCommand("draft","0",draftTerms);
     verifyTradeConsent(draft);
+    assert.equal(details(draft).feeIndex,swept?undefined:0);
     assert.deepEqual(details(draft).directFunding,directFunding);
     const makerScript=escrowContract(fundingTarget(draft,draft.maker).binding).pkScript;
     const makerBond={role:"maker_bond",txid:await f.fundVirtual(makerScript,10000),vout:0,value:10000,script:hex(makerScript)};
@@ -375,6 +376,9 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
         assert.notEqual(other.address,win.owner.address);
         await writeMember(other);
         const reopened=winnerSession();
+        // As in worker.ts, bind the authenticated read before handing the
+        // projected trade back to the new session. No second read is needed.
+        reopened.observeFee(displayed);
         try{
           await assert.rejects(reopened.action({trade:displayed,action:"sync"}),/exact keys or payout destination/);
         }finally{reopened.close();await writeMember(win.owner);}

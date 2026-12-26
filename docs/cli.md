@@ -110,6 +110,14 @@ For cancellations use `trade cancel`, `decline`, `retract` or `refund` as offere
 
 After a private reply, follow the link to `trade case ID --after CURSOR` to read new messages. The shell and TUI leave the reply text out of the follow-up command.
 
+### Wait for an update
+
+`./arket-cli trade wait ID --json` listens for the next private change, including chat and arbitrator replies. It returns the current state, your role and a `cursor`. A quiet wait returns `changed: false`. Listening lasts 25 seconds by default. Set `--timeout` to 1–60 seconds. Wallet startup and authenticated reads take additional time.
+
+Use `--after 0` to read the latest update immediately. Pass the returned cursor to `trade wait ID --after CURSOR` on the same trade to catch changes between calls. Multiple changes can collapse into the latest update. Use `trade show`, `trade chat` or `trade case` for details. Message contents stay out of wait results.
+
+With a pinned, unlocked wallet, MCP exposes `arket_trade_wait`. For example, pass `{"id":"TRADE_ID","after":"0","timeout":"20"}`. This read needs no `--allow-actions` and makes no trade approvals. A seller funding manually still reviews `trade lock`. Other private calls queue behind the wait. Send `notifications/cancelled` with its request ID to free the session early. After the process exits, use a saved cursor to catch up or enable [browser alerts](web-push.md) for unattended delivery.
+
 ## Agents and MCP
 
 `./arket-cli help --json` lists commands, required fields and effects. Each `name` matches the action identifiers returned by trade views. Pass the corresponding `argv` array as separate shell arguments. Use `--json` for compact results on stdout. Failures print `{"code":"INVALID_ARGUMENT","error":"…"}` to stderr and exit with a nonzero status. Branch on `code`. For example, `WALLET_REQUIRED` means the command needs a selected wallet and `APPROVAL_INVALID` requires a fresh review. Check status before retrying any interrupted operation.

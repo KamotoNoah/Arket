@@ -13,6 +13,7 @@ For a walkthrough of the app, see [Your first trade](../web/src/help/guides/star
 - [Linux checks with Forgejo Runner](forgejo.md)
 - [Ports and frontend tools](#ports-and-frontend-tools)
 - [Telegram alerts](#telegram-alerts)
+- [Optional browser alerts](web-push.md)
 - [Pinned browser releases](#build-a-pinned-browser-release)
 - [Coordinator and web bundle](#build-and-run-the-app-bundle)
 - [Dashboard and HTTPS](#dashboard-and-https)
@@ -219,8 +220,13 @@ export ARKET_WEB_RELEASE=$(node -e '
 npm run build
 ```
 
-If using indexed fees, include
-the public `treasuryDescriptor` in the pinned JSON. For a test release use
+For indexed fees, supply the BIP86 public receive descriptor to the coordinator at startup
+with `-treasury-descriptor`. Keep it out of the release JSON and wallet builds. Each new
+offer receives a fresh address. Existing offers keep their original destination, so
+retain the old account and export its recovery record before rotating. Without the
+flag the coordinator uses its arbiter receiving address.
+
+For a test release use
 `network: "mutinynet"`, `coordinator: "arket-local-v1"` and separate test keys and origin.
 Run `unset ARKET_WEB_RELEASE` before returning to local development.
 
@@ -234,7 +240,7 @@ Installed apps carry their own descriptors.
 
 For a Mutinynet preview behind an [HTTPS reverse proxy](#dashboard-and-https),
 set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and
-`service`. Include the public `treasuryDescriptor` if using indexed fees.
+`service`.
 Set `backupAuthRelay` if backups use a separate canonical NIP-42 service URL.
 Run `npm run build` for the browser or `npm run package` for an archive ending
 in `-mutinynet-preview.tar.gz`.
@@ -244,6 +250,18 @@ and on loopback HTTP. Configure the local relay proxy to serve `/relay` on
 that same origin. The preview archive requires an existing `-service-key`
 matching the configured service. For an unpinned fixture, use the development
 archive below.
+
+### Install the web wallet
+
+Serve the wallet at the origin root. Keep `/manifest.json` and the PNG icons
+under `/assets/brand/` on that origin. A launch opens `/` with the same
+release checks as a browser tab. A connection is required. The manifest
+grants no service worker control over the wallet.
+
+On the welcome screen, open **Help → Install Arket**. The
+[installation guide](../web/src/help/guides/start/install.md) also covers
+browsers that use their own menus. Mainnet uses the label **Arket**.
+Mutinynet uses **Arket Test** on the home screen.
 
 ## Build and run the app bundle
 
@@ -348,7 +366,7 @@ Configure two public JSON objects under **Settings → Secrets and variables →
 | `ARKET_WEB_DESCRIPTORS` | `web_descriptor` | Public web service descriptor |
 | `ARKET_NATIVE_DESCRIPTORS` | `descriptor` | Matching network, coordinator ID and service public key, with non-loopback Direct WSS routes and explicit [Tor relay routes](README.md#serve-the-relay-over-tor) (v3 onion WS or WSS) |
 
-For indexed fees, include the same public `treasuryDescriptor` from the release pin in both inputs. The runtime `/service.json` alone omits this field. For Android, configure the secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Each platform uses the verified wallet assets for its network. The package jobs use Rust 1.97.0.
+For Android, configure the secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Each platform uses the verified wallet assets for its network. The package jobs use Rust 1.97.0.
 
 After qualification and the shared wallet builds, each platform and network [builds and verifies its package](../.github/workflows/native-build.yml) independently. [Signing and publication](../.github/workflows/native-sign.yml) require that package to pass verification. A failed Android build on one network leaves the other eligible. Windows uses a pinned native GnuPG archive and checks the installed NSIS package and payment links on Windows.
 

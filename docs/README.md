@@ -251,7 +251,7 @@ bash scripts/build-coordinated.sh web-service.json linux-service.json android-se
 
 The helper checks the archive checksum and compiled identity, builds the apps from
 the same commit and requires all descriptors to name `mutinynet arket-local-v1`.
-Include the same public treasury descriptor in all inputs if configured. Both native
+Both native
 descriptors need Direct and Tor routes. Android Direct needs non-loopback WSS.
 The build uses the existing Linux and Android tools and prompts for the Android
 signing password on stdin. It writes the completed set under `ARKET_ARTIFACTS`.

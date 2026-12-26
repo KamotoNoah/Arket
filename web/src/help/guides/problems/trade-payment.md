@@ -10,6 +10,10 @@ Tap the bell to open **Trade updates**.
 - On Android, check **Trade updates** and **Trade sync**. For banners, enable **Pop on screen** if available.
 - In a supported browser, choose **Allow browser notifications**.
 
+For optional alerts after closing the browser, choose **Alert me when Arket is closed** if offered. On iPhone or iPad, [install the web app](../start/install.md) first. Your push provider can associate your device and connection with Arket and see alert times. The coordinator saves this browser’s push address for 30 days and can renew it when you unlock. No trade details are sent through the provider. Choose **Turn off closed-app alerts** to stop them.
+
+An alert opens Trade updates after you unlock. It cannot fund a sale, report a payment or release bitcoin.
+
 For live alerts, leave Arket running and connected. On Android, look for **Listening for trade updates**. On desktop, enable **Settings → Wallet settings → Keep Arket running in the background** to leave Arket in the system tray.
 
 With an active trade, Android, desktop and an open browser tab can keep checking for up to six hours after an automatic background lock. These alerts hide trade details. Locking the wallet yourself stops the checks. Your device or browser can pause them sooner.

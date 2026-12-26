@@ -85,10 +85,10 @@ class WalletSession {
     this.setup=undefined;
     return name;
   }
-  async call<T=unknown>(op:string,args?:Args){
+  async call<T=unknown>(op:string,args?:Args,signal?:AbortSignal){
     this.check();
     if(!this.browser)throw new CommandError("WALLET_LOCKED","Unlock the selected wallet first.");
-    const result=await this.browser.call<T>(op,args);
+    const result=await this.browser.call<T>(op,args,signal);
     this.check();
     return result;
   }
@@ -182,7 +182,7 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode),
       throw error;
     }
   }
-  async function run(op:string,input:Args,background=false){
+  async function run(op:string,input:Args,background=false,signal?:AbortSignal){
     const {approval,...args}=input;
     const cmd=validate(op,args);
     // Navigation must never open a profile, prompt or approve anything.
@@ -212,18 +212,21 @@ export function session(config:Deployment,mode:Mode,io=prompts(mode),
     }
     if(op==="wallet.lock"){await wallet.close();return {...info,active,unlocked:false};}
     const owner=wallet.closed?replace():wallet;
+    const waiting=op==="trade.wait"&&signal?AbortSignal.any([owner.signal,signal]):undefined;
+    waiting?.throwIfAborted();
     if(op==="wallet.create"||op==="wallet.import")return install(args.name,op==="wallet.create");
     // A concurrent switch selects its target only after the old profile closes.
     await owner.previous;
     if(!active)throw new CommandError("WALLET_REQUIRED","Select a wallet first. Use wallet create, wallet import or --wallet NAME.");
     const name=active,{approvals}=owner;
     await owner.connect(name);
-    if(op!=="wallet.status"||mode.passwordFd!==undefined)await owner.unlock(()=>io.password(name,false,owner.signal),!!mode.mcp);
+    waiting?.throwIfAborted();
+    if(op!=="wallet.status"||mode.passwordFd!==undefined)await owner.unlock(()=>io.password(name,false,waiting??owner.signal),!!mode.mcp);
     if(op==="wallet.status")return {...info,active:name,...await owner.inspect(true)};
     owner.check();
     if(op==="wallet.unlock")return {...info,active:name,unlocked:true};
     if(cmd.effect&&!approval)approvals.clear();
-    const execute=(a:Args)=>owner.call(op,a);
+    const execute=(a:Args)=>owner.call(op,a,waiting);
     let result=await execute(approval?approvals.consume(approval,name,op,args):args);
     while(isReview(result)){
       if(!cmd.effect)throw Error("Unexpected review.");

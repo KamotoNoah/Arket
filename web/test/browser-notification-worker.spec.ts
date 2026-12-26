@@ -30,6 +30,15 @@ test("mobile fallback displays a local notification without taking over wallet p
       opened:()=>opened,
       titles:async()=>(await registration.getNotifications()).map(item=>item.title),
       replace:()=>alerts.show("multiple"),
+      async subscribed(hint:boolean){
+        if(hint)localStorage.setItem(api.pushExpiryKey,String(Date.now()/1000+600));
+        else{
+          localStorage.removeItem(api.pushExpiryKey);
+          Object.defineProperty(PushManager.prototype,"getSubscription",{value:async()=>({})});
+        }
+        await alerts.show("reported","private-portrait");
+        return (await registration.getNotifications({tag:api.pushTag})).map(n=>[n.title,n.body,new URL(n.icon).pathname,n.data]);
+      },
       clear(){alerts.clear();stop?.();},
     };
   });
@@ -54,4 +63,34 @@ test("mobile fallback displays a local notification without taking over wallet p
   await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual(["New trade updates"]);
   await probe.evaluate(p=>p.clear());
   await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual([]);
+  for(const hint of [true,false]){
+    await probe.evaluate(p=>p.clear());
+    await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual([]);
+    expect(await probe.evaluate((p,hint)=>p.subscribed(hint),hint)).toEqual([["Arket","Open the app to check your updates.","/assets/brand/arket-192.png",null]]);
+  }
+});
+
+test("a push with the wallet closed displays only the local inbox prompt",async({page,context,moduleURL})=>{
+  const {origin}=new URL(moduleURL);
+  await context.grantPermissions(["notifications"],{origin});
+  await page.goto(moduleURL);
+  const control=await context.newPage();
+  const cdp=await context.newCDPSession(control);
+  let registrationId="";
+  cdp.on("ServiceWorker.workerRegistrationUpdated",({registrations})=>{
+    for(const entry of registrations)if(entry.scopeURL.endsWith("/trade-alerts/"))registrationId=entry.registrationId;
+  });
+  await cdp.send("ServiceWorker.enable");
+  await page.evaluate(async()=>{
+    const api:typeof import("../src/trade/browser-notifications")=
+      await import(/* @vite-ignore */ "/src/trade/"+"browser-notifications.ts");
+    await api.notificationWorker();
+  });
+  await expect.poll(()=>registrationId).not.toBe("");
+  await page.close();
+  await cdp.send("ServiceWorker.deliverPushMessage",{origin,registrationId,data:"ignore this untrusted trade ID and URL"});
+  await expect.poll(()=>context.serviceWorkers()[0]?.evaluate(async()=>{
+    const {registration}=globalThis as unknown as {registration:ServiceWorkerRegistration};
+    return (await registration.getNotifications()).map(n=>[n.title,n.body,n.tag,n.data]);
+  })).toEqual([["Arket","Open the app to check your updates.","arket-trades-inbox",null]]);
 });

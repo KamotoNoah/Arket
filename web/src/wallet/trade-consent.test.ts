@@ -4,12 +4,33 @@ import assert from "node:assert/strict";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR, NETWORK, POLICY, hex} from "../protocol";
 import {signTrade} from "./keys";
-import {checkpointTrade, details, settlementPlan, tradeCommandBytes, timingProofBytes, verifyReleaseConsent, verifyTradeConsent} from "../trade/model";
+import {SingleKey} from "@arkade-os/sdk";
+import {checkpointTrade, details, receivingAddress, settlementPlan, tradeCommandBytes, timingProofBytes, verifyReleaseConsent, verifyTradeConsent} from "../trade/model";
 import {paidTradeFixture,renewalConsent,tradeCryptoFixture,signDirectFixture,ruleFixture} from "../../test/trade-fixture";
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {signDisputeRefresh,signPayout} from "./trade";
 import {returnContributions} from "../trade/terms";
 import {financialPSBT} from "./psbt";
+
+test("indexed fees validate the exact receiver and index without a treasury account in the app",async()=>{
+  const f=await tradeCryptoFixture();
+  try{
+    f.trade.state="funded";
+    await signDirectFixture(f);
+    const {operator,arbiter,feeAddress}=f.data,options={operator,arbiter,feeAddress};
+    const feeKey=hex(await SingleKey.fromRandomBytes().xOnlyPublicKey());
+    const indexed={...f.data,feeIndex:0,feeKey,feeAddress:receivingAddress(feeKey,operator)};
+    verifyTradeConsent(f.trade,f.data,options);
+    verifyTradeConsent(f.trade,indexed,options);
+    verifyTradeConsent(f.trade,{...indexed,feeIndex:0x7fffffff},options);
+    for(const change of [{feeIndex:-1},{feeIndex:0.5},{feeIndex:0x80000000},{feeIndex:undefined},
+      {feeKey:undefined},{feeKey:"ff".repeat(32)},{feeKey:operator},{feeAddress},
+      {feeKey:f.data.maker.payoutKey,feeAddress:f.data.maker.address},
+      {feeKey:f.data.taker!.payoutKey,feeAddress:f.data.taker!.address}]){
+      assert.throws(()=>verifyTradeConsent(f.trade,{...indexed,...change},options),/platform fee|fee terms/);
+    }
+  }finally{f.close();}
+});
 
 test("a signed normal payout does not replace the buyer's payment report",async()=>{
   const f=await paidTradeFixture("buyer");

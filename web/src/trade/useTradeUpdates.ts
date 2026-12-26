@@ -108,6 +108,7 @@ export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undef
     recent:recent?.owner===owner?recent.rows:[],
     cues:cue?.owner===owner?cue.rows:[],
     requestNotifications:notifications?.browser?.request,
+    webPush:notifications?.browser?notifications.webPush:undefined,
     dismiss,
     error:error?.owner===owner?error.message:undefined,
     history:async(before?:string)=>{

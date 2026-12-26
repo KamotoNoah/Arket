@@ -711,16 +711,35 @@ service on leaving the app. Screen lock switches to the limited check.
 The service stops on return, manual lock, closure of the last active trade
 while unlocked, task removal or timeout. It holds no keys, opens no connections
 and cannot restart a closed wallet. Suspension, denied permission or an outage
-can delay or prevent live alerts. There is no FCM, APNs or Web Push service.
+can delay or prevent live alerts. Native delivery requires no browser push
+subscription or vendor messaging service.
 
 On supported secure browser origins, the Trade updates inbox offers a one-time
 permission request. The unlocked tab posts alerts directly with the Notifications
 API and a locally rendered portrait. Browsers requiring persistent notifications
 use a service worker scoped to an unused subdirectory under the asset path.
-The worker handles taps and identifies the originating tab with an opaque browser
-client ID. It cannot intercept wallet pages, fetch trade data or receive push.
-Closing or freezing the tab stops live delivery. Opening an already delivered
-notification after its tab closes can only return to the normal wallet entry.
+The worker handles local taps and identifies the originating tab with an opaque
+browser client ID. Closing or freezing the tab stops local delivery.
+
+### Closed-browser alerts
+
+[Web Push](docs/web-push.md) requires separate consent in Trade updates on the
+HTTPS site. The wallet never registers for push on an onion origin. The sealed
+`web_push` operation binds the exact request, service, deployment, relay channel,
+observer and timestamp to the wallet’s coordination account. The signature domain
+is `arket.web-push.v1`. The coordinator records a short-lived digest of accepted
+changes to prevent replay across reconnects and restarts. Subscriptions expire
+after 30 days. On unlock, a wallet with fewer than seven days remaining can renew
+an existing subscription. Renewal cannot recreate a removed subscription.
+
+The optional coordinator worker subscribes to the existing PostgreSQL event
+listener and resumes at a durable cursor. It verifies the original private
+audience against authenticated account recovery bindings and applies the
+[locked-session notice policy](server/internal/store/notices.go). An empty
+provider POST wakes the notification worker. A generic alert opens the fixed
+`#updates` inbox through normal unlock. No URL, account or trade data travels
+in the push body. The service worker has no wallet session, signing keys,
+trade access or control over wallet pages.
 
 ### Telegram alerts
 
@@ -1215,16 +1234,22 @@ alongside the independent taker return. The background worker recovers pending
 operator replies by exact transaction ID and saves the verified final checkpoint
 before dispatch. Both legs must be observed before the trade becomes refunded.
 
-If the maker authorized pairing before the cutoff, the maker submits completion
-as soon as the provider confirms it. The taker waits up to two seconds for that
-update before independently checking the same operation. A newer paired state
-or the original funding deadline ends the wait immediately. If the output is still absent at the cutoff, the
-coordinator can finish the retained spend. It first looks up the exact pending
-Ark transaction. Only a successful empty lookup permits submission of the saved
-transaction with checkpoint signatures withheld. The coordinator verifies the
-operator reply before finalizing with the retained signatures. It checks the
-exact output immediately, even if the final reply was lost. A seller-maker’s
-paired output already includes the principal.
+The maker submits completion as soon as the provider confirms pairing. The
+taker waits up to two seconds for that update before independently checking
+the same operation. A newer paired state or the original funding deadline
+ends the wait immediately.
+
+If both wallets leave after the maker signs, the [escrow monitor](server/internal/httpapi/pairing_recovery.go)
+checks the saved pairing after a 30-second grace period. It verifies the
+maker's consent and the retained transaction, yields to a busy wallet writer
+and looks for the exact output. Before the funding deadline it can finish
+only a transaction already pending at Ark. At or after that deadline the
+monitor or taker can also resume the exact approved submission after a
+successful empty pending lookup. Checkpoint signatures stay withheld until
+the operator reply verifies. A lost finalization reply still requires exact
+output observation. The private update identifies the maker whose signed
+operation completed. The buyer must still authorize the payout before the
+payment clock starts.
 
 If a seller spends a required wallet input elsewhere, the signed pairing can
 become impossible. After the deadline, the taker's completion request can

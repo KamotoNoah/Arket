@@ -54,6 +54,8 @@ export const topics = [
     escrow,
   ] },
   { id: "wallet", title: "Your wallet", articles: [
+    entry("start/install", "Add the Arket web app to your home screen or desktop.",
+      ["pwa", "web app", "install arket", "add to home screen", "iphone notifications"]),
     entry("wallet/receive", "Move Bitcoin on-chain, on Ark or over Lightning.", ["add funds", "top up", "shortfall", "deposit bitcoin", "fund my wallet", "withdraw", "withdraw bitcoin", "send bitcoin", "receive bitcoin", "qr code", "invoice", "lightning"]),
     entry("wallet/balance", "Find reserved, locked or incoming sats. Check a pending payment.",
       ["where are my sats", "balance wrong", "locked funds", "bitcoin missing", "missing bitcoin", "wallet payment missing", "lightning refund", "wallet payment stuck"]),

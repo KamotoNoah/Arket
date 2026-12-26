@@ -69,7 +69,7 @@ components:
         id: { type: string }
         operation:
           type: string
-          enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, case_chat, changes, notices, telegram, admin, arbiter]
+          enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, case_chat, changes, notices, telegram, web_push, admin, arbiter]
         digest: { type: string, description: Lowercase SHA-256 of the exact uncompressed input bytes }
         reply: { type: string }
         expires: { type: integer, format: int64 }

@@ -1,4 +1,4 @@
-import {useEffect,useEffectEvent,useId,useLayoutEffect,useRef,useState} from "react";
+import {lazy,Suspense,useEffect,useEffectEvent,useId,useLayoutEffect,useRef,useState} from "react";
 import {androidShell} from "../installed";
 import {Bell, X} from "lucide-react";
 import {Button,positionPopover} from "../ui/controls";
@@ -13,6 +13,7 @@ type Props = {
   unread:(event:TradeUpdate)=>boolean;
   history:(before?:string)=>Promise<TradeUpdatePage>;
   historyVersion?:number;
+  webPush?:typeof import("../wallet/client").wallet.webPush;
   requestNotifications?:()=>Promise<NotificationPermission>;
   onOpen:(event:TradeDestination,current:()=>boolean)=>Promise<void>;
   activation?:{consume:()=>void;trade_id?:string};
@@ -23,10 +24,14 @@ type Props = {
 
 const time=new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
 
-function BrowserPermission({request}:{request:()=>Promise<NotificationPermission>}){
+const BackgroundAlerts=lazy(()=>import("./BackgroundAlerts"));
+function BrowserPermission({request,webPush}:{webPush:Props["webPush"];request:()=>Promise<NotificationPermission>}){
   const [asking,setAsking]=useState(false);
   const [result,setResult]=useState<NotificationPermission>();
-  if(result==="granted")return <p className="caption" role="status">Browser notifications are on for this site.</p>;
+  if((result??Notification.permission)==="granted")return <>
+    {result==="granted"&&<p className="caption" role="status">Browser notifications are on for this site.</p>}
+    {webPush&&<Suspense fallback={null}><BackgroundAlerts request={webPush}/></Suspense>}
+  </>;
   if(result==="denied")return <p className="caption" role="status">Notifications are blocked. Updates will still appear here.</p>;
   if(Notification.permission!=="default")return null;
   async function allow(){
@@ -94,7 +99,7 @@ function MobileNotifications({request}:{request:MobileAlerts}){
   </div>;
 }
 
-export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersion,requestNotifications,mobileAlerts,activation,onOpen,dismiss,error}:Props){
+export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersion,requestNotifications,webPush,mobileAlerts,activation,onOpen,dismiss,error}:Props){
   const id=useId(),trigger=useRef<HTMLButtonElement>(null),panel=useRef<HTMLDivElement>(null),heading=useRef<HTMLHeadingElement>(null);
   const [open,setOpen]=useState(false);
   const [page,setPage]=useState<TradeUpdatePage>();
@@ -212,7 +217,7 @@ export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersio
         <h2 ref={heading} id={id+"-title"} tabIndex={-1}>Trade updates</h2>
         <Button variant="quiet" className="icon-button" aria-label="Close trade updates" onClick={()=>panel.current?.hidePopover()}><X aria-hidden="true"/></Button>
       </header>
-      {open&&requestNotifications&&<BrowserPermission request={requestNotifications}/>}
+      {open&&requestNotifications&&<BrowserPermission request={requestNotifications} webPush={webPush}/>}
       {open&&mobileAlerts&&<MobileNotifications request={mobileAlerts}/>}
       {(problem||error)&&<p role="status" className="caption">{problem||error}</p>}
       {loading&&<p role="status" className="caption">Loading trade updates…</p>}

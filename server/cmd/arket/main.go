@@ -30,6 +30,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -80,13 +81,12 @@ func validateIsolatedAcceptance(addr, origin, key, relays string, fixture bool) 
 var packagedDescriptor string
 
 type packageIdentity struct {
-	Network            string
-	Coordinator        string
-	Origin             string
-	OnionOrigin        string
-	Service            string
-	TreasuryDescriptor string
-	ProxyPreview       bool
+	Network      string
+	Coordinator  string
+	Origin       string
+	OnionOrigin  string
+	Service      string
+	ProxyPreview bool
 }
 
 func (p packageIdentity) valid() bool {
@@ -157,7 +157,7 @@ func main() {
 	arbiterPin := flag.String("arbiter-pubkey", "", "expected public key of the arbiter signing file")
 	checkMarket := flag.Bool("check-market-config", false, "validate market settings without starting the coordinator or connecting to services")
 	checkSchema := flag.Bool("check-schema", false, "check the existing database schema without changes or starting the server")
-	descriptor := flag.String("treasury-descriptor", pin.TreasuryDescriptor, "public BIP86 receive descriptor")
+	descriptor := flag.String("treasury-descriptor", "", "coordinator BIP86 public receive descriptor for indexed fees")
 	adminKey := flag.String("admin-pubkey", "", "Amber dashboard public key (hex or npub)")
 	showProfile := flag.Bool("release-profile", false, "print the compiled network and coordinator identity and exit")
 	flag.Parse()
@@ -167,7 +167,7 @@ func main() {
 			*addr = labAddress
 		}
 	}
-	if packagedDescriptor != "" && (!pin.ProxyPreview && *origin != pin.origins() || *servicePin != pin.Service || *descriptor != pin.TreasuryDescriptor || *fixture || *disputeAcceptance) {
+	if packagedDescriptor != "" && (!pin.ProxyPreview && *origin != pin.origins() || *servicePin != pin.Service || *fixture || *disputeAcceptance) {
 		slog.Error("configuration differs from the packaged deployment")
 		os.Exit(2)
 	}
@@ -193,8 +193,8 @@ func main() {
 		}
 		return
 	}
-	// The archive runs -release-profile before publication. Decode the public
-	// account here too, so a malformed or unusable branch fails the build.
+	// Indexed fees are operator configuration. Validate the account against the
+	// compiled network before opening the database or serving any requests.
 	var treasury *market.Treasury
 	if *descriptor != "" {
 		var err error
@@ -406,6 +406,22 @@ func main() {
 		}
 		api.TelegramUsername = bot.Username
 	}
+	push, err := configuredWebPush()
+	if err != nil {
+		slog.Error("Web Push configuration error", "error", err)
+		os.Exit(2)
+	}
+	if push != nil {
+		if *serviceRelays == "" || *fixture || *disputeAcceptance {
+			slog.Error("Web Push requires a coordinator relay service outside test fixtures")
+			os.Exit(2)
+		}
+		if err = db.InitializeWebPush(ctx, push.PublicKey); err != nil {
+			slog.Error("Web Push storage unavailable. Check the coordinator's schema permissions.")
+			os.Exit(1)
+		}
+		api.WebPushPublicKey = push.PublicKey
+	}
 	// Initialize handlers and diagnostic metadata before admitting relay work.
 	handler := api.Handler(frontend)
 	if *serviceRelays != "" {
@@ -421,6 +437,10 @@ func main() {
 		endpoints = append(endpoints, endpoint{"administration", *adminAddr, api.AdminHandler(*adminOrigin, assets)})
 	}
 	waitTelegram := runTelegram(ctx, db, bot)
+	var notifications sync.WaitGroup
+	if push != nil {
+		notifications.Go(func() { api.MonitorWebPush(ctx, push.Send) })
+	}
 	go db.CleanExpiredSessions(ctx)
 	go api.MonitorEscrow(ctx)
 	go api.MonitorBitcoinHandoffs(ctx, 5*time.Second, 15*time.Second)
@@ -429,6 +449,7 @@ func main() {
 	cancel()
 	api.WaitDisputeRenewals()
 	waitTelegram()
+	notifications.Wait()
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 		slog.Error("http server failed", "error", serveErr)
 		os.Exit(1)

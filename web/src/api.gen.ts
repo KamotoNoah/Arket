@@ -77,7 +77,7 @@ export interface components {
             service: string;
             id: string;
             /** @enum {string} */
-            operation: "configuration" | "rates" | "challenge" | "authenticate" | "authorize" | "snapshot" | "listing" | "trade" | "command" | "take" | "receipt" | "writer" | "execute" | "chat" | "case_chat" | "changes" | "notices" | "telegram" | "admin" | "arbiter";
+            operation: "configuration" | "rates" | "challenge" | "authenticate" | "authorize" | "snapshot" | "listing" | "trade" | "command" | "take" | "receipt" | "writer" | "execute" | "chat" | "case_chat" | "changes" | "notices" | "telegram" | "web_push" | "admin" | "arbiter";
             /** @description Lowercase SHA-256 of the exact uncompressed input bytes */
             digest: string;
             reply: string;

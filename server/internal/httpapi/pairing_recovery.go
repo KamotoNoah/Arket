@@ -7,6 +7,7 @@ import (
 
 	"arket/server/internal/ark"
 	"arket/server/internal/market"
+	"arket/server/internal/wire"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"github.com/btcsuite/btcd/btcutil/psbt"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
@@ -48,9 +49,66 @@ func (a *API) submitOffchainTx(ctx context.Context, operation, tx string, checkp
 	return final, signed, err
 }
 
+// Pairing is already fully authorized when the maker's pair_bond receipt
+// commits. No wallet keys, approval policy or fresh signature are available
+// to the monitor. A match by itself never reaches this path.
+func (a *API) advanceSavedPairing(ctx context.Context, t wire.Trade, d market.TradeDetails) error {
+	lock, err := market.PairingLock(t, d)
+	if err != nil {
+		return err
+	}
+	operator, _ := a.financialConfig()
+	if d.Operator != operator {
+		return errors.New("saved pairing belongs to another Ark operator")
+	}
+	if err = a.TradeAuthority.VerifySavedPairing(t, d, lock); err != nil {
+		return err
+	}
+	_, _, err = a.resumePairing(ctx, t, d, lock, true)
+	return err
+}
+
+// A wrong output is never evidence of absence. A previously indexed output
+// can since have been swept, so observation here is distinct from the buyer's
+// later check of spendability before opening the payment window.
+func (a *API) observePairing(ctx context.Context, lock market.Lock) (bool, error) {
+	point := types.Outpoint{Txid: lock.Txid, VOut: lock.Vout}
+	snapshot, err := a.Ark.FundingSnapshot(ctx, []ark.FundingOutput{{Outpoint: point, Script: lock.Script, Amount: uint64(lock.Value)}})
+	if err != nil {
+		return false, err
+	}
+	coin, found := snapshot[point]
+	if found && (coin.Script != lock.Script || coin.Amount != uint64(lock.Value) || len(coin.Assets) != 0) {
+		return false, errors.New("observed paired deposit differs")
+	}
+	return found, nil
+}
+
+func (a *API) resumePairing(ctx context.Context, t wire.Trade, d market.TradeDetails, lock market.Lock, monitor bool) (observed, conflict bool, err error) {
+	observed, err = a.Store.ResumePairing(ctx, t, d, lock, monitor, func() (bool, error) {
+		if seen, err := a.observePairing(ctx, lock); err != nil || seen {
+			return seen, err
+		}
+		// Before cutoff the wallet alone can initiate submission. The monitor
+		// can finish a pending operator reply even if both phones are closed.
+		allowSubmit := !monitor || a.now() >= d.FundingDeadline
+		recoveryErr := a.recoverPairing(ctx, lock.Txid, *d.Released, allowSubmit)
+		// Finalization may have succeeded despite a lost reply.
+		seen, err := a.observePairing(ctx, lock)
+		if seen || err != nil {
+			return seen, err
+		}
+		if recoveryErr != nil && !monitor && t.MakerRole == "seller" {
+			conflict = a.sellerPairingConflicted(ctx, lock.Txid, *d.Released)
+		}
+		return false, recoveryErr
+	})
+	return
+}
+
 // Resume the exact co-signed pairing admitted under the trade lock. The
 // provider may return checkpoints in any order, including on a lost reply.
-func (a *API) recoverPairing(ctx context.Context, operation string, saved market.Submission) error {
+func (a *API) recoverPairing(ctx context.Context, operation string, saved market.Submission, allowSubmit bool) error {
 	arkTx, err := market.ParsePSBT(saved.SignedArkTx)
 	if err != nil || arkTx.UnsignedTx.TxID() != operation || len(saved.CheckpointTxs) == 0 || len(saved.CheckpointTxs) != len(arkTx.Inputs) {
 		return errors.New("pairing operation differs")
@@ -69,7 +127,16 @@ func (a *API) recoverPairing(ctx context.Context, operation string, saved market
 	if err := a.Offchain.Ready(ctx); err != nil {
 		return err
 	}
-	final, checkpoints, err := a.recoverOrSubmit(ctx, operation, saved.SignedArkTx, saved.PendingProof, packets)
+	var final string
+	var checkpoints []string
+	if allowSubmit {
+		final, checkpoints, err = a.recoverOrSubmit(ctx, operation, saved.SignedArkTx, saved.PendingProof, packets)
+	} else {
+		final, checkpoints, err = a.pendingOffchainTx(ctx, operation, saved.PendingProof)
+		if err == nil && final == "" {
+			return nil
+		}
+	}
 	if err != nil {
 		return err
 	}

@@ -22,7 +22,7 @@ only loopback routes explicitly included in its Direct connection descriptor.
 | Exit delay | 605,184 seconds | 2,048 seconds |
 | Installed edition | `org.arket.mainnet` | `org.arket.wallet` |
 
-Build a [pinned release](setup.md#build-a-pinned-browser-release) for each deployment. The `ARKET_WEB_RELEASE` descriptor contains the HTTPS origin, optional [HTTP v3 onion origin](README.md#browser-wallet-and-relay-on-one-onion), network, coordinator ID and public service key. Include the public `treasuryDescriptor` when using indexed fee addresses. [Packaging](../scripts/package.sh) selects the coordinator build tag and embeds the descriptor. Verify the extracted binary with `./arket -release-profile`.
+Build a [pinned release](setup.md#build-a-pinned-browser-release) for each deployment. The `ARKET_WEB_RELEASE` descriptor contains the HTTPS origin, optional [HTTP v3 onion origin](README.md#browser-wallet-and-relay-on-one-onion), network, coordinator ID and public service key. For indexed fee addresses, configure `-treasury-descriptor` at coordinator startup. [Packaging](../scripts/package.sh) selects the coordinator build tag and embeds the descriptor. Verify the extracted binary with `./arket -release-profile`.
 
 Use separate service and arbiter keys, standing issuers, PostgreSQL databases and roles, relay processes and stores, backup locations and credentials. Verify each deployment against its own identity after restore. Provision secrets outside public descriptors and web builds.
 

@@ -62,7 +62,7 @@ async function main(){
   const {session}=await import("./session.ts");
   const app=session(deployment(),mode);
   try{
-    if(mode.mcp)return await (await import("./mcp.ts")).mcp(app.run,mode);
+    if(mode.mcp)return await (await import("./mcp.ts")).mcp((op,args,signal)=>app.run(op,args,false,signal),mode);
     if(mode.tui)return await (await import("./tui.ts")).tui(app.run);
     const value=await app.run(command!.op,command!.args);
     if(json)console.log(format(value,true));

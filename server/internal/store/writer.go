@@ -368,6 +368,9 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatc
 		return out, nil
 	}
 	err = dispatch.check(ctx, conn, c, false)
+	if errors.Is(err, ErrObservedPairing) {
+		return result(409, wire.Failure{Code: "financial_uncertain", Message: "The paired deposit was recorded while the wallet was away. Check the exact Ark outputs."}), nil
+	}
 	sdkStart := time.Now()
 	if err == nil {
 		err = ready(ctx)

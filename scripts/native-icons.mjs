@@ -3,8 +3,8 @@ import {mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {dirname, join} from "node:path";
 
 const [platform, destination] = process.argv.slice(2);
-if (!["desktop", "android", "ios"].includes(platform) || !destination)
-  throw new Error("Usage: node scripts/native-icons.mjs desktop|android|ios output-directory");
+if (!["desktop", "android", "ios", "web"].includes(platform) || !destination)
+  throw new Error("Usage: node scripts/native-icons.mjs desktop|android|ios|web output-directory");
 
 const fox = readFileSync(new URL("../web/public/assets/brand/fox.svg", import.meta.url), "utf8");
 const background = "#121214";
@@ -15,13 +15,17 @@ function render(path, pixels, viewport, markHeight, circle = false) {
   // The nested viewBox preserves the original aspect ratio.
   const mark = fox.replace(/<svg\b[^>]*\bviewBox="([^"]+)"[^>]*>/, (_, viewBox) =>
     `<svg x="${inset}" y="${inset}" width="${markHeight}" height="${markHeight}" viewBox="${viewBox}">`);
-  const plate = platform === "ios" ? `<rect width="100%" height="100%" fill="${background}"/>` : disc;
+  const plate = platform === "ios" || platform === "web" ? `<rect width="100%" height="100%" fill="${background}"/>` : disc;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pixels}" height="${pixels}" viewBox="0 0 ${viewport} ${viewport}">${plate}${mark}</svg>`;
   mkdirSync(dirname(path), {recursive:true});
   execFileSync("rsvg-convert", ["-o", path], {input:svg});
 }
 
-if (platform === "ios") {
+if (platform === "web") {
+  for (const size of [192, 512]) render(join(destination, `arket-${size}.png`), size, 72, 55);
+  // Keep the tips of the fox inside the maskable icon's circular safe zone.
+  render(join(destination, "arket-maskable.png"), 512, 72, 44);
+} else if (platform === "ios") {
   render(join(destination, "AppIcon.png"), 1024, 72, 55);
 } else if (platform === "desktop") {
   render(join(destination, "icon.png"), 128, 72, 55, true);

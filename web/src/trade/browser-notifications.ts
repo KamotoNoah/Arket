@@ -2,15 +2,54 @@ import workerURL from "./notification-worker.js?url&no-inline";
 import type {TradeNotice} from "./notifications";
 import copy from "../../../native/notice-content.json" with {type:"json"};
 
+export const pushTag="arket-trades-inbox";
+// A local expiry is only a hint to renew an existing subscription. No push
+// endpoint or account identifier is stored in page storage.
+export const pushExpiryKey="arket.trade-alerts.expires";
+export function pushExpiry(){
+  try{return Number(localStorage.getItem(pushExpiryKey))||0;}catch{return 0;}
+}
 const openInbox=()=>window.dispatchEvent(new Event("arket-open-updates"));
+
+const scope=()=>new URL("./trade-alerts/",new URL(workerURL,location.href));
+export async function savedAlertWorker(){
+  const url=scope();
+  const registration=await navigator.serviceWorker.getRegistration(url);
+  if(registration?.scope===url.href)return registration;
+}
+
+// Clearing page storage need not clear the browser's subscription. If its
+// status cannot be checked, keep the live notification discreet as well.
+async function privateAlerts(){
+  if(pushExpiry()>0)return true;
+  if(!("PushManager" in window)||!("serviceWorker" in navigator))return false;
+  try{return !!await (await savedAlertWorker())?.pushManager?.getSubscription();}
+  catch{return true;}
+}
+
+export async function removePush(registration:ServiceWorkerRegistration,subscription:PushSubscription){
+  await subscription.unsubscribe();
+  try{localStorage.removeItem(pushExpiryKey);}catch{}
+  for(const notice of await registration.getNotifications({tag:pushTag}))notice.close();
+}
+
+// Sign-out stops the signer first. Revoke the local subscription under the
+// same wallet lock, without depending on a coordinator or loading a new chunk.
+export async function forgetPush(signal:AbortSignal){
+  const registration=await savedAlertWorker();
+  const sub=await registration?.pushManager?.getSubscription();
+  signal.throwIfAborted();
+  if(registration&&sub)await removePush(registration,sub);
+  else try{localStorage.removeItem(pushExpiryKey);}catch{}
+}
 
 // Most mobile browsers require showNotification() on an active registration.
 // Keep its scope away from the wallet. navigator.serviceWorker.ready would
 // wait for a worker controlling this document, which we intentionally avoid.
-async function notificationWorker(){
+export async function notificationWorker(){
   const url=new URL(workerURL,location.href);
   const registration=await navigator.serviceWorker.register(url,{
-    scope:new URL("./trade-alerts/",url).pathname,updateViaCache:"none",
+    scope:scope().pathname,updateViaCache:"none",
   });
   const worker=registration.active??registration.installing??registration.waiting;
   if(!worker)throw Error("No notification worker");
@@ -60,7 +99,7 @@ export function browserNotifications(){
     const worker=mobile;
     if(worker)void enqueue(async()=>{
       const {registration}=await worker;
-      for(const notice of await registration.getNotifications({tag}))notice.close();
+      for(const notice of await registration.getNotifications())if(notice.tag===tag||notice.tag===pushTag)notice.close();
     });
   };
   return {
@@ -81,11 +120,14 @@ export function browserNotifications(){
     async show(kind:TradeNotice["kind"]|"private",portrait?:string){
       if(!granted())return;
       const ticket=++version;
-      const [title,body]=copy[kind];
-      const icon=portrait?"data:image/png;base64,"+portrait:"/assets/brand/fox.svg";
-      const options={body,tag,icon};
+      // Keep this slot private even if a live alert replaces a push.
+      const subscribed=await privateAlerts();
+      if(ticket!==version||!granted())return;
+      const [title,body]=copy[subscribed?"private":kind];
+      const icon=subscribed?"/assets/brand/arket-192.png":portrait?"data:image/png;base64,"+portrait:"/assets/brand/fox.svg";
+      const options={body,tag:subscribed?pushTag:tag,icon};
       closeDesktop();
-      if(!mobile){
+      if(!mobile&&!subscribed){
         try{
           const notice=new Notification(title,options);
           current=notice;
@@ -103,7 +145,7 @@ export function browserNotifications(){
       mobile??=notificationWorker().catch(error=>{mobile=undefined;throw error;});
       const {registration,client}=await mobile;
       await enqueue(async()=>{
-        if(ticket===version&&granted())await registration.showNotification(title,{...options,data:client});
+        if(ticket===version&&granted())await registration.showNotification(title,subscribed?options:{...options,data:client});
       });
     },
   };

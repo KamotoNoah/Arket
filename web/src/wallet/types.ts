@@ -233,6 +233,7 @@ export type WalletCommand =
   | { method: "checkPayment"; id:string }
   | { method: "exportExits"; relays: string[] }
   | { method: "prepareTradeExit"; request: import("./contracts").EscrowExitRequest }
+  | {method:"webPush";request:WebPushRequest}
   | {method:"telegram";request:import("./telegram").TelegramRequest}
   | {method:"tradeIDs"}
   | {method:"reviewTrade";trade?:import("../protocol").Trade}
@@ -274,6 +275,7 @@ export type WalletReply = {
   identity?: { actor: string; chatPublicKey: string };
   exitExport?: Uint8Array<ArrayBuffer>;
   trade?:import("../protocol").Trade;
+  webPush?:WebPushStatus;
   telegram?:import("./telegram").TelegramStatus;
   tradeIDs?:string[];
   pendingTradeIDs?:string[];
@@ -286,3 +288,7 @@ export type WalletReply = {
   messages?:{id:string;actor:string;text:string;pending:boolean}[];
   chatSaved?:{id:string};
 };
+
+
+export type WebPushRequest={action:"status";endpoint?:string}|{action:"subscribe"|"unsubscribe"|"renew";endpoint:string};
+export type WebPushStatus={available:boolean;publicKey?:string;subscribed:boolean;expires?:number};

@@ -20,7 +20,7 @@ function fixture(t:TestContext){
   // Keep the real v3 checksum implementation inside the isolated build graph.
   cpSync(new URL("../node_modules/@noble/hashes",import.meta.url),join(root,"node_modules/@noble/hashes"),{recursive:true});
   for(const file of ["cli/tsconfig.json","web/tsconfig.json","package-lock.json"])write(file,"{}");
-  for(const file of ["web/src/release.ts","web/src/relay-url.ts","web/src/treasury-pin.ts","cli/browser-assets.ts"])
+  for(const file of ["web/src/release.ts","web/src/relay-url.ts","cli/browser-assets.ts"])
     write(file,readFileSync(new URL("../"+file,import.meta.url),"utf8"));
   write("cli/bridge.ts",'export {webRelease} from "../web/src/release";');
   write("web/src/wallet/worker.ts",'export {webRelease} from "../release";');
@@ -33,7 +33,7 @@ function fixture(t:TestContext){
 }
 function deployment(service:string,onionOrigin?:string){
   const release=parseWebRelease(JSON.stringify({origin:"https://market.example",onionOrigin,service:service.repeat(64),
-    coordinator:"fixture",network:"mainnet",treasuryDescriptor:"tr([12345678/86'/0'/0']xpub1234/0/*)"}));
+    coordinator:"fixture",network:"mainnet"}));
   return {...release,release};
 }
 

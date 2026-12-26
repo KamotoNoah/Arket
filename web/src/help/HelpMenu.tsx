@@ -1,8 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { BookOpen, CircleHelp } from "lucide-react";
 import { Button, positionPopover } from "../ui/controls";
+import { useInstallation } from "../installation";
 
 export function HelpMenu({ above = false }: { above?: boolean }) {
+  const install = useInstallation();
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
@@ -36,6 +38,7 @@ export function HelpMenu({ above = false }: { above?: boolean }) {
       <a href="#help/start/first-trade">Your first trade</a>
       <a href="#help/wallet/balance#did-my-wallet-payment-go-through">Wallet payment pending?</a>
       <a href="#help/problems/trade-payment#i-paid-wheres-my-bitcoin">I paid the seller</a>
+      {install !== "hidden" && install !== "installed" && <a href="#help/start/install">Install Arket</a>}
     </nav>
   </>;
 }

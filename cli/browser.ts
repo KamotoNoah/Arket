@@ -11,7 +11,7 @@ export function deployment(){
   let release:ReturnType<typeof parseWebRelease>|null=null;
   if(process.env.ARKET_WEB_RELEASE!==undefined){
     try{release=parseWebRelease(process.env.ARKET_WEB_RELEASE);}
-    catch{throw new CommandError("INVALID_ARGUMENT","Invalid ARKET_WEB_RELEASE. Check the origin, network, coordinator, service key and treasury descriptor.");}
+    catch{throw new CommandError("INVALID_ARGUMENT","Invalid ARKET_WEB_RELEASE. Check the origin, network, coordinator and service key.");}
   }
   const origin=release?.origin??process.env.ARKET_CLI_ORIGIN??"http://127.0.0.1:8195";
   if(!release&&(!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin)||URL.parse(origin)?.origin!==origin))
@@ -103,10 +103,14 @@ export function browserFactory(config:Deployment,owner:ProfileOwner="CLI"){
 }
 export class BrowserWallet{
   constructor(readonly context:BrowserContext,private page:Page,private profile:string){}
-  async call<T=unknown>(op:string,args:Record<string,string>={}):Promise<T>{
+  async call<T=unknown>(op:string,args:Record<string,string>={},signal?:AbortSignal):Promise<T>{
+    signal?.throwIfAborted();
+    const cancel=()=>void this.page.evaluate(()=>window.arketCancelWait()).catch(()=>{});
+    signal?.addEventListener("abort",cancel,{once:true});
     const response=await this.page.evaluate(({op,args})=>window.arketTerminal(op,args),{op,args}).catch(()=>{
       throw new CommandError("SESSION_INTERRUPTED","Wallet session interrupted. Check saved status before repeating an action.");
-    });
+    }).finally(()=>signal?.removeEventListener("abort",cancel));
+    signal?.throwIfAborted();
     if(response.code==="WALLET_STORAGE_UNAVAILABLE")throw profileStorageError(this.profile);
     if(response.error)throw new CommandError(response.code??"COMMAND_FAILED",response.error);
     return response.value as T;

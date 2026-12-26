@@ -1,5 +1,4 @@
 import { loopbackHost, onionHost, onionRelayURLs, parseRelayURL, relayKey, webRelayURLs } from "../web/src/relay-url.ts";
-import { validateTreasuryPin } from "../web/src/treasury-pin.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { v3Onion } from "./native-onion.mjs";
 
@@ -22,8 +21,6 @@ function nativeDescriptor(descriptor) {
   if (!supported(descriptor) || !Array.isArray(relays) || relays.length > 3) {
     throw new Error("Expected a public Mainnet or Mutinynet service key, coordinator ID and at most three Direct relay URLs.");
   }
-  const { treasuryDescriptor } = descriptor;
-  validateTreasuryPin(network, treasuryDescriptor);
   const routes = relays.map(value => {
     const route = nativeRoute(value);
     if (onionHost(route.hostname))
@@ -49,7 +46,7 @@ function nativeDescriptor(descriptor) {
     if (!known.has(route) || auth.has(route)) throw new Error("Backup authentication aliases must name distinct installed relay routes.");
     auth.set(route, nativeRoute(canonical, true).href);
   }
-  return { network, coordinator, service, ...(treasuryDescriptor ? { treasuryDescriptor } : {}), relays: routes, ...(expirationRelays.length ? {expirationRelays} : {}), ...(torRelays.length ? {torRelays} : {}),
+  return { network, coordinator, service, relays: routes, ...(expirationRelays.length ? {expirationRelays} : {}), ...(torRelays.length ? {torRelays} : {}),
     ...(auth.size ? {backupAuthRelays:Object.fromEntries(auth)} : {}) };
 }
 
@@ -59,11 +56,9 @@ function checkAlignment(web, platforms, options) {
   webRelayURLs(web, options);
   onionRelayURLs(web.relays, web.onionRelays, v3Onion);
   for (const [platform, descriptor] of platforms) {
-    const { network, coordinator, service, treasuryDescriptor, relays, torRelays } = nativeDescriptor(descriptor);
+    const { network, coordinator, service, relays, torRelays } = nativeDescriptor(descriptor);
     if (network !== web.network || service !== web.service || coordinator !== web.coordinator)
       throw new Error(`${platform} must use the same network and coordinator as the web deployment.`);
-    if (treasuryDescriptor !== web.treasuryDescriptor)
-      throw new Error(`${platform} must use the same treasury descriptor as the web deployment.`);
     const direct = relays.map(value => new URL(value));
     if (!direct.length)
       throw new Error(`${platform} requires Direct relay routes for a coordinated build.`);

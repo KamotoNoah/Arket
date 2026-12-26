@@ -73,7 +73,7 @@ func (a *serviceAttempts) admit(request wire.ServiceRequestHeader, author nostr.
 	lane := &a.reads
 	if entry == nil {
 		switch request.Operation {
-		case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "receipt", "changes", "notices", "chat", "case_chat", "telegram", "admin":
+		case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "receipt", "changes", "notices", "chat", "case_chat", "telegram", "web_push", "admin":
 		default:
 			lane = &a.effects
 		}

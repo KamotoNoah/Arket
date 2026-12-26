@@ -3,7 +3,7 @@ import pkg from "../package.json" with { type: "json" };
 import { commands, inputSchema, publicReads } from "./commands.ts";
 import { errorCode } from "./errors.ts";
 
-type Run = (op: string, args: Record<string, string>) => Promise<unknown>;
+type Run = (op: string, args: Record<string, string>, signal?: AbortSignal) => Promise<unknown>;
 type Id = string | number;
 const version = "2026-07-28";
 const maxRequests = 16;
@@ -122,7 +122,12 @@ function requestLines() {
 
 export async function mcp(run: Run, access: Access, input: Readable = process.stdin, output: Writable = process.stdout) {
   const tools = catalog(access);
-  const active = new Map<Id, symbol>();
+  const active = new Map<Id, AbortController>();
+  function cancel(id: Id) {
+    const token = active.get(id);
+    active.delete(id);
+    token?.abort();
+  }
   let wallet = Promise.resolve();
   let draining = false;
   let resumeWallet: (() => void) | undefined;
@@ -143,12 +148,12 @@ export async function mcp(run: Run, access: Access, input: Readable = process.st
       return failure(-32600, "Invalid request", validId(id) ? id : undefined);
     if (id === undefined) {
       if (method === "notifications/cancelled" && object(params) && validId(params.requestId) &&
-          (params.reason === undefined || typeof params.reason === "string")) active.delete(params.requestId);
+          (params.reason === undefined || typeof params.reason === "string")) cancel(params.requestId);
       return;
     }
     if (!validId(id)) return failure(-32600, "Invalid request id");
     if (active.has(id)) return failure(-32600, "Duplicate request id", id);
-    const token = Symbol();
+    const token = new AbortController();
     active.set(id, token);
     // Public reads use a separate worker. Only the wallet owns a password
     // descriptor, mutable profile and single-use review, so keep it ordered.
@@ -157,7 +162,9 @@ export async function mcp(run: Run, access: Access, input: Readable = process.st
       const result = wallet.then(async () => {
         // A cancellation may have arrived while a control reply waited on stdout.
         if (draining) await new Promise<void>(resume => { resumeWallet = resume; });
-        if (active.get(id) === token) return run(op, args);
+        if (active.get(id) !== token) return;
+        // Only a read-only wait can be interrupted after dispatch.
+        return op === "trade.wait" ? run(op, args, token.signal) : run(op, args);
       });
       wallet = result.then(() => {}, () => {});
       return result;
@@ -177,7 +184,7 @@ export async function mcp(run: Run, access: Access, input: Readable = process.st
   function stop(error = new Error("MCP output closed.")) {
     if (writeError) return;
     writeError = error;
-    active.clear();
+    for (const id of active.keys()) cancel(id);
     disconnect(error);
     input.destroy(error);
   }
@@ -212,7 +219,7 @@ export async function mcp(run: Run, access: Access, input: Readable = process.st
     // drain or a blocked write, release the wallet without waiting for it.
     await Promise.race([serve(), disconnected]);
   } finally {
-    active.clear();
+    for (const id of active.keys()) cancel(id);
     finishDrain();
     output.off("error", stop).off("close", stop);
   }

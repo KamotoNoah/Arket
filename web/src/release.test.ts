@@ -2,10 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseWebProxyPreview, parseWebRelease, releaseDescriptor, verifyRelayDeployment } from "./release.ts";
 
-for (const [network, coin, prefix, other] of [
-  ["mainnet", 0, "xpub", "tpub"],
-  ["mutinynet", 1, "tpub", "xpub"],
-] as const) {
+for (const network of ["mainnet","mutinynet"] as const) {
   test(`${network} pins loopback relay routes to the deployment`, () => {
     const identity={network,coordinator:"test",service:"ab".repeat(32)};
     const web={...identity,origin:"https://localhost:9443"};
@@ -21,18 +18,6 @@ for (const [network, coin, prefix, other] of [
       for(const pin of [native,web])assert.throws(()=>verifyRelayDeployment(url,pin), /deployment/);
     }
     verifyRelayDeployment(new URL("wss://relay.example:9210"),web);
-  });
-
-  test(`${network} browser releases reject foreign treasury branches`, () => {
-    const parse = (treasuryDescriptor?: unknown) => parseWebRelease(JSON.stringify({
-      network, coordinator: "test", service: "ab".repeat(32), origin: "https://market.example", treasuryDescriptor,
-    }));
-    const branch = (index: number, key: string) => `tr([01234567/86'/${index}'/0']${key}ABC/0/*)`;
-    assert.equal(parse().treasuryDescriptor, undefined);
-    const pin = branch(coin, prefix);
-    assert.equal(parse(pin).treasuryDescriptor, pin);
-    for (const bad of [branch(1 - coin, prefix), branch(coin, other), [pin], null])
-      assert.throws(() => parse(bad), /Invalid public treasury descriptor/);
   });
 }
 
@@ -100,12 +85,11 @@ test("packaged identity retains only the validated public fields", () => {
   }
 });
 
-test("Mutinynet proxy previews retain the public treasury account and reject foreign ones", () => {
+test("public release identities omit coordinator treasury data", () => {
   const identity = {network: "mutinynet", coordinator: "test", service: "34".repeat(32)};
-  const treasuryDescriptor = "tr([01234567/86'/1'/0']tpubABC/0/*)";
-  const parse = (value: string) => parseWebProxyPreview(JSON.stringify({...identity, treasuryDescriptor: value}));
-  assert.equal(parse(treasuryDescriptor).treasuryDescriptor, treasuryDescriptor);
-  assert.throws(() => parse(treasuryDescriptor.replace("tpub","xpub")), /Invalid public treasury descriptor/);
+  const input = JSON.stringify({...identity, origin:"https://wallet.example", treasuryDescriptor:"private to coordinator"});
+  for(const parse of [parseWebRelease,parseWebProxyPreview])
+    assert.equal("treasuryDescriptor" in parse(input),false);
 });
 
 test("a loopback proxy preview checks the service and its same-origin WebSocket", async t => {

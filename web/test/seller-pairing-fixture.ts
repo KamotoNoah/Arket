@@ -13,8 +13,8 @@ export function sellerPairingConsent(trade:Trade,keys:WalletKeys,operation:strin
   return {command,signature:signTrade(tradeCommandBytes(command),keys,trade.id)};
 }
 
-export async function sellerPairingFixture(authority?:string,values=[60000,50000]){
-  const f=await tradeCryptoFixture("seller",authority,undefined,undefined,false);
+export async function sellerPairingFixture(authority?:string,values=[60000,50000],provider?:SingleKey){
+  const f=await tradeCryptoFixture("seller",authority,undefined,undefined,false,provider);
   const {trade,data,seller,sellerMember,arbiter,operator}=f;
   trade.state="matched";
   delete data.paymentReadyAt;delete data.deadline;delete data.timingProof;delete data.releaseConsent;

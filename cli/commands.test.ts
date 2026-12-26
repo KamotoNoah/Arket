@@ -50,6 +50,21 @@ test("only the session can lock and unlock, and public reads never require an ac
   assert.throws(()=>parse(["trade","unknown"]),{code:"UNKNOWN_COMMAND",message:/help trade/});
 });
 
+test("trade wait is private, read-only and bounded without restricting other cursors",()=>{
+  const {op,args}=parse(["trade","wait","t","--after","9007199254740993","--timeout","60"]);
+  assert.equal(op,"trade.wait");
+  assert.equal(publicReads.has(op),false);
+  assert.equal(validate(op,args).effect,false);
+  assert.equal(args.after,"9007199254740993");
+  validate(op,{id:"t",after:"0",timeout:"1"});
+  for(const timeout of ["0","01","61","-4","2.5","1e1"])
+    invalid(()=>validate(op,{id:"t",timeout}),/--timeout/);
+  for(const after of ["01","1.2","-1","1000000000000000000","message"])
+    invalid(()=>validate(op,{id:"t",after}),/--after/);
+  validate("trade.chat",{id:"t",after:"message"});
+  invalid(()=>validate(op,{id:"t",approval:"token"}),/Unexpected/);
+});
+
 test("role, history and disclosure choices agree across discovery and validation",()=>{
   for(const [op,key,values,other] of [
     ["book","role",["buyer","seller"],{}],

@@ -67,7 +67,7 @@ for(const end of ["output loss","output loss during EOF drain","normal EOF"]){
       };
     });
     const input=new PassThrough(),output=new PassThrough();
-    const run=mcp(app.run,mode,input,output).finally(app.close);
+    const run=mcp((op,args,signal)=>app.run(op,args,false,signal),mode,input,output).finally(app.close);
     const done=end==="normal EOF"?run:assert.rejects(run,/MCP output closed/);
     input.write(request);
     await started.wait;

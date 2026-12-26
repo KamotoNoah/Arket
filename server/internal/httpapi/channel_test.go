@@ -149,7 +149,7 @@ if(input.events){
 
 func TestTradeReplyCompressionScope(t *testing.T) {
 	reply := wire.ServiceResponse{Status: 200, Id: "test", Payload: strings.Repeat("x", 32000)}
-	for _, operation := range []string{"authenticate", "authorize", "snapshot", "chat", "case_chat", "writer", "telegram", "admin", "arbiter"} {
+	for _, operation := range []string{"authenticate", "authorize", "snapshot", "chat", "case_chat", "writer", "telegram", "web_push", "admin", "arbiter"} {
 		reply.Operation = operation
 		message, err := newServiceMessage(reply, time.Now().Unix()+60)
 		if err != nil || message.count() < 2 {
@@ -254,27 +254,36 @@ func TestOriginalReceiptSurvivesReplyLossAndApplicationRestart(t *testing.T) {
 }
 
 func TestServiceRejectsEnvelopeSubstitutionBeforeApplicationWork(t *testing.T) {
-	service, client := nostr.Generate(), nostr.Generate()
-	api := &API{} // Invalid frames must never reach SQL or another business owner.
-	raw := "{}"
-	base := serviceTestHeader(service.Public(), client.Public(), "configuration", []byte(raw))
-	cases := []func(*wire.ServiceRequestHeader){
-		func(r *wire.ServiceRequestHeader) { r.Protocol = "other" },
-		func(r *wire.ServiceRequestHeader) { r.Operation = "not-a-service-operation" },
-		func(r *wire.ServiceRequestHeader) { r.Network = "bitcoin" },
-		func(r *wire.ServiceRequestHeader) { r.Service = nostr.Generate().Public().Hex() },
-		func(r *wire.ServiceRequestHeader) { r.Reply = nostr.Generate().Public().Hex() },
-		func(r *wire.ServiceRequestHeader) { r.Digest = strings.Repeat("0", 64) },
-		func(r *wire.ServiceRequestHeader) { r.Expires = time.Now().Unix() - 1 },
-		func(r *wire.ServiceRequestHeader) { r.Expires = time.Now().Unix() + 121 },
-	}
-	for i, change := range cases {
-		request := base
-		change(&request)
-		if result := api.serviceCall(context.Background(), request, serviceInput{body: []byte(raw)}, client.Public(), service.Public()); result.Status != 400 {
-			t.Fatalf("case %d admitted", i)
+	// Keep construction and validation in the same second. A 121-second
+	// expiry becomes valid if the wall clock ticks between those steps.
+	synctest.Test(t, func(t *testing.T) {
+		service, client := nostr.Generate(), nostr.Generate()
+		api := &API{} // Invalid frames must never reach SQL or another business owner.
+		raw := "{}"
+		base := serviceTestHeader(service.Public(), client.Public(), "configuration", []byte(raw))
+		boundary := base
+		boundary.Expires = time.Now().Unix() + 120
+		if !validServiceHeader(boundary, client.Public(), service.Public()) {
+			t.Fatal("rejected the inclusive 120-second boundary")
 		}
-	}
+		cases := []func(*wire.ServiceRequestHeader){
+			func(r *wire.ServiceRequestHeader) { r.Protocol = "other" },
+			func(r *wire.ServiceRequestHeader) { r.Operation = "not-a-service-operation" },
+			func(r *wire.ServiceRequestHeader) { r.Network = "bitcoin" },
+			func(r *wire.ServiceRequestHeader) { r.Service = nostr.Generate().Public().Hex() },
+			func(r *wire.ServiceRequestHeader) { r.Reply = nostr.Generate().Public().Hex() },
+			func(r *wire.ServiceRequestHeader) { r.Digest = strings.Repeat("0", 64) },
+			func(r *wire.ServiceRequestHeader) { r.Expires = time.Now().Unix() - 1 },
+			func(r *wire.ServiceRequestHeader) { r.Expires = time.Now().Unix() + 121 },
+		}
+		for i, change := range cases {
+			request := base
+			change(&request)
+			if result := api.serviceCall(context.Background(), request, serviceInput{body: []byte(raw)}, client.Public(), service.Public()); result.Status != 400 {
+				t.Fatalf("case %d admitted", i)
+			}
+		}
+	})
 }
 
 // A read-only measurement fixture around the same current application call.

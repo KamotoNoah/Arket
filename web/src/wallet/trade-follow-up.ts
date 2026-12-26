@@ -45,6 +45,7 @@ export function tradeFollowUp(options:{
   syncBusy?:()=>boolean;
   enqueue:(work:()=>Promise<void>)=>void;
   sync:(trade:Trade)=>Promise<Trade>;
+  pendingPairing?:(trade:Trade,actor:string)=>boolean;
   role:(trade:Trade)=>Trade["maker_role"]|undefined;
   checkRenewal?:(id:string,generation:string)=>Promise<Trade>;
   completed?:(trade:Trade,stage?:string)=>void;
@@ -59,7 +60,9 @@ export function tradeFollowUp(options:{
   function checkReceipts(trade:Trade,actor:string){
     const id=trade.id;
     const check:ReceiptCheck={trade,work:hasPendingPayoutCommand(id,actor).then(found=>{
-      if(!found||checks.get(id)!==check)return;
+      // The buyer may have advanced past matched before the maker reopened.
+      // A closed maker can have a submit and no local completion command.
+      if(checks.get(id)!==check||!found&&!options.pendingPairing?.(check.trade,actor))return;
       pending.set(id,{trade:check.trade,failures:0,retryAt:0});
       // A one-shot client closes the worker after the reply. Give the first
       // attempt time to finish, without waiting for backoff or a busy wallet.

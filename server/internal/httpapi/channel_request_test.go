@@ -96,7 +96,7 @@ func TestServiceRequestFramingAndExpansionLimits(t *testing.T) {
 	if accept(frame(h, invalid), h.Expires) {
 		t.Fatal("invalid UTF-8")
 	}
-	for _, op := range []wire.ServiceRequestHeaderOperation{"authenticate", "authorize", "writer", "receipt", "chat", "case_chat", "arbiter", "telegram", "admin", "configuration", "unknown"} {
+	for _, op := range []wire.ServiceRequestHeaderOperation{"authenticate", "authorize", "writer", "receipt", "chat", "case_chat", "arbiter", "telegram", "web_push", "admin", "configuration", "unknown"} {
 		h := header
 		h.Operation = op
 		if _, _, ok := parseServiceRequest(frame(h, packed), h.Expires); ok {

@@ -31,7 +31,7 @@ const serial = !!(process.env.ARKET_UI_REVIEW || process.env.ARKET_UI_LIGHTNING 
 const isolatedSpecs = ["async-trade", "bitcoin-dispute-product", "bitcoin-recovery", "boarding-recovery", "early-cancel",
   "lightning", "live-trade", "market-settings", "offer-availability", "offer-renewal", "offer-wizard", "ordinary-restore", "payment-window",
   "post-match-pairing", "premium", "publish-responsive", "range-market", "telegram", "trade",
-  "sdk-maintenance", "sdk-withdrawal", "standing", "standing-adversity", "standing-window", "unattended-alerts"].map(name => `**/${name}.spec.ts`);
+  "sdk-maintenance", "sdk-withdrawal", "standing", "standing-adversity", "standing-window", "unattended-alerts", "web-push"].map(name => `**/${name}.spec.ts`);
 
 const labAddress = "127.0.0.1:28197";
 const adminAddress = "127.0.0.1:28193";
@@ -55,7 +55,12 @@ export default defineConfig({
     screenshot: "off",
     baseURL: "http://127.0.0.1:28195",
     headless: true,
-    launchOptions: chromiumExecutable ? { executablePath: chromiumExecutable } : {},
+    launchOptions: {
+      executablePath: chromiumExecutable,
+      // Receiver tests intercept registration. Other fixture wallets must
+      // never register with a live provider or wait for its network timeout.
+      args: ["--host-resolver-rules=MAP lnurl.mutinynet.arkade.sh ~NOTFOUND, MAP lnurl.arkade.sh ~NOTFOUND, MAP arkade.money ~NOTFOUND"],
+    },
   },
   webServer: [{
     command:

@@ -70,9 +70,13 @@ func TestMakerPenaltyPersistsAcrossRestartAndSettlesOnce(t *testing.T) {
 		INSERT INTO arket_v1.session_actors SELECT * FROM session`, id); err != nil {
 		t.Fatal(err)
 	}
-	updates, err := s.TradeUpdates(ctx, id, 0, []string{id})
+	page, err := s.TradeUpdates(ctx, id, 0, []string{id})
+	updates := page.Updates
 	if err != nil || len(updates) != 1 || updates[0].Source != "platform" || updates[0].Action != "maker_penalty" {
 		t.Fatalf("wrong source for penalty update: %+v %v", updates, err)
+	}
+	if page.Cursor == "" || page.Next != "" {
+		t.Fatal("missing market cursor on a private head")
 	}
 }
 

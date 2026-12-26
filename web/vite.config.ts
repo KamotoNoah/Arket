@@ -1,7 +1,7 @@
 import {parseWebProxyPreview,parseWebRelease} from "./src/release.ts";
-import { defineConfig, normalizePath, type ViteDevServer } from "vite";
+import { defineConfig, normalizePath, type Plugin, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { moduleWorkers } from "./module-workers.ts";
 import { compressWeb } from "./compress.ts";
@@ -27,6 +27,52 @@ function walletPages({middlewares}:Pick<ViteDevServer,"middlewares">){
   });
 }
 
+// Root-relative URLs keep each install on the origin selected by the user.
+// The manifest scope describes the app window. It grants no worker control.
+function installableWallet(mainnet: boolean): Plugin {
+  const shortName = mainnet ? "Arket" : "Arket Test";
+  const icons = [
+    {src: "/assets/brand/arket-192.png", sizes: "192x192", type: "image/png"},
+    {src: "/assets/brand/arket-512.png", sizes: "512x512", type: "image/png"},
+    {src: "/assets/brand/arket-maskable.png", sizes: "512x512", type: "image/png", purpose: "maskable"},
+  ];
+  const manifest = JSON.stringify({
+    id: "/", start_url: "/", scope: "/", display: "standalone",
+    name: mainnet ? "Arket" : "Arket Mutinynet", short_name: shortName,
+    theme_color: "#111113", background_color: "#111113", icons,
+  });
+  // Regenerate the browser icons with node scripts/native-icons.mjs web web/src/assets.
+  const files = [
+    {url: "/manifest.json", type: "application/manifest+json", source: manifest},
+    ...icons.map(({src, type}) => ({url: src, type, source: readFileSync(
+      new URL("./src/assets/" + src.split("/").at(-1), import.meta.url))})),
+  ];
+  return {
+    name: "wallet-pages",
+    configureServer(server) {
+      walletPages(server);
+      server.middlewares.use((req, res, next) => {
+        const file = files.find(item => item.url === req.url);
+        if (!file) return next();
+        res.writeHead(200, {"Content-Type": file.type}).end(file.source);
+      });
+    },
+    configurePreviewServer: walletPages,
+    generateBundle() {
+      for (const {url, source} of files)
+        this.emitFile({type: "asset", fileName: url.slice(1), source});
+    },
+    transformIndexHtml(_, {filename}) {
+      if (!filename.endsWith("index.html")) return;
+      return [
+        {tag: "link", attrs: {rel: "manifest", href: "/manifest.json"}},
+        {tag: "link", attrs: {rel: "apple-touch-icon", href: icons[0].src}},
+        {tag: "meta", attrs: {name: "apple-mobile-web-app-title", content: shortName}},
+      ];
+    },
+  };
+}
+
 export default defineConfig(({mode}) => {
   // Vite copies public assets regardless of Git ignore rules.
   const recording=readdirSync(new URL("./public/", import.meta.url), {recursive:true,encoding:"utf8"})
@@ -34,6 +80,7 @@ export default defineConfig(({mode}) => {
   if(recording)throw new Error(`Move the recording out of web/public before building: ${recording}`);
   const release=process.env.ARKET_WEB_RELEASE===undefined?null:parseWebRelease(process.env.ARKET_WEB_RELEASE);
   const proxyPreview=process.env.ARKET_WEB_PROXY_PREVIEW===undefined?null:parseWebProxyPreview(process.env.ARKET_WEB_PROXY_PREVIEW);
+  const nativeIdentity=mode==="native"?JSON.parse(process.env.ARKET_NATIVE_IDENTITY??"null"):null;
   const nativeBackupAuthRelays=mode==="native"?JSON.parse(process.env.ARKET_NATIVE_BACKUP_AUTH_RELAYS??"{}"):{};
   if(release&&proxyPreview)throw new Error("Choose either a fixed browser release or a proxied preview.");
   if(mode==="native"&&(release||proxyPreview))throw new Error("Web release pins apply to browser builds only.");
@@ -44,14 +91,10 @@ export default defineConfig(({mode}) => {
     "^/relay(?:[?]|$)": {target: coordinator, ws: true},
   };
   return {
-    define:{__ARKET_NATIVE_IDENTITY__:mode==="native"?process.env.ARKET_NATIVE_IDENTITY??"null":"null",__ARKET_WEB_RELEASE__:JSON.stringify(release),__ARKET_WEB_PROXY_PREVIEW__:JSON.stringify(proxyPreview),
+    define:{__ARKET_NATIVE_IDENTITY__:JSON.stringify(nativeIdentity,["network","coordinator","service","relays"]),__ARKET_WEB_RELEASE__:JSON.stringify(release),__ARKET_WEB_PROXY_PREVIEW__:JSON.stringify(proxyPreview),
       __ARKET_NATIVE_BACKUP_AUTH_RELAYS__:JSON.stringify(nativeBackupAuthRelays)},
     root,
-    plugins: [react(), helpMarkdown(), moduleWorkers(), mode!=="native" && {
-      name: "wallet-pages",
-      configureServer: walletPages,
-      configurePreviewServer: walletPages,
-    }, {
+    plugins: [react(), helpMarkdown(), moduleWorkers(), mode!=="native" && installableWallet(release?.network==="mainnet"), {
       name: "compressed-assets",
       apply: "build",
       async writeBundle({dir}) {

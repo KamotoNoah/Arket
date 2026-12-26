@@ -6,6 +6,8 @@ import {PaymentMark} from "../ui/SuccessSplash";
 import {ConnectionSettings} from "../ConnectionChoice";
 import {HelpMenu} from "../help/HelpMenu";
 import {InstalledSettings} from "../ui/InstalledSettings";
+import {forgetPush} from "../trade/browser-notifications";
+import {WebInstall} from "../ui/WebInstall";
 import {installed,mobileShell} from "../installed";
 import {BackupDetails} from "./BackupStatus";
 import {recoveryMessage,RecoveryFailure,FinancialPending} from "./types";
@@ -173,8 +175,7 @@ export function WalletPanel({
   });
   const remaining=progress?.remaining??0n;
   const lightningAmount=enteredReceiveAmount??progress?.suggested??"";
-  const [receiver,setReceiver]=useState<{account:typeof state.accountID; actor:typeof state.sessionActor; url:string}>();
-  const lnurl=receiver && receiver.account===state.accountID && receiver.actor===state.sessionActor ? receiver.url : undefined;
+  const [receiver,setReceiver]=useState<{account?:string; actor?:string; ark?:string; bitcoin?:string; url:string}>();
   const receiveOpening = useRef(0);
   function resetReceiveInvoice() {
     receiveOpening.current++;
@@ -218,6 +219,17 @@ export function WalletPanel({
   // display choices grant no approval until the fresh result arrives.
   const newLightning=state.lightningEnabled===true;
   const receiveInvoice=receiveInvoiceID && state.lightning?.id===receiveInvoiceID ? state.lightning : undefined;
+  // The provider binds the LNURL to these destinations. Reuse a confirmed
+  // registration across openings, never across unlocks or address rotation.
+  const canRegister=newLightning && !state.marketRecoveryRequired;
+  const lnurl=canRegister && receiver && receiver.account===state.accountID && receiver.actor===state.sessionActor &&
+    receiver.ark===state.address && receiver.bitcoin===state.receiving?.address ? receiver.url : undefined;
+  const needsLnurl=receive && (receiveRail==="default" || receiveRail==="lightning") &&
+    state.connected && canRegister && !!state.address && !lnurl && !lightningAmount && !receiveInvoice;
+  const register=needsLnurl && !pending.receive && !pending.lnurl && !errors.lnurl;
+  useEffect(()=>{
+    if(register)loadLnurl();
+  },[register]);
   // Only this opening's invoice can replace a QR. Other credits belong to
   // the wallet and leave the active request and any amount draft intact.
   const invoicePaid=receiveInvoice?.phase==="claiming"||receiveInvoice?.phase==="ready";
@@ -391,7 +403,7 @@ export function WalletPanel({
   function openReceive(){
     setReceiptID(undefined);
     resetReceiveInvoice();
-    setErrors(old=>({...old,receive:undefined}));
+    setErrors(old=>({...old,receive:undefined,lnurl:undefined}));
     setReceiveRail("default");
     setConversionOpen(false);
     setReceive(true);
@@ -402,8 +414,6 @@ export function WalletPanel({
       if(opening!==receiveOpening.current)return;
       if(connected?.boardingEnabled && connected.receivingEnabled !== false && !connected.receiving?.address)
         await wallet.receiveBitcoin();
-      if(!topUp&&!lnurl && connected?.lightningEnabled && !connected.marketRecoveryRequired && opening===receiveOpening.current)
-        void run("lnurl","Getting your Lightning QR code…",()=>loadLnurl(opening));
     });
   }
   useLayoutEffect(()=>{
@@ -450,9 +460,13 @@ export function WalletPanel({
       setReceiveInvoiceID(reply.lightningInvoiceID);
     });
   }
-  async function loadLnurl(opening:number){
-    const reply=await wallet.receiveLightning(undefined,undefined,true);
-    if(receiveOpening.current===opening && reply.receiverLnurl)setReceiver({account:state.accountID,actor:state.sessionActor,url:reply.receiverLnurl});
+  function loadLnurl(){
+    void run("lnurl","Getting your Lightning QR code…",async()=>{
+      const {receiverLnurl:url}=await wallet.receiveLightning(undefined,undefined,true);
+      if(!url)throw new Error("Could not get your Lightning QR code. Try again.");
+      if(current.current.sessionActor===state.sessionActor && current.current.accountID===state.accountID)
+        setReceiver({account:state.accountID,actor:state.sessionActor,ark:state.address,bitcoin:state.receiving?.address,url});
+    });
   }
   useEffect(()=>{
     if(import.meta.env.MODE==="native" || !navigator.storage?.persist)return;
@@ -623,6 +637,7 @@ export function WalletPanel({
           <p id="sale-funding-help" className="caption">When a buyer accepts, your unlocked wallet can move the reserved Bitcoin into escrow. You still check payment and release it yourself.</p>
         </Section>
         {import.meta.env.MODE==="native"&&installed&&<InstalledSettings/>}
+        {import.meta.env.MODE!=="native"&&<WebInstall/>}
         <Section title="Wallet maintenance"
           help="The Ark operator can sign offline renewals without you. You trust it to return the funds to your wallet and respect the fee limit. Trade escrow is separate. Turning this off stops new registrations. Existing addresses keep their terms.">
           <label className="checkbox-field">
@@ -966,7 +981,7 @@ export function WalletPanel({
         description="Make sure you have a private copy of your recovery phrase."
         footer={<div className="action-row">
           <Button onClick={closeLogout}>Cancel</Button>
-          <Button variant="primary" disabled={!logoutBackedUp} onClick={()=>{void wallet.logout().catch(()=>{});}}>Remove saved sign-in</Button>
+          <Button variant="primary" disabled={!logoutBackedUp} onClick={()=>{void wallet.logout(installed?undefined:forgetPush).catch(()=>{});}}>Remove saved sign-in</Button>
         </div>}>
         <p>This removes your saved sign-in from this {installed?"device":"browser"}. You'll need your recovery phrase to sign in again.</p>
         <p className="caption">Saved payment and trade recovery records stay {installed?"on this device":"in this browser"}.</p>
@@ -1046,7 +1061,12 @@ export function WalletPanel({
                   ? "Share this code and the sender chooses the amount."
                   : "New Lightning invoices are unavailable with this wallet’s provider. Find past invoices in Activity."}
           </p>}
-          {receiveRail === "default" && !invoicePaid && state.address && (pending.receive==="Preparing your QR code…" ? null : <DefaultReceiveCode ark={state.address} bitcoin={boardingAddress} lnurl={lnurl} receipt={receiveInvoice || undefined} amount={lightningAmount} onAmount={setLightningAmount} onInvoice={newLightning && !state.marketRecoveryRequired && !pending.receive ? createInvoice : undefined}/>)}
+          {receiveRail==="default" && !invoicePaid && state.address && pending.receive!=="Preparing your QR code…" && <>
+            <DefaultReceiveCode ark={state.address} bitcoin={boardingAddress} lnurl={lnurl}
+              waitingForLightning={needsLnurl && !errors.lnurl} receipt={receiveInvoice || undefined}
+              amount={lightningAmount} onAmount={setLightningAmount} onInvoice={canRegister && !pending.receive ? createInvoice : undefined}/>
+            {needsLnurl && errors.lnurl && <Button variant="quiet" onClick={loadLnurl}>Retry Lightning</Button>}
+          </>}
           {receiveRail === "ark" && state.address && (
             <ReceiveCode value={state.address} />
           )}
@@ -1063,7 +1083,7 @@ export function WalletPanel({
           )}
           {receiveRail==="lightning" && newLightning && !receiveInvoice && !lightningAmount && !state.marketRecoveryRequired && (lnurl
             ? <ReceiveCode value={lnurl} label="LNURL"/>
-            : !pending.receive && !pending.lnurl && <Button onClick={()=>void run("lnurl","Getting your Lightning QR code…",()=>loadLnurl(receiveOpening.current))}>Get Lightning QR</Button>)}
+            : !pending.receive && !pending.lnurl && !register && <Button onClick={loadLnurl}>Get Lightning QR</Button>)}
           {receiveRail==="lightning" && !lnurl && !receiveInvoice && feedback("lnurl")}
           {showInvoice && (
             receiveInvoice ? <LightningReceiveDetails value={receiveInvoice} pending={!!pending.receive}

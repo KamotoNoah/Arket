@@ -274,10 +274,12 @@ requires its connector and signed forfeit. The coordinator verifies the full amo
 retired input independently. If the provider already swept the maker deposit,
 the penalty may remain pending. This does not block the taker's own return.
 
-If pairing was accepted before the cutoff, the taker's unlocked wallet can
-request completion at or after the deadline. The coordinator recovers or
-submits the same transaction and checks Ark for its exact output, including
-after a lost finalization reply.
+Once the maker signs and the coordinator accepts pairing, the coordinator
+can finish a pending Ark transaction while both wallets are closed. If Ark
+has no pending transaction, only the maker's wallet can submit before the
+funding deadline. Afterward the coordinator can resume that exact signed
+submission on its own or at the taker's request. Completion always requires
+observation of the exact output, including after a lost finalization reply.
 If another confirmed spend of a seller wallet input makes the pairing
 impossible, the taker can use the original timeout process once the coordinator
 verifies the conflict, the intact maker deposit and the absence of a pending pairing.

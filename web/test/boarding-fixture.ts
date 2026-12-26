@@ -12,7 +12,7 @@ import {promisify} from "node:util";
 import {createInterface} from "node:readline";
 import {createServer,type ServerResponse} from "node:http";
 import {once} from "node:events";
-import {SingleKey,Transaction,CSVMultisigTapscript,RestOperatorProvider,type Identity,type UnifiedHTLC,OnchainWallet,P2A,verifyTapscriptSignatures,deserializeExitPackage} from "@arkade-os/sdk";
+import {SeedIdentity,SingleKey,Transaction,CSVMultisigTapscript,RestOperatorProvider,type Identity,type UnifiedHTLC,OnchainWallet,P2A,verifyTapscriptSignatures,deserializeExitPackage} from "@arkade-os/sdk";
 import {withdrawalScript} from "../src/wallet/destination";
 import {arkOnly} from "../src/wallet/ark";
 import {finalizeExitTransaction} from "../src/wallet/escrow-exit";
@@ -34,9 +34,9 @@ const encode=(tx:Transaction)=>Buffer.from(tx.toPSBT()).toString("base64");
 // Only the operator and Bitcoin provider are simulated. The test harness serves
 // the production application/API with real SQL writer locks and durable receipts.
 export async function boardingFixture(options:{fundingLifetime?:number;executor?:boolean;webRoot?:string;recoveryRelays?:string[];operator?:SingleKey;
-  marketConfigFile?:string;
+  marketConfigFile?:string;indexedFees?:boolean;
   /** Fixture-only business-clock shift in seconds (isolated tests only). */
-  clockOffset?:number;extraServiceRelays?:string[];bitcoinDisputes?:boolean;telegram?:boolean;
+  clockOffset?:number;extraServiceRelays?:string[];bitcoinDisputes?:boolean;telegram?:boolean;webPush?:boolean;
   verifyArkScripts?:boolean;
   signedSwapCheckpoint?:(script:string)=>boolean;
   beforeArkFinalize?:()=>Promise<void>;
@@ -53,10 +53,12 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   const webRoot=resolve(root,options.webRoot||process.env.ARKET_TEST_WEB_ROOT||"web/dist");
   const fundingLifetime=options.fundingLifetime??604672;
   const clockOffset=options.clockOffset??process.env.ARKET_FIXTURE_CLOCK_OFFSET??"";
+  const treasury=options.indexedFees?SeedIdentity.fromSeed(crypto.getRandomValues(new Uint8Array(64)),{isMainnet:false}).descriptor:"";
   const serviceRelay=await relayFixture();
   const config=options.marketConfigFile;
   const child=spawn(binary,config?[resolve(config)]:[],{cwd:root,stdio:["pipe","pipe","pipe"],
-    env:{...process.env,...(clockOffset?{ARKET_FIXTURE_CLOCK_OFFSET:String(clockOffset)}:{}),
+    env:{...process.env,ARKET_FIXTURE_TREASURY:treasury,
+      ...(clockOffset?{ARKET_FIXTURE_CLOCK_OFFSET:String(clockOffset)}:{}),
       ...(config?{ARKET_PAYMENT_POLICY_FILE:"",ARKET_ESCROW_RESERVE_HOURS:"",ARKET_SWIFT_PROFILES:""}:{})}});
   child.stderr.resume();
   const replies:{resolve:(r:Reply)=>void;reject:(e:Error)=>void}[]=[];
@@ -438,7 +440,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
     const serviceRecipient=getPublicKey(arbiterKey);
     // Optional backups are offline loopback endpoints unless the case supplies
     // its own relays. Fresh fixture records must never reach public backups.
-    const ready=await rpc({Kind:"serve",Endpoint:endpoint,Signer:signer,Script:info.checkpointTapscript,Key:hex(arbiterKey),WebRoot:webRoot,RecoveryRelays:options.recoveryRelays??["ws://127.0.0.1:1","ws://127.0.0.1:2"],ServiceRelays:[serviceRelay.url,...options.extraServiceRelays??[]],Executor:options.executor===true,BitcoinDisputes:options.bitcoinDisputes===true,Telegram:options.telegram===true});
+    const ready=await rpc({Kind:"serve",Endpoint:endpoint,Signer:signer,Script:info.checkpointTapscript,Key:hex(arbiterKey),WebRoot:webRoot,RecoveryRelays:options.recoveryRelays??["ws://127.0.0.1:1","ws://127.0.0.1:2"],ServiceRelays:[serviceRelay.url,...options.extraServiceRelays??[]],Executor:options.executor===true,BitcoinDisputes:options.bitcoinDisputes===true,Telegram:options.telegram===true,WebPush:options.webPush===true});
     let closed=false;
     const assembly=new RequestAssembly(),activeRequests=new Map<string,ServiceRequest>();
     const serviceCalls:{operation:string;action?:string;trade?:string;command?:string;takePhase?:string}[]=[];

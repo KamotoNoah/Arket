@@ -244,7 +244,7 @@ for(const width of [390,320])test(`Receive opens in the actual ${width}px phone 
     const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
     const receive=page.getByRole("button",{name:"Receive",exact:true});await receive.tap();await uiCapture(page,`receive/${width}`,"receive-tap",true);
     const dialog=page.getByRole("dialog",{name:"Receive Bitcoin",exact:true}),copy=dialog.getByRole("button",{name:"Copy payment request",exact:true});
-    await expect(dialog.getByText("Scan or share to receive bitcoin.")).toBeVisible();
+    await expect(dialog.getByText("Scan or share to receive bitcoin onchain or via Arkade.")).toBeVisible();
     await expect(dialog.getByRole("banner")).toHaveCount(0);
     await expect(dialog.locator("summary").filter({hasText:"Arkade"})).toBeVisible();
     await expect(dialog.getByRole("heading",{name:"Receive Bitcoin",exact:true})).toBeFocused();await expect(dialog.locator("[data-receive-code]")).toBeInViewport({ratio:1});await expect(copy).toBeInViewport({ratio:1});

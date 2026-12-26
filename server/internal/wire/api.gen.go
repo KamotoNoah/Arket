@@ -50,6 +50,7 @@ const (
 	ServiceRequestHeaderOperationTake          ServiceRequestHeaderOperation = "take"
 	ServiceRequestHeaderOperationTelegram      ServiceRequestHeaderOperation = "telegram"
 	ServiceRequestHeaderOperationTrade         ServiceRequestHeaderOperation = "trade"
+	ServiceRequestHeaderOperationWebPush       ServiceRequestHeaderOperation = "web_push"
 	ServiceRequestHeaderOperationWriter        ServiceRequestHeaderOperation = "writer"
 )
 
