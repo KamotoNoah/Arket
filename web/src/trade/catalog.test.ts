@@ -11,6 +11,8 @@ import {
   inactiveDraft,validPaymentMethods,
 } from "./catalog";
 import {freshRate,rateBytes,takeRateUsable,verifyRate} from "./rates";
+import {selectedPayment} from "./payment-timing";
+import {walletErrorMessage} from "../wallet/command-admission";
 import {hex} from "../protocol";
 import {makerPenalty,selectTradeAmount,details,checkpointTrade,validateTradePolicy,verifyTradeConsent,matchProofBytes,tradeCommandPayload} from "./model";
 import {reportPaymentFixture,signDirectFixture,stampPaymentReady,tradeCryptoFixture} from "../../test/trade-fixture";
@@ -18,6 +20,24 @@ import {reportPaymentFixture,signDirectFixture,stampPaymentReady,tradeCryptoFixt
 test("fiat remains exact above Number.MAX_SAFE_INTEGER", () =>
   assert.equal(fiat("900719925474099301"), "$9,007,199,254,740,993.01"));
 const rate=(currency="USD",value="100000"):ExchangeRate=>({currency,rate:value,as_of:new Date().toISOString(),source:"market",signature:""});
+test("funding review reports local reasons without echoing untrusted offer fields",async()=>{
+ const f=await tradeCryptoFixture("seller");
+ try{
+  const {data,trade}=f;
+  const check=(work:()=>unknown,reason:string)=>assert.throws(work,error=>walletErrorMessage(error)===reason);
+  check(()=>verifyTradeConsent(trade,{...data,reserve:0}),"The signed escrow reserve differs.");
+  check(()=>verifyTradeConsent(trade,{...data,acceptedRate:undefined}),"The accepted exchange rate is missing.");
+  check(()=>verifyTradeConsent(trade,{...data,paymentMethod:"untrusted"}),"Invalid signed payment options.");
+  check(()=>selectedPayment({...data,paymentMethod:"untrusted"}),"The selected payment option is missing.");
+  check(()=>selectTradeAmount(trade,"0"),"Choose a currency amount within this offer’s range.");
+  check(()=>selectTradeAmount(trade,trade.fiat_minor,rate("EUR")),"The exchange-rate currency changed.");
+  check(()=>selectTradeAmount(trade,trade.fiat_minor,rate("USD","1000000")),"At this rate, choose an amount worth 22,000–5,000,000 sats.");
+  check(()=>selectTradeAmount(trade,trade.fiat_minor,rate("USD","untrusted")),"Invalid currency amount or exchange rate.");
+  check(()=>satsForFiat("1",rate("USD","0")),"Invalid exchange rate.");
+  check(()=>satsForFiat("1",rate(),NaN),"Choose a premium between -99.99% and 999%, with up to two decimal places.");
+  assert.equal(walletErrorMessage(new Error("Invalid signed payment options.")),undefined);
+ }finally{f.close();}
+});
 test("the full 80-currency catalog round-trips exact minor units",()=>{
  assert.equal(currencies.length,80);assert.equal(new Set(currencies.map(c=>c.code)).size,80);
  for(const c of currencies)assert.equal(currencyMinor(minorText("123456",c.code),c.code),"123456");

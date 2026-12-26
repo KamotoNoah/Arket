@@ -5,7 +5,7 @@ import {rulingUsesBitcoin, sameSignedRuling, details, binding, fundingTarget, ro
 import {ServiceError,coordinator as rawCoordinator,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
 import {collectContracts,OnchainWallet,SingleKey,EsploraProvider,isVtxoExpiringSoon} from "@arkade-os/sdk";
 /// <reference lib="webworker" />
-import {PaymentAmountError,type Trade,hex,sessionActorBytes} from "../protocol";
+import {PaymentAmountError,TradeValidationError,type Trade,hex,sessionActorBytes} from "../protocol";
 import {paymentDestinations} from "./destination";
 import {caseChat,CaseChatError} from "./case-chat";
 import {classifyCommandError,commandAdmission,handoverAdmission,offerAvailability,walletErrorMessage} from "./command-admission";
@@ -294,7 +294,7 @@ function stopStandingRetry(){if(standingRetryTimer)clearTimeout(standingRetryTim
 // it derives its storage key once for the whole session.
 let standing:StandingOwner|undefined;let standingAccount="";let standingIssuer="";
 function standingFor():StandingOwner{
-  if(!keys)throw new Error("Connect your wallet before using the marketplace.");
+  if(!keys)throw new TradeValidationError("Connect your wallet before using the marketplace.");
   const issuer=walletNetwork.standingKeys;
   if(!issuer?.length)throw new Error("The platform publishes no standing issuer, so the marketplace is unavailable.");
   const serialized=JSON.stringify(issuer);
@@ -302,7 +302,7 @@ function standingFor():StandingOwner{
     const owner=keys;
     standing=standingOwner(owner,issuer,{
       service:async()=> (await coordinator()).connection.service,
-      current:()=>{if(keys!==owner)throw new Error("Wallet session changed.");},
+      current:()=>{if(keys!==owner)throw new TradeValidationError("Wallet session changed.");},
     });
     standingAccount=owner.accountID;standingIssuer=serialized;
   }
@@ -310,7 +310,9 @@ function standingFor():StandingOwner{
 }
 function trades(){
   const replicas = recoveryReaders?.active;
-  if(!keys||!connection||!financialJournal||!replicas||!outbox)throw new Error("Connect your wallet before opening this trade.");
+  if(!keys||!connection)throw new TradeValidationError("Connect your wallet before opening this trade.");
+  if(!financialJournal)throw new TradeValidationError("The trade journal is unavailable.");
+  if(!replicas||!outbox)throw new TradeValidationError("Trade backups are unavailable. Check Backup & recovery before continuing.");
   if(trading)return trading;
   const owner=keys,active=connection,journal=financialJournal,backups=replicas,writerOwner=writer!;
   const current=()=>keys===owner&&connection===active&&financialJournal===journal&&recoveryReaders?.active===backups&&writer===writerOwner;
@@ -355,7 +357,7 @@ function trades(){
     await publishStanding().catch(()=>{});
   };
   const session=tradeSession({keys:owner,device:device!,connection:active,journal,outbox,sessionActor:state.sessionActor!,standing,access:coordinator,
-    archiveStanding:cursor=>{if(!current()||!writer)throw new Error("Wallet session changed.");return writer.archive(cursor);},
+    archiveStanding:cursor=>{if(!current()||!writer)throw new TradeValidationError("Wallet session changed.");return writer.archive(cursor);},
     chatResult:chat=>{if(current())self.postMessage({chat});},
     capture:(trade,member)=>{
       if(!current())return;
@@ -846,10 +848,11 @@ const admission=commandAdmission({
   deferTrade:deferTradeSync,
 });
 async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeStart"|"tradeAction"|"tradeChat"|"tradeEvidence"|"escrowRenewal"}>):Promise<WalletReply>{
-  if(!keys||!financialJournal)throw new Error("Unlock your wallet before opening this trade.");
+  if(!keys)throw new Error("Unlock your wallet before opening this trade.");
+  if(!financialJournal)throw new TradeValidationError("The trade journal is unavailable.");
   if(!connection)await handle({method:"connect"});
   const owner=keys;
-  if(!owner)throw new Error("Wallet session changed.");
+  if(!owner)throw new TradeValidationError("Wallet session changed.");
   const initial=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
   try{
     if(command.method==="tradeStart")return {trade:await trades().start(command.terms)};

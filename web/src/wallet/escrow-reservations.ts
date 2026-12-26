@@ -1,6 +1,6 @@
 import type {Outpoint} from "@arkade-os/sdk";
 import {sameEscrowLocks,sameSignedFields} from "../trade/lifecycle";
-import {hex} from "../protocol";
+import {TradeValidationError,hex} from "../protocol";
 import {tradeCommandSlot,type SignedTradeCommand,type TradeCommand,type TradeMember} from "../trade/model";
 import {read,retainRestoredCommand,rejectReservedCommand} from "../trade/storage";
 import {decodeRecovery,escrowCommandPrefixes as prefixes,reservesWalletInputs,type RecoveryHead} from "./recovery";
@@ -32,11 +32,11 @@ function escrowReservation(entity:string,value:Record<string,unknown>):Reservati
   if(entity.startsWith(prefixes.pair_bond)){
     const command=(value.signed as SignedTradeCommand|undefined)?.command;
     if(value.kind!=="trade-command"||command?.action!=="pair_bond"||entity!==entityFor(command.action,command))
-      throw new Error("Invalid retained sale funding.");
+      throw new TradeValidationError("Invalid retained sale funding.");
     const {payout,securePrincipal,locks,generation,pairingConsent}=JSON.parse(command.payload);
     const {tx,inputs:[deposit,...coins]}=parseSubmit(payout);
     if(!securePrincipal||!coins.length||locks?.length!==1||deposit.txid!==locks[0].txid||deposit.vout!==locks[0].vout)
-      throw new Error("The sale funding inputs differ.");
+      throw new TradeValidationError("The sale funding inputs differ.");
     const points=coins.map(({txid,vout})=>({txid,vout}));
     const receipt=pairingConsent?.command;
     if(!receipt||receipt.action!==command.action||receipt.trade_id!==command.trade_id||receipt.actor!==command.actor||

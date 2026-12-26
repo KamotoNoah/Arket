@@ -1,5 +1,5 @@
 import {APP_STORAGE} from "../deployment";
-import { NETWORK } from "../protocol";
+import { NETWORK, TradeValidationError } from "../protocol";
 import type { Event } from "nostr-tools/pure";
 import { recoveryDigest, decodeRecovery, recoveryBundle, terminalRecoveryRecord, type RecoveryRecord, type RecoveryReplicas } from "./recovery";
 import {timings,type TimingSample} from "./timings";
@@ -205,7 +205,7 @@ export async function saveRecovery(
               const previousSubmit=submit?.result as SavedRecord|undefined;
               if(!previousSubmit||previousSubmit.event.id!==refusedSubmit.event.id||
                 previousSubmit.dispatch?.state!=="prepared"||previousSubmit.dispatch.response)
-                throw new Error("Funding dispatch changed before refusal was saved.");
+                throw new TradeValidationError("Funding dispatch changed before refusal was saved.");
               refused={...previousSubmit,dispatch:{state:"refused"}};
               records.put(refused);
             }
@@ -217,7 +217,7 @@ export async function saveRecovery(
       };
       tx.oncomplete = () => resolve();
       tx.onabort = tx.onerror = () =>
-        reject(failure??new Error("Could not save recovery record."));
+        reject(failure??new TradeValidationError("Could not save recovery record."));
     });
   } finally {
     db.close();
@@ -284,7 +284,7 @@ export async function queueRecovery(
     if(retained&&incoming&&retained.id===incoming.id&&BigInt(retained.revision)>BigInt(incoming.revision))return existing!;
   }
   if (existing?.pending)
-    throw new Error("Finish the pending recovery record before changing it.");
+    throw new TradeValidationError("Finish the pending recovery record before changing it.");
   const previous = context ?? retained?.decoded ?? (existing && decodeRecovery(key, existing.event,existing.parts));
   const record: RecoveryRecord = {
     domain: "arket.recovery.v2",
@@ -366,7 +366,7 @@ export async function saveDispatch(
         committed={ ...current, dispatch };records.put(committed);
       };
       tx.oncomplete = () => resolve();
-      tx.onabort = tx.onerror = () => reject(new Error("Could not save financial dispatch evidence."));
+      tx.onabort = tx.onerror = () => reject(new TradeValidationError("Could not save financial dispatch evidence."));
     });
   } finally { db.close(); }
   for(const changed of listeners.get(actor)??[])changed(committed!);
@@ -517,6 +517,6 @@ export async function retainServiceAttempt(account:string,entity:string,eventID:
  try{await new Promise<void>((resolve,reject)=>{
   const tx=db.transaction("records","readwrite",{durability:"strict"}),store=tx.objectStore("records"),read=store.get(entity);
   read.onsuccess=()=>{const current=read.result as SavedRecord|undefined;if(!current||current.event.id!==eventID){tx.abort();return;}store.put({...current,service:attempt});};
-  tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(new Error("Could not retain the exact service attempt. No request was sent."));
+  tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(new TradeValidationError("Could not retain the exact service attempt. No request was sent."));
  });}finally{db.close();}
 }

@@ -39,6 +39,11 @@ export const fromBase64 = (value: string) => {
   return out;
 };
 export const sats = (value: string) => BigInt(value).toLocaleString("en-US");
+
+// Local, trader-facing checks only. This carries no provider text and does
+// not grant retry authority or mark a wallet read as blocked.
+export class TradeValidationError extends Error {}
+
 export class PaymentAmountError extends Error {}
 // Shared by review and dispatch; neither a click nor URI parsing can bypass it.
 export function paymentAmount(amount:string){

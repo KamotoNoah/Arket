@@ -5,7 +5,7 @@ import {
   verifyTapscriptSignatures,
   type OperatorProvider,
 } from "@arkade-os/sdk";
-import {fromBase64,hex,toBase64,unhex} from "../protocol";
+import {TradeValidationError,fromBase64,hex,toBase64,unhex} from "../protocol";
 
 export type Submit = { signedArkTx: string; checkpointTxs: string[] };
 export type PendingTx = Awaited<ReturnType<OperatorProvider["submitTx"]>>;
@@ -20,13 +20,13 @@ export const readPSBT=(value:string)=>Transaction.fromPSBT(fromBase64(value));
 // Importing signed display terms must not import recovery storage or journals.
 export function financialPSBT(value:string){
   if(typeof value!=="string"||value.length>MAX_ARK_PSBT_CHARS||!/^[A-Za-z0-9+/]+={0,2}$/.test(value))
-    throw new Error("Invalid financial transaction encoding.");
+    throw new TradeValidationError("Invalid financial transaction encoding.");
   return readPSBT(value);
 }
 
 // Saved transaction bytes are compared verbatim across signing, journal and exit.
 export function rawTx(value:string){
-  if(!/^[0-9a-f]+$/.test(value))throw new Error("Invalid recovery transaction encoding.");
+  if(!/^[0-9a-f]+$/.test(value))throw new TradeValidationError("Invalid recovery transaction encoding.");
   return Transaction.fromRaw(unhex(value));
 }
 
@@ -49,14 +49,14 @@ export function parseSubmit(request: Submit, ordered=false) {
     !request.checkpointTxs.length ||
     request.checkpointTxs.length > MAX_ARK_INPUTS
   )
-    throw new Error("Invalid financial checkpoint set.");
+    throw new TradeValidationError("Invalid financial checkpoint set.");
   const tx = financialPSBT(request.signedArkTx);
   if (!tx.inputsLength || !tx.outputsLength)
-    throw new Error("Invalid financial transaction.");
+    throw new TradeValidationError("Invalid financial transaction.");
   const checkpoints=new Map<string,{tx:Transaction;index:number}>();
   for(const [index,encoded] of request.checkpointTxs.entries()){
     const checkpoint=financialPSBT(encoded),id=checkpoint.id;
-    if(checkpoints.has(id))throw new Error("Duplicate financial checkpoints.");
+    if(checkpoints.has(id))throw new TradeValidationError("Duplicate financial checkpoints.");
     checkpoints.set(id,{tx:checkpoint,index});
   }
   // Match each Ark input to one checkpoint and its original witness UTXO.
@@ -73,7 +73,7 @@ export function parseSubmit(request: Submit, ordered=false) {
       arkInput.witnessUtxo.amount!==output.amount || output.amount!==input.witnessUtxo.amount)
       throw new Error("Financial checkpoint binding differs.");
     const point=`${hex(input.txid)}:${input.index}`;
-    if (seen.has(point)) throw new Error("Duplicate financial input.");
+    if (seen.has(point)) throw new TradeValidationError("Duplicate financial input.");
     seen.add(point);
     return {txid:hex(input.txid),vout:input.index,script:hex(input.witnessUtxo.script),
       value:input.witnessUtxo.amount,input,checkpoint:cp};

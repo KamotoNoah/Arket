@@ -10,7 +10,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { MnemonicIdentity } from "@arkade-os/sdk";
 import { DEPLOYMENT, NETWORK, isBitcoinMainnet } from "../deployment";
-import { hex } from "../protocol";
+import { TradeValidationError, hex } from "../protocol";
 
 const encode = (s: string) => new TextEncoder().encode(s);
 export const newPhrase = () => generateMnemonic(wordlist, 128);
@@ -62,7 +62,7 @@ export function deviceKey(keys:WalletKeys,scope:string){
 }
 function lifecycleChild(keys: WalletKeys, tradeID: string, purpose: string) {
   if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(tradeID))
-    throw new Error("Invalid trade identity scope.");
+    throw new TradeValidationError("Invalid trade identity scope.");
   return hkdf(
     sha256,
     keys.lifecycles,
@@ -75,7 +75,7 @@ function lifecycleChild(keys: WalletKeys, tradeID: string, purpose: string) {
 // keeps this child in the worker and clears it after SDK signing/derivation.
 export function escrowKey(keys: WalletKeys, tradeID: string, generation: string) {
   if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(generation))
-    throw new Error("Invalid funding generation.");
+    throw new TradeValidationError("Invalid funding generation.");
   return lifecycleChild(keys, tradeID, `escrow:${generation}`);
 }
 export function tradeActor(keys: WalletKeys, tradeID: string) {

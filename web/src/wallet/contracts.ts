@@ -1,7 +1,7 @@
 import {schnorr} from "@noble/curves/secp256k1.js";
 import { escrowTree, offerTree } from "./contracts.gen";
 import {DEFAULT_ECONOMICS,depositSats,validEconomics,lockRoles,contributionOwner,type LockRole,type TradeEconomics} from "../trade/terms";
-import {hex,unhex} from "../protocol";
+import {TradeValidationError,hex,unhex} from "../protocol";
 
 export type EscrowBinding = {
   economics?: TradeEconomics;
@@ -21,9 +21,9 @@ export type EscrowExitRequest = { binding: EscrowBinding; txid: string; vout: nu
 // accepts arbitrary bytes. Compare the canonical encodings before decoding.
 function contractKey(value:string,...assigned:string[]){
   if (typeof value!=="string" || !/^[0-9a-f]{64}$/.test(value) || assigned.includes(value))
-    throw new Error("Independent x-only keys required.");
+    throw new TradeValidationError("Independent x-only keys required.");
   try { schnorr.utils.lift_x(BigInt("0x"+value)); }
-  catch { throw new Error("Invalid escrow signing key."); }
+  catch { throw new TradeValidationError("Invalid escrow signing key."); }
   return unhex(value);
 }
 
@@ -39,11 +39,11 @@ export function escrowContract(binding: EscrowBinding) {
   const operator=contractKey(keys.operator),arbiter=contractKey(keys.arbiter,keys.operator);
   if (binding.role === "maker_bond" && paired===undefined) {
     if (penaltyAt===undefined || !Number.isSafeInteger(penaltyAt) || penaltyAt<500000000 || penaltyAt>0xffffffff)
-      throw new Error("Invalid publication bond timelock.");
+      throw new TradeValidationError("Invalid publication bond timelock.");
     return offerTree(contractKey(keys[binding.maker],keys.arbiter,keys.operator),arbiter,operator,delay,BigInt(penaltyAt));
   }
   if (penaltyAt!==undefined || paired!==undefined && (paired!==true || binding.role!=="maker_bond"))
-    throw new Error("Unexpected escrow pairing or timelock.");
+    throw new TradeValidationError("Unexpected escrow pairing or timelock.");
   const buyer=contractKey(keys.buyer,keys.arbiter,keys.operator);
   const seller=contractKey(keys.seller,keys.buyer,keys.arbiter,keys.operator);
   return escrowTree(buyer,seller,arbiter,operator,delay);

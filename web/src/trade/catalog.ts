@@ -1,3 +1,4 @@
+import {TradeValidationError} from "../protocol";
 import {customPaymentName} from "./payment-id";
 import {takeAmountIssue,validEconomics,type TradeEconomics} from "./terms";
 import catalog from "../../../server/internal/market/catalog.json" with {type:"json"};
@@ -69,7 +70,7 @@ export function validContractDescription(text: unknown): text is string {
 
 export type OfferTerms={economics?:TradeEconomics;paymentOptions:import("./payment-timing").PaymentOption[];contractDescription?:string;role:"buyer"|"seller";principal:string;minimum:string;fiat:string;minimumFiat:string;currency:string;publicDuration:number;appearance:string;rate:ExchangeRate;premiumBps?:number;swift?:import("./payment-timing").SWIFTProfile;reserve:number;fundingWindow:number;autoPairSellerMaxSats?:string};
 function premiumFactor(premiumBps:number):bigint {
- if(!Number.isInteger(premiumBps)||premiumBps < -9999||premiumBps > 99900)throw new Error("Choose a premium between -99.99% and 999%, with up to two decimal places.");
+ if(!Number.isInteger(premiumBps)||premiumBps < -9999||premiumBps > 99900)throw new TradeValidationError("Choose a premium between -99.99% and 999%, with up to two decimal places.");
  return BigInt(10000+premiumBps);
 }
 export function parsePremium(value:string):number {
@@ -102,9 +103,9 @@ export function fiatForSats(sats:string,quote:Pick<ExchangeRate,"currency"|"rate
 }
 export function satsForFiat(minor:string,quote:ExchangeRate,premiumBps=0):string {
  const decimals=currencyInfo(quote.currency)?.decimals;
- if(decimals===undefined||!/^\d{1,18}(?:\.\d{1,12})?$/.test(quote.rate)||!/^\d+$/.test(minor))throw new Error("Invalid currency amount or exchange rate.");
+ if(decimals===undefined||!/^\d{1,18}(?:\.\d{1,12})?$/.test(quote.rate)||!/^\d+$/.test(minor))throw new TradeValidationError("Invalid currency amount or exchange rate.");
  const [whole,fraction=""]=quote.rate.split("."),rate=BigInt(whole+fraction);
- if(rate<=0n)throw new Error("Invalid exchange rate.");
+ if(rate<=0n)throw new TradeValidationError("Invalid exchange rate.");
  const numerator=BigInt(minor)*100_000_000n*10n**BigInt(fraction.length)*10000n,denominator=10n**BigInt(decimals)*rate*premiumFactor(premiumBps);
  return ((numerator+denominator-1n)/denominator).toString();
 }

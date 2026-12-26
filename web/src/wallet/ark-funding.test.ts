@@ -5,17 +5,101 @@ import {InMemoryBatchRegistrationRepository,DefaultContractHandler,DefaultVtxo,D
 import {offchainFixture,fixtureStanding} from "../../test/offchain-fixture";
 import {takeFundingFixture} from "../../test/trade-fixture";
 import {labFixture} from "../dev/trade-scenes";
-import {hex} from "../protocol";
+import {TradeValidationError,hex} from "../protocol";
 import {ESCROW_RESERVE} from "../trade/payment-timing";
 import {details,fundingTarget} from "../trade/model";
 import {labOfferPolicy} from "../dev/offer-policy";
 import {walletNetwork,PinnedArkProvider} from "./ark";
+import {classifyCommandError} from "./command-admission";
 import {escrowContract} from "./contracts";
 import {FinancialJournal, finalizationObserved, journaledOffchainProvider, validateFunding} from "./financial";
 import {psbtString,financialPSBT,parseSubmit,verifySubmissionResponse} from "./psbt";
 import {FinancialPending,PublishRefusal,ProviderConfirmationRequired,RenewalPaused,TradeFundsUnavailable,WalletRefusal} from "./types";
 
 walletNetwork.offerPolicy={...labOfferPolicy,paymentWindows:[]};
+
+const surfaces=(expected:string)=>(error:unknown)=>{
+  const reply=classifyCommandError("trade",error,{status:"unlocked",connected:true});
+  assert.equal(reply.error,expected);
+  assert.equal(reply.pending,undefined);
+  return true;
+};
+
+test("dispatch explains each local guard before any writer can send",async()=>{
+  let journal:FinancialJournal|undefined;
+  const provider=new PinnedArkProvider(walletNetwork,()=>journal,"fixture",{tradeWriter:()=>undefined} as never);
+  provider.wallet={} as Wallet;
+  const finalize=()=>provider.finalizeTx("operation",[]);
+  Object.assign(provider,{preparation:{kind:"loading"}});
+  await assert.rejects(finalize(),surfaces("Trade finalization needs the current funding approval."));
+  Object.assign(provider,{preparation:{kind:"funding"}});
+  await assert.rejects(finalize(),surfaces("The trade journal is unavailable."));
+  const operations=new Map();
+  journal={operations} as FinancialJournal;
+  await assert.rejects(finalize(),surfaces("The exact saved trade submission is required before dispatch."));
+  operations.set("operation",{stages:new Map([["submit",{stage:"submit",funding:{snapshot:{}}}]])});
+  await assert.rejects(finalize(),surfaces("This trade's device authority is unavailable."));
+});
+
+test("seller lock explains the missing bond, missing observation and mismatched sale reserve",async()=>{
+  const {trade}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"},Date.now());
+  const terms=details(trade),bond=terms.locks.find(l=>l.role==="maker_bond")!;
+  const journal={operations:new Map()} as FinancialJournal;
+  const provider=new PinnedArkProvider(walletNetwork,()=>journal,"fixture",{tradeWriter:()=>assert.fail("unexpected dispatch")} as never);
+  provider.wallet={isTransactionBusy:()=>false} as Wallet;
+  const plan={trade,details:terms,outcome:"pairing",locks:[bond]};
+  const lock=()=>provider.pairSale({actor:trade.maker} as never,plan as never,{} as never,{automaticSale:true,authorize:async()=>[]});
+  plan.locks=[];
+  await assert.rejects(lock(),surfaces("The sale needs the original maker deposit."));
+  plan.locks=[bond];
+  const admission:typeof terms.locks=[];
+  // Isolate the post-selection checks without signing or releasing funds.
+  Object.assign(provider,{selectTradeCoins:async()=>({admission,coins:[]})});
+  await assert.rejects(lock(),surfaces("The seller’s deposit is missing from the escrow observation."));
+  admission.push(bond);
+  await assert.rejects(lock(),surfaces("The selected inputs differ from the approved sale reserve."));
+});
+
+test("resuming requires a connected wallet and the saved submission",async()=>{
+  const journal={operations:new Map(),phase:async()=>({})} as unknown as FinancialJournal;
+  const provider=new PinnedArkProvider(walletNetwork,()=>journal,"fixture");
+  await assert.rejects(provider.resume("operation"),surfaces("Reconnect the wallet before resuming the trade."));
+  provider.wallet={} as Wallet;
+  await assert.rejects(provider.resume("operation"),surfaces("Recover the exact submission before resuming."));
+});
+
+test("a local dispatch failure preserves whether a reservation may have reached the coordinator",async()=>{
+  const {trade:sample,actor}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},Date.now());
+  const trade={...sample,id:crypto.randomUUID(),details:JSON.stringify({...details(sample),generation:crypto.randomUUID()})};
+  const journal={operations:new Map()} as FinancialJournal;
+  const provider=new PinnedArkProvider(walletNetwork,()=>journal,"fixture",{
+    current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
+  } as never);
+  const message="This trade's device authority is unavailable.";
+  for(const phase of ["before","during","after"]){
+    provider.wallet={
+      isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
+      getOperatorInfo:async()=>({vtxoMinAmount:330n}),
+      getSpendableVtxos:async()=>[{value:150000,expiresAt:new Date(Date.now()+30*86400000)}],
+      send:async()=>{
+        const active=provider["preparation"];
+        assert.ok(active?.kind==="funding"&&active.execution.funding);
+        if(phase!=="before")await active.execution.funding("operation",{} as never);
+        throw new TradeValidationError(message);
+      },
+    } as unknown as Wallet;
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor),{
+      authorize:async()=>{},
+      funding:async()=>{if(phase==="during")throw new TradeValidationError(message);},
+    }),error=>{
+      const reply=classifyCommandError("trade",error,{status:"unlocked",connected:true});
+      assert.equal(reply.error,phase==="before"?message:message+" Check the saved contribution before continuing.");
+      assert.equal(reply.pending,phase==="before"?undefined:"effect");
+      assert.ok(phase==="before"?error instanceof WalletRefusal:error instanceof FinancialPending);
+      return true;
+    });
+  }
+});
 
 for(const action of ["publish","take"] as const)
 for(const type of ["default","delegate","executor"] as const)test(`${action} journals baseline ${type} change without stored signing metadata`,async()=>{

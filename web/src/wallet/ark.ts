@@ -8,7 +8,7 @@ import {coordinator,defaultCoordinatorRelay} from "../service";
 import {sdkMaintenance,durableSdkIntents} from "./sdk-maintenance";
 import {walletDiscoveryComplete,saveNetworkConfig} from "./storage";
 import {InputExclusions} from "./input-exclusions";
-import {PaymentAmountError,paymentAmount,hex,unhex} from "../protocol";
+import {TradeValidationError,PaymentAmountError,paymentAmount,hex,unhex} from "../protocol";
 import {
   isWalletContract, walletContractKey, walletContractTypes, type Recipient, type VirtualCoin,
   CachingOperatorProvider,
@@ -177,10 +177,10 @@ export async function readOfferPolicy(refresh:boolean,guard:()=>void){
     if(config.network!==NETWORK||config.coordinator!==COORDINATOR||config.signer!==walletNetwork.signer||
       config.arkURL!==walletNetwork.url||config.bitcoinURL!==walletNetwork.bitcoinURL||
       (config.arbiter??"")!==walletNetwork.arbiter||(config.feeAddress??"")!==walletNetwork.feeAddress)
-      throw new Error("The market configuration has changed. Reopen the wallet.");
+      throw new TradeValidationError("The market configuration has changed. Reopen the wallet.");
     walletNetwork.offerPolicy=offerPolicy(config);
   }
-  if(!walletNetwork.offerPolicy)throw new Error("Trade policy is unavailable.");
+  if(!walletNetwork.offerPolicy)throw new TradeValidationError("Trade policy is unavailable.");
   return walletNetwork.offerPolicy;
 }
 export const observeArkFinalization: FinancialObserver = (request,response,saved) =>
@@ -188,13 +188,13 @@ export const observeArkFinalization: FinancialObserver = (request,response,saved
 function operatorPin(expectedSigner: string) {
   return (info: import("@arkade-os/sdk").OperatorInfo) => {
     if (info.network !== CHAIN.sdk || info.signerPubkey !== expectedSigner)
-      throw new Error("The Ark operator does not match this wallet’s configured network and signer.");
+      throw new TradeValidationError("The Ark operator does not match this wallet’s configured network and signer.");
     if (NETWORK==="mainnet" &&
       (info.checkpointTapscript!==CHAIN.checkpoint || info.unilateralExitDelay!==BigInt(CHAIN.exitDelay) ||
        info.boardingExitDelay!==BigInt(CHAIN.boardingDelay!) || info.forfeitAddress!==CHAIN.forfeitAddress ||
        info.dust!==330n || info.vtxoMinAmount!==330n || info.vtxoMaxAmount!==50_000_000n ||
        info.maxTxWeight!==40_000n || info.maxOpReturnOutputs!==2n))
-      throw new Error("The mainnet Ark operator's policy differs from this release.");
+      throw new TradeValidationError("The mainnet Ark operator's policy differs from this release.");
   };
 }
 
@@ -260,16 +260,16 @@ export class PinnedArkProvider extends RestOperatorProvider {
   }
   private tradeProvider(operation:string,recover?:SubmitRecord,execution=this.preparation?.kind==="funding"?this.preparation.execution:undefined) {
     const journal = this.journal();
-    if(!journal)throw new Error("The trade journal is unavailable.");
+    if(!journal)throw new TradeValidationError("The trade journal is unavailable.");
     const session=this.spending,wallet=this.wallet;
     if(!session || !wallet) throw new Error("Financial dispatch is disabled in this wallet session.");
     // Completed operations can be absent from startup reservations. Resume
     // already authenticated their exact submission before choosing a writer.
     const initial=recover??journal.operations.get(operation)?.stages.get("submit");
     const trade=initial?.stage==="submit"?(initial.funding??initial.payment):undefined;
-    if(!trade)throw new Error("The exact saved trade submission is required before dispatch.");
+    if(!trade)throw new TradeValidationError("The exact saved trade submission is required before dispatch.");
     const writer=session.tradeWriter?.(trade.snapshot);
-    if(!writer)throw new Error("This trade's device authority is unavailable.");
+    if(!writer)throw new TradeValidationError("This trade's device authority is unavailable.");
     const fence=()=>{
       const value=writer.dispatchFence(operation);
       if(this.journal()!==journal || !value) throw new Error("Writer coordination: verify recovery and claim this browser before financial work.");
@@ -314,13 +314,13 @@ export class PinnedArkProvider extends RestOperatorProvider {
         const destination=await onchainAddress(wallet.identity);
         if(saved.funding) {
           const {target:{binding}}=validateFunding(saved.request,saved.funding);
-          if(saved.funding.destination!==destination) throw new Error("Escrow recovery wallet destination differs.");
+          if(saved.funding.destination!==destination) throw new TradeValidationError("Escrow recovery wallet destination differs.");
           if(binding.keys.operator!==walletNetwork.signer.slice(2)||
             binding.keys[binding.owner]!==await session.escrowOwner(binding))
-            throw new Error("Escrow funding is not bound to this wallet, platform and trade generation.");
+            throw new TradeValidationError("Escrow funding is not bound to this wallet, platform and trade generation.");
           await installFundingContracts(wallet,saved.funding);
         }else{
-          if(saved.payment.destination!==destination)throw new Error("Payment recovery wallet destination differs.");
+          if(saved.payment.destination!==destination)throw new TradeValidationError("Payment recovery wallet destination differs.");
           if(journal.verifyPayment(saved.request,saved.payment)!==id)throw new Error("Financial payment differs from the saved operation.");
         }
         if(saved.funding&&!funded){
@@ -424,7 +424,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
     }
     const journal=this.journal();
     if(!journal||!this.wallet||this.preparation.kind!=="funding")
-      throw new Error("Trade submission needs the current funding approval.");
+      throw new TradeValidationError("Trade submission needs the current funding approval.");
     const f=this.preparation;
     await this.exclusions.checkSubmission(parsed,this.wallet.intentRepository,"funding");
     this.checkSession();
@@ -447,7 +447,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
     const ownership=await fundingOwnership(this.wallet,parsed);
     const funding:EscrowFunding={destination,...ownership,...f.trade};
     await journal.prepareFunding(request,funding);
-    if(this.preparation!==f||this.journal()!==journal) throw new Error("Recovery authority changed during preparation.");
+    if(this.preparation!==f||this.journal()!==journal) throw new TradeValidationError("Recovery authority changed during preparation.");
     // The writer cannot dispatch until the journal has saved the exact request and inputs.
     await beforeDisclosure?.("provider");
     const result=await this.tradeProvider(transaction.id).submitTx(tx,request.checkpointTxs);
@@ -461,7 +461,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       try{return await super.finalizeTx(id,checkpoints);}
       finally{timings.sdkMs+=performance.now()-started;}
     }
-    if(this.preparation.kind!=="funding")throw new Error("Trade finalization needs the current funding approval.");
+    if(this.preparation.kind!=="funding")throw new TradeValidationError("Trade finalization needs the current funding approval.");
     return this.tradeProvider(id).finalizeTx(id,checkpoints);
   }
   // Only the current SDK maintenance operation may open a batch or send effects.
@@ -519,7 +519,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
     })();
   }
   private checkSession() {
-    if(!this.wallet||this.spending?.current?.()===false)throw new Error("Wallet session changed.");
+    if(!this.wallet||this.spending?.current?.()===false)throw new TradeValidationError("Wallet session changed.");
   }
   async ordinaryPending(){
     this.checkSession();
@@ -668,8 +668,9 @@ export class PinnedArkProvider extends RestOperatorProvider {
           if(!(error instanceof RenewalPaused) || error.reason!=="fee"){
             // The maintenance owner reports uncertain submissions as FinancialPending.
             // Keep those records actionable and give other provider failures a safe message.
-            if(walletErrorMessage(error))throw error;
-            const message="Your wallet couldn’t renew the funds for this deposit. Check your wallet connection and try again.";
+            if(!(error instanceof TradeValidationError)&&walletErrorMessage(error))throw error;
+            const message=error instanceof TradeValidationError?error.message:
+              "Your wallet couldn’t renew the funds for this deposit. Check your wallet connection and try again.";
             if(action==="publish")throw new PublishRefusal({kind:"wallet"},message);
             throw new WalletRefusal(message);
           }
@@ -691,15 +692,15 @@ export class PinnedArkProvider extends RestOperatorProvider {
     this.preparation={kind:"loading"};
     try{
       const bond=plan.locks[0];
-      if(plan.outcome!=="pairing"||bond?.role!=="maker_bond")throw new Error("The sale needs the original maker deposit.");
+      if(plan.outcome!=="pairing"||bond?.role!=="maker_bond")throw new TradeValidationError("The sale needs the original maker deposit.");
       const reserve=()=>salePublication(plan,member,journal.operations.get(bond.txid));
       const started=Date.now(),tick=performance.now();
       const {coins,held,admission}=await this.selectTradeCoins(wallet,member,trade,"lock",Number(trade.principal_sats),execution,reserve());
       const deposit=admission.find(c=>c.txid===bond.txid&&c.vout===bond.vout);
-      if(!deposit)throw new Error("The seller’s deposit is missing from the escrow observation.");
+      if(!deposit)throw new TradeValidationError("The seller’s deposit is missing from the escrow observation.");
       if(held&&!reserve())throw new TradeFundsUnavailable("The sale reserve is no longer active. Review funding.");
       if(execution.automaticSale&&(coins.length!==1||coins[0]!==held))
-        throw new Error("The selected inputs differ from the approved sale reserve.");
+        throw new TradeValidationError("The selected inputs differ from the approved sale reserve.");
       this.checkSession();
       if(!this.spending.tradeWriter(trade).dispatchFence())throw new FinancialPending("The active trade device has changed.");
       const payout=await signSellerPairing(wallet,plan,maker,coins);
@@ -753,6 +754,13 @@ export class PinnedArkProvider extends RestOperatorProvider {
       const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];
       if(sale)recipients.push({address:member.address,amount:sale,tapTree:DefaultContractHandler.createScript(member.params).encode()});
       return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients,selectedVtxos:selection.coins,maxChangeFee:0,validUntil})).catch(error=>{
+        // A local check can fail after the reservation request left this wallet.
+        // Explain the check without treating an uncertain effect as a refusal.
+        if(error instanceof TradeValidationError){
+          if(reservationRequested)
+            throw new FinancialPending(`${error.message} Check the saved contribution before continuing.`,{cause:error});
+          throw new WalletRefusal(error.message,{cause:error});
+        }
         if(walletErrorMessage(error)||error instanceof FundingAdmissionRefused)throw error;
         if(reserved)throw new FinancialPending("The trade service reserved this contribution. Arket needs to check the exact transaction with the wallet provider.");
         if(reservationRequested)throw new FinancialPending("Arket couldn’t confirm the trade service’s reservation. Check the exact saved contribution.");
@@ -767,7 +775,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
     const plan=settlementPlan(snapshot);
     const journal=this.journal(),wallet=this.wallet,session=this.spending;
     const id=financialPSBT(payout.signedArkTx).id;
-    if(!journal||!wallet||!session?.tradeWriter?.(plan.trade).dispatchFence(id))throw new Error("This trade needs current device authority.");
+    if(!journal||!wallet||!session?.tradeWriter?.(plan.trade).dispatchFence(id))throw new TradeValidationError("This trade needs current device authority.");
     const destination=await onchainAddress(wallet.identity);
     const request=withholdCheckpoints(payout);
     await journal.preparePayment(request,{destination,member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,...(takeFunding?{takeFunding}:{})});
@@ -777,10 +785,10 @@ export class PinnedArkProvider extends RestOperatorProvider {
     if(this.preparation)throw new Error("Financial preparation is still running. Continue the exact saved operation after it finishes.");
     const wallet=this.wallet;
     const journal=this.journal();
-    if(!wallet||!journal)throw new Error("Reconnect the wallet before resuming the trade.");
+    if(!wallet||!journal)throw new TradeValidationError("Reconnect the wallet before resuming the trade.");
     if(journal.operations.get(id)?.status==="superseded")throw new Error("Financial approval was superseded by an observed settlement.");
     const phase=await journal.phase(id,"submit"),saved=phase.value;
-    if(saved?.stage!=="submit")throw new Error("Recover the exact submission before resuming.");
+    if(saved?.stage!=="submit")throw new TradeValidationError("Recover the exact submission before resuming.");
     if(saved.payment)checkPaymentFields(saved.payment);
     if(saved.funding){
       validateFunding(saved.request,saved.funding);
@@ -792,7 +800,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       await journal.observe(id,observeArkFinalization);return;
     }
     this.checkSession();
-    if(this.wallet!==wallet||this.journal()!==journal)throw new Error("Wallet session changed.");
+    if(this.wallet!==wallet||this.journal()!==journal)throw new TradeValidationError("Wallet session changed.");
     await resumeFinancial(phase,this.tradeProvider(id,saved,execution),walletNetwork.signer.slice(2),async (tx,descriptor)=>{
       const signer=await wallet.signerForDescriptor(descriptor);
       return signer.sign(tx,[0]);

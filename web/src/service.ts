@@ -12,7 +12,7 @@ import {sendRelayFrame,WalletRelayPool} from "./relay-route";
 import {normalizeURL} from "nostr-tools/utils";
 import {sha256} from "@noble/hashes/sha2.js";
 import {gzipSync} from "fflate";
-import { hex, toBase64, fromBase64, NETWORK, COORDINATOR } from "./protocol";
+import { hex, toBase64, fromBase64, NETWORK, COORDINATOR, TradeValidationError } from "./protocol";
 import {diagnosticStage,diagnosticTap} from "./diagnostics/tap";
 import {decodeGzipText} from "./gzip";
 import {ServiceError} from "./service-error";
@@ -90,7 +90,7 @@ function* serviceSeals(
 ): Generator<Event> {
   const text = toBase64(data);
   if (text.length > MAX_MESSAGE_CHARS)
-    throw new Error("This service request exceeds the supported size.");
+    throw new TradeValidationError("This service request exceeds the supported size.");
   const g = digest(text);
   const n = Math.ceil(text.length / PART_CHARS);
   for (let i = 0; i < n; i++) {
@@ -148,11 +148,11 @@ export function sealServiceRequest(
   const payload = JSON.stringify(input);
   let body = encoder.encode(payload);
   if (!body.length || body.length > MAX_INPUT_BYTES)
-    throw new Error("This service request exceeds the supported size.");
+    throw new TradeValidationError("This service request exceeds the supported size.");
   const header = {...fields, digest: hex(sha256(body))};
   const line = encoder.encode(JSON.stringify(header) + "\n");
   if (line.length > MAX_HEADER_BYTES + 1)
-    throw new Error("This service request exceeds the supported size.");
+    throw new TradeValidationError("This service request exceeds the supported size.");
   // Only the exact input enters gzip. The session and reply key stay in
   // the separately delimited header, inside the same authenticated group.
   if (body.length >= 4096 && financialInput(header.operation, input)) {
@@ -423,7 +423,7 @@ export class CoordinatorChannel{
     if(error.status===401&&this.identity&&this.session===token)this.invalidateSession();if(retry)throw error;
    }
   }
-  throw new Error("Service session changed. Retry this saved action.");
+  throw new TradeValidationError("Service session changed. Retry this saved action.");
  }
  // Observation may repeat after an actual token replacement. Business effects
  // retain their signed-command/receipt owner and never use this read retry.
@@ -527,10 +527,10 @@ export class CoordinatorChannel{
   const remaining=Math.max(0,attempt.request.expires*1000-Date.now());
   const deadline=AbortSignal.timeout(Math.min(remaining,attempt.seals.length>512?45000:20000));
   const signal=lifetime?AbortSignal.any([lifetime,deadline]):deadline;
-  if(this.closed||attempt.request.reply!==this.publicKey||attempt.route.service!==this.connection.service||attempt.request.expires<=Date.now()/1000||attempt.sessionBinding!==undefined&&attempt.sessionBinding!==digest(this.session??""))throw new Error("Service session changed. Resume the original command.");
+  if(this.closed||attempt.request.reply!==this.publicKey||attempt.route.service!==this.connection.service||attempt.request.expires<=Date.now()/1000||attempt.sessionBinding!==undefined&&attempt.sessionBinding!==digest(this.session??""))throw new TradeValidationError("Service session changed. Resume the original command.");
   if(this.pending.has(attempt.request.id))throw new ServiceError(409,"channel_busy","This exact request is already awaiting its reply.");
   const pendingBytes=attempt.seals.reduce((sum,seal)=>sum+Math.ceil(seal.length*4/3)+1024,0);
-  if(this.pending.size>=16||this.pendingBytes+pendingBytes>64*1024*1024)throw new Error("Service is busy. Retry shortly.");
+  if(this.pending.size>=16||this.pendingBytes+pendingBytes>64*1024*1024)throw new TradeValidationError("Service is busy. Retry shortly.");
   const probe:RequestProbe|undefined=diagnosticTap.stage?{t0:performance.now(),op:attempt.request.operation,retry:attempt.retry===true,reqBytes:0,replyBytes:0,frames:0,chunks:0,deferred:0,verifyMs:0,routes:0,writeFailures:0}:undefined;
   this.pendingBytes+=pendingBytes;
   const abortPublication=new AbortController(),published=new Map<string,ServiceRelay>();
@@ -594,7 +594,7 @@ export class CoordinatorChannel{
  }
  async call<T>(operation:ServiceOperation,payload:unknown={},signal?:AbortSignal):Promise<T>{
   const response=await this.once(operation,payload,signal);
-  let result;try{result=JSON.parse(response.payload);}catch{throw new Error("The authenticated service reply was unreadable. Saved work is retained.");}
+  let result;try{result=JSON.parse(response.payload);}catch{throw new TradeValidationError("The authenticated service reply was unreadable. Saved work is retained.");}
   if(response.status>=400)throw new ServiceError(response.status,result.code??"unavailable",result.message??"The trade service could not complete this request.");
   return (response.status===204?undefined:result) as T;
  }
@@ -666,14 +666,14 @@ export class CoordinatorChannel{
   persist:(attempt:SavedServiceAttempt)=>Promise<void>,guard:()=>void){
   guard();
   if(saved&&(saved.request.network!==NETWORK||saved.route.network!==NETWORK||saved.route.service!==this.connection.service||saved.request.service!==this.connection.service))
-    throw new Error("Saved service request belongs to a different deployment.");
+    throw new TradeValidationError("Saved service request belongs to a different deployment.");
   if(saved&&saved.replyBinding===digest(this.publicKey)&&saved.sessionBinding===digest(this.session??"")&&
     saved.request.operation===operation&&saved.request.expires>Date.now()/1000&&saved.request.digest===digest(JSON.stringify(payload))){
    return this.send(restoreServiceAttempt(saved,payload,this.publicKey),undefined,guard);
   }
   const attempt=this.prepare(operation,payload),retained=savedServiceAttempt(attempt);
   await persist(retained);guard();
-  if(retained.sessionBinding!==digest(this.session??""))throw new Error("Service session changed. Resume the original command.");
+  if(retained.sessionBinding!==digest(this.session??""))throw new TradeValidationError("Service session changed. Resume the original command.");
   return this.send(attempt,undefined,guard);
  }
 
@@ -775,7 +775,7 @@ export function savedServiceAttempt(attempt:ServiceAttempt):SavedServiceAttempt{
 }
 export function restoreServiceAttempt(attempt:SavedServiceAttempt,payload:unknown,reply:string):ServiceAttempt{
  const encoded=JSON.stringify(payload);
- if(digest(encoded)!==attempt.request.digest)throw new Error("The saved service attempt belongs to different command bytes.");
- if(digest(reply)!==attempt.replyBinding)throw new Error("Service session changed. Resume the original command.");
+ if(digest(encoded)!==attempt.request.digest)throw new TradeValidationError("The saved service attempt belongs to different command bytes.");
+ if(digest(reply)!==attempt.replyBinding)throw new TradeValidationError("Service session changed. Resume the original command.");
  return {seals:attempt.seals,route:attempt.route,sessionBinding:attempt.sessionBinding,retry:true,request:{...attempt.request,payload:encoded,reply}};
 }

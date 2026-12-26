@@ -1,5 +1,5 @@
 import {ArkAddress,canSpendOffchain,type Wallet} from "@arkade-os/sdk";
-import {hex} from "../protocol";
+import {TradeValidationError,hex} from "../protocol";
 import {makerBondMaturity} from "../trade/lifecycle";
 import {details,type SettlementPlan,type TradeDetails,type TradeMember} from "../trade/model";
 import type {EscrowFunding,FinancialJournal,FinancialOperation,SubmitRecord} from "./financial";
@@ -12,7 +12,7 @@ export function saleReserveUntil(funding?:EscrowFunding){
   const d=details(funding.snapshot);
   if(!d.directFunding.autoPairSellerMaxSats)return;
   const maturity=makerBondMaturity(d);
-  if(!maturity)throw new Error("The sale reserve has no valid signed deadline.");
+  if(!maturity)throw new TradeValidationError("The sale reserve has no valid signed deadline.");
   return maturity;
 }
 
@@ -65,7 +65,7 @@ export function checkSaleOutput(funding:EscrowFunding,tx:ReturnType<typeof finan
   if(!output?.script||!Object.hasOwn(funding.contracts,hex(output.script))||output.amount!==BigInt(cap)||
     funding.member.actor!==funding.snapshot.maker||funding.member.address!==d.maker.address||
     hex(output.script)!==hex(ArkAddress.decode(funding.member.address).pkScript))
-    throw new Error("The sale reserve differs from the approved amount or wallet.");
+    throw new TradeValidationError("The sale reserve differs from the approved amount or wallet.");
 }
 
 // A match can carry a new exchange rate. Only the original, signed single

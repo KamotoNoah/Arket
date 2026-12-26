@@ -55,6 +55,23 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
       await expect(room).not.toContainText(/private writer details|Arket could not complete this request/);
       expect(f.calls.submitArk).toBe(before);
       release();
+      // Corrupt only the copy sent for one retry. The worker must reject
+      // it locally, explain why, and leave the actual signed draft usable.
+      await page.evaluate(()=>{
+        const post=Worker.prototype.postMessage;
+        Worker.prototype.postMessage=function(this:Worker,message,options?:Transferable[]|StructuredSerializeOptions){
+          if(message?.command?.method==="tradeAction"&&message.command.action==="publish"){
+            Worker.prototype.postMessage=post;
+            message=structuredClone(message);
+            const trade=message.command.trade;
+            trade.details=JSON.stringify({...JSON.parse(trade.details),reserve:0});
+          }
+          return Reflect.apply(post,this,[message,options]);
+        };
+      });
+      await confirmTradeAction(page,"Review publishing again");
+      await expect(room.getByRole("alert")).toContainText("The signed escrow reserve differs.");
+      expect(f.calls.submitArk).toBe(before);
       await confirmTradeAction(page,"Review publishing again");
       await expect(room).toHaveAttribute("data-trade-state","listed");
       expect(f.calls.submitArk).toBe(before+1);

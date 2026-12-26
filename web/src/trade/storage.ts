@@ -1,12 +1,12 @@
 import {APP_STORAGE,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
-import type { Trade } from "../protocol";
+import { TradeValidationError, type Trade } from "../protocol";
 import type { VerifiedMatch } from "../wallet/match-receipts";
 import { sameSignedFields } from "./lifecycle";
 import type { SignedTradeCommand } from "./model";
 function requireCommandDeployment(row:{signed?:{command?:{network?:string;coordinator?:string}}}){
   const command=row.signed?.command;
   if(command?.network!==NETWORK || command.coordinator!==COORDINATOR)
-    throw new Error("Saved trade command belongs to a different deployment.");
+    throw new TradeValidationError("Saved trade command belongs to a different deployment.");
 }
 export type TradeView=Pick<Trade,"id"|"revision"|"state">;
 // Public command/membership indices; vault secrets stay in the wallet worker.
@@ -57,7 +57,7 @@ export async function hasPendingPayoutCommand(trade:string,actor:string):Promise
 export async function* pendingCommands<T>(scope:{trade?:string;actor?:string;action?:string;limit?:number}):AsyncGenerator<T>{
   const database=await db(),limit=scope.limit??100;
   if(!Number.isSafeInteger(limit)||limit<1||limit>100||Boolean(scope.trade)!==Boolean(scope.actor))
-    throw new Error("Invalid pending-command scope.");
+    throw new TradeValidationError("Invalid pending-command scope.");
   const prefix=["pending",...(scope.action?[scope.action]:[]),...(scope.trade?[scope.trade,scope.actor!]:[])];
   let after:IDBValidKey=prefix;
   for(;;){
@@ -139,18 +139,18 @@ export async function writeCommand<T extends CommandRow>(value: T, current: () =
   requireCommandDeployment(value);
   const action=value.signed.command.action;
   if(action==="pair_bond"||action==="renew_escrow"){
-    if(value.inputsRefused)throw new Error("Only an exact refusal can release reserved inputs.");
+    if(value.inputsRefused)throw new TradeValidationError("Only an exact refusal can release reserved inputs.");
     return mergeSignedCommands([value],current,(row,existing)=>{
-      if(existing?.inputsRefused)throw new Error("This reservation was already refused.");
+      if(existing?.inputsRefused)throw new TradeValidationError("This reservation was already refused.");
       return row;
     });
   }
   if(action==="match"){
-    if(value.status==="done")throw new Error("A match requires its verified command receipt.");
+    if(value.status==="done")throw new TradeValidationError("A match requires its verified command receipt.");
     // A details read can finish the same take while a retry is waiting to
     // persist its transport. Never replace the receipt or send a stale retry.
     return mergeSignedCommands([value],current,(row,existing)=>{
-      if(existing?.status==="done")throw new Error("This take already has a match receipt.");
+      if(existing?.status==="done")throw new TradeValidationError("This take already has a match receipt.");
       return row;
     });
   }
@@ -180,7 +180,7 @@ async function mergeSignedCommands<T extends Pick<CommandRow,"id"|"signed">>(
           if(existing&&(existing.signed?.signature!==row.signed.signature||
             existing.signed?.recovery?.digest!==row.signed.recovery?.digest||
             !sameSignedFields(existing.signed?.command,row.signed.command)))
-            throw new Error("The trade command conflicts with the saved operation.");
+            throw new TradeValidationError("The trade command conflicts with the saved operation.");
           const updated=merge(row,existing);
           if(updated)commands.put(updated);
           next(index+1);
@@ -215,16 +215,16 @@ export function writeCommandRefusal(saved:CommandRow, change:CommandRefusal, cur
   return mergeSignedCommands([saved],current,(row,existing)=>{
     if(!existing||existing.status==="done"||existing.inputsRefused||
       existing.transport?.request.id!==row.transport?.request.id)
-      throw new Error("The saved command changed before the refusal was recorded.");
+      throw new TradeValidationError("The saved command changed before the refusal was recorded.");
     return {...existing,...change};
   });
 }
 
 export async function rejectReservedCommand(row:{id:string;signed:SignedTradeCommand},current:()=>void){
   const {action}=row.signed.command;
-  if(action!=="pair_bond"&&action!=="renew_escrow")throw new Error("This command cannot release reserved inputs.");
+  if(action!=="pair_bond"&&action!=="renew_escrow")throw new TradeValidationError("This command cannot release reserved inputs.");
   await mergeSignedCommands([row],current,(_row,existing)=>{
-    if(!existing)throw new Error("The original reserved command is missing.");
+    if(!existing)throw new TradeValidationError("The original reserved command is missing.");
     return {...existing,status:"rejected",transport:undefined,inputsRefused:true};
   });
 }

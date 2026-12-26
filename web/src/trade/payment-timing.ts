@@ -1,3 +1,4 @@
+import {TradeValidationError} from "../protocol";
 import {paymentPolicyID} from "./payment-id";
 
 export type PaymentOption={method:string;class:"instant"|"regular"|"slow";seconds:number;chatSeconds?:number};
@@ -65,7 +66,7 @@ export function validPaymentDuration({method,seconds}:Pick<PaymentOption,"method
 
 export function selectedPayment(terms:{paymentOptions:readonly PaymentOption[];paymentMethod:string}){
   const option=terms.paymentOptions.find(o=>o.method===terms.paymentMethod);
-  if(!option)throw new Error("The selected payment option is missing.");
+  if(!option)throw new TradeValidationError("The selected payment option is missing.");
   return option;
 }
 

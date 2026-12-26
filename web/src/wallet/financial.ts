@@ -19,7 +19,7 @@ import {
   type OperatorProvider, type WalletContractType,
   type IndexerProvider,
 } from "@arkade-os/sdk";
-import { NETWORK, hex, type Trade } from "../protocol";
+import { TradeValidationError, NETWORK, hex, type Trade } from "../protocol";
 import { recoveryDigest, decodeRecovery, recoveryBundle, financialEntity, terminalRecoveryRecord, type RecoveryHead, type RecoveryRecord } from "./recovery";
 import {
   queueRecovery,
@@ -119,7 +119,7 @@ export async function finalizationObserved(
     // their value stays bound by the exact request validation, not by this read.
     if (script?.startsWith("6a")) return false;
     if (!script || !/^5120[0-9a-f]{64}$/.test(script))
-      throw new Error("Unsupported financial output script.");
+      throw new TradeValidationError("Unsupported financial output script.");
     return true;
   });
   if (!outputs.length) throw new Error("Financial transaction has no Ark outputs.");
@@ -133,7 +133,7 @@ export async function finalizationObserved(
     const expected = outputs.find(({ vout }) => coin.txid === tx.id && coin.vout === vout);
     if (!expected || seen.has(coin.vout) || !Number.isSafeInteger(coin.value) ||
       BigInt(coin.value) !== expected.output.amount || coin.script !== hex(expected.output.script!))
-      throw new Error("Ark observation differs from the exact authorized outputs.");
+      throw new TradeValidationError("Ark observation differs from the exact authorized outputs.");
     seen.add(coin.vout);
   }
   return seen.size === outputs.length;
@@ -149,15 +149,15 @@ function checkFundingFields(funding:EscrowFunding){
 
 export function validateFunding(request: Submit, funding: EscrowFunding) {
   const {tx,inputs}=parseSubmit(request);
-  if(!funding.destination||!funding.member||!funding.snapshot)throw new Error("Escrow funding requires a signed publication or take.");
+  if(!funding.destination||!funding.member||!funding.snapshot)throw new TradeValidationError("Escrow funding requires a signed publication or take.");
   checkFundingFields(funding);
   const {snapshot,member}=funding;
   const target=fundingTarget(snapshot,member.actor);
   if(member.id!==snapshot.id||member.generation!==target.binding.generation)
-    throw new Error("Escrow funding differs from the signed publication or take.");
+    throw new TradeValidationError("Escrow funding differs from the signed publication or take.");
   const script=escrowOutput({...target,txid:tx.id}),output=tx.getOutput(0);
   if(!output?.script||hex(output.script)!==script||output.amount!==BigInt(target.value))
-    throw new Error("Escrow funding output, trade or generation differs from the exact terms.");
+    throw new TradeValidationError("Escrow funding output, trade or generation differs from the exact terms.");
   checkSaleOutput(funding,tx);
   const {contracts,subdust}=funding;
   const scripts=new Set(inputs.map(input=>input.script));
@@ -203,9 +203,9 @@ export async function resumeFinancial({owner:journal,id,value:submit}:LoadedPhas
     throw new Error("Financial operation was refused.");
   const parsed=submit?.stage==="submit"?parseSubmit(submit.request):undefined;
   if(submit?.stage!=="submit"||parsed?.tx.id!==id)
-    throw new Error("Recover the exact submission before resuming.");
+    throw new TradeValidationError("Recover the exact submission before resuming.");
   if(submit.payment?.purpose==="recipient-approval")
-    throw new Error("A recipient approval can only observe its settlement.");
+    throw new TradeValidationError("A recipient approval can only observe its settlement.");
   const final=await journal.saved(id,"finalize");
   if(final?.stage==="finalize") {
     await provider.finalizeTx(id,final.request.finalCheckpointTxs);
@@ -236,7 +236,7 @@ export async function resumeFinancial({owner:journal,id,value:submit}:LoadedPhas
 // reservations survive changes in policy, which is rechecked before dispatch.
 function checkTradePhase(value:FinancialRecord){
   if(value.stage!=="submit"&&value.stage!=="finalize")return;
-  if(value.protocol!=="arket.market.v1")throw new Error("Invalid financial trade protocol.");
+  if(value.protocol!=="arket.market.v1")throw new TradeValidationError("Invalid financial trade protocol.");
   if(value.stage==="finalize")return;
   if((value.funding!==undefined)===(value.payment!==undefined))
     throw new Error("Financial submission requires exactly one trade approval.");
@@ -260,7 +260,7 @@ export function financialOperations(heads: Map<string, RecoveryHead & {pending?:
     const match = financialEntity.exec(entity);
     const value = record.payload as FinancialRecord;
     if (!match || record.entity!==entity || record.revision !== 1 || record.parent !== null || value.stage !== match[2])
-      throw new Error("Invalid financial recovery record.");
+      throw new TradeValidationError("Invalid financial recovery record.");
     checkTradePhase(value);
     const stages = operations.get(match[1]) ?? new Map<string, FinancialRecord>();
     stages.set(value.stage, value);
@@ -398,15 +398,15 @@ function financialOperation(id: string, stages: Map<string, FinancialRecord>,ver
       const snapshot=submit.payment?.snapshot,d=snapshot&&details(snapshot);
       if(!submit.payment||submit.payment.takeFunding||snapshot?.maker_role!=="seller"||
         d?.outcome!=="pairing"||d.makerBondPaired||!d.pairingConsent||recoveryDigest(d.pairingConsent)!==refusal.pairingConsent)
-        throw new Error("Seller pairing refusal differs from the signed approval.");
+        throw new TradeValidationError("Seller pairing refusal differs from the signed approval.");
       verifyTradePayment(submit.request,submit.payment);
-    }else if(!submit.funding)throw new Error("Funding refusal has no exact unsubmitted trade contribution.");
+    }else if(!submit.funding)throw new TradeValidationError("Funding refusal has no exact unsubmitted trade contribution.");
   }
   if (observed?.stage === "observed" && (!finalize || observed.arkTxid !== id))
     throw new Error("Financial observation has no exact finalization.");
   const retired=stages.get("sale-retired"),saleUntil=saleReserveUntil(submit.funding);
   if(retired&&(retired.stage!=="sale-retired"||retired.arkTxid!==id||!saleUntil))
-    throw new Error("Sale reserve retirement needs its exact publication.");
+    throw new TradeValidationError("Sale reserve retirement needs its exact publication.");
   return {
     id, stages, backupPending: false,submitDigest,finalizeDigest,
     saleUntil:retired?undefined:saleUntil,
@@ -433,9 +433,9 @@ export class FinancialJournal {
   loadHistory(current:()=>boolean){
     return this.history??=(async()=>{
       const records=await localRecovery(this.accountID,"financial:");
-      if(!current())throw new Error("Wallet session changed.");
+      if(!current())throw new TradeValidationError("Wallet session changed.");
       const operations=financialOperations(new Map(records.map(saved=>[saved.entity,{...saved,record:decodeRecovery(this.key,saved.event,saved.parts)}])));
-      if(!current())throw new Error("Wallet session changed.");
+      if(!current())throw new TradeValidationError("Wallet session changed.");
       for(const operation of operations)if(!this.operations.has(operation.id))this.operations.set(operation.id,operation);
     })().catch(error=>{this.history=undefined;throw error;});
   }
@@ -466,7 +466,7 @@ export class FinancialJournal {
     if(!record)return {owner:this,id,stage,record:undefined};
     const decoded=decodeRecovery(this.key,record.event,record.parts),value=decoded.payload as FinancialRecord;
     if(decoded.entity!==entityFor(id,stage)||decoded.revision!==1||decoded.parent!==null||value.stage!==stage||record.digest!==undefined&&record.digest!==recoveryDigest(value))
-      throw new Error("Invalid financial recovery record.");
+      throw new TradeValidationError("Invalid financial recovery record.");
     checkTradePhase(value);
     return {owner:this,id,stage,record,decoded,value};
   }
@@ -512,7 +512,7 @@ export class FinancialJournal {
     }
     current();
     if (previous && recoveryDigest(previous) !== recoveryDigest(value))
-      throw new Error("An exact financial recovery record cannot be replaced.");
+      throw new TradeValidationError("An exact financial recovery record cannot be replaced.");
     const registered=this.operations.get(id)?.stages.get(value.stage);
     if(previous&&registered&&recoveryDigest(registered)===recoveryDigest(value)){
       const record=phase.record;
@@ -587,12 +587,12 @@ export class FinancialJournal {
     if (!event) return undefined;
     const decoded = decodeRecovery(this.key, event, record.dispatch?.responseParts);
     if (decoded.entity !== `receipt:${id}` || decoded.revision !== 1 || decoded.parent !== null)
-      throw new Error("Invalid financial response receipt.");
+      throw new TradeValidationError("Invalid financial response receipt.");
     return decoded.payload.response as PendingTx;
   }
   async saveResponse(id: string, response: PendingTx,retained?:SavedRecord) {
     const record = retained??await recoveryRecord(this.accountID, entityFor(id, "submit"));
-    if (!record||record.entity!==entityFor(id,"submit")) throw new Error("Recover the exact submission first.");
+    if (!record||record.entity!==entityFor(id,"submit")) throw new TradeValidationError("Recover the exact submission first.");
     // The SDK needs this response before it signs final checkpoints. Keep an
     // encrypted local receipt; the next phase backs it up with those checkpoints.
     const {event,parts} = recoveryBundle(this.key, {
@@ -613,14 +613,14 @@ export class FinancialJournal {
   async refuseAdmission(id:string,submit:SubmitRecord,record:SavedRecord,current:()=>void){
     current();
     if(!submit.funding||record.entity!==entityFor(id,"submit")||record.dispatch?.state!=="prepared"||record.dispatch.response)
-      throw new Error("Funding refusal needs the current locally prepared submission.");
+      throw new TradeValidationError("Funding refusal needs the current locally prepared submission.");
     await this.saveRefusal(id,submit,current,record);
   }
   // Only the receipt owner calls this after a definitive conflict. A restored
   // submit can lack local dispatch metadata. Never synthesize an observation.
   async retireSellerPairing(signed:SignedTradeCommand,current:()=>void){
     const c=signed.command,p=JSON.parse(c.payload);
-    if(c.action!=="pair_bond"||!p.pairingConsent||!p.payout)throw new Error("Missing signed seller pairing.");
+    if(c.action!=="pair_bond"||!p.pairingConsent||!p.payout)throw new TradeValidationError("Missing signed seller pairing.");
     const id=parseSubmit(p.payout).tx.id;
     await this.run(async()=>{
       const {value:submit,record}=await this.phase(id,"submit");
@@ -629,10 +629,10 @@ export class FinancialJournal {
       if(!trade||submit.stage!=="submit"||c.actor!==trade.member.actor||c.trade_id!==trade.member.id||
         p.generation!==trade.member.generation||c.expected_revision!==p.pairingConsent.command.expected_revision||
         !sameRecoveryValue(p.pairingConsent,details(trade.snapshot).pairingConsent))
-        throw new Error("The refused pairing belongs to another operation.");
+        throw new TradeValidationError("The refused pairing belongs to another operation.");
       if(record?.dispatch?.response||record?.dispatch?.state==="acknowledged"||
         await this.saved(id,"finalize")||await this.saved(id,"observed"))
-        throw new Error("The saved seller pairing already has a provider response.");
+        throw new TradeValidationError("The saved seller pairing already has a provider response.");
       await this.saveRefusal(id,submit,current,undefined,recoveryDigest(p.pairingConsent));
     });
   }
@@ -666,7 +666,7 @@ export class FinancialJournal {
     if (done.record) {
       const value=done.value;
       if (value?.stage !== "observed" || value.arkTxid !== id)
-        throw new Error("Invalid financial observation.");
+        throw new TradeValidationError("Invalid financial observation.");
       await this.prepare(id, value,current,done);
       return true;
     }
@@ -765,15 +765,15 @@ export function journaledOffchainProvider(
         const phase=await journal.phase(id,"submit");
         const saved=phase.value;
         if(saved?.stage!=="submit")
-          throw new Error("The exact saved trade submission is required before dispatch.");
+          throw new TradeValidationError("The exact saved trade submission is required before dispatch.");
         if(phase.record?.dispatch?.state==="refused"||saved.funding&&await journal.saved(id,"admission-refused"))
-          throw new Error("This exact funding attempt was refused before submission.");
+          throw new TradeValidationError("This exact funding attempt was refused before submission.");
         if(saved.payment&&details(saved.payment.snapshot).outcome==="pairing"&&await journal.saved(id,"admission-refused"))
-          throw new Error("The seller pairing is no longer available.");
+          throw new TradeValidationError("The seller pairing is no longer available.");
         if(saved.payment?.purpose==="recipient-approval")
-          throw new Error("This saved recipient approval cannot dispatch a financial effect.");
+          throw new TradeValidationError("This saved recipient approval cannot dispatch a financial effect.");
         if(recoveryDigest(saved.request)!==recoveryDigest(request))
-          throw new Error("An exact financial recovery record cannot be replaced.");
+          throw new TradeValidationError("An exact financial recovery record cannot be replaced.");
         const record = await journal.prepare(id,saved,undefined,phase);
         let response = await journal.response(id);
         if (response) {
@@ -830,10 +830,10 @@ export function journaledOffchainProvider(
         const [phase,final]=await Promise.all([journal.phase(arkTxid,"submit"),journal.phase(arkTxid,"finalize")]);
         const submit=phase.value;
         if(submit?.stage==="submit"&&submit.payment?.purpose==="recipient-approval")
-          throw new Error("This saved recipient approval cannot dispatch a financial effect.");
+          throw new TradeValidationError("This saved recipient approval cannot dispatch a financial effect.");
         const response = await journal.response(arkTxid,final);
         if (submit?.stage !== "submit" || !response)
-          throw new Error("Recover the exact submission before finalizing.");
+          throw new TradeValidationError("Recover the exact submission before finalizing.");
         const finalValue = finalRecord(request,response);
         checkFinalization(parseSubmit(submit.request),finalValue);
         const record = await journal.prepare(arkTxid, finalValue,undefined,final);

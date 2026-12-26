@@ -15,7 +15,7 @@ import {
   type Wallet,
 } from "@arkade-os/sdk";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
-import {hex,NETWORK,type Trade} from "../protocol";
+import {TradeValidationError,hex,NETWORK,type Trade} from "../protocol";
 import {CHAIN,signerSuccessor} from "../deployment";
 import {
   checkpointTrade,
@@ -68,7 +68,7 @@ function rememberInstalledContract(wallet: Wallet, key: string) {
   set.add(key);
 }
 export async function newTradeMember(wallet:Wallet,keys:WalletKeys,id:string,generation:string,authority:string):Promise<TradeMember>{
-  if(!/^[0-9a-f]{64}$/.test(authority))throw new Error("The original trade platform is unavailable.");
+  if(!/^[0-9a-f]{64}$/.test(authority))throw new TradeValidationError("The original trade platform is unavailable.");
   timings.tradeMemberAllocations++;
   const [allocated]=await wallet.getNewAddresses({forceNew:true}),contract=allocated?.contract;
   if(!allocated||!contract||contract.type!=="default"||typeof allocated.signingDescriptor!=="string"||contract.metadata?.signingDescriptor!==allocated.signingDescriptor)throw new Error("Financial trade payout needs an allocated HD descriptor.");
@@ -81,7 +81,7 @@ export async function installTradeMember(wallet:Wallet,keys:WalletKeys,member:Tr
   const previous=member.params.serverPubKey?.slice(-64),active=hex(wallet.operatorPubkey);
   if(active===CHAIN.signer.slice(2)&&signerSuccessor(previous,active)){
     if(member.address!==receivingAddress(member.params.pubKey,previous))
-      throw new Error("The original trade receiving contract differs from this wallet.");
+      throw new TradeValidationError("The original trade receiving contract differs from this wallet.");
     // The signed trade and its HD locator remain unchanged. Watch the exact
     // successor contract so the SDK can find and spend a migrated payout.
     await installOwnedContract(wallet,{...member,type:"default",address:receivingAddress(member.params.pubKey,active),
@@ -145,7 +145,7 @@ export function decryptTradeMessage(cipher:string,conversation:Uint8Array){
 }
 
 export async function signSellerPairing(wallet:Wallet,plan:SettlementPlan,maker:Identity,coins:ExtendedVirtualCoin[]):Promise<Payout>{
-  if(!coins.length||coins.length>=MAX_ARK_INPUTS)throw new Error("Too many inputs to fund this sale. Renew your wallet funds first.");
+  if(!coins.length||coins.length>=MAX_ARK_INPUTS)throw new TradeValidationError("Too many inputs to fund this sale. Renew your wallet funds first.");
   const scripts=[...new Set(coins.map(c=>c.script))];
   const contracts=await collectContracts(wallet.contractRepository,{script:scripts});
   const byScript=new Map(await Promise.all(contracts.map(async contract=>
@@ -153,7 +153,7 @@ export async function signSellerPairing(wallet:Wallet,plan:SettlementPlan,maker:
   const funding=coins.map(coin=>{
     const signer=byScript.get(coin.script);
     if(!signer||coin.assets?.length)
-      throw new Error("The selected sale input does not belong to an available wallet contract.");
+      throw new TradeValidationError("The selected sale input does not belong to an available wallet contract.");
     return {coin,signer};
   });
   return buildSellerPairing(wallet,plan,maker,funding);
@@ -178,7 +178,7 @@ export async function buildSellerPairing(wallet:Pick<Wallet,"serverUnrollScript"
   const bundle={signedArkTx:psbtString(tx),pendingProof:psbtString(proof),
     checkpointTxs:await Promise.all(template.checkpoints.map(async(cp,i)=>psbtString(await keys[i].sign(cp,[0]))))};
   if(bundle.signedArkTx.length+(keys.length+1)*176>MAX_ARK_PSBT_CHARS||bundle.pendingProof.length+352>MAX_ARK_PSBT_CHARS)
-    throw new Error("The selected inputs exceed the provider transaction limit. Renew your wallet funds first.");
+    throw new TradeValidationError("The selected inputs exceed the provider transaction limit. Renew your wallet funds first.");
   return bundle;
 }
 
@@ -267,11 +267,11 @@ export async function signTakeReturn(wallet:Wallet,keys:WalletKeys,member:TradeM
   const terms=details(candidate);
   if(member.id!==candidate.id||member.generation!==terms.generation||member.actor!==terms.taker?.actor||
     member.actor!==tradeActor(keys,candidate.id)||member.address!==terms.taker.address||member.coordinator.authority!==terms.arbiter)
-    throw new Error("The saved trade identity differs from the take return.");
+    throw new TradeValidationError("The saved trade identity differs from the take return.");
   const payout=takeReturnTemplate(wallet,candidate,member.actor,locks);
   const {signer,raw}=escrowSigner(keys,member);
   try{
-    if(hex(await signer.xOnlyPublicKey())!==terms.taker.key)throw new Error("The payer's escrow key differs from the approved take.");
+    if(hex(await signer.xOnlyPublicKey())!==terms.taker.key)throw new TradeValidationError("The payer's escrow key differs from the approved take.");
     return {signedArkTx:psbtString(await signer.sign(payout.arkTx)),
       checkpointTxs:await Promise.all(payout.checkpoints.map(async cp=>psbtString(await signer.sign(cp)))),
       pendingProof:psbtString(await signer.sign(payout.proof))};

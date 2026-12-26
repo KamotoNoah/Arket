@@ -10,6 +10,7 @@ import {SimplePool} from "nostr-tools/pool";
 import {relayFixture} from "../../test/relay-fixture";
 import {RecoveryReplicas,recoveryBundle} from "./recovery";
 import {WalletRelayPool} from "../relay-route";
+import {walletErrorMessage} from "./command-admission";
 import {deriveKeys,newPhrase} from "./keys";
 import {tradeCommands} from "./trade-runtime";
 import {
@@ -648,7 +649,10 @@ test("a saved encrypted attempt retains its full session binding on same-session
   const attempt=f.channel.prepare("configuration",{}),saved=savedServiceAttempt(attempt);
   const restored=restoreServiceAttempt(saved,{},f.channel.publicKey);
   assert.equal(savedServiceAttempt(restored).sessionBinding,saved.sessionBinding);
-  assert.throws(()=>restoreServiceAttempt(saved,{different:true},f.channel.publicKey),/different command bytes/);
+  assert.throws(()=>restoreServiceAttempt(saved,{different:true},f.channel.publicKey),
+    error=>walletErrorMessage(error)==="The saved service attempt belongs to different command bytes.");
+  assert.throws(()=>restoreServiceAttempt(saved,{},"other-device"),
+    error=>walletErrorMessage(error)==="Service session changed. Resume the original command.");
   assert.equal(restored.request.session,undefined);
   const pending=f.channel.send(restored,AbortSignal.timeout(2000));void pending.catch(()=>{});
   await until(()=>f.requests.length===1);f.reply(f.requests[0]!,{restored:true});

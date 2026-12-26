@@ -13,7 +13,9 @@ import {PairingObservationPending,type TradeProgress} from "./types";
 import {tradeProgressText} from "../trade/view";
 import {deriveKeys,newPhrase,tradeIdentity,signTrade} from "./keys";
 import {pendingCommands,all,read,writeCommand,writeMember} from "../trade/storage";
-import {COORDINATOR,NETWORK,hex,type Trade} from "../protocol";
+import {COORDINATOR,NETWORK,TradeValidationError,hex,type Trade} from "../protocol";
+import {labOfferPolicy} from "../dev/offer-policy";
+import {rateBytes} from "../trade/rates";
 import {
   type SignedTradeCommand,
   type TradeCommand,
@@ -42,7 +44,64 @@ import {ed25519} from "@noble/curves/ed25519.js";
 import {coordinatorRecoveryBytes} from "./coordinator-recovery";
 import {decodeRecovery,type RecoveryBundle} from "./recovery";
 import {sha256} from "@noble/hashes/sha2.js";
-import {commandAdmission,walletErrorMessage} from "./command-admission";
+import {classifyCommandError,commandAdmission,walletErrorMessage} from "./command-admission";
+
+function visibleValidation(message:string){
+  return (error:unknown)=>{
+    assert.ok(error instanceof TradeValidationError);
+    const reply=classifyCommandError("trade",error,{status:"unlocked",connected:true});
+    assert.equal(reply.error,message);
+    assert.equal(reply.pending,undefined);
+    return true;
+  };
+}
+
+test("saved command and input guards explain why dispatch stopped",async()=>{
+  const owner=tradeCommands(deriveKeys(newPhrase()),"01".repeat(32),{access});
+  const trade={id:crypto.randomUUID(),revision:"1",maker_role:"seller"} as Trade;
+  await assert.rejects(owner.saveCommand(trade,"pair_bond",{},"{}",trade.id),
+    visibleValidation("The trade inputs are missing."));
+  await assert.rejects(owner.saveCommand(trade,"publish",{},"{}",trade.id),
+    visibleValidation("This trade's exact wallet terms must be saved before approval."));
+  const refused={inputsRefused:true} as SavedCommand;
+  await assert.rejects(owner.sendReceipt(refused),
+    visibleValidation("These trade inputs were refused. Review the current trade before approving again."));
+  await assert.rejects(owner.reconcileReservation(refused,trade),
+    visibleValidation("The wallet cannot reconcile the trade inputs."));
+});
+
+test("offer review and lock validation reach the wallet without exposing coordinator data",async t=>{
+  const f=await tradeCryptoFixture("seller");
+  const prior={...walletNetwork};
+  Object.assign(walletNetwork,{arbiter:f.data.arbiter,signer:"02"+f.data.operator,offerPolicy:undefined});
+  const session=tradeSession({keys:f.buyer,connection:{wallet:{}},journal:{operations:new Map()},standing:{},
+    progress(){},reservationsKnown:()=>true} as unknown as Parameters<typeof tradeSession>[0]);
+  t.after(()=>{session.close();Object.assign(walletNetwork,prior);f.close();});
+  const rate={...f.data.rate,as_of:new Date().toISOString()};
+  rate.signature=hex(await f.arbiter.signMessage(sha256(rateBytes(rate))));
+  const appearance="ab".repeat(32);
+  const terms={role:"seller" as const,principal:"100000",minimum:"100000",fiat:"10000",minimumFiat:"10000",
+    currency:"USD",paymentOptions:f.data.paymentOptions,publicDuration:86400,appearance,rate,reserve:f.data.reserve,fundingWindow:10800};
+  await assert.rejects(session.start(terms),visibleValidation("Refresh the market settings before creating an offer."));
+  walletNetwork.offerPolicy=labOfferPolicy;
+  for(const [patch,message] of [
+    [{fiat:"1000000001"},"The amount exceeds the current limit."],
+    [{premiumBps:5500},"Enter a premium from −10% to 50%."],
+    [{contractDescription:"x".repeat(1001)},"Enter a contract description of up to 1,000 characters."],
+    [{fundingWindow:1},"Choose a supported maker funding window."],
+    [{autoPairSellerMaxSats:"1"},"Automatic funding needs a fixed offer and its exact sale limit."],
+    [{appearance:""},"Choose a valid fresh trade persona."],
+  ] as const)await assert.rejects(session.start({...terms,...patch}),visibleValidation(message));
+
+  const trade={...f.trade,state:"listed" as const,details:JSON.stringify({...f.data,
+    contractDescription:"private instructions",makerConsent:{signature:"changed instructions"}})};
+  const match={trade,action:"match" as const,appearance,rate};
+  await assert.rejects(session.action(match),visibleValidation("Choose one of this offer’s payment methods."));
+  await assert.rejects(session.action({...match,paymentMethod:"ach"}),
+    visibleValidation("Read and accept the maker’s instructions before locking funds."));
+  walletNetwork.signer="02"+"00".repeat(32);
+  await assert.rejects(session.action(match),visibleValidation("Ark changed its signing key. Choose a new offer."));
+});
 
 test("draft expiry retires only a definitively refused funding reservation, never a publication",async()=>{
   const keys=deriveKeys(newPhrase());
@@ -156,13 +215,13 @@ test("foreground retry with the exact signed take rejects an invalid receipt and
  const signed={command,signature:"saved signature"};
  const saved:SavedCommand={id:command.command_id,signed,status:"pending"};
  const trade={id,revision:"3",taker:actor,details:JSON.stringify({directFunding:{fundingWindow:7200},takerConsent:signed})} as Trade;
- let available=false;
+ let decision:unknown={state:"prepared"};
  const calls:string[]=[];
  const channel=serviceUnit(async(operation,options)=>{
   calls.push(operation);
   assert.equal(operation,"take");
   assert.deepEqual(JSON.parse(options.body as string),{phase:"status",signed});
-  return available?Response.json({state:"matched",receipt:{command_id:"wrong",trade}}):Response.json({state:"prepared"});
+  return Response.json(decision);
  });
  channel.grant=async()=>{};
  const journal={operations:new Map(),saved:async()=>undefined};
@@ -174,12 +233,18 @@ test("foreground retry with the exact signed take rejects an invalid receipt and
   assert.equal(await status(),"pending");
   const differentConsent={...signed,signature:"another signature"};
   const differentTrade={...trade,details:JSON.stringify({...details(trade),takerConsent:differentConsent})};
-  await assert.rejects(session.action({trade:differentTrade,action:"match"}),/Recover the exact take submission/);
+  await assert.rejects(session.action({trade:differentTrade,action:"match"}),visibleValidation("Recover the exact take submission before continuing."));
   assert.equal(await status(),"pending");
-  available=true;
+  decision={state:"private coordinator detail"};
+  await assert.rejects(session.action({trade,action:"match"}),
+    visibleValidation("The coordinator returned an unknown decision for this offer. Check the trade before continuing."));
+  decision={state:"matched"};
+  await assert.rejects(session.action({trade,action:"match"}),
+    visibleValidation("The coordinator hasn’t provided the receipt for this match. Check the trade before continuing."));
+  decision={state:"matched",receipt:{command_id:"wrong",trade}};
   await assert.rejects(session.action({trade:trade,action:"match"}));
   assert.equal(await status(),"pending");
-  assert.deepEqual(calls,["take","take","take"]);
+  assert.deepEqual(calls,["take","take","take","take","take"]);
  }finally{session.close();}
 });
 
@@ -198,8 +263,8 @@ test(`an unreadable pending Match blocks both acceptance and sync for its own of
  } as unknown as Parameters<typeof tradeSession>[0]);
  t.after(()=>{session.close();keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);});
  for(const action of ["match","sync"] as const)
-  await assert.rejects(session.action({trade,action}),/Recover the exact take submission/);
- await assert.rejects(pendingTakeFor(id,actor,{operation:"01".repeat(32)}),/Recover the exact take submission/);
+  await assert.rejects(session.action({trade,action}),visibleValidation("Recover the exact take submission before continuing."));
+ await assert.rejects(pendingTakeFor(id,actor,{operation:"01".repeat(32)}),visibleValidation("Recover the exact take submission before continuing."));
  assert.deepEqual(calls,[]);
  assert.equal(operations.size,0);
  assert.deepEqual((await all<SavedCommand>("commands")).filter(row=>row.signed.command.trade_id===id),[pending]);
@@ -234,7 +299,9 @@ test("a saved review and unreadable Matches for other actors or offers leave a f
   await writeCommand({id:tradeCommandSlot(row),signed:{command:row,signature:"original"},status:"pending"},()=>{});
  const session=tradeSession({keys,connection:{wallet:{}},journal:{operations:new Map()},standing:{},progress(){}} as unknown as Parameters<typeof tradeSession>[0]);
  t.after(()=>{session.close();keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);});
- await assert.rejects(session.action({trade,action:"match"}),/Choose a valid fresh trade persona/);
+ await assert.rejects(session.action({trade,action:"match"}),visibleValidation("Choose a valid fresh trade persona."));
+ await assert.rejects(session.action({trade,action:"match",appearance:"ab".repeat(32)}),
+   visibleValidation("Review the current exchange rate before accepting."));
 });
 
 test("background and foreground resume the original Take through financial admission",async(t)=>{
@@ -1589,7 +1656,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
     assert.ok(stages.every(row=>row.funding&&row.intent==="secure"&&row.stage===tradeProgressText.secure));
     assert.deepEqual(details(secured).locks,pairedLocks);
     assert.equal(details(secured).makerBondPaired,true);
-    await assert.rejects(session.action({trade:secured,action:"lock"}),/does not need seller funding/);
+    await assert.rejects(session.action({trade:secured,action:"lock"}),visibleValidation("This trade does not need seller funding."));
     assert.equal(tradePayoutCalls,1);
     assert.equal(completeCalls,0);
     assert.ok(completion);

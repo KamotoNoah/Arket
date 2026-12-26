@@ -3,7 +3,7 @@ import {measured,retainServiceAttempt} from "./recovery-store";
 import {coordinator,digest,ServiceError} from "../service";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import type { components } from "../api.gen";
-import { COORDINATOR, NETWORK, hex } from "../protocol";
+import { TradeValidationError, COORDINATOR, NETWORK, hex } from "../protocol";
 import type { WalletKeys } from "./keys";
 import { recoveryDigest } from "./recovery";
 import type {FinancialJournal,SubmitRecord} from "./financial";
@@ -301,7 +301,7 @@ export class WriterSession {
     // One request performs the current-fence check and SDK call under the same
     // coordinator lock. A delayed reply or metadata receipt grants no authority.
     const {scope}=this.options;
-    if(!scope||!bundle)throw new Error("Save the exact trade phase and bind its authority before dispatch.");
+    if(!scope||!bundle)throw new TradeValidationError("Save the exact trade phase and bind its authority before dispatch.");
     const payload=JSON.stringify(request),requestDigest=digest(payload);
     const recovery=coordinatorRecovery(this.keys,scope.authority,{trade_id:scope.trade_id,generation:scope.generation,
       operation_id:operationID,phase,request_digest:requestDigest},bundle);

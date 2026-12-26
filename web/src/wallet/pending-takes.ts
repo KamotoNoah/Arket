@@ -1,3 +1,4 @@
+import {TradeValidationError} from "../protocol";
 import type {Payout} from "../trade/model";
 import {pendingCommands} from "../trade/storage";
 import type {SavedCommand} from "./trade-runtime";
@@ -31,7 +32,7 @@ export function discoverMatch(saved:SavedCommand){
 
 export function savedTake(saved:SavedCommand){
   const match=inspect(saved);
-  if(match==="unreadable")throw new Error("Recover the exact take submission before continuing.");
+  if(match==="unreadable")throw new TradeValidationError("Recover the exact take submission before continuing.");
   if(match!=="review")return match;
 }
 
@@ -56,6 +57,6 @@ export async function pendingTakeFor(trade:string,actor:string,request:"match"|"
     // Reload the other pending commands after resumption for receipt lookup.
     if(request==="sync")remaining.push(saved.id);
   }
-  if(!take&&blocked)throw new Error("Recover the exact take submission before continuing.");
+  if(!take&&blocked)throw new TradeValidationError("Recover the exact take submission before continuing.");
   return {take,remaining};
 }

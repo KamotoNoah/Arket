@@ -1,3 +1,4 @@
+import {TradeValidationError} from "../protocol";
 import {getSwapLockedOutpoints,type AssetSwapRepository} from "@arkade-os/swap/repositories/indexedDB";
 import {hasPendingBatchInput,type BatchRegistration,type BatchRegistrationRepository,type Outpoint} from "@arkade-os/sdk";
 import {parseSubmit, type PendingTx} from "./psbt";
@@ -87,11 +88,11 @@ export class InputExclusions {
 
   private checkRetained(points:Outpoint[],exceptFinancial?:string){
     if(overlaps(points,this.retained(exceptFinancial)))
-      throw new Error("These funds belong to another saved operation. No new payment was sent.");
+      throw new TradeValidationError("These funds belong to another saved operation. No new payment was sent.");
   }
 
   async ordinaryCoins<T extends Outpoint>(coins:T[],repository:BatchRegistrationRepository|undefined){
-    if(!repository)throw new Error("SDK intent storage is unavailable.");
+    if(!repository)throw new TradeValidationError("SDK intent storage is unavailable.");
     const blocked=new Set((await repository.getLockedVtxoOutpoints()).map(key));
     return coins.filter(coin=>!blocked.has(key(coin)));
   }
@@ -120,6 +121,6 @@ export async function checkRegistration(repository:SharedIntents<BatchRegistrati
 // The SDK deliberately treats exclusion-read failures as best effort. Effects
 // must recheck the exact native settlement locks, including after a queue wait.
 export async function assertSdkOutpointsUnlocked(points:Outpoint[],repository:BatchRegistrationRepository|undefined){
-  if(!repository)throw new Error("SDK intent storage is unavailable.");
+  if(!repository)throw new TradeValidationError("SDK intent storage is unavailable.");
   if(await hasPendingBatchInput(repository,points))throw new FinancialPending("These inputs are reserved by a saved SDK settlement. No new effect was sent.");
 }

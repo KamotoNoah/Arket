@@ -1,3 +1,4 @@
+import {TradeValidationError} from "../protocol";
 import type {TradeDetails} from "../trade/model";
 import {makerBondMaturity} from "../trade/lifecycle";
 import {coverageWindow,paymentWindowPolicy,selectedPayment} from "../trade/payment-timing";
@@ -26,10 +27,10 @@ export function contributionCoverage(
   terms:TradeDetails, fixed:number, action:"publish"|"take"|"lock", amount:number,
   policy:OfferTimingPolicy|undefined,
 ) {
-  if(fixed<=0||terms.paymentOptions?.[0]?.seconds!==fixed)throw new Error("The trade payment window could not be verified.");
+  if(fixed<=0||terms.paymentOptions?.[0]?.seconds!==fixed)throw new TradeValidationError("The trade payment window could not be verified.");
   if(!makerBondMaturity(terms)||action==="lock"&&(!Number.isSafeInteger(terms.fundingDeadline)||
     terms.fundingDeadline!==terms.matchedAt!+terms.directFunding.fundingWindow))
-    throw new Error("The signed funding deadline could not be verified.");
+    throw new TradeValidationError("The signed funding deadline could not be verified.");
   // Seller pairing spends the publication output at input zero.
   const limit=action==="lock"?MAX_ARK_INPUTS-1:MAX_ARK_INPUTS;
   const options=action==="publish"?terms.paymentOptions:[selectedPayment(terms)];

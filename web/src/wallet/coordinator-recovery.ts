@@ -2,7 +2,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import {verifyActorMessage,verifyAuthorityMessage} from "../trade/signatures";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type { components } from "../api.gen";
-import { COORDINATOR, NETWORK, hex } from "../protocol";
+import { COORDINATOR, NETWORK, TradeValidationError, hex } from "../protocol";
 import { signTrade, tradeActor, type WalletKeys } from "./keys";
 import { recoveryDigest, decodeRecovery, recoveryBundle, reservesWalletInputs, type RecoveryBundle, type RecoveryHead } from "./recovery";
 import {takeAccountBinding,verifiedTraderCommandBytes,tradeCommandSlot,type SignedTradeCommand} from "../trade/model";
@@ -63,7 +63,7 @@ export const coordinatorRecoveryBytes = (record: CoordinatorRecovery) => encode(
 
 function payloadDigest(payload:string){
   const bytes=encode(payload);
-  if(bytes.length>256*1024) throw new Error("Trade recovery exceeds the essential-record limit.");
+  if(bytes.length>256*1024) throw new TradeValidationError("Trade recovery exceeds the essential-record limit.");
   return hex(sha256(bytes));
 }
 
@@ -89,7 +89,7 @@ export function coordinatorRecovery(keys: WalletKeys, authority: string,
 export function verifyCoordinatorReceipt(record: CoordinatorRecovery, signature: string | null) {
   const message = coordinatorRecoveryBytes(record);
   if (!signature || !verifyAuthorityMessage(record.authority, signature, message))
-    throw new Error("The platform's exact recovery-storage receipt is missing or invalid. Retain the saved operation.");
+    throw new TradeValidationError("The platform's exact recovery-storage receipt is missing or invalid. Retain the saved operation.");
   return message;
 }
 
