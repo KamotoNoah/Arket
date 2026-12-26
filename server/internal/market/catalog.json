@@ -804,6 +804,150 @@
       "asset": "paxum"
     },
     {
+      "id": "amazon-giftcard",
+      "name": "Amazon Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-ae",
+      "name": "Amazon AE Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-au",
+      "name": "Amazon AU Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-ca",
+      "name": "Amazon CA Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-cn",
+      "name": "Amazon CN Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-de",
+      "name": "Amazon DE Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-es",
+      "name": "Amazon ES Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-fr",
+      "name": "Amazon FR Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-in",
+      "name": "Amazon IN Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-it",
+      "name": "Amazon IT Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-jp",
+      "name": "Amazon JP Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-mx",
+      "name": "Amazon MX Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-nl",
+      "name": "Amazon NL Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-pl",
+      "name": "Amazon PL Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-sa",
+      "name": "Amazon SA Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-se",
+      "name": "Amazon SE Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-sg",
+      "name": "Amazon SG Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-tr",
+      "name": "Amazon TR Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-uk",
+      "name": "Amazon UK Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "amazon-giftcard-us",
+      "name": "Amazon USA Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "doordash-giftcard-us",
+      "name": "DoorDash USA Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "ebay-giftcard",
+      "name": "eBay Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "google-play-gift-code",
+      "name": "Google Play Gift Code",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
+      "id": "ozon-giftcard",
+      "name": "Ozon Gift Card",
+      "class": "standard",
+      "asset": "gift"
+    },
+    {
       "id": "custom",
       "name": "Custom",
       "class": "standard",

@@ -12,8 +12,18 @@ function sellerPayout(trade:Trade,d?:TradeDetails){
     (d??readTradeDetails(trade)).outcome==="refund";
 }
 
-export function syncOwner(trade:Trade,role:Role,payout=sellerPayout(trade)){
-  return trade.state==="matched" || payout && role==="seller" ? "worker" : "room";
+// After a lost reply the maker may unlock on a different screen. Only an
+// already approved, exact Ark payout can resume here. Batch returns and
+// timelocked expiry returns keep their own progress paths.
+function makerWithdrawal(trade:Trade,d?:TradeDetails){
+  if(trade.state!=="withdrawing"||trade.taker||!trade.details)return false;
+  const terms=d??readTradeDetails(trade),command=terms.releaseConsent?.command;
+  return terms.outcome==="withdrawal" && !terms.expiryReturn && !!terms.released &&
+    command?.action==="withdraw" && command.actor===trade.maker;
+}
+
+export function syncOwner(trade:Trade,role:Role,payout=sellerPayout(trade),withdrawal=makerWithdrawal(trade)){
+  return trade.state==="matched" || payout && role==="seller" || withdrawal && role===trade.maker_role ? "worker" : "room";
 }
 
 // An early return can finish one participant's trade while the other waits.
@@ -37,8 +47,9 @@ export function followUpFor(trade:Trade,role?:Role){
   const renew=needsEscrowRenewal(trade,d);
   const replace=needsRenewedPayout(trade,d);
   const payout=sellerPayout(trade,d);
+  const withdrawal=makerWithdrawal(trade,d);
   let action:"sync"|"renew_escrow"|undefined;
-  if(role && syncOwner(trade,role,payout)==="worker")action="sync";
+  if(role && syncOwner(trade,role,payout,withdrawal)==="worker")action="sync";
   else if(role && (renew || replace && role==="buyer"))action="renew_escrow";
 
   // Give the maker a chance to complete pairing before the taker tries.
@@ -49,7 +60,7 @@ export function followUpFor(trade:Trade,role?:Role){
 
   // Keep one transition past active work to reconcile its last receipt
   // and remove obsolete timers. A buyer checks receipts during settlement.
-  const track=trade.state==="matched" || payout || !!watch || renew || replace;
+  const track=trade.state==="matched" || payout || withdrawal || !!watch || renew || replace;
   const notify=track || trade.state==="adjudicating" || !!d && !!retentionFor(trade,d);
   return {action,watch,retryAt,track,notify,start:!!action || payout};
 }

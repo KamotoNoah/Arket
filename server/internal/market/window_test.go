@@ -364,7 +364,7 @@ func TestChatUsesSignedOptionAndVerifiedReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	window := int(MinWindow)
-	trade := wire.Trade{Id: "trade", State: "funded", TradeWindow: &window}
+	trade := wire.Trade{Id: "trade", Maker: "maker", MakerRole: "buyer", State: "funded", TradeWindow: &window}
 	d := TradeDetails{Reserve: EscrowReserve, Arbiter: authority.PublicKey, Generation: "generation", PaymentMethod: "wise", MatchedAt: readyAt - 60,
 		PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: MinWindow, ChatSeconds: 3600}},
 		LatestMatchAt:  readyAt + 3600, PaymentReadyAt: readyAt, Deadline: readyAt + MinWindow, DirectFunding: wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}}
@@ -378,7 +378,7 @@ func TestChatUsesSignedOptionAndVerifiedReadiness(t *testing.T) {
 	}
 	d.MatchProof, d.TimingProof = &match, &timing
 	checkChat := func(at int64) bool {
-		return CheckLockedTrade(trade, trade, d, wire.TradeCommand{Action: "chat"}, true, at).Code == ""
+		return CheckLockedTrade(trade, trade, d, wire.TradeCommand{Action: "chat", Actor: trade.Maker}, true, at).Code == ""
 	}
 	if !checkChat(readyAt+3599) || checkChat(readyAt+3600) {
 		t.Fatal("chat must close at the independent deadline")

@@ -236,8 +236,7 @@ function prepare(retryPaused=false): Promise<void> {
   const restoreFailed=(error:unknown)=>{
     if(!current()||!state.marketRecoveryRequired)return;
         const issue=error instanceof RecoveryFailure?error.issue:{kind:"invalid" as const};
-        const message=issue.kind==="check_failed"||issue.kind==="bitcoin_unavailable"?recoveryMessage(issue):issue.kind==="unavailable"
-          ?"Arket could not restore saved trades because a backup service is unavailable. Try again when it reconnects."
+        const message=issue.kind==="check_failed"||issue.kind==="bitcoin_unavailable"||issue.kind==="unavailable"?recoveryMessage(issue)
           :issue.kind==="incomplete"
             ?"Account history couldn't be verified. Use your original recovery services or a device with saved records."
             :issue.kind==="unresolved"
@@ -381,7 +380,7 @@ function start(): Worker {
     if(event.data.display){call.display?.(event.data.display);return;}
     calls.delete(event.data.id);
     if (event.data.error) call.reject(event.data.storageIssue?new WalletStorageError(event.data.storageIssue):event.data.publishIssue?new PublishRefusal(event.data.publishIssue,event.data.error):event.data.recoveryIssue
-      ?new RecoveryFailure(event.data.recoveryIssue.kind,undefined,event.data.recoveryIssue.service?`wss://${event.data.recoveryIssue.service}`:undefined)
+      ?new RecoveryFailure(event.data.recoveryIssue)
       :event.data.pending==="wallet"?new WalletPaymentPending(event.data.error)
       :event.data.pending==="busy"?new FinancialBusy(event.data.error):event.data.pending==="effect"?new FinancialPending(event.data.error):new Error(event.data.error));
     else {
@@ -545,8 +544,7 @@ export const wallet = {
     const opening=prepare(),active=preparing;
     await (active&&active.session===session?active.admission:opening);
     if(!current()||!state.connected)throw new Error("Connect your wallet before preparing a trade.");
-    if(state.marketRecoveryRequired)throw new RecoveryFailure(state.preparation?.issue?.kind??"incomplete",undefined,
-      state.preparation?.issue?.service?`wss://${state.preparation.issue.service}`:undefined);
+    if(state.marketRecoveryRequired)throw new RecoveryFailure(state.preparation?.issue??"incomplete");
   },
   async prepareTrade(trade?:import("../protocol").Trade){
     const instance=worker,session=state.sessionActor;await wallet.prepareMarketplace();

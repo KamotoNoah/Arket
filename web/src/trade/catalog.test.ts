@@ -12,6 +12,7 @@ import {
 } from "./catalog";
 import {freshRate,rateBytes,takeRateUsable,verifyRate} from "./rates";
 import {selectedPayment} from "./payment-timing";
+import {matchesPaymentFilter,paymentPolicyID} from "./payment-id";
 import {walletErrorMessage} from "../wallet/command-admission";
 import {hex} from "../protocol";
 import {makerPenalty,selectTradeAmount,details,checkpointTrade,validateTradePolicy,verifyTradeConsent,matchProofBytes,tradeCommandPayload} from "./model";
@@ -150,9 +151,23 @@ test("acceptance refuses a repriced seller payout below dust before funding",asy
  }finally{f.close();}
 });
 
+test("gift cards keep their own terms and only the broad Amazon filter groups regions",()=>{
+ const amazon=["","ae","au","ca","cn","de","es","fr","in","it","jp","mx","nl","pl","sa","se","sg","tr","uk","us"]
+   .map(region=>region?"amazon-giftcard-"+region:"amazon-giftcard");
+ const cards=[...amazon,"doordash-giftcard-us","ebay-giftcard","google-play-gift-code","ozon-giftcard"];
+ assert.deepEqual(paymentMethods.filter(m=>m.asset==="gift").map(m=>m.id).sort(),cards.sort());
+ for(const id of cards){
+  assert.ok(validPaymentMethods([id]));
+  assert.equal(paymentPolicyID(id),id);
+  assert.equal(matchesPaymentFilter(id,"amazon-giftcard"),amazon.includes(id));
+  assert.equal(matchesPaymentFilter(id,"amazon-giftcard-uk"),id==="amazon-giftcard-uk");
+ }
+ assert.ok(!matchesPaymentFilter("custom:Amazon Gift Card","amazon-giftcard"));
+});
+
 test("the catalog packages only local vector artwork for every currency and payment method",()=>{
- assert.equal(paymentMethods.length,66);
- assert.equal(new Set(paymentMethods.map(method=>method.id)).size,66);
+ assert.equal(paymentMethods.length,90);
+ assert.equal(new Set(paymentMethods.map(method=>method.id)).size,paymentMethods.length);
  for(const method of paymentMethods){
   assert.ok(method.class.trim(),"payment method class is required for stable styling");
  }
@@ -184,7 +199,7 @@ test("each dedicated payment icon has one source and a matching checksum",()=>{
  const assets=new URL("../../public/assets/payment-methods/",import.meta.url);
  type Source={asset:string;sha256:string;id:string;source:string};
  const {sources}=JSON.parse(readFileSync(new URL("sources.json",assets),"utf8")) as {sources:Source[]};
- // SEPA and SEPA Instant share one logo. Flags live in the currency directory.
+ // Gift cards and SEPA each share an icon. Flags live in the currency directory.
  const dedicated=paymentMethods.flatMap(m=>typeof m.asset==="string"?[m.asset+".svg"]:[]);
  assert.deepEqual(sources.map(s=>s.asset).sort(),[...new Set(dedicated)].sort());
  for(const record of sources){

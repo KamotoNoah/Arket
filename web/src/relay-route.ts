@@ -58,18 +58,25 @@ export class WalletRelayPool extends AbstractSimplePool {
       options = { ...options, connectionTimeout: Math.max(options?.connectionTimeout ?? 0, 20000) };
     }
 
-    // nostr-tools 2.24.1 drops a timed-out relay without closing its socket.
-    // Close the original attempt once, even if callers shared the handshake.
+    const existing = this.relays.get(address);
     const attempt = super.ensureRelay(address, options);
     const pending = this.relays.get(address);
+    if (pending && pending !== existing) {
+      // nostr-tools 2.24.1 can arm idle cleanup while unwinding a dead
+      // subscription. A stale close must never evict a replacement socket.
+      pending.onclose = () => {
+        pending.idleTimeout = 0;
+        if (this.relays.get(address) === pending) this.relays.delete(address);
+      };
+    }
     try {
       const relay = await attempt;
       if (onion || pinnedOnion) relay.publishTimeout = onionRelayRoundTrip;
       return relay;
     } catch (error) {
+      // The library drops a timed-out connection without closing its socket.
       if (pending && !this.retired.has(pending)) {
         this.retired.add(pending);
-        pending.onclose = null; // A newer connection may own the pool entry.
         pending.close();
       }
       throw error;

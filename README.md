@@ -45,7 +45,7 @@ When you post or take an offer, Arket sends a signed, encrypted request through 
 
 [Trade chat is end-to-end encrypted](web/src/help/guides/how/nostr.md). The coordinator delivers your messages but can’t read your payment details. Either trader can share the conversation with the arbitrator in a dispute.
 
-Arket sees the sender and time of each message. It can link overlapping trades and identities used in the same session. A bank transfer may reveal your real name.
+Arket sees the sender and time of each message. A bank transfer may reveal your real name.
 
 ## From escrow straight to your wallet
 

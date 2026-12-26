@@ -1,4 +1,4 @@
-import { WalletStorageError, FinancialBusy, FinancialPending, RecoveryFailure, WalletPaymentPending, PublishRefusal, WalletRefusal, type WalletCommand, type WalletReply, type WalletState } from "./types";
+import { WalletStorageError, FinancialBusy, FinancialPending, RecoveryFailure, recoveryMessage, WalletPaymentPending, PublishRefusal, WalletRefusal, type WalletCommand, type WalletReply, type WalletState } from "./types";
 import {PaymentAmountError,TradeValidationError,type Trade} from "../protocol";
 import {ServiceError} from "../service-error";
 import {timings} from "./timings";
@@ -116,12 +116,13 @@ function serviceMessage({status,code,message}:ServiceError){
 }
 
 export function walletErrorMessage(error:unknown){
+  if(error instanceof RecoveryFailure)return recoveryMessage(error.issue);
   if(error instanceof ServiceError)return serviceMessage(error);
   if(error instanceof Error&&error.cause instanceof ServiceError)return serviceMessage(error.cause);
   const message=error instanceof Error?error.message:"";
   if((error as {code?:string})?.code==="standing_admission"||/\b(?:standings?|reputation)\b/i.test(message))
     return verificationFailed;
-  const safe=error instanceof WalletStorageError||error instanceof RecoveryFailure||error instanceof PaymentAmountError||error instanceof TradeValidationError||error instanceof FinancialPending||error instanceof WalletRefusal||
+  const safe=error instanceof WalletStorageError||error instanceof PaymentAmountError||error instanceof TradeValidationError||error instanceof FinancialPending||error instanceof WalletRefusal||
     (error as {code?:string})?.code==="standing_pending"||safeErrorPattern.test(message);
   return safe ? message : undefined;
 }

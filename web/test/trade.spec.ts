@@ -99,9 +99,9 @@ IDBObjectStore.prototype.put=function(value,...args){
   const graphs=new Promise<void>(resolve=>{releaseGraphs=resolve;});
   let allowPayout:(()=>void)|undefined;
   if(makerRole==="seller"&&outcome==="dispute"&&!paidRenewal){
-    const typing=new Promise<void>(resolve=>{allowPayout=resolve;});
+    const payoutGate=new Promise<void>(resolve=>{allowPayout=resolve;});
     f.serviceHook(async(request,phase)=>{
-      if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="payout")await typing;
+      if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="payout")await payoutGate;
     });
   }
   for(const context of [makerContext,takerContext]){
@@ -289,13 +289,11 @@ IDBObjectStore.prototype.put=function(value,...args){
       await expect(buyer.getByText("Unsent instructions",{exact:true})).toHaveCount(0);
     }
     const compose=seller.getByLabel("Message",{exact:true}),prefix="Payment instructions";
-    await compose.fill(allowPayout?prefix:instructions);
     if(allowPayout){
-      // The buyer's payout can arrive while the seller is typing instructions.
       await expect.poll(()=>f.serviceCalls.some(c=>c.operation==="command"&&c.action==="payout")).toBe(true);
       await expect(room).toHaveAttribute("data-trade-state","matched");
-      // The buyer's wallet is still blocked on payout authorization. Chat
-      // must reach the seller now without making payment available.
+      // The seller can read the buyer's question before payout approval,
+      // but cannot send payment instructions yet.
       const question="Can we confirm the payment details?";
       const input=buyer.getByLabel("Message",{exact:true});
       await input.fill(question);
@@ -303,14 +301,15 @@ IDBObjectStore.prototype.put=function(value,...args){
       await expect(input).toHaveValue("");
       await expect(input).toBeFocused();
       await expect(seller.getByText(question,{exact:true})).toBeVisible();
+      await expect(seller.getByRole("region",{name:"Chat",exact:true})).toContainText("Chat opens when the payment window starts.");
+      await expect(compose).toHaveCount(0);
       await expect(buyer.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
       expect((await f.trade(id)).state).toBe("matched");
       allowPayout();
       transport.beforeMessage=undefined;
     }
-    // The funding transition briefly disables Send while the wallet verifies
-    // chat access. Wait for the seller's new room before clicking it.
     await expect(seller.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
+    await compose.fill(allowPayout?prefix:instructions);
     if(allowPayout){
       await expect(compose).toBeFocused();
       await seller.keyboard.insertText(instructions.slice(prefix.length));

@@ -104,7 +104,17 @@ test("a delayed offer reply preserves navigation and an opened trade survives re
     expect(f.calls.submitArk).toBe(0);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("button",{name:"Open pending offer"})).toBeEnabled();
-    await navigate(page,"Market");await navigate(page,"Home");
+    await navigate(page,"Market");
+    const viewport=page.viewportSize()!;
+    await page.setViewportSize({width:320,height:720});
+    const pending=page.getByRole("button",{name:"Open pending offer",exact:true});
+    await expect(pending).toBeInViewport({ratio:1});
+    expect(await pending.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+    await pending.click();
+    await expect(saving.getByRole("button",{name:"Saving draft…"})).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await page.setViewportSize(viewport);
+    await navigate(page,"Home");
     release();stop();
     await expect.poll(()=>cachedTradesSaved(page)).toBe(true);
     const navigation=page.getByRole("navigation",{name:"Main navigation"});

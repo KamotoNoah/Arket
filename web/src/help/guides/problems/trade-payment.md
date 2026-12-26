@@ -52,7 +52,7 @@ If nobody paid or you disagree about the payment, open **More trade options** or
 
 ## I’m waiting for maker approval
 
-The person who posted the offer needs to [secure the trade](../start/first-trade.md#secure-the-trade). Their clock starts at the match. Both traders can read chat. Sellers can write once Arket verifies the Bitcoin for sale.
+The person who posted the offer needs to [secure the trade](../start/first-trade.md#secure-the-trade). Their clock starts at the match. Both traders can read chat right away. The buyer can send messages immediately. The seller can reply once the payment window opens.
 
 If you’re buying, keep Arket unlocked so it can verify escrow and sign the payout. Wait until **I’ve sent** is enabled to pay.
 

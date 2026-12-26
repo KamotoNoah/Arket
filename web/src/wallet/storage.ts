@@ -232,6 +232,13 @@ export function automaticSaleFunding(keys:WalletKeys,enabled?:boolean,current=()
     enabled===undefined?undefined:{replace:()=>enabled===true},current);
 }
 
+// The only persistent hint for Lightning Receive. The address, token and
+// provider response never belong in this setting.
+export function usedLightningReceiver(keys:WalletKeys,current:()=>void,remember=false){
+  return encryptedSetting<boolean>(keys,"settings:used-lightning-receiver",false,value=>value===true,
+    remember?{replace:()=>true}:undefined,current);
+}
+
 export type TradeUpdateRead = { baseline?:string; trades:Record<string,string> };
 export type TradeUpdateMark = { baseline:string } | { trade:string; through:string };
 const validSequence=(value:unknown):value is string=>typeof value==="string"&&/^\d{1,19}$/.test(value);

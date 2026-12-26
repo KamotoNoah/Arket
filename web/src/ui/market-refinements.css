@@ -62,59 +62,96 @@
 }
 
 .trade-page-title .button > span { display: inline-flex; gap: 6px; align-items: center; }
-.trade-page-title[data-market] {
-  display: grid;
-  gap: 14px;
-  margin: 0;
-  grid-template-columns: minmax(0, 1fr);
-}
+.trade-page-title[data-market] { margin: 0; gap: var(--s3); }
 .trade-page-title[data-market] h1 { font-size: clamp(1.375rem, 3.5vw, 1.9rem); }
 .trade-page-title[data-market] .button {
+  --label: clamp(145px, 42vw, 180px);
+  --side: clamp(72px, 22.5vw, 100px);
   position: relative;
   isolation: isolate;
-  overflow: hidden;
-  background: var(--surface);
-  color: var(--text);
-  min-height: clamp(108px, 15dvh, 153px);
-  padding-inline: 5%;
-  display: grid;
-  justify-content: start;
-  justify-items: start;
-  align-content: center;
-  gap: 4px;
-  text-align: start;
-  white-space: normal;
+  width: min(100%, calc(var(--label) + 2 * var(--side)));
+  min-height: clamp(74px, 19vw, 90px);
+  background: transparent;
   border: 0;
-  border-radius: var(--r3);
-  font-size: clamp(1.125rem, 2.2vw, 1.55rem);
-  letter-spacing: -.01em;
+  padding: 0;
+  white-space: normal;
+  font-size: clamp(.9375rem, 3.95vw, 1.0625rem);
 }
-.trade-page-title[data-market] .button:hover { background: var(--raised); }
-.trade-page-title[data-market] .button img {
-  position: absolute;
+.trade-page-title[data-market] .button:is(:hover,:active) { background: transparent; }
+.trade-page-title[data-market] .button span {
   z-index: -1;
-  right: 0;
-  width: 58%;
-  height: 100%;
-  object-fit: cover;
-  object-position: 50% 42%;
-  mask-image: linear-gradient(90deg,transparent,black 36%);
+  width: var(--label);
+  min-height: 46px;
+  padding: 0 12px;
+  justify-content: center;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px #615b54;
+  border-radius: var(--r1);
 }
-.trade-page-title[data-market] .button small {
-  color: var(--muted);
-  font-size: clamp(.875rem, 1.7vw, 1rem);
-  font-weight: 400;
-  max-width: 19ch;
-  text-wrap: balance;
+.trade-page-title[data-market] .button span svg { display: block; width: 16px; height: 16px; color: #edc78f; }
+.trade-page-title[data-market] .button:is(:hover,:focus-visible) span {
+  background: #313033;
+  box-shadow: inset 0 0 0 1px #95846e;
 }
-@media (max-width: 430px) {
-  .trade-page-title[data-market] .button img { width: 53%; }
-  .trade-page-title[data-market] .button span { max-width: 15ch; }
-  .trade-page-title[data-market] .button small { max-width: 15ch; }
+.trade-page-title[data-market] .button::before {
+  content: "";
+  position: absolute;
+  inset: -5px 0 -11px;
+  z-index: -3;
+  background: url("/assets/brand/cover.webp") center 88% / 100% auto no-repeat;
+  mask-image: radial-gradient(ellipse 53% 56% at 50% 68%, black 5%, #0006 53%, transparent 92%);
+  opacity: .48;
+}
+/* Keep the waterfront behind the label and let the traders reach over its edges. */
+.trade-page-title[data-market] .button > svg {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+  height: auto;
+  max-width: calc((100% - var(--label)) / 2 + 12px);
+  transform: translateY(-50%);
+  mask-composite: intersect;
+}
+.trade-page-title :is(.market-shop,.market-fox) { right: calc(50% + var(--label) / 2 - 12px); width: var(--side); }
+.trade-page-title :is(.market-port,.market-otter) { left: calc(50% + var(--label) / 2 - 12px); width: calc(var(--side) * .94); }
+.trade-page-title :is(.market-shop,.market-port) { z-index: -2; opacity: .44; }
+.market-shop {
+  top: calc(51% + var(--side) * .066);
+  mask-image: radial-gradient(ellipse 59% 34% at 59% 47%, black 27%, #000b 47%, #0002 77%, transparent 96%),
+    linear-gradient(90deg, transparent, #0007 15%, black 52%, black 85%, transparent);
+}
+.market-port {
+  top: calc(51% - var(--side) * .04);
+  mask-image: radial-gradient(ellipse 69% 35% at 35% 52%, black 19%, #000b 50%, #0003 77%, transparent 96%),
+    linear-gradient(90deg, transparent, black 24%, black 58%, transparent);
+}
+.market-fox {
+  top: calc(51% - var(--side) * .07);
+  mask-image: radial-gradient(ellipse 70% 66% at 69% 36%, black 45%, #000e 62%, #0005 82%, transparent),
+    linear-gradient(90deg, transparent, black 46%);
+}
+.market-otter {
+  top: calc(51% + var(--side) * .033);
+  mask-image: radial-gradient(ellipse 70% 69% at 26% 40%, black 44%, #000d 60%, #0003 84%, transparent),
+    linear-gradient(270deg, transparent, black 44%);
+}
+.market-otter circle { opacity: 0; }
+@media (max-width: 679px) {
+  .trade-page-title[data-market] { justify-content: center; }
+  .trade-page-title[data-market] h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (min-width: 680px) {
+  .trade-page-title[data-market] .button { max-width: 58%; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .trade-page-title[data-market] img { transition: scale .55s var(--ease); }
-  .trade-page-title[data-market] button:is(:hover,:focus-visible) img { scale: 1.04; }
+  .trade-page-title[data-market] .button span { transition: background .22s, box-shadow .24s; }
+  .trade-page-title[data-market] .button::before { transition: opacity .56s; }
+  .trade-page-title[data-market] .button:is(:hover,:focus-visible)::before { opacity: .8; }
+  .market-fox, .market-otter { transition: translate .5s var(--ease); }
+  .button:is(:hover,:focus-visible) .market-fox { translate: 2px -1px; }
+  .button:is(:hover,:focus-visible) .market-otter { translate: -2px -1px; }
+  .button:is(:hover,:focus-visible) .market-otter circle { animation: market-glint 1.2s ease-in-out; }
+  @keyframes market-glint { 42% { opacity: 1; } }
 }
 @container (min-width: 600px) {
   .market-book .market-row { min-height: clamp(64px, 8.1dvh, 84px); }

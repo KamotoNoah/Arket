@@ -1,4 +1,7 @@
+import {RecoveryFailure} from "./types";
+import {observeRecoveryChecks} from "./timings";
 import {test} from "node:test";
+import {setTimeout as sleep} from "node:timers/promises";
 import assert from "node:assert/strict";
 import {Subscription} from "nostr-tools/abstract-relay";
 import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
@@ -212,3 +215,150 @@ test("a fresh reader restores encrypted backups from stock and authenticated rel
    assert.ok(secondary.auths.every(auth=>auth.event.pubkey===getPublicKey(key)));
   }finally{reader.close();writer.close();key.fill(0);await secondary.close();}
  });
+
+test("a disconnected reader cannot evict its replacement on idle cleanup",{timeout:5000},async()=>{
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey();
+ const reader=new RecoveryReplicas([a.url,b.url],key);
+ try{
+  const first=await reader.pool.ensureRelay(a.url);
+  first.idleTimeout=50;
+  const closed=new Promise<void>(resolve=>first.subscribe([{kinds:[78]}],{onclose:()=>resolve(),eoseTimeout:100}));
+  a.disconnect();
+  await closed;
+  const current=await reader.pool.ensureRelay(a.url);
+  current.subscribe([{kinds:[78]}],{eoseTimeout:100});
+  await wait(100);
+  assert.ok(current.connected);
+  assert.ok(await reader.pool.ensureRelay(a.url)===current,"the active subscription still owns the pool entry");
+  assert.equal(a.connections,2);
+ }finally{reader.close();key.fill(0);await a.close();await b.close();}
+});
+
+for(const ordering of ["before","after"] as const)
+test("a challenge sent "+ordering+" the refusal replaces a completed AUTH on the same socket",async()=>{
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey();
+ const replicas=new RecoveryReplicas([a.url,b.url],key);
+ try{
+  b.requireAuth=true;
+  await replicas.restore();
+  b.rotateOnNextRead=ordering;
+  await replicas.restore();
+  await replicas.restore();
+  assert.equal(b.authAttempts,2);
+  assert.equal(b.connections,1);
+  assert.equal((await replicas.pool.ensureRelay(b.url)).ongoingOperations,0);
+ }finally{replicas.close();key.fill(0);await a.close();await b.close();}
+});
+
+test("an unanswered obsolete AUTH cannot close a socket authenticated by a newer challenge",async t=>{
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey();
+ const reader=new RecoveryReplicas([a.url,b.url],key);
+ let release!:()=>void;
+ const held=new Promise<void>(resolve=>{release=resolve;});
+ try{
+  b.requireAuth=true;
+  b.beforeAuth=async()=>{if(b.authAttempts===1)await held;};
+  const connection=await reader.pool.ensureRelay(b.url);
+  for(let i=0;i<100&&!connection["challenge"];i++)await sleep(5);
+  assert.ok(connection["challenge"]);
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const pending=reader.pool.authenticate(b.url,connection);
+  for(let i=0;i<100&&!b.authAttempts;i++)await sleep(5);
+  assert.equal(b.authAttempts,1);
+  b.rotateOnNextRead="before";
+  await reader.restore();
+  assert.equal(b.authAttempts,2);
+  const end=performance.now()+connection.publishTimeout+1;
+  t.mock.method(performance,"now",()=>end);
+  t.mock.timers.tick(connection.publishTimeout+1);
+  await pending;
+  assert.ok(connection.connected);
+  assert.equal(b.connections,1);
+ }finally{release();reader.close();key.fill(0);await a.close();await b.close();}
+});
+
+test("AUTH and replay have separate deadlines and an obsolete end marker cannot satisfy the read",async t=>{
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey();
+ const reader=new RecoveryReplicas([a.url,b.url],key);
+ try{
+  b.requireAuth=true;
+  const event=recoveryBundle(key,{domain:"arket.recovery.v2",network:NETWORK,entity:"slow",revision:1,parent:null,payload:{}}).event;
+  b.publish(event);
+  await Promise.all(reader.relays.map(url=>reader.pool.ensureRelay(url)));
+  t.mock.timers.enable({apis:["setTimeout"]});
+  b.beforeAuth=async()=>{
+    for(let i=0;i<200&&(!a.eoses||a.activeSubscriptions);i++)await sleep(5);
+    t.mock.timers.tick(2900);
+  };
+  b.beforeRead=async()=>{t.mock.timers.tick(3500);};
+  // The first, already closed subscription emits its synthetic EOSE at 6s.
+  // Only b holds this record. An obsolete end marker would lose it.
+  assert.equal((await reader.readHead("slow"))?.event.id,event.id);
+  assert.equal(b.authAttempts,1);
+  assert.equal(b.reads.length,2);
+ }finally{reader.close();key.fill(0);await a.close();await b.close();}
+});
+
+test("a second AUTH refusal fails once and does not poison the next audit",async()=>{
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey();
+ const reader=new RecoveryReplicas([a.url,b.url],key);
+ const observations:unknown[]=[];
+ const stop=observeRecoveryChecks((_,check)=>observations.push(check));
+ try{
+  b.requireAuth=b.denyAuthenticatedRead=true;
+  b.authRequiredReason="auth-required: private relay detail";
+  await assert.rejects(reader.restore(),e=>e instanceof RecoveryFailure&&e.issue.reason==="auth-failed");
+  assert.deepEqual(observations,[{outcome:"auth-failed"}]);
+  assert.equal(b.authAttempts,1);assert.equal(b.reads.length,2);
+  b.denyAuthenticatedRead=false;
+  await reader.restore();
+  assert.equal(b.connections,2);assert.equal(b.authAttempts,2);
+ }finally{stop();reader.close();key.fill(0);await a.close();await b.close();}
+});
+
+test("a failed audit settles the other store's running repair before releasing the reader",async()=>{
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey();
+ const reader=new RecoveryReplicas([a.url,b.url],key);
+ let release!:()=>void;
+ const held=new Promise<void>(resolve=>{release=resolve;});
+ try{
+  const event=recoveryBundle(key,{domain:"arket.recovery.v2",network:NETWORK,entity:"held",revision:1,parent:null,payload:{}}).event;
+  a.beforeMessage=async frame=>{if(frame[0]==="EVENT")await held;};
+  b.rejectWrites=true;
+  let settled=false;
+  const failure=assert.rejects(reader.restore([event]).finally(()=>{settled=true;}),/acknowledge/);
+  for(let i=0;i<100&&!b.writes.length;i++)await wait(10);
+  assert.equal(b.writes.length,1);
+  await wait(20);
+  assert.equal(settled,false);
+  release();await failure;
+  assert.deepEqual(a.writes,[event.id]);
+  assert.equal(a.reads.length,2);
+ }finally{release();reader.close();key.fill(0);await a.close();await b.close();}
+});
+
+for(const mode of ["lost-ok","interrupted-read","absent","replacement","checkpoint","refused","persistent"] as const)
+test("audit repair and exact verification: "+mode,{timeout:10000},async()=>{
+ const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey();
+ const replicas=new RecoveryReplicas([a.url,b.url],key);
+ const record=recoveryBundle(key,{domain:"arket.recovery.v2",network:NETWORK,entity:"test",revision:1,parent:null,payload:{}}).event;
+ try{
+  a.publish(record);
+  if(mode==="interrupted-read")b.disconnectOnReadNumber=2;
+  else if(mode==="persistent")b.beforeMessage=async m=>{if(m[0]==="REQ"&&b.writes.length)b.disconnectOnRead=true;};
+  else if(mode==="refused")b.rejectWrites=true;
+  else b.loseAcks=b.disconnectOnLostAck=true;
+  b.hideRecords=mode==="absent";
+  const work=mode==="checkpoint"?replicas.checkpoint(record):replicas.restore([],undefined,mode==="replacement"?[a.url,b.url]:[]);
+  if(mode==="lost-ok"||mode==="interrupted-read"){
+   const heads=await work;
+   assert.equal(heads?.get("test")?.event.id,record.id);
+   assert.equal(b.reads.length,mode==="lost-ok"?2:3);
+  }else{
+   const expected=mode==="absent"?"incomplete":mode==="persistent"?"disconnected":mode==="refused"?"write-refused":"write-unacked";
+   await assert.rejects(work,e=>e instanceof RecoveryFailure&&(e.issue.reason===expected||e.issue.kind===expected));
+   if(mode==="persistent")assert.equal(b.reads.length,3);
+  }
+  assert.deepEqual(b.writes,[record.id]);
+ }finally{replicas.close();key.fill(0);await a.close();await b.close();}
+});

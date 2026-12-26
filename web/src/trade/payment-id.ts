@@ -25,5 +25,7 @@ export function paymentPolicyID(method: string) {
 }
 
 export function matchesPaymentFilter(method: string, filter: string) {
-  return !!filter && (method === filter || (filter === "custom" && !!customPaymentName(method)));
+  return !!filter && (method === filter ||
+    (filter === "amazon-giftcard" && method.startsWith("amazon-giftcard-")) ||
+    (filter === "custom" && !!customPaymentName(method)));
 }

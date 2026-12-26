@@ -4,7 +4,7 @@ Arket counts elapsed hours, including weekends and holidays. The examples below 
 
 ## 1. Timing policy
 
-The maker selects payment methods and reviews their durations. The taker chooses one method. The fastest offered category determines the maker’s funding choices. A match starts the funding clock. Both traders can read chat after matching. The buyer can write immediately, and the seller can write once Arket observes the Bitcoin for sale.
+The maker selects payment methods and reviews their durations. The taker chooses one method. The fastest offered category determines the maker’s funding choices. A match starts the funding clock. Both traders can read chat at match. The buyer can write immediately. The seller can reply once the payment window opens, even if they locked their Bitcoin earlier.
 
 | Payment method | Built-in payment window | What to check |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ At readiness the buyer authorizes one free renewal of both outputs. Each replace
 
 ## 5. Chat closure and follow-up
 
-At the signed chat deadline, [the room](../web/src/trade/TradeRoom.tsx) becomes read-only. A cancellation request leaves the existing clock running. The [store](../server/internal/store/trade.go) checks prior receipts before admitting a command under the trade lock. New messages at or after the deadline fail with `chat_closed`. Replaying an accepted message can retrieve its original receipt.
+At the signed chat deadline, [the room](../web/src/trade/TradeRoom.tsx) becomes read-only. A cancellation request preserves the previous state’s chat permissions and deadline. The [store](../server/internal/store/trade.go) checks prior receipts before admitting a command under the trade lock. New messages at or after the deadline fail with `chat_closed`. Replaying an accepted message can retrieve its original receipt.
 
 **Money already sent?** Report it even if chat has closed. The seller should release only after verifying full receipt. If the payment window has elapsed and no money has moved, review the options under **Resolve this trade** before starting a transfer. Expiry alone leaves the Bitcoin locked.
 

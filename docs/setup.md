@@ -506,7 +506,7 @@ file. If you omit the file, the coordinator uses the built-in defaults.
 
 ### Payment windows and maker deposits
 
-The coordinator must publish the listing limits, escrow reserve, payment windows and all three funding menus (`instant`, `regular` and `slow`). The fastest offered method determines the maker’s funding choices. Defaults are 2, 2½ or 3 hours for instant methods, and 2–8 whole hours for regular and slow methods. Preparing a take leaves the offer visible and available to others. The coordinator verifies funded contributions and confirms one match. Losing takers have signed returns covering their full contribution. The match starts funding and opens chat. Sellers can write once the sale amount is locked.
+The coordinator must publish the listing limits, escrow reserve, payment windows and all three funding menus (`instant`, `regular` and `slow`). The fastest offered method determines the maker’s funding choices. Defaults are 2, 2½ or 3 hours for instant methods, and 2–8 whole hours for regular and slow methods. Preparing a take leaves the offer visible and available to others. The coordinator verifies funded contributions and confirms one match. Losing takers have signed returns covering their full contribution. At match, both traders can read chat and the buyer can write. The seller can reply once the payment window opens.
 
 The seller locks the principal and deposit together. The buyer locks the other deposit. Once Arket verifies the buyer’s signed payout against both outputs, the payment window starts. A category’s `chat_hours` value of zero follows that payment deadline. A positive value sets a separate chat window from the same start. Both outputs must cover the longer window plus the reserve, 102 hours by default.
 

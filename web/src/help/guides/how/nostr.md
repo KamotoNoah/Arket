@@ -28,6 +28,6 @@ Suppose two buyers try to take Owl’s offer. Both might get a receipt from a re
 
 ## Can anyone see my past trades?
 
-Your partner can’t see your other trades. Arket can [link overlapping trades](../start/animal-names.md#can-arket-connect-my-trades) and personas used in the same session. Find your receipts in **Activity → Trade history**.
+Your partner can’t see your other trades. Find your receipts in **Activity → Trade history**.
 
 Your wallet encrypts its backup copies before sending them to relays. A backup relay can tell which copies belong together, but can’t read them. On a new device, your [service addresses](../wallet/backups.md) tell the wallet where to look and your recovery phrase gives it the key to read the copies.

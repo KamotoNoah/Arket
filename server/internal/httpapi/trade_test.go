@@ -596,6 +596,7 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 		t.Fatal("winning seller could also claim a separate return")
 	}
 	loser.call(t, "command", tradeSigned(loser, current, "paid", struct{}{}), 403, nil)
+	winner.call(t, "command", tradeSigned(winner, current, "chat", market.TradePayload{Cipher: strings.Repeat("b", 100), Commitment: strings.Repeat("22", 32)}), 409, nil)
 	maker.call(t, "command", tradeSigned(maker, current, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32)}), 200, nil)
 }
 
@@ -1020,6 +1021,8 @@ func TestMatchedCancellationReturnsOnlyObservedContributions(t *testing.T) {
 				if d.Payout != nil || d.CancellationState != "matched" || len(d.Locks) != market.EscrowLockCount || d.MakerBondPaired != paired {
 					t.Fatal("request invented a payout or contribution")
 				}
+				f.seller.call(t, "command", tradeSigned(f.seller, pending, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32)}), 409, nil)
+				f.buyer.call(t, "command", tradeSigned(f.buyer, pending, "chat", market.TradePayload{Cipher: strings.Repeat("b", 100), Commitment: strings.Repeat("22", 32)}), 200, nil)
 				f.seller.call(t, "command", tradeSigned(f.seller, pending, "refund", market.TradePayload{Payout: &f.refund}), 409, nil)
 				f.buyer.call(t, "command", tradeSigned(f.buyer, pending, "decline", market.TradePayload{}), 200, &receipt)
 				if receipt.Trade.State != "matched" {

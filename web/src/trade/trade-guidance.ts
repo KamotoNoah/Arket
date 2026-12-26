@@ -1,7 +1,7 @@
 import type {Trade} from "../protocol";
 import type {TradeDetails} from "./model";
 import type {fundingReviewState} from "./signing";
-import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,fullySecuredMatch,participantRole,rotationTarget,sellerFunded} from "./lifecycle";
+import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,fullySecuredMatch,participantRole,rotationTarget,sellerChatRestriction} from "./lifecycle";
 import {chatDeadline} from "./payment-timing";
 import {closedTrade} from "./view";
 
@@ -35,9 +35,10 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
   const chatClosesAt=chatDeadline(d);
   const frozen=trade.state==="disputed"||trade.state==="adjudicating";
   const readable=participant&&(matched||paying||trade.state==="cancelling"||frozen)&&!d.evidence?.[actor]&&!d.ruling;
+  const chatRestriction=readable&&!frozen&&role==="seller"?sellerChatRestriction(trade,d):undefined;
   const chat:ChatAccess|undefined=!readable?undefined:
     frozen?"frozen":
-    matched&&role==="seller"&&!sellerFunded(trade,d)?"locked":
+    chatRestriction?"locked":
     chatClosesAt&&now>=chatClosesAt*1000?"expired":"write";
 
   const missingReport=trade.state==="payment_sent"&&!d.paymentReport;
@@ -88,7 +89,7 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
     }
   }
 
-  return {role,closed,matched,chat,chatClosesAt,rotating,approvingPayment,primary,next:nextStep(),
+  return {role,closed,matched,chat,chatRestriction,chatClosesAt,rotating,approvingPayment,primary,next:nextStep(),
     paymentEnded,cancellationRequester,canCancel,cancelEarly,closure,timedOut,dispute,
     caseOpen,statementExpired,canSubmitStatement:caseOpen&&!d.evidence?.[actor]&&!statementExpired};
 }

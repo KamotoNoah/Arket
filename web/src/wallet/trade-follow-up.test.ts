@@ -8,6 +8,7 @@ import {writeCommand} from "../trade/storage";
 import {LAB_TIME,labFixture,labRate,type SceneID} from "../dev/trade-scenes";
 import {ownedTrades} from "../trade/owned-trades";
 import {participantRole} from "../trade/lifecycle";
+import {followUpFor,syncOwner} from "../trade/follow-up";
 import {FinancialBusy,PairingObservationPending,TradeFundsUnavailable} from "./types";
 import {failedTradeProgress,retainTradeFeedback,tradeFollowUp,tradeRetention} from "./trade-follow-up";
 
@@ -74,6 +75,35 @@ for(const [state,[prior,scene,check]] of Object.entries(reopenCases)){
     }
   });
 }
+
+test("only the maker resumes an approved listing withdrawal without a trade room",async()=>{
+  for(const maker of ["buyer","seller"] as const){
+    const other=maker==="buyer"?"seller":"buyer";
+    const approval={outcome:"withdrawal",released:{},releaseConsent:{command:{action:"withdraw",actor:"owner"}}};
+    const current={...trade("offer","4"),state:"withdrawing" as const,maker_role:maker,maker:"owner",details:JSON.stringify(approval)};
+    assert.equal(followUpFor(current).notify,true);
+    assert.equal(syncOwner(current,maker),"worker");
+    assert.equal(followUpFor(current,other).action,undefined);
+    for(const change of [{released:undefined},{expiryReturn:{}},{releaseConsent:undefined},
+      {releaseConsent:{command:{action:"withdraw",actor:"other"}}}]){
+      assert.equal(followUpFor({...current,details:JSON.stringify({...approval,...change})},maker).action,undefined);
+    }
+    for(const source of ["reply","unlock"]){
+      const queue:(()=>Promise<void>)[]=[],calls:Trade[]=[];
+      const worker=tradeFollowUp({busy:()=>false,role:()=>maker,enqueue:work=>queue.push(work),
+        failed:(_,error)=>{throw error;},sync:async t=>{calls.push(t);return t;}});
+      try{
+        if(source==="reply")worker.update(current,"withdraw");
+        else worker.observe(current);
+        worker.observe(current);
+        assert.equal(queue.length,1);
+        await queue.shift()!();
+        assert.deepEqual(calls,[current]);
+        assert.equal(queue.length,0);
+      }finally{worker.close();}
+    }
+  }
+});
 
 test("only authenticated details wake the buyer for an uncovered payout without a renewal deadline",async()=>{
   const locks=[0,1].map(vout=>({txid:"renewed",vout,role:vout?"taker_bond":"maker_bond",value:5000,script:"ab"}));

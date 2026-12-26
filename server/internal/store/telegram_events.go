@@ -125,7 +125,9 @@ func readTelegramOffer(t wire.Trade, now int64) (telegramOffer, bool) {
 func (o telegramOffer) matches(rule TelegramRule) bool {
 	if rule.Side != "either" && rule.Side != o.side ||
 		rule.Currency != "" && rule.Currency != o.currency ||
-		rule.Method != "" && !slices.Contains(o.methods, rule.Method) ||
+		rule.Method != "" && !slices.ContainsFunc(o.methods, func(id string) bool {
+			return id == rule.Method || rule.Method == "amazon-giftcard" && strings.HasPrefix(id, "amazon-giftcard-")
+		}) ||
 		rule.MinBps != nil && o.bps < *rule.MinBps ||
 		rule.MaxBps != nil && o.bps > *rule.MaxBps {
 		return false

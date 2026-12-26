@@ -24,6 +24,8 @@ From another **Ark** wallet on the same network, send directly to your Ark addre
 
 For **Lightning**, Arkade Money issues an invoice and delivers the funds to your Ark wallet. Share the reusable payment link (LNURL) or choose **Set an amount → Create Lightning invoice** under Lightning.
 
+Once Arket has prepared a reusable Lightning link on this device, it checks your registration in the background when you unlock your wallet. This helps the QR code open faster. Arkade Money can see when that check happens, even if you don’t open Receive.
+
 A receiving fee can leave you short of the deposit. Check **You receive in Ark** when a quote is available. Wait for the Ark funds to appear in your available balance before trading.
 
 For an **on-chain deposit**, choose **Bitcoin**. Keep Arket open after confirmation so it can convert the deposit to Ark. Only free conversions run automatically. Otherwise, **Review conversion** shows the fee and what you’ll receive.

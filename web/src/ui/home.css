@@ -78,9 +78,24 @@
   color: var(--muted);
   font-size: var(--type-size-label);
 }
-.balance-heading h1 { inline-size: 9em; font-size: 1rem; font-weight: 500; letter-spacing: 0; }
-.balance-heading .icon-button { color: inherit; }
-.balance-sync { display: flex; justify-content: center; flex: 0 0 36px; }
+.balance-heading { min-height: 44px; padding-inline-end: 44px; }
+.balance-heading h1 { font-size: 1rem; font-weight: 500; letter-spacing: 0; }
+.balance-visibility { position: absolute; top: 0; right: 0; }
+.home-balance .balance-heading .balance-visibility:hover {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text);
+}
+.balance-sync { display: flex; margin-inline-start: var(--s2); }
+.balance-sync svg { overflow: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .balance-sync { animation: ripple-appear .2s .3s backwards; }
+  .balance-sync path { animation: ripple 1.85s .3s linear infinite; }
+  .balance-sync path + path { animation-duration: 2.45s; animation-direction: reverse; }
+  @keyframes ripple-appear { from { opacity: 0; } }
+  /* One full wave per loop. */
+  @keyframes ripple { to { transform: translateX(-14px); } }
+}
 .balance-heading .icon-button svg { width: 17px; height: 17px; }
 .home-balance .amount-large {
   margin: 0;
@@ -185,6 +200,7 @@
     background: var(--surface);
   }
   .home-balance { position: static; isolation: auto; border-radius: inherit; padding: 0; min-height: auto; }
+  .balance-visibility { top: var(--s2); right: var(--s2); }
   .ark-water { border-radius: inherit; mask-image: linear-gradient(90deg, transparent 15%, black 66%); }
   .ark-water > div { width: min(100%, var(--height) * 3.1); mask-image: linear-gradient(90deg, transparent, black 44%); }
   .home-balance:not([data-long=true]) .amount-large { font-size: clamp(2.5rem, 6dvh, 3.625rem); }

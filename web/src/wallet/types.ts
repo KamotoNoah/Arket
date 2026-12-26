@@ -61,12 +61,24 @@ export class RenewalPaused extends Error {
   constructor(readonly reason:"provider"|"fee"|"recovery",message:string){super(message);}
 }
 
-export type RecoveryIssue = {kind:"check_failed"|"bitcoin_unavailable"|"unavailable"|"incomplete"|"invalid"|"unresolved"|"authority";service?:string};
+const recoveryReasons={
+  "connect-failed":"Arket couldn’t connect to the backup service. Check your connection and try again.",
+  "auth-failed":"The backup service couldn’t verify your wallet. Check the service address and try again.",
+  "write-unacked":"The backup service didn’t confirm the save. Check your backups again.",
+  "write-refused":"The backup service refused to save a record. Check the service in recovery settings.",
+  "read-timeout":"The backup service took too long to return your records. Try again.",
+  "read-refused":"The backup service refused to return your records. Check the service in recovery settings.",
+  disconnected:"The connection closed before the backup check finished. Try again.",
+  cooldown:"Arket is waiting before contacting the backup service again. Try again shortly.",
+  "no-reader":"Arket isn’t ready to read your backups. Check your service addresses in recovery settings.",
+};
+export type RecoveryReason=keyof typeof recoveryReasons;
+export type RecoveryIssue = {kind:"check_failed"|"bitcoin_unavailable"|"unavailable"|"incomplete"|"invalid"|"unresolved"|"authority";service?:string;reason?:RecoveryReason};
 type LightningRecoveryIssue = "attempt_missing" | "record_changed";
 const recoveryMessages:Record<RecoveryIssue["kind"],string>={
   check_failed:"The wallet could not finish the backup check. Reload Arket and check the backups again. Actions that depend on this check remain paused.",
   bitcoin_unavailable:"Arket could not check saved transactions with the Bitcoin service. Retry the backup check when the service is reachable.",
-  unavailable:"Arket could not save or read one of your backups. Try again, or replace the service in recovery settings. Actions that need those records cannot continue.",
+  unavailable:"Arket couldn’t check your saved records. Reconnect and try again.",
   incomplete:"Some recovery records are missing. Use the original backup services or a device that has the full records before continuing this action.",
   invalid:"Arket could not verify these recovery records. Keep the original copies. Actions that need these records are paused.",
   unresolved:"Arket cannot confirm whether a saved action completed. Check its details. Restoring a backup does not confirm its result.",
@@ -76,12 +88,17 @@ const recoveryMessages:Record<RecoveryIssue["kind"],string>={
 // forward relay/provider bodies, event IDs, ciphertext or archive contents.
 export class RecoveryFailure extends Error {
   readonly issue:RecoveryIssue;
-  constructor(kind:RecoveryIssue["kind"],message=recoveryMessages[kind],relay?:string){
-    super(message);
-    this.issue={kind,...(relay?{service:new URL(relay).hostname}:{})};
+  constructor(source:RecoveryIssue["kind"]|RecoveryIssue,message?:string,relay?:string,reason?:RecoveryReason){
+    const issue=typeof source==="string"
+      ?{kind:source,...(relay?{service:new URL(relay).hostname}:{}),...(reason?{reason}:{})}
+      :source;
+    super(message??recoveryMessage(issue));
+    this.issue=issue;
   }
 }
-export function recoveryMessage(issue:RecoveryIssue){return recoveryMessages[issue.kind];}
+export function recoveryMessage(issue:RecoveryIssue){
+  return issue.reason&&Object.hasOwn(recoveryReasons,issue.reason)?recoveryReasons[issue.reason]:recoveryMessages[issue.kind];
+}
 
 export type TorRoute = "idle" | "connecting" | "retrying" | "ready" | "reconnecting";
 export type TradeProgressIntent=keyof typeof import("../trade/view").tradeProgressText;

@@ -80,24 +80,24 @@ test("the payment deadline changes advice without blocking an already sent payme
   }
 });
 
-test("the seller maker sees locking, then quiet chat while the same lock and worker calls are still pending",()=>{
+test("the seller maker sees locking, then read-only chat while the buyer approves",()=>{
   const before=project("buyer-funded");
   assert.deepEqual(before.control,{action:"lock",disabled:false});
   assert.equal(before.chatView,"live");
   assert.equal(before.canChat,false);
-  assert.match(before.chatHint!,/Lock your Bitcoin to reply/);
+  assert.equal(before.chatHint,"Lock the bitcoin principal before you can chat.");
 
   const waiting=project("buyer-funded",{command:lock,feedback:securing});
   assert.equal(waiting.message,"Locking your Bitcoin…");
   assert.equal(waiting.control,undefined);
   assert.equal(waiting.canChat,false);
-  assert.doesNotMatch(waiting.chatHint!,/Lock your Bitcoin to reply/);
+  assert.equal(waiting.chatHint,undefined);
 
   for(const options of [{command:lock,feedback:securing},{feedback:securing},{}]){
     const paired=project("seller-funded",options);
     assert.equal(paired.status,undefined);
-    assert.equal(paired.canChat,true);
-    assert.equal(paired.chatHint,undefined);
+    assert.equal(paired.canChat,false);
+    assert.equal(paired.chatHint,"Chat opens when the payment window starts.");
     assert.equal(paired.control,undefined);
   }
   const paused=project("seller-funded",{failed:true});
@@ -105,11 +105,26 @@ test("the seller maker sees locking, then quiet chat while the same lock and wor
   assert.equal(project("seller-funded",{visible:false}).status,undefined);
 });
 
-test("a funded taker gets chat without a loading message while the maker is away",()=>{
+test("requesting or receiving cancellation never unlocks a seller's chat",()=>{
+  for(const scene of ["cancel-requested","cancel-received"] as const){
+    const terms={cancellationState:"matched" as const,makerBondPaired:undefined};
+    const seller=project(scene,{terms});
+    assert.equal(seller.chatView,"live");
+    assert.equal(seller.canChat,false);
+    assert.equal(seller.chatHint,"Lock the bitcoin principal before you can chat.");
+    assert.equal(project(scene,{viewer:"buyer",terms}).canChat,true);
+    assert.equal(project(scene,{maker:"buyer",terms}).canChat,false);
+    assert.equal(project(scene,{terms:{...terms,makerBondPaired:true}}).canChat,false);
+    assert.equal(project(scene,{maker:"buyer",terms:{...terms,locks:[]}}).canChat,false);
+  }
+});
+
+test("a seller taker can read without a loading message while the maker is away",()=>{
   for(const terms of [{},{outcome:"pairing" as const},{directFunding:undefined}]){
     const seller=project("matched",{maker:"buyer",terms});
     assert.equal(seller.status,undefined);
-    assert.equal(seller.canChat,true);
+    assert.equal(seller.canChat,false);
+    assert.equal(seller.chatHint,"Chat opens when the payment window starts.");
     assert.equal(seller.control,undefined);
   }
   const buyer=project("matched",{viewer:"buyer"});
@@ -179,10 +194,11 @@ for(const maker of ["seller","buyer"] as const){
     assert.deepEqual(reported.control,{action:"release",disabled:false});
   });
 
-  test(`chat can open before payment readiness with the ${maker} as maker`,()=>{
+  test(`only the buyer can send before payment readiness with the ${maker} as maker`,()=>{
     const seller=project("seller-funded",{maker});
     assert.equal(seller.chatView,"live");
-    assert.equal(seller.canChat,true);
+    assert.equal(seller.canChat,false);
+    assert.equal(project("funded",{maker}).canChat,true);
     assert.equal(seller.securing,false);
     assert.equal(seller.status,undefined);
     assert.equal(project("seller-funded",{maker,chatReady:false}).securing,true);

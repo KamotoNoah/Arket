@@ -408,12 +408,13 @@ export function WalletPanel({
     setConversionOpen(false);
     setReceive(true);
     if (!online && state.address) return;
+    const needsAddress=(view?:WalletState)=>view?.boardingEnabled && view.receivingEnabled !== false && !view.receiving?.address;
+    if(state.connected&&!needsAddress(state))return;
     const opening=receiveOpening.current;
     void run("receive", "Preparing your QR code…", async () => {
       const connected = state.connected ? state : (await wallet.connect()).state;
       if(opening!==receiveOpening.current)return;
-      if(connected?.boardingEnabled && connected.receivingEnabled !== false && !connected.receiving?.address)
-        await wallet.receiveBitcoin();
+      if(needsAddress(connected))await wallet.receiveBitcoin();
     });
   }
   useLayoutEffect(()=>{
@@ -866,7 +867,7 @@ export function WalletPanel({
           label="Trade & payment backups"
         >
           <BackupDetails status={state.backupSync} admitted={!state.marketRecoveryRequired} onRetry={()=>{void wallet.retryBackups().catch(()=>{});}}/>
-          <p className="caption" data-backup-audit={state.recoveryVerified?"complete":"unchecked"}>{state.recoveryVerified?"Backup archive check complete. Account admission is checked separately.":"Backup archive not checked in this session."}</p>
+          <p className="caption" data-backup-audit={state.recoveryVerified?"complete":"unchecked"}>{state.recoveryVerified?"Backup archive check complete. Account admission is checked separately.":recoveryIssue?"The last backup archive check did not finish.":"Backup archive not checked in this session."}</p>
           {state.marketRecoveryRequired&&accountRecovery()}
           {state.recoveryIssue&&<Notice tone="caution" title={recoveryTitle} role={errors.services instanceof RecoveryFailure?"alert":"status"}>
             <p>{recoveryMessage(state.recoveryIssue)}</p>

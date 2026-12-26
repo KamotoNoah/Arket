@@ -513,7 +513,8 @@ test("default receive code waits for Lightning, reuses the receiver and carries 
  const f=await boardingFixture(),context=await browser.newContext({viewport});
  const host="https://lnurl.mutinynet.arkade.sh";
  const expectedInvoice=fixtureInvoice("ab".repeat(32),1000);
- let boundAddress="",callbackAmount="",lookups=0;
+ let boundAddress="",callbackAmount="",lookups=0,capabilities=0,claims=0,bindings=0;
+ let registration:{arkadeAddress:string;boardingAddress:string;claimPublicKey:string}|undefined;
  let releaseBinding!:()=>void;
  const heldBinding=new Promise<void>(resolve=>{releaseBinding=resolve;});
  try{
@@ -522,12 +523,25 @@ test("default receive code waits for Lightning, reuses the receiver and carries 
     const request=route.request(),url=new URL(request.url());
     const json=(value:unknown)=>route.fulfill({json:value,headers:{"access-control-allow-origin":"*"}});
     if(request.method()==="OPTIONS")return route.fulfill({status:204,headers:{"access-control-allow-origin":"*","access-control-allow-headers":"authorization,content-type","access-control-allow-methods":"GET,POST"}});
-    if(url.pathname==="/lnurl/address" && request.method()==="GET")lookups++;
-    if(url.pathname==="/lnurl/address")return json(request.method()==="GET"?[]:{handle:"fixture",sessionLnurl:"fixture"});
-    if(url.pathname==="/lnurl/domain")return json({allocationModes:["session"],requireApiKey:false});
+    if(url.pathname==="/lnurl/address"){
+      if(request.method()==="GET"){
+        lookups++;
+        return json(registration?[{...registration,domain:url.hostname,handle:"fixture",status:"active",
+          sessionLnurl:"fixture",nameless:true,lightningAddress:null}]:[]);
+      }
+      claims++;
+      return json({handle:"fixture",sessionLnurl:"fixture"});
+    }
+    if(url.pathname==="/lnurl/domain"){
+      capabilities++;
+      return json({allocationModes:["session"],requireApiKey:false});
+    }
     if(url.pathname==="/lnurl/address/fixture/arkade"){
-      boundAddress=request.postDataJSON().arkadeAddress;
+      bindings++;
+      const {arkadeAddress,boardingAddress,claimPublicKey}=request.postDataJSON();
+      boundAddress=arkadeAddress;
       await heldBinding;
+      registration={arkadeAddress,boardingAddress,claimPublicKey};
       return json({});
     }
     if(url.pathname.startsWith("/lnurl/"))return json({tag:"payRequest",callback:host+"/callback",minSendable:330000,maxSendable:100000000,metadata:"[]"});
@@ -544,6 +558,7 @@ test("default receive code waits for Lightning, reuses the receiver and carries 
   const codeText=panel.locator("[data-receive-code]");
   const copy=page.getByRole("button",{name:"Copy payment request",exact:true});
   const copied=page.getByRole("button",{name:"Payment request copied",exact:true});
+  expect(lookups).toBe(0);
   // Even after claiming a receiver it cannot be paid until the wallet is bound.
   for(let opening=0;opening<2;opening++){
     if(opening)await page.keyboard.press("Escape");
@@ -610,6 +625,42 @@ test("default receive code waits for Lightning, reuses the receiver and carries 
   expect(code.searchParams.get("ark")).toMatch(/^tark1/);
   expect(code.searchParams.get("ark")).toBe(boundAddress);
   expect(callbackAmount).toBe("1000000");
+  expect({lookups,capabilities,claims,bindings}).toEqual({lookups:2,capabilities:1,claims:1,bindings:1});
+
+  // After a real reload the unlocked wallet can check an existing registration
+  // before Receive opens. Neither the old invoice nor the amount is reusable.
+  await page.reload();
+  await unlockWallet(page,false);
+  await navigate(page,"Home");
+  await expect.poll(()=>lookups).toBe(3);
+  await receive.click();
+  await expect(codeText).toHaveText(first);
+  expect({lookups,capabilities,claims,bindings}).toEqual({lookups:3,capabilities:1,claims:1,bindings:1});
+
+  // A changed binding is never repaired in the background. Opening Receive
+  // must still let the SDK rebind it before returning the unified QR.
+  registration!.arkadeAddress="stale";
+  await page.reload();
+  await unlockWallet(page,false);
+  await navigate(page,"Home");
+  await expect.poll(()=>lookups).toBe(4);
+  expect(bindings).toBe(1);
+  await receive.click();
+  await expect(codeText).toHaveText(first);
+  expect({lookups,capabilities,claims,bindings}).toEqual({lookups:4,capabilities:1,claims:1,bindings:2});
+  expect(registration!.arkadeAddress).toBe(initial.searchParams.get("ark"));
+
+  // Another device can register between an empty precheck and opening Receive.
+  const restored=registration;
+  registration=undefined;
+  await page.reload();
+  await unlockWallet(page,false);
+  await navigate(page,"Home");
+  await expect.poll(()=>lookups).toBe(5);
+  registration=restored;
+  await receive.click();
+  await expect(codeText).toHaveText(first);
+  expect({lookups,capabilities,claims,bindings}).toEqual({lookups:6,capabilities:1,claims:1,bindings:2});
  }finally{releaseBinding();await context.close();await f.close();}
 });
 
@@ -656,9 +707,11 @@ test("a failed Lightning lookup leaves local receive routes available and can be
   await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
   await unlockWallet(page,false);
   await navigate(page,"Home");
+  // This provider always returns an empty list. Confirm it before a new claim.
+  await expect.poll(()=>lookups).toBe(3);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
   await expect(codeText).toHaveText(/lightning=lnurl1/i);
-  expect(lookups).toBe(3);
+  expect(lookups).toBe(4);
  }finally{failLookup();await context.close();await f.close();}
 });
 

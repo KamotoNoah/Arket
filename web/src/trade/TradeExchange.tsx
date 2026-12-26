@@ -4,11 +4,11 @@ import type {Trade} from "../protocol";
 import {appVisible} from "../installed";
 
 // A payment report is a claim. Only a completed trade moves the coin to the buyer.
-function sceneFor(state: Trade["state"], disputed: boolean, reported: boolean) {
+function sceneFor(state: Trade["state"], disputed: boolean, reported: boolean, secured: boolean) {
   if (disputed || state === "disputed" || state === "adjudicating" || state === "resolved") return "dispute";
   switch (state) {
     case "listed": return "review";
-    case "matched": return "match";
+    case "matched": return secured ? "escrow" : "match";
     case "funded": return "escrow";
     case "payment_sent": return reported ? "report" : "escrow";
     case "releasing": return "release";
@@ -21,17 +21,12 @@ type Scene = ReturnType<typeof sceneFor>;
 
 function ExchangeMark({scene,buyer}:{scene:Scene;buyer:boolean}) {
   if(scene==="dispute")return <Scale/>;
-  const bank=scene==="escrow"||scene==="report"&&!buyer;
+  const lock=scene==="match"||scene==="escrow"||scene==="report"&&!buyer;
   return <svg className="exchange-mark" viewBox="0 0 48 48" fill="none" stroke="currentColor"
     strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    {scene==="match"&&<>
+    {lock&&<>
       <path className="exchange-shackle" d="M16 12V9a8 8 0 0 1 16 0v3"/>
       <rect x="9" y="12" width="30" height="25" rx="6"/>
-    </>}
-    {bank&&<>
-      <path d="M6 12 24 3l18 9Z"/>
-      <path className="exchange-columns" d="M10 17v14m28-14v14"/>
-      <path className="exchange-stroke" pathLength="1" d="M6 36h36"/>
     </>}
     {scene==="report"&&buyer&&<>
       <rect x="5" y="10" width="38" height="27" rx="5"/>
@@ -55,15 +50,16 @@ function ExchangeMark({scene,buyer}:{scene:Scene;buyer:boolean}) {
   </svg>;
 }
 
-export function TradeExchange({state, disputed, reported, buyer, visible, children}: {
+export function TradeExchange({state, disputed, reported, secured, buyer, visible, children}: {
   state: Trade["state"];
   disputed: boolean;
   reported: boolean;
+  secured: boolean;
   buyer: boolean;
   visible: boolean;
   children: ReactNode;
 }) {
-  const scene = sceneFor(state, disputed, reported);
+  const scene = sceneFor(state, disputed, reported, secured);
   const previous = useRef({scene, visible});
   const pair = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {

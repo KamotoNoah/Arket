@@ -52,7 +52,7 @@ adaptations and SHA-256 checksums. Additional marks come from the
 respective providers, Buckaroo Media, richiehug/payment-icons,
 Wikimedia Commons and the references listed there.
 
-The seven generic icons come from Lucide 1.61.0. See licenses/lucide.txt.
+The generic icons come from Lucide 1.61.0. See licenses/lucide.txt.
 For the flags shared with domestic transfers, see licenses/flags.txt.
 Brand names and marks belong to their owners. Their presence identifies
 payment methods and does not imply endorsement.

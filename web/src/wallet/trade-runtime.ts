@@ -54,7 +54,7 @@ import {
   type TradeDetails,
   type TradeMember,
 } from "../trade/model";
-import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameSignedFields,sellerFunded} from "../trade/lifecycle";
+import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameSignedFields,sellerChatRestriction} from "../trade/lifecycle";
 import {followUpFor} from "../trade/follow-up";
 import {psbtString, financialPSBT, parseSubmit} from "./psbt";
 import {read,writeCommand,writeCommandRefusal,type CommandRefusal,writeMember,pendingCommands,commandReceipts,exclusive} from "../trade/storage";
@@ -2359,7 +2359,10 @@ export function tradeSession(s:Session){
   }
   async function sendChat(trade:Trade,text:string){
     const {member,terms}=await memberFor(trade);
-    if(trade.state==="matched"&&roleOf(trade,member.actor)==="seller"&&!sellerFunded(trade,terms))throw new Error("Fund escrow before sending a message.");
+    if(roleOf(trade,member.actor)==="seller"){
+      const restriction=sellerChatRestriction(trade,terms);
+      if(restriction)throw new WalletRefusal(restriction);
+    }
     await admit(trade);
     if(!text.trim()||text.length>2000)throw new Error("Financial trade chat accepts up to 2,000 characters.");
     const value=text.trim(),salt=hex(crypto.getRandomValues(new Uint8Array(32)));

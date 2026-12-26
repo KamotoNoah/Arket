@@ -9,7 +9,9 @@ import {emptyArkBalance} from "../../test/ark-fixture";
 import {COORDINATOR,NETWORK,type Trade} from "../protocol";
 import {configureWalletNetwork,walletNetwork} from "./ark";
 import {newPhrase} from "./keys";
-import type {WalletCommand,WalletReply} from "./types";
+import {RecoveryReplicas} from "./recovery";
+import {RecoveryOutbox} from "./recovery-outbox";
+import {RecoveryFailure,type WalletCommand,type WalletReply} from "./types";
 
 // Send commands through the worker's real message handler, including the
 // independent discovery path that can join a queued connect during startup.
@@ -109,6 +111,29 @@ async function exitOpening(t:TestContext){
     call.this instanceof IDBObjectStore&&call.this.name==="members"&&call.arguments[0]===handoffDispute.trade.id).length;
   return {...pending,membershipReads};
 }
+
+test("discovery cannot restart the backup outbox while an archive check owns it",async t=>{
+  const pending=await exitOpening(t);
+  const entered=gate(),release=gate();
+  t.after(release.open);
+  const wakes=t.mock.method(RecoveryOutbox.prototype,"wake",()=>{});
+  t.mock.method(RecoveryReplicas.prototype,"restore",async()=>{
+    entered.open();
+    await release.promise;
+    throw new RecoveryFailure("unavailable","private reply",relays[0],"read-timeout");
+  });
+  const audit=send({method:"recovery",relays});
+  await entered.promise;
+  pending.release();
+  const discovered=await stateAfter({method:"discover",force:true});
+  t.diagnostic("held audit during discovery: outbox wake calls "+wakes.mock.callCount()+" status "+discovered.backupSync?.phase);
+  assert.equal(discovered.backupSync?.phase,"checking");
+  assert.equal(wakes.mock.callCount(),0);
+  release.open();
+  const failed=await audit;
+  assert.match(failed.error!,/too long/);
+  assert.equal(wakes.mock.callCount(),1,"resume the original replicas exactly once after failure");
+});
 
 test("only one dispute handoff reaches membership when the SDK wallet is still opening",async t=>{
   const pending=await exitOpening(t);

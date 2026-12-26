@@ -294,7 +294,7 @@ The gate that lets a payment or trade proceed only once every known reservation 
 The mandatory standing check before publishing or matching. It consumes a pass or declares New.
 
 **Chat admission**:
-The checks for reading or writing a trade conversation. Both traders can read at match. The buyer can write immediately and the seller once the principal is observed. Chat access alone does not establish payment readiness.
+The checks for reading or writing a trade conversation. Both traders can read at match. The buyer can write immediately. The seller can reply once the payment window opens. A cancellation request leaves chat permissions and the chat deadline unchanged.
 
 **Hint**:
 An encrypted wake-up from the service saying committed state may have changed. It is never the state and never evidence.

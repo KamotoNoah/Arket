@@ -20,6 +20,12 @@ Open **Payment methods**, type the name in search, then choose **Add custom meth
 
 The name is public. Use up to 40 characters on one line and keep account numbers, addresses and contact details in the private trade chat. Each custom name counts toward the offer’s method limit. Choose **Custom** in Market or Telegram filters to match any custom name.
 
+## Can I pay with a gift card?
+
+Search for **gift** in **Payment methods**. Choose the store and region where the card can be redeemed. The **Amazon Gift Card** filter finds offers for all Amazon regions.
+
+Keep the code out of the public offer. Share it in private trade chat only when Arket says it’s time to pay.
+
 ## Can I pay with USDT, USDC or Monero?
 
 Yes. Choose the currency you want to price the offer in, then select **USDT**, **USDC** or **Monero (XMR)** as a payment method. You’ll use a separate wallet for that payment. Arket holds no USDT, USDC or XMR and cannot check the transfer.

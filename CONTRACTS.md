@@ -237,10 +237,10 @@ For a losing funded take, the payer and arbitrator can authorize a full
 return with the Ark provider. The payer can recover the original consent
 and phases on a fresh profile without the maker or winning taker online.
 
-The state becomes `matched`. The buyer can send messages. The seller can
-send messages once the sale is funded, immediately for a seller-taker or
-after pairing for a seller-maker. **Wait for payment readiness before
-sending fiat.** The payment and chat timers have yet to start.
+The state becomes `matched`. Both traders can read chat, but only the buyer
+can send messages. The seller can reply once the payment window opens.
+A cancellation request preserves the previous state’s chat permissions and
+deadline. **Wait for payment readiness before sending fiat.**
 
 ### Step 3. Secure the matched trade
 

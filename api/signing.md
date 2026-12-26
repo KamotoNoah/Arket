@@ -229,8 +229,10 @@ entry carries `method`, `class`, the payment duration in `seconds` and an option
 is the trade row's `trade_window` and the `window` in the match proof.
 The taker's selected option supplies `paymentCap` and the timing proof's `window`.
 Both clocks start at the
-signed payment-ready timestamp for the method selected at match. A matched
-buyer can already chat. The seller can chat once their sale is funded.
+signed payment-ready timestamp for the method selected at match. Both traders
+can read chat at match. The buyer can write immediately. The seller can write
+in `funded` and `payment_sent` until the chat deadline. In `cancelling`,
+`cancellationState` preserves the previous state's chat permissions.
 Chat never authorizes sending fiat. Without
 `chatSeconds`, chat closes at the payment deadline. Neither clock changes
 the ability to report or confirm a payment. Regular SEPA requires at least

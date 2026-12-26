@@ -28,6 +28,15 @@ export function hasBothEscrowLocks(d:Pick<TradeDetails,"locks">){
   return d.locks.length===2&&d.locks[0].role==="maker_bond"&&d.locks[1].role==="taker_bond";
 }
 
+// Before payment readiness the seller can still cancel alone and recover
+// the principal. A pending cancellation keeps the same restrictions.
+export function sellerChatRestriction(trade:Trade,d:TradeDetails){
+  const state=trade.state==="cancelling"?d.cancellationState:trade.state;
+  if(state==="funded"||state==="payment_sent")return;
+  if(state!=="matched")return "Trade chat is closed.";
+  return sellerFunded(trade,d)?"Chat opens when the payment window starts.":"Lock the bitcoin principal before you can chat.";
+}
+
 // This is the recorded funding state, not proof that the outputs are live or
 // that the buyer has authorized the payout. The worker still observes them.
 export function fullySecuredMatch(trade:Pick<Trade,"state">,d:Pick<TradeDetails,"makerBondPaired"|"locks"|"outcome"|"funding">){

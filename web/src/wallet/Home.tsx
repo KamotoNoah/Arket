@@ -64,11 +64,14 @@ export function HomeBalance({
           </div>}
           <div className="balance-heading">
             <h1>{heading}</h1>
-            <Button variant="quiet" className="icon-button" aria-label={hideAmounts ? "Show amounts on Home" : "Hide amounts on Home"} onClick={onToggle}>
+            <Button variant="quiet" className="icon-button balance-visibility" aria-label={hideAmounts ? "Show amounts on Home" : "Hide amounts on Home"} onClick={onToggle}>
               {hideAmounts ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
             </Button>
             {checking && balance !== undefined && <span className="balance-sync" role="status" aria-label="Updating balance">
-              <RefreshCw className="pending-icon" aria-hidden="true" />
+              <svg viewBox="0 0 20 16" width="20" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <path d="M0 5q3.5 -3 7 0t7 0t7 0t7 0t7 0"/>
+                <path opacity=".6" d="M-5 10.5q3.5 -3 7 0t7 0t7 0t7 0t7 0t7 0"/>
+              </svg>
             </span>}
             {retry && <Button variant="quiet" className="icon-button" aria-label="Retry balance update" onClick={onRetry}>
               <RefreshCw aria-hidden="true" />

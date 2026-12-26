@@ -321,7 +321,6 @@ export class ReceivingSession {
   private backupRequests=new Set<string>();
   private backupWork?:Promise<void>;
   private receiverCheck?:AbortController;
-  private readonly receiverLifetime=new AbortController();
   private closed=false;
   constructor(private readonly options:ReceivingOptions){}
   get pending(){return this.work;}
@@ -338,7 +337,6 @@ export class ReceivingSession {
     if(this.closed||connection!==this.options.connection())throw new Error("Wallet session changed.");
   }
   close(){
-    this.receiverLifetime.abort();
     this.receiverCheck?.abort();
     this.closed=true;this.subscription?.();this.backupRequests.clear();this.quote=undefined;
     void this.client?.[Symbol.asyncDispose]();this.client=undefined;
@@ -469,19 +467,13 @@ export class ReceivingSession {
   }
   async receive(command:Extract<WalletCommand,{method:"receiveLightning"}>){
     if(command.id===undefined){
-      if(command.amount===undefined&&!command.reusable)return;
+      if(command.amount===undefined)return;
       if(!this.options.connection())await this.options.connect();
       const connection=this.options.connection();
       this.current(connection);
       if(this.state.marketRecoveryRequired)throw new FinancialPending("Retry account recovery before creating an invoice.");
       if(!connection||!this.state.lightningEnabled)
         throw new WalletRefusal("Connect your wallet and complete account recovery before creating an invoice.");
-      if(command.reusable){
-        const {receiverLnurl}=await import("./lnurl-receiver");
-        const value=await receiverLnurl(connection.wallet,AbortSignal.any([this.receiverLifetime.signal,AbortSignal.timeout(30000)]));
-        this.current(connection);
-        return value;
-      }
       const amount=paymentAmount(command.amount!);
       if(this.state.lightning?.phase==="creating")throw new WalletRefusal("An invoice is already being created.");
       this.receiverCheck?.abort();

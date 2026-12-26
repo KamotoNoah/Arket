@@ -74,8 +74,16 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     const beforeOffer = await sendOffset();
     await expect(send).toHaveClass(/button-primary/);
     expect((await send.boundingBox())!.width).toBeCloseTo((await receive.boundingBox())!.width, 0);
-    await wallet.getByRole("button",{name:"Hide amounts on Home"}).click();
+    const eye=wallet.getByRole("button",{name:"Hide amounts on Home"});
+    const card=(await wallet.locator(".balance-scene").boundingBox())!;
+    const toggle=(await eye.boundingBox())!;
+    expect(toggle.width).toBeGreaterThanOrEqual(44);
+    expect(toggle.height).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(toggle.y-card.y)).toBeLessThanOrEqual(8);
+    expect(Math.abs(toggle.x+toggle.width-card.x-card.width)).toBeLessThanOrEqual(8);
+    await eye.click();
     await expect(amount).toHaveText("•••••sats");
+    expect(await wallet.getByRole("button",{name:"Show amounts on Home"}).boundingBox()).toEqual(toggle);
     await wallet.getByRole("button",{name:"Show amounts on Home"}).click();
     await expect(amount).toContainText("75,000");
     const createOffer=marketplace.getByRole("button",{name:"Create offer",exact:true});
@@ -87,6 +95,19 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
       await expect(entry).toHaveAccessibleDescription(`Find a ${peer}`);
       await entry.click();
       await expect(page.getByRole("group",{name:"Trade direction"}).getByRole("button",{name:`${direction} BTC`,exact:true})).toHaveAttribute("aria-pressed","true");
+      if(direction==="Buy"){
+        const header=page.locator("header.page-title[data-market]");
+        const create=header.getByRole("button",{name:"Create offer",exact:true});
+        await expect(header.getByRole("heading",{name:"Buy & sell Bitcoin"})).toBeAttached();
+        await expect(create).toBeInViewport({ratio:1});
+        expect((await header.boundingBox())!.height).toBeLessThanOrEqual(96);
+        await uiCapture(page,`market/${width}`,"exchange",true);
+        // The fox and otter are part of the same target as the text.
+        const box=(await create.boundingBox())!;
+        await create.click({position:{x:box.width*.16,y:box.height/2}});
+        await expect(page.getByRole("dialog",{name:"Create an offer",exact:true})).toBeVisible();
+        await page.keyboard.press("Escape");
+      }
       await navigate(page,"Home");
     }
     // Six movements stay off Home: they belong to Activity's own page.
@@ -261,7 +282,15 @@ test("Home shows the saved balance during a held SDK read and refreshes in place
     await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();await held.entered;
     await expect(page.locator("[data-wallet-total]")).toHaveText(/^0\s*sats$/);
     const scene=page.locator('.home-balance[data-illustrated="true"]');
-    await expect(scene.getByRole("status",{name:"Updating balance"})).toBeVisible();
+    const updating=scene.getByRole("status",{name:"Updating balance"});
+    await expect(updating).toBeVisible();
+    await page.emulateMedia({reducedMotion:"no-preference"});
+    const wave=updating.locator("path").first();
+    await expect(wave).toHaveCSS("animation-name","ripple");
+    await expect(updating).toHaveCSS("opacity","1");
+    await page.emulateMedia({reducedMotion:"reduce"});
+    await expect(wave).toHaveCSS("animation-name","none");
+    await expect(updating).toBeVisible();
     await expect(scene).toContainText("Last known balance");
     await expect(page.getByRole("button",{name:"Send",exact:true})).toBeDisabled();
     await expect(page.getByRole("button",{name:"Create offer",exact:true})).toBeEnabled();

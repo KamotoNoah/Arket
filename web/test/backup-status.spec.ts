@@ -26,8 +26,12 @@ test('a publish keeps the backup cloud between batches until its deposit finishe
   await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');
   await navigate(page,'Market');await page.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();
   await prepareOfferReview(page,{role:'buyer'});await confirmOffer(page);
+  // The membership batch can finish while the draft is still being saved.
+  // Measure the publish from one common, fully replicated draft.
+  await expect(page.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','draft');
   await expect.poll(async()=>(await walletState(page)).backupSync?.phase).toBe('complete');
-  const start=relays.map(r=>r.writes.length);
+  const start=relays[0].writes.length;
+  for(const relay of relays.slice(1))expect([...relay.writes].sort()).toEqual([...relays[0].writes].sort());
   const publish=f.waitCommand('publish'),registered=new Map<string,string>();
   f.serviceHook(async(request,phase)=>{
    if(phase==='reply'&&request.operation==='execute'){
@@ -50,11 +54,11 @@ test('a publish keeps the backup cloud between batches until its deposit finishe
   await expect(page.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed');
   await expect(page.getByRole('button',{name:'Backups up to date',exact:true})).toBeVisible();
   await expect(panel).toBeVisible();
-  const writes=relays.map((relay,i)=>relay.writes.slice(start[i]));
+  const writes=relays.map(relay=>relay.writes.slice(start).sort());
   const distinct=writes.map(events=>new Set(events).size);
   expect(distinct[0]).toBeGreaterThan(1);
   expect(writes.map(events=>events.length)).toEqual(distinct);
-  expect(distinct).toEqual(relays.map(()=>distinct[0]));
+  for(const events of writes.slice(1))expect(events).toEqual(writes[0]);
   expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([1,1]);
   const exported=await page.evaluate(async()=>await (window as any).arketDiagnostics.stop());
   const metrics=exported.workers.at(-1).report.rows as Record<string,{total:number}>;

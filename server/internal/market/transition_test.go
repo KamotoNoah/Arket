@@ -258,26 +258,29 @@ func TestCommitLockedTradeGuardsInProcess(t *testing.T) {
 	}
 }
 
-func TestMatchedChatRequiresSellerPrincipal(t *testing.T) {
+func TestSellerChatRequiresPaymentReadiness(t *testing.T) {
 	for _, makerRole := range []wire.TradeMakerRole{"buyer", "seller"} {
 		peer := "taker"
 		trade := wire.Trade{State: "matched", MakerRole: makerRole, Maker: "maker", Taker: &peer}
 		d := TradeDetails{Taker: &Participant{Actor: peer}}
-		for _, actor := range []string{"maker", peer, "outsider"} {
-			role := Role(trade, actor)
-			if CanChatBeforePayment(trade, d, actor) != (role == "buyer") {
-				t.Fatalf("unfunded %s", role)
-			}
-			secured := d
-			secured.Locks = []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}}
-			if CanChatBeforePayment(trade, secured, actor) != (role == "buyer" || role == "seller" && makerRole == "buyer") {
-				t.Fatalf("unpaired %s", role)
-			}
-			secured.MakerBondPaired = true
-			if CanChatBeforePayment(trade, secured, actor) != (role != "") {
-				t.Fatalf("funded %s", role)
+		beforePayment := func() {
+			t.Helper()
+			for _, actor := range []string{"maker", peer, "outsider"} {
+				want := Role(trade, actor) == "buyer"
+				command := wire.TradeCommand{Action: "chat", Actor: actor}
+				failure := CheckLockedTrade(trade, trade, d, command, true, 1)
+				if CanWriteTradeChat(trade, d, actor) != want || (failure.Code == "") != want {
+					t.Fatalf("maker=%s actor=%s state=%s locks=%d paired=%t want chat=%t", makerRole, actor, trade.State, len(d.Locks), d.MakerBondPaired, want)
+				}
 			}
 		}
+		beforePayment()
+		d.Locks = []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}}
+		beforePayment()
+		d.MakerBondPaired = true
+		beforePayment()
+		trade.State, d.CancellationState = "cancelling", "matched"
+		beforePayment()
 	}
 }
 

@@ -1,5 +1,5 @@
 {
-  "purpose": "Payment marks identify payment methods. No endorsement is implied. Domestic transfers can share currency flags, and both SEPA options use the same mark.",
+  "purpose": "Payment marks identify payment methods. No endorsement is implied. Domestic transfers can share currency flags, both SEPA options use the same mark, and gift cards share one icon.",
   "processing": "sha256 identifies the packaged SVG. For marks extracted from a larger SVG, originalSha256 identifies the source artwork before extraction or optimization.",
   "sources": [
     {
@@ -14,6 +14,12 @@
       "asset": "alipay.svg",
       "source": "https://thesvg.org/icons/alipay/default.svg",
       "sha256": "132c6ea12c4eff484434a25aaf3676cab1bba444ee0d60da2da353b906e48f46"
+    },
+    {
+      "id": "amazon-giftcard",
+      "asset": "gift.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.61.0/icons/gift.svg",
+      "sha256": "bc0651476bc7fdefa8d033f7b7572f9c8712aaca3b9196488442e6b4e76ed2a4"
     },
     {
       "id": "applepay",

@@ -240,10 +240,16 @@ test("short funded listing stays private and returns its bond through lost publi
   await expect(room).toHaveAttribute("data-trade-state","paused");
   await expect(page.getByText(/Offer wasn't published/)).toBeVisible();
   await expect(page.getByRole("button",{name:"Resume offer"})).toHaveCount(0);
-  const oneWithdrawal=await interruptApproval(f,id,page,"withdraw",()=>confirmTradeAction(page,"Close offer"));
-  // Unlock can finish the return while the active list is opening. Verify
-  // recovery without selecting the offer, then open the settled receipt.
-  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("withdrawn");
+  // A hidden room can otherwise win the reload race and mask a missing
+  // background return. Keep the room unloaded until the wallet finishes it.
+  let releaseRoom!:()=>void;
+  const heldRoom=new Promise<void>(resolve=>{releaseRoom=resolve;});
+  await page.route("**/assets/TradeRoom-*.js",async route=>{await heldRoom;await route.continue();});
+  let oneWithdrawal:()=>void;
+  try{
+    oneWithdrawal=await interruptApproval(f,id,page,"withdraw",()=>confirmTradeAction(page,"Close offer"));
+    await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("withdrawn");
+  }finally{releaseRoom();}
   await openSavedTrade(page,id,true);
   await expect(room).toHaveAttribute("data-trade-state","withdrawn");
   oneWithdrawal();

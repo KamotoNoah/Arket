@@ -9,6 +9,7 @@ import {
   useRef,
 } from "react";
 import { useMarket } from "./trade/useMarket";
+import { MarketTraders } from "./trade/MarketTraders";
 import { TradeUpdates } from "./trade/TradeUpdates";
 import { wallet } from "./wallet/client";
 import { WalletPanel, type SettingsSection } from "./wallet/WalletPanel";
@@ -465,18 +466,11 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
         </div>
         <div hidden={route !== "Market" && route !== "Trades" && route !== "Activity" && route!=="Home"}>
           <header className="page-title trade-page-title" data-market={route==="Market"||undefined} hidden={route!=="Market"&&!(tradesRoute&&!showTrade)}>
-            <div>
-              <h1>{tradesRoute?"Your trades":"Buy & sell Bitcoin"}</h1>
-            </div>
+            <h1>{tradesRoute?"Your trades":"Buy & sell Bitcoin"}</h1>
             {(route === "Market"||tradesRoute&&!showTrade) && (
-              <Button
-                variant={route==="Market"&&!creating?"secondary":"primary"}
-                aria-label={creating?"Open pending offer":"Create offer"}
-                onClick={openOffer}
-              >
-                {route==="Market" && <img src="/assets/help/market-ark.webp" alt=""/>}
+              <Button variant={route==="Market"?"secondary":"primary"} onClick={openOffer}>
+                {route==="Market" && <MarketTraders/>}
                 <span><Plus aria-hidden="true" />{creating?"Open pending offer":"Create offer"}</span>
-                {route==="Market" && <small>{creating?"Review your draft":"Set your price and terms"}</small>}
               </Button>
             )}
           </header>

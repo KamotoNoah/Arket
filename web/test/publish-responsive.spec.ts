@@ -127,12 +127,16 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   await uiCapture(maker,'buyer-maker-secure','pairing',true);
   releaseChat();
   await expect(maker.getByLabel('Message',{exact:true})).toBeEnabled();
-  await expect(taker.getByLabel('Message',{exact:true})).toBeEnabled();
+  const sellerChat=taker.getByRole('region',{name:'Chat',exact:true});
+  const sellerComposer=sellerChat.getByLabel('Message',{exact:true});
+  await expect(sellerChat.getByRole('status')).toHaveText(['Chat opens when the payment window starts.']);
+  await expect(sellerComposer).toHaveCount(0);
   const terms=maker.getByRole('region',{name:'Trade amounts and platform fees'});
   await expect(terms).toContainText('100,000');
   releasePairing();
   await expect.poll(()=>f.serviceCalls.slice(from).some(call=>call.action==='payout')).toBe(true);
   await expect(paid).toHaveCount(0);
+  await expect(sellerComposer).toHaveCount(0);
   await expect(maker.locator('#trade-next-action')).toHaveText('Securing your trade…');
   // Release the pointer at the same screen position after the payment action
   // replaces the progress panel. The tap must still reach Send exactly once.
@@ -148,6 +152,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   await expect(paid).toBeEnabled();
   await maker.mouse.up();
   await expect(taker.locator(".chat-message > p")).toHaveText([message]);
+  await expect(sellerComposer).toBeEnabled();
   await maker.emulateMedia({reducedMotion:'reduce'});
   expect(await maker.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await uiCapture(maker,'buyer-maker-secure','funded',true);
@@ -525,20 +530,20 @@ test('near-expiry seller lease and unselected buyer background sync survive lost
   await expect.poll(()=>claimsAfterPairing).toBeGreaterThanOrEqual(1);
   await expect(maker.getByRole('alert')).toHaveCount(0);
 
-  // Even before the buyer's payout completes (while buyer is offline / reply
-  // dropped), the seller's chat opens immediately once both locks are in place.
   await expect(maker.getByRole('region',{name:'Chat',exact:true})).toBeVisible({timeout:30000});
   await expect(room).toHaveAttribute('data-locked-outputs','2',{timeout:30000});
-  await maker.getByLabel('Message',{exact:true}).fill('SEPA details sent while buyer is offline.');
-  await maker.getByRole('button',{name:'Send',exact:true}).click();
 
   // Even while taker is on Home with another trade selected, background sync
   // authorizes payout; after reload/reconnect it replays the exact command ID.
   await expect.poll(()=>droppedPayoutReply,{timeout:20000}).toBe(true);
+  await expect(room).toHaveAttribute('data-trade-state','funded',{timeout:30000});
+  const message='SEPA details sent while buyer is on Home.';
+  await maker.getByLabel('Message',{exact:true}).fill(message);
+  await maker.getByRole('button',{name:'Send',exact:true}).click();
   await taker.reload();await unlockWallet(taker);
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe('funded');
   await openSavedTrade(taker,id);
-  await expect(taker.locator('.chat-message > p').filter({hasText:'SEPA details sent while buyer is offline.'})).toBeVisible({timeout:20000});
+  await expect(taker.locator('.chat-message > p').filter({hasText:message})).toBeVisible({timeout:20000});
   expect(payoutIDs.size).toBe(1);
   expect(f.calls.submitArk).toBe(3);
   expect(f.calls.finalizeArk).toBe(3);

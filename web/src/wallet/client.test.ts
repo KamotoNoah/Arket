@@ -372,10 +372,17 @@ test(`failed automatic backup restore retains the ${kind} blocker without loopin
   const view:WalletState={status:"unlocked",connected:true,sessionActor:"session",marketRecoveryRequired:true,relays:["wss://a","wss://b"]};
   const active=await openingState(view);
   try{
-    const opening=wallet.prepareMarketplace(),failed=assert.rejects(opening,error=>(error as {issue?:{kind:string}}).issue?.kind===kind);
+    const issue={kind,service:"original.example",...(kind==="unavailable"?{reason:"auth-failed"}:{})};
+    const opening=wallet.prepareMarketplace(),failed=assert.rejects(opening,error=>{
+      assert.ok(error instanceof RecoveryFailure);
+      assert.deepEqual(error.issue,issue);
+      assert.doesNotMatch(error.message,/private/);
+      if(kind==="unavailable")assert.match(error.message,/verify your wallet/);
+      return true;
+    });
     active.reply({state:view});await tick();
     active.onmessage?.({data:{id:active.messages.at(-1)!.id,error:"missing",recoveryIssue:{kind:"incomplete"}}});await tick();
-    active.onmessage?.({data:{id:active.messages.at(-1)!.id,error:"backup failure",recoveryIssue:{kind,service:"original.example"}}});await failed;
+    active.onmessage?.({data:{id:active.messages.at(-1)!.id,error:"private backup failure",recoveryIssue:issue}});await failed;
     const count=active.messages.length;await tick();assert.equal(active.messages.length,count);
     assert.equal(active.messages.some(({command})=>command.method==="restore"||command.method==="writer"),false);
   }finally{lockWallet();}

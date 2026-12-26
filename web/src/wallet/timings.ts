@@ -29,7 +29,7 @@ export function serviceTiming(response:Pick<import("../service").ServiceResponse
 export type RecoveryCheck =
   | {outcome:"acknowledged"|"write-timeout"|"write-failed";elapsedMs:number}
   | {outcome:"verified"|"incomplete";expected:number;returned:number}
-  | {outcome:"read-failed";expected:number};
+  | {outcome:"read-failed"|import("./types").RecoveryReason};
 type RecoveryCheckObserver=(relay:string,check:RecoveryCheck)=>void;
 export let recordRecoveryCheck:RecoveryCheckObserver|undefined;
 export function observeRecoveryChecks(observer:RecoveryCheckObserver){

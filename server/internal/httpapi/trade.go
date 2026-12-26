@@ -1065,7 +1065,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		t.State = next
 	case "chat":
-		if t.State != "funded" && t.State != "payment_sent" && t.State != "cancelling" && !market.CanChatBeforePayment(t, d, c.Actor) || len(p.Cipher) < 80 || len(p.Cipher) > 12000 || !market.ValidKey(p.Commitment) {
+		if !market.CanWriteTradeChat(t, d, c.Actor) || len(p.Cipher) < 80 || len(p.Cipher) > 12000 || !market.ValidKey(p.Commitment) {
 			reject("chat is closed or the encrypted message is invalid.")
 			return
 		}

@@ -6,6 +6,10 @@ import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
 import {uiCapture,uiReflow} from "./ui-review";
 
+// A deposit can arrive just after an empty read. With Receive closed the SDK
+// waits 20s before its next poll, which still has to read and price the inputs.
+const depositDiscovery = {timeout:30_000};
+
 test("manual renewal explains when eligible funds cannot form a batch",async({browser})=>{
  const {observeWallet,walletState}=await import("../../scripts/live-lightning");
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}});
@@ -217,7 +221,7 @@ for(const width of [1440,390])test(`Bitcoin conversion fee review, progress and 
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   const address=(await page.locator("[data-receive-code]").textContent())!.split("?")[0];await page.keyboard.press("Escape");
   await f.deposit(address,42000);
-  await expect.poll(async()=>(await walletState(page)).conversion?.phase,{timeout:20000}).toBe("needs_review");
+  await expect.poll(async()=>(await walletState(page)).conversion?.phase,depositDiscovery).toBe("needs_review");
   await uiCapture(page,"bitcoin-conversion","needs-review-home",true);
   await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});
@@ -269,7 +273,7 @@ test(`Bitcoin conversion review preserves ${mode}`,async({browser})=>{
   f.info.fees.intentFee.onchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   const address=(await page.locator("[data-receive-code]").textContent())!.split("?")[0];await page.keyboard.press("Escape");await f.deposit(address,42000);
-  await expect.poll(async()=>(await walletState(page)).conversion?.phase,{timeout:20000}).toBe("needs_review");
+  await expect.poll(async()=>(await walletState(page)).conversion?.phase,depositDiscovery).toBe("needs_review");
   if(mode==="provider outage")f.bitcoinOutage(true);
   await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});
@@ -348,7 +352,7 @@ for(const width of [1440,390])test(`automatic zero-fee completion invalidates an
   f.info.fees.intentFee.onchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   await f.deposit((await page.locator("[data-receive-code]").textContent())!,42000);await page.keyboard.press("Escape");
-  await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible({timeout:20000});await page.getByRole("button",{name:"Review conversion",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible(depositDiscovery);await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});await expect(panel).toHaveAttribute("data-conversion-phase","review");
   await uiCapture(page,"conversion-lifecycle","paid-review-before-automatic",true);
   f.info.fees.intentFee.onchainInput="0.0";
@@ -377,7 +381,7 @@ test("pausing conversion during durable marker persistence permits a normal revi
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");f.info.fees.intentFee.onchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   await f.deposit((await page.locator("[data-receive-code]").textContent())!,42000);await page.keyboard.press("Escape");
-  await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible({timeout:20000});await page.getByRole("button",{name:"Review conversion",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible(depositDiscovery);await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});await expect(panel).toHaveAttribute("data-conversion-phase","review");
   const worker=page.workers().find(worker=>worker.url().includes("/assets/worker-"))!;
   // Hold acknowledgement of a real committed IndexedDB transaction, never a
@@ -430,7 +434,7 @@ for(const width of [1440,390])test(`conversion approval accepts reordered equal 
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");f.info.fees.intentFee.onchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   const address=(await page.locator("[data-receive-code]").textContent())!.split("?")[0];await f.deposit(address,42000);await f.deposit(address,5000);await page.keyboard.press("Escape");
-  await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible({timeout:20000});await page.getByRole("button",{name:"Review conversion",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible(depositDiscovery);await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});await expect(panel).toHaveAttribute("data-conversion-phase","review");f.reverseDeposits(address);
   await panel.getByRole("button",{name:"Approve 200-sat fee & convert",exact:true}).click();
   await expect.poll(async()=>["completed","paused"].includes((await walletState(page)).conversion?.phase??"")).toBe(true);
@@ -447,7 +451,7 @@ for(const width of [1440,390])test(`review new deposits while an older conversio
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");f.info.fees.intentFee.onchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   const address=(await page.locator("[data-receive-code]").textContent())!.split("?")[0];await f.deposit(address,42000);await page.keyboard.press("Escape");
-  await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible({timeout:20000});await page.getByRole("button",{name:"Review conversion",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible(depositDiscovery);await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});f.loseRegisterReply(true);
   await panel.getByRole("button",{name:"Approve 100-sat fee & convert",exact:true}).click();await expect(panel).toHaveAttribute("data-conversion-phase","paused");
   const oldID=(await walletState(page)).conversion!.id!;

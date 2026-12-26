@@ -36,7 +36,7 @@ Once both trades are complete, open **Activity → Trade history**. The first po
 
 ![Two completed purchases in Trade history. You appear as Heath Otter in the latest trade and Herb Rabbit in the earlier one.](../../../../public/assets/help/screens/trade-history.webp)
 
-Arket can [link overlapping trades](animal-names.md#can-arket-connect-my-trades) and personas used in one session. A bank transfer may reveal your name to the seller.
+A bank transfer may reveal your name to the seller.
 
 ## Withdrawing to cold storage
 

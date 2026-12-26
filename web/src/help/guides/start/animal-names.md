@@ -15,7 +15,3 @@ Names and portraits can look alike. Check the **Trade ID** before sharing paymen
 Owl sees you as Herb Rabbit. Arket doesn’t show Owl your other trades or the names you used for them.
 
 A bank transfer may reveal your real name. Keep account details out of public offers. Share them in [encrypted trade chat](../how/nostr.md). Either trader can share the conversation with the arbitrator in a dispute.
-
-## Can Arket connect my trades?
-
-Arket can link overlapping trades and personas used in the same session.

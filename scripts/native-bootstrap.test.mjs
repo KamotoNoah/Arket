@@ -244,6 +244,32 @@ test("backup authentication aliases are bundled only for installed routes", t =>
   assert.match(unknown.stderr,/installed relay routes/);
 });
 
+test("backup authentication aliases use distinct socket URLs and preserve the advertised identity", t => {
+  const directory = mkdtempSync(join(tmpdir(), "arket-descriptors-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const destination = join(directory, "bundled.json");
+  const route = "wss://relay.example.test:8443/custom//relay/";
+  const socket = "wss://relay.example.test:8443/custom/relay";
+  const canonical = "ws://127.0.0.1:8195/relay/";
+  const descriptor = { ...android, relays: [route], torRelays: [tor + "/"] };
+  const bundle = backupAuthRelays => run(write(join(directory, "input.json"), { ...descriptor, backupAuthRelays }), destination);
+  const result = bundle({ [route]: canonical, [tor]: canonical });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(destination, "utf8")), {
+    ...descriptor, backupAuthRelays: { [socket]: canonical, [tor]: canonical },
+  });
+  for (const aliases of [
+    { [route]: canonical, [socket]: canonical },
+    { [socket + "2"]: canonical },
+    { [socket.replace(":8443", "")]: canonical },
+    { [socket.replace(":8443", ".:8443")]: canonical },
+  ]) {
+    const rejected = bundle(aliases);
+    assert.notEqual(rejected.status, 0, JSON.stringify(aliases));
+    assert.match(rejected.stderr, /distinct installed relay routes/);
+  }
+});
+
 test("a v3 onion WebSocket is a shared installed Tor route and backup alias", t => {
   const directory = mkdtempSync(join(tmpdir(), "arket-descriptors-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

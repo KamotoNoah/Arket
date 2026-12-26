@@ -145,14 +145,21 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     }
     const chat=taker.getByRole("region",{name:"Chat",exact:true});
     const composer=chat.getByRole("textbox",{name:"Message",exact:true});
-    await expect(composer).toBeEnabled();
-    await composer.fill("I’m here.");
-    await expect(chat.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
+    const send=chat.getByRole("button",{name:"Send",exact:true});
+    const sellerHint=chat.getByText("The seller can reply once the payment window opens.",{exact:true});
+    if(makerRole==="seller"){
+      await expect(sellerHint).toBeVisible();
+      await expect(composer).toBeEnabled();
+      await composer.fill("I’m here.");
+      await expect(send).toBeEnabled();
+    }else{
+      await expect(chat.getByRole("status")).toHaveText(["Chat opens when the payment window starts."]);
+      await expect(sellerHint).toHaveCount(0);
+      await expect(composer).toHaveCount(0);
+      await expect(send).toHaveCount(0);
+    }
     await expect(taker.locator("#trade-next-action")).toHaveCount(0);
     await expect(taker.locator("[data-trade-state]").getByRole("progressbar")).toHaveCount(0);
-    const sellerHint=chat.getByText("The seller can reply once they lock their Bitcoin.",{exact:false});
-    if(makerRole==="seller")await expect(sellerHint).toBeVisible();
-    else await expect(sellerHint).toHaveCount(0);
     expect(!!listed.directFunding?.autoPairBuyer).toBe(makerRole==="buyer");
     const submits=f.calls.submitArk;
     await unlockWallet(maker);
@@ -240,6 +247,11 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     }
     await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
     await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
+    if(makerRole==="buyer"){
+      await expect(composer).toBeEnabled({timeout:30000});
+      await composer.fill("I’m here.");
+      await expect(send).toBeEnabled();
+    }
     expect((await f.trade(id)).fiat_minor).toBe(matched.fiat_minor);
     if(mode==="lost-pairing-reply"){
       await openSavedTrade(maker,id);

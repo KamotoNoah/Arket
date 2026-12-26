@@ -102,7 +102,7 @@ If a pause, resume or discard is interrupted, open `trade show ID`. Follow the s
 As a taker, use `offer take ID` with `--amount` for a range and `--method` to choose among methods. Review the terms and funding before accepting. Use `trades` for your active offers and trades, `trades --history true` for older ones and `--after CURSOR` to follow a returned `next` cursor. A page can contain no matching trades. Keep following `next` until the cursor is absent.
 
 1. Open `trade show ID` after each step. It suggests commands for your role and the current state. Use `trade lock ID` when the seller must fund and `trade sync ID` to continue saved funding, authorization or settlement. Both participants may need to sync.
-2. Read `trade chat ID`. Use `trade message ID "text"` or the TUI to exchange payment details. Shell arguments can remain in shell history.
+2. Read `trade chat ID` after matching. Buyers can write immediately. Sellers can reply once the payment window opens. Use `trade message ID "text"` or the TUI while chat is open. Shell arguments can remain in shell history.
 3. Wait for payment readiness. The buyer transfers fiat outside Arket and only then uses `trade paid ID`. Check the buyer’s payout and fee. Bitcoin stays in escrow. The report authorizes the seller, Arket’s arbitrator and the Ark provider to release the same amounts to the same destinations after renewal without another buyer signature. The seller checks their own account for the full payment before `trade release ID`.
 4. Check settlement with `trade show ID` and `history`.
 

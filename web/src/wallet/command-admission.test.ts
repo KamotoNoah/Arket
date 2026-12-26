@@ -15,6 +15,25 @@ test("trade verification errors keep internal account details out of the message
   }
 });
 
+test("backup failures expose only a bounded reason and hostname, never relay text or the full URL",()=>{
+  const state={status:"unlocked",connected:true} as const;
+  for(const [reason,expected] of [
+    ["connect-failed",/connect to/],["auth-failed",/verify your wallet/],
+    ["write-unacked",/confirm the save/],["write-refused",/refused to save/],
+    ["read-timeout",/too long/],["read-refused",/refused to return/],
+    ["disconnected",/connection closed/],["cooldown",/waiting before/],["no-reader",/ready to read/],
+  ] as const){
+    const url=reason==="no-reader"?undefined:"wss://backup.example:8443/private?token=secret";
+    const failure=new RecoveryFailure("unavailable","private relay response",url,reason);
+    const reply=classifyCommandError("recovery",failure,state);
+    assert.deepEqual(reply.recoveryIssue,{kind:"unavailable",reason,...(url?{service:"backup.example"}:{})});
+    assert.match(reply.error,expected);
+    assert.doesNotMatch(JSON.stringify(reply),/private|secret|8443/);
+  }
+  const archive=classifyCommandError("restoreReservations",new RecoveryFailure("unavailable","private"),state);
+  assert.doesNotMatch(archive.error,/private|backup/i);
+});
+
 test("coordinator refusals explain the next step without exposing reply text or authorizing a retry",()=>{
   const state={status:"unlocked",connected:true} as const;
   for(const [status,code,expected] of [

@@ -61,6 +61,9 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
    await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
    await expect.poll(()=>reached).toBe(true);
    expect(details(await f.trade(id)).payout).toBeUndefined();
+   const chat=maker.getByRole("region",{name:"Chat",exact:true});
+   await expect(chat.getByRole("status")).toHaveText(["Chat opens when the payment window starts."]);
+   await expect(chat.getByLabel("Message",{exact:true})).toHaveCount(0);
    // Interrupt the in-flight command. The durable recipient approval must
    // remain reserved, then be retired only by the observed independent return.
    await taker.reload();await unlock(taker);

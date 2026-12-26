@@ -1,4 +1,4 @@
-import {arkadeLnurl,bootstrapReceiver,type LnurlWallet} from "@arkade-os/lnurl-client/arkade";
+import {arkadeLnurl,type LnurlWallet} from "@arkade-os/lnurl-client/arkade";
 import {createLnurlClient} from "@arkade-os/lnurl-client";
 import {lightningRange} from "./lnurl-payer";
 import {lightningInvoice} from "./invoice";
@@ -8,20 +8,43 @@ import {NETWORK} from "../deployment";
 
 const baseUrl=NETWORK==="mainnet"?"https://lnurl.arkade.sh":"https://lnurl.mutinynet.arkade.sh";
 const domain=NETWORK==="mainnet"?"arkade.money":"lnurl.mutinynet.arkade.sh";
-async function openReceiver(wallet:LnurlWallet,signal:AbortSignal){
-  const client=createLnurlClient({baseUrl,fetchImpl:(input,init)=>{
+function receiverClient(signal:AbortSignal){
+  return createLnurlClient({baseUrl,fetchImpl:(input,init)=>{
     const origin=new URL(input).origin;
     if(origin!==baseUrl&&origin!==`https://${domain}`)throw new Error("Unexpected Lightning receiver host.");
     return fetch(input,{...init,signal:AbortSignal.any([signal,AbortSignal.timeout(30000),...(init?.signal?[init.signal]:[])]),
       redirect:"error",credentials:"omit",referrerPolicy:"no-referrer"});
   }});
-  const facade=arkadeLnurl({wallet,baseUrl,domain,client});
-  const bootstrap=await bootstrapReceiver(facade,{autoClaimNameless:true,refresh:true,signal});
-  if(bootstrap.kind!=="ready")throw new WalletRefusal("Arkade Money could not register a Lightning receiver for this wallet.");
-  return {client,receiver:bootstrap.receiver};
 }
-export async function receiverLnurl(wallet:LnurlWallet,signal:AbortSignal){
-  return (await openReceiver(wallet,signal)).receiver.lnurl;
+
+// Fetch only the authenticated address list. No claims, signed updates or
+// payment requests until Receive is opened. Failure leaves the normal path intact.
+export function precheckReceiver(wallet:LnurlWallet,signal:AbortSignal){
+  const facade=arkadeLnurl({wallet,baseUrl,domain,client:receiverClient(signal)});
+  return {wallet,at:performance.now(),addresses:facade.addresses().catch(()=>undefined)};
+}
+type Precheck=ReturnType<typeof precheckReceiver>;
+async function openReceiver(wallet:LnurlWallet,signal:AbortSignal,precheck?:Precheck){
+  const client=receiverClient(signal);
+  if(precheck?.wallet===wallet&&performance.now()-precheck.at<120000){
+    const list=client.listAddresses;
+    client.listAddresses=async token=>{
+      const rows=await precheck.addresses;
+      // Another device may have registered since unlock. Never claim from a cached absence.
+      return rows?.some(row=>row.status==="active")?rows:list(token);
+    };
+  }
+  const facade=arkadeLnurl({wallet,baseUrl,domain,client});
+  // Existing receivers need a binding check, but never the domain's naming options.
+  const receiver=await facade.owned({refresh:true,signal});
+  if(receiver)return {client,receiver};
+  const capabilities=await facade.capabilities();
+  if(capabilities.requireApiKey||!capabilities.allocationModes.includes("session"))
+    throw new WalletRefusal("Arkade Money could not register a Lightning receiver for this wallet.");
+  return {client,receiver:await facade.claim({nameless:true},{signal})};
+}
+export async function receiverLnurl(wallet:LnurlWallet,signal:AbortSignal,precheck?:Precheck){
+  return (await openReceiver(wallet,signal,precheck)).receiver.lnurl;
 }
 export async function createReceiverInvoice(wallet:LnurlWallet,amount:number,signal:AbortSignal){
   const {client,receiver}=await openReceiver(wallet,signal);

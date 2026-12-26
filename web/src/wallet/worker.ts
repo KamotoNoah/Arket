@@ -71,7 +71,7 @@ import {closedTrade} from "../trade/view";
 import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
 import {activityPage,observeWallet,walletActivity,type ActivityRequest} from "./activity";
-import { FinancialBusy,WalletPaymentPending,FinancialPending,PairingObservationPending,ProviderConfirmationRequired,RecoveryFailure,TradeFundsUnavailable,WalletRefusal,type TradeProgress,type WalletCommand,type WalletReply,type WalletState } from "./types";
+import { FinancialBusy,WalletPaymentPending,FinancialPending,PairingObservationPending,ProviderConfirmationRequired,RecoveryFailure,recoveryMessage,TradeFundsUnavailable,WalletRefusal,type TradeProgress,type WalletCommand,type WalletReply,type WalletState } from "./types";
 
 // Optional diagnostics loads independently, never holding normal worker messages.
 let diagnosticControl:Promise<(command:unknown)=>void>|undefined;
@@ -551,7 +551,9 @@ async function refreshStanding(owner:WalletKeys){
   state={...state,standing:projection};self.postMessage({state});
 }
 function attachReplicas(){
-  if(!keys||!financialJournal)return;
+  // A connect or configuration refresh can finish during an archive check.
+  // Only that check may restart the outbox, once it has chosen the journal.
+  if(!keys||!financialJournal||state.backupSync?.phase==="checking")return;
   let replicas = recoveryReaders?.active;
   if (!replicas && walletNetwork.recoveryRelays) {
     replicas = recoveryReaders!.ensure(walletNetwork.recoveryRelays);
@@ -569,7 +571,7 @@ async function retainTradeContext(trade: Trade, owner: WalletKeys, guard: () => 
   if(!state.recoveryVerified && !await recoveryRecord(owner.accountID,entity)){
     guard();
     const reader=recoveryReaders?.active;
-    if(!reader)throw new RecoveryFailure("unavailable");
+    if(!reader)throw new RecoveryFailure({kind:"unavailable",reason:"no-reader"});
     const head=await reader.readHead(entity);
     guard();
     if(head)await saveRecovery(owner.accountID,{entity,event:head.event,parts:head.parts,
@@ -981,7 +983,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     return {state};
   }
   if(command.method==="receiveLightning"){
-    const lightningInvoiceID=await (await receiving!.open()).receive(command);
+    const lightningInvoiceID=await receiving!.receive(command);
     return command.reusable ? {state,receiverLnurl:lightningInvoiceID} : {state,lightningInvoiceID};
   }
   if(command.method==="automaticSaleFunding"){
@@ -1571,7 +1573,8 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
             "Fee sponsorship saved on both replicas. Review its exact inputs, fee and wallet destination before execution.")};
         } else state={...state,bitcoinRecovery:{...state.bitcoinRecovery!,phase:"done",stage:result.preserved?"The unilateral exit kept the escrow locked under its original terms. No funds were refunded.":"Unilateral exit confirmed"}};
       }).catch(error => {
-        if (keys === owner) state={...state,bitcoinRecovery:{...state.bitcoinRecovery!,phase:"paused",...(error?.spendIssue&&{quote:undefined,packages:state.bitcoinRecovery!.packages.map(output=>output.outpoint===material.outpoint?{...output,blocked:error.spendIssue.message,spendCheckTxid:error.spendIssue.txid}:output)}),...(error?.feeShortfall && {feeBalance:error.feeShortfall,feeShortfall:{outpoint:material.outpoint,confirmed:error.feeShortfall.confirmed,topUp:approvedQuote?.limit===maxFee ? Math.max(error.feeShortfall.topUp,maxFee-error.allocatedFees+546-error.feeShortfall.confirmed) : error.feeShortfall.topUp}}),stage:"Bitcoin recovery paused; exact saved transactions are retained",error:abort.signal.aborted&&error?.name==="AbortError"?undefined:error instanceof Error?error.message:"Recovery did not finish."}};
+        if (keys === owner) state={...state,bitcoinRecovery:{...state.bitcoinRecovery!,phase:"paused",...(error?.spendIssue&&{quote:undefined,packages:state.bitcoinRecovery!.packages.map(output=>output.outpoint===material.outpoint?{...output,blocked:error.spendIssue.message,spendCheckTxid:error.spendIssue.txid}:output)}),...(error?.feeShortfall && {feeBalance:error.feeShortfall,feeShortfall:{outpoint:material.outpoint,confirmed:error.feeShortfall.confirmed,topUp:approvedQuote?.limit===maxFee ? Math.max(error.feeShortfall.topUp,maxFee-error.allocatedFees+546-error.feeShortfall.confirmed) : error.feeShortfall.topUp}}),stage:"Bitcoin recovery paused; exact saved transactions are retained",error:abort.signal.aborted&&error?.name==="AbortError"?undefined:
+          error instanceof RecoveryFailure?recoveryMessage(error.issue):error instanceof Error?error.message:"Recovery did not finish."}};
       }).finally(() => {
         key.fill(0);
         if (keys === owner) self.postMessage({state});
@@ -2045,7 +2048,7 @@ self.onmessage = (
       if(keys!==owner||state.sessionActor!==session){self.postMessage({id,error:"Wallet session changed."});return;}
       self.postMessage({id,result});
     },error=>self.postMessage({id,recoveryIssue:error instanceof RecoveryFailure?error.issue:undefined,
-      error:error instanceof RecoveryFailure?error.message:error instanceof Error&&error.message.startsWith("Financial ")?
+      error:error instanceof RecoveryFailure?recoveryMessage(error.issue):error instanceof Error&&error.message.startsWith("Financial ")?
       error.message:"Financial wallet discovery is incomplete. Funds already found remain visible; retry when the provider is available."}));
     return;
   }
@@ -2084,7 +2087,7 @@ self.onmessage = (
   if(command.method==="bitcoinDispute"){
     void handle(command,display=>self.postMessage({id,display})).then(result=>self.postMessage({id,result}),error=>self.postMessage({id,
       recoveryIssue:error instanceof RecoveryFailure?error.issue:undefined,
-      error:error instanceof RecoveryFailure||error instanceof Error&&/^(Bitcoin |Financial |Recovery (replica|relay|record|history)|Wallet session|The ruling changed|The saved unilateral exit |Unilateral exit )/.test(error.message)
+      error:error instanceof RecoveryFailure?recoveryMessage(error.issue):error instanceof Error&&/^(Bitcoin |Financial |Recovery (replica|relay|record|history)|Wallet session|The ruling changed|The saved unilateral exit |Unilateral exit )/.test(error.message)
         ?error.message:"Arket couldn’t finish the unilateral exit. Your saved progress is safe. Try again."}));return;
   }
   if(command.method==="bitcoinRecovery"&&command.action==="stop"){

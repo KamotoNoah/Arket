@@ -24,7 +24,7 @@ import {
   validateTradePolicy,
   type TradeDetails,
 } from "./model";
-import {ESCROW_RENEWAL_WINDOW_MS,sameReviewTerms} from "./lifecycle";
+import {ESCROW_RENEWAL_WINDOW_MS,sameReviewTerms,sellerFunded} from "./lifecycle";
 import { sats, type Trade } from "../protocol";
 import { Persona, PersonaName } from "../ui/Persona";
 import { freshPersonaAppearance } from "../ui/animals/identity.mjs";
@@ -898,7 +898,7 @@ function ReadyTradeRoom({
       <HelpTip label="checking payment">Check your own account for the full payment. A screenshot or chat message isn’t proof of payment.</HelpTip>
     </>;
     if(guide.next==="wait-release")return <><CircleCheck size={17} aria-hidden="true"/>Payment reported</>;
-    if(guide.next==="share-instructions"||guide.next==="wait-report"||guide.matched&&role==="seller"&&canChat&&!actionStatus)
+    if(guide.next==="share-instructions"||guide.next==="wait-report"||guide.matched&&role==="seller"&&sellerFunded(trade,d)&&!actionStatus)
       return <><LockKeyhole size={16} aria-hidden="true"/>Bitcoin locked</>;
     if(guide.next==="wait-maker"&&!actionStatus)return "Trade matched";
   };
@@ -1057,6 +1057,7 @@ function ReadyTradeRoom({
         )}
         {shownPeer ? (
           <TradeExchange state={trade.state} disputed={!!d.dispute} reported={!!d.paymentReport}
+            secured={guide.approvingPayment||ownRole==="seller"&&sellerFunded(trade,d)}
             buyer={ownRole==="buyer"} visible={visible}>
             {selfPortrait}
             <div className="trade-persona" ref={peerPortrait}>

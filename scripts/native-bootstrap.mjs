@@ -16,6 +16,13 @@ function nativeRoute(value, allowOnion = false) {
   return route;
 }
 
+// NIP-42 uses the pool's socket URL. Fold path slashes as nostr-tools does,
+// keeping the exact origin (including a trailing dot on the hostname).
+function authRoute(url) {
+  url.pathname = url.pathname.replace(/\/+/g, "/").replace(/\/$/, "");
+  return url.href;
+}
+
 function nativeDescriptor(descriptor) {
   const { network, coordinator, service, relays, torRelays: torRoutes = [] } = descriptor;
   if (!supported(descriptor) || !Array.isArray(relays) || relays.length > 3) {
@@ -40,10 +47,11 @@ function nativeDescriptor(descriptor) {
   const expirationRelays = (descriptor.expirationRelays ?? []).filter(url=>url!=="/relay").map(url => nativeRoute(url, true).href).filter(url=>known.has(url));
   const configuredAuth = descriptor.backupAuthRelays ?? {};
   if (typeof configuredAuth !== "object" || Array.isArray(configuredAuth)) throw new Error("Expected a map of backup relay authentication addresses.");
+  const sockets = new Set(Array.from(known, route => authRoute(new URL(route))));
   const auth = new Map();
   for (const [address, canonical] of Object.entries(configuredAuth)) {
-    const route = nativeRoute(address, true).href;
-    if (!known.has(route) || auth.has(route)) throw new Error("Backup authentication aliases must name distinct installed relay routes.");
+    const route = authRoute(nativeRoute(address, true));
+    if (!sockets.has(route) || auth.has(route)) throw new Error("Backup authentication aliases must name distinct installed relay routes.");
     auth.set(route, nativeRoute(canonical, true).href);
   }
   return { network, coordinator, service, relays: routes, ...(expirationRelays.length ? {expirationRelays} : {}), ...(torRelays.length ? {torRelays} : {}),

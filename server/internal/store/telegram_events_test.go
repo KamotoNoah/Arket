@@ -165,6 +165,22 @@ func TestTelegramOfferMatching(t *testing.T) {
 	}
 }
 
+func TestTelegramAmazonFilterPreservesRegion(t *testing.T) {
+	trade := telegramListing()
+	trade.ListingDisplay.Methods = []string{"amazon-giftcard-de"}
+	o, ok := readTelegramOffer(trade, 99)
+	if !ok || !strings.Contains(o.message("a1b2c3d4"), "Amazon DE Gift Card") {
+		t.Fatal("missing gift card region in the offer alert")
+	}
+	for method, want := range map[string]bool{
+		"amazon-giftcard": true, "amazon-giftcard-de": true, "amazon-giftcard-uk": false, "ebay-giftcard": false,
+	} {
+		if o.matches(TelegramRule{Side: "either", Method: method}) != want {
+			t.Errorf("wrong match for %s", method)
+		}
+	}
+}
+
 func TestTelegramSkipBadListings(t *testing.T) {
 	for _, alter := range []func(*wire.Trade){
 		func(v *wire.Trade) { v.State = "paused" },

@@ -3,6 +3,7 @@ import {test,expect,type Locator} from "@playwright/test";
 import {createWallet,unlockWallet,setAutomaticSaleFunding} from "./helpers";
 import {navigate,confirmOffer,prepareOfferReview,openSettingsSection,chooseOfferCurrency,replaceOfferMethod} from "../../scripts/live-browser";
 import {boardingFixture} from "./boarding-fixture";
+import {currencies,paymentMethods} from "../src/trade/catalog";
 import {DEFAULT_ECONOMICS,validFundingWindow} from "../src/trade/terms";
 import {uiCapture} from "./ui-review";
 
@@ -414,7 +415,7 @@ test("the currency picker reorders methods and every currency and payment SVG de
    await icons.evaluateAll(images=>Promise.all(images.map(image=>(image as HTMLImageElement).decode())));
   }
   await dialog.getByRole("button",{name:"Currency USD",exact:true}).click();
-  await checkIcons(dialog.getByRole("listbox",{name:"Currencies"}).locator("img.currency-asset"),80);
+  await checkIcons(dialog.getByRole("listbox",{name:"Currencies"}).locator("img.currency-asset"),currencies.length);
   await page.keyboard.press("Escape");
   const trigger=dialog.getByRole("button",{name:"Payment methods",exact:true});
   const menu=dialog.getByRole("listbox",{name:"Payment methods",exact:true});
@@ -423,7 +424,7 @@ test("the currency picker reorders methods and every currency and payment SVG de
    await trigger.click();
    await expect(menu.getByRole("option").first()).toHaveAccessibleName(first);
    if(currency==="EUR"){
-    await checkIcons(dialog.locator(".method-menu img.method-asset"),66);
+    await checkIcons(dialog.locator(".method-menu img.method-asset"),paymentMethods.length);
     await dialog.getByLabel("Search payment methods").fill("cash");
     await expect(menu.getByRole("option",{name:"Cash App",exact:true})).toBeVisible();
     await expect(menu.getByRole("option",{name:"Cash in person",exact:true})).toHaveCount(0);
@@ -457,6 +458,31 @@ test("external crypto payments keep their selected order and the offer currency"
   const signed=JSON.parse(JSON.parse(trade.details!).makerConsent.command.payload);
   expect(signed.paymentOptions).toMatchObject(["xmr","usdc","usdt"].map(method=>({method,class:"regular",seconds:86400})));
   expect(f.calls.submitArk).toBe(0);
+ }finally{await f.close();}
+});
+
+test("a maker can find gift cards and sign the exact storefronts in order",async({page})=>{
+ const f=await boardingFixture();
+ try{
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
+  await page.getByRole("button",{name:"Create offer",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
+  const next=dialog.getByRole("button",{name:"Continue",exact:true});
+  await next.click();
+  for(const label of ["Amazon USA Gift Card","Amazon UK Gift Card","Google Play Gift Code"]){
+   await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
+   await dialog.getByLabel("Search payment methods").fill("gift");
+   await expect(dialog.getByRole("option")).toHaveCount(24);
+   await dialog.getByRole("option",{name:label,exact:true}).click();
+  }
+  await dialog.getByLabel("Amount (USD)",{exact:true}).fill("100");
+  await next.click();await next.click();await next.click();
+  const draft=f.waitCommand("draft");
+  await confirmOffer(page);
+  const trade=await f.trade(JSON.parse((await draft).payload).command.trade_id);
+  const signed=JSON.parse(JSON.parse(trade.details!).makerConsent.command.payload);
+  expect(signed.paymentOptions.map((o:{method:string})=>o.method)).toEqual(["amazon-giftcard-us","amazon-giftcard-uk","google-play-gift-code"]);
  }finally{await f.close();}
 });
 

@@ -251,12 +251,19 @@ func ArkPayoutCompletion(t wire.Trade, d TradeDetails, c wire.TradeCommand, oper
 	}
 }
 
-func CanChatBeforePayment(t wire.Trade, d TradeDetails, actor string) bool {
-	if t.State != "matched" || d.Taker == nil {
-		return false
+// A seller can still cancel alone and recover the principal while matched,
+// even after both locks are confirmed. Only payment readiness ends that right.
+// A pending cancellation preserves the preceding state's chat permissions.
+func CanWriteTradeChat(t wire.Trade, d TradeDetails, actor string) bool {
+	state := t.State
+	if state == "cancelling" {
+		state = wire.TradeState(d.CancellationState)
 	}
 	role := Role(t, actor)
-	return role == "buyer" || role == "seller" && escrowPair(d.Locks) && (t.MakerRole == "buyer" || d.MakerBondPaired)
+	if state == "funded" || state == "payment_sent" {
+		return role == "buyer" || role == "seller"
+	}
+	return state == "matched" && d.Taker != nil && role == "buyer"
 }
 
 // A dispute can open at the original match funding deadline, including when
@@ -307,7 +314,7 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 		return wire.Failure{Code: "trade_state", Message: "The trade advanced. Early cancellation is no longer available."}
 	} else if currentDetails.Bitcoin != nil && !chat && !validBitcoinHandoff(current, next, currentDetails, c) && !validBitcoinProgress(current, next, currentDetails, c) && !(c.Action == "complete" && next.State == "resolved" && bitcoinCompletion(currentDetails, next)) {
 		return wire.Failure{Code: "bitcoin_authorized", Message: "Continue the exact saved Bitcoin outcome. Existing signatures cannot be revoked."}
-	} else if chat && !CanChatBeforePayment(current, currentDetails, c.Actor) && current.State != "funded" && current.State != "payment_sent" && current.State != "cancelling" {
+	} else if chat && !CanWriteTradeChat(current, currentDetails, c.Actor) {
 		return wire.Failure{Code: "chat_closed", Message: "Trade chat is closed."}
 	} else if chat && current.State != "matched" && (current.State != "cancelling" || currentDetails.CancellationState != "matched" || currentDetails.PaymentReadyAt != 0) &&
 		(lockedAt >= currentDetails.ChatDeadline() || VerifyTiming(current.Id, currentDetails, currentDetails.Arbiter) != nil) {

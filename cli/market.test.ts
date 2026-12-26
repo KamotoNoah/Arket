@@ -84,6 +84,28 @@ test("available actions distinguish maker, taker, timeout, cancellation and disp
 });
 
 for(const maker of ["buyer","seller"] as const){
+  test(`seller chat waits for payment readiness with a ${maker} maker, including during cancellation`,()=>{
+    for(const scene of ["matched","seller-funded","funded","payment_sent"] as const){
+      const {trade,actor:seller}=labFixture({scene,maker,viewer:"seller"});
+      const buyer=maker==="buyer"?trade.maker:trade.taker!;
+      const terms=readTradeDetails(trade);
+      const cancelling:Trade={...trade,state:"cancelling",details:JSON.stringify({...terms,
+        cancellation:labCommand("cancel",buyer,{previousState:trade.state}),cancellationState:trade.state})};
+      for(const current of [trade,cancelling]){
+        const context=`${scene} → ${current.state}`;
+        const sellerActions=room(current,seller,LAB_TIME).actions;
+        assert.ok(sellerActions.includes("trade.chat"),context);
+        assert.equal(sellerActions.includes("trade.message"),trade.state!=="matched",context);
+        assert.ok(room(current,buyer,LAB_TIME).actions.includes("trade.message"),context);
+        if(terms.deadline){
+          const expired=room(current,seller,terms.deadline*1000).actions;
+          assert.ok(expired.includes("trade.chat"),context);
+          assert.ok(!expired.includes("trade.message"),context);
+        }
+      }
+    }
+  });
+
   for(const [timing,chatSeconds] of [["shorter",14400],["default",undefined],["longer",172800]] as const)
   test(`payment guidance respects the ${timing} chat window with a ${maker} maker`,()=>{
     const {trade,actor:seller}=labFixture({scene:"funded",maker,viewer:"seller"});

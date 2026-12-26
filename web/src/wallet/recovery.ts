@@ -64,8 +64,9 @@ export function noteServiceRelayActivity(relays: readonly string[], until: numbe
 }
 type RelayJob = { critical: boolean; relay:string; waitForRetry:boolean; start(): void; cancel(error?: Error): void };
 type AuthSigner=(event:EventTemplate)=>Promise<VerifiedEvent>;
+type RecoveryConnection = Awaited<ReturnType<SimplePool["ensureRelay"]>>;
 type HintRetry={after:(relay:string)=>number;failed:(relay:string)=>void;ready:(relay:string)=>void;
-  authenticate?:(relay:string,connection:Awaited<ReturnType<SimplePool["ensureRelay"]>>)=>Promise<unknown>};
+  authenticate:(relay:string,connection:RecoveryConnection,previous?:string)=>Promise<void>};
 const authenticationRequired=(reason:string)=>/^(?:ERROR:\s*)?auth-required:/.test(reason);
 export function validateReplicas(relays: string[]): string[] {
   if (relays.length < 2 || relays.length > 3)
@@ -345,9 +346,95 @@ export function recoveryHeads(
   }
 }
 
-class RecoveryWriteTimeout extends RecoveryFailure {
-  constructor(relay:string){
-    super("unavailable","Recovery relay did not acknowledge the saved record.",relay);
+// Only recovery connections enter this map. Snapshot the accepted challenge
+// when sending a request so concurrent refusals can share one AUTH.
+const authentications = new WeakMap<RecoveryConnection,{challenge:string;accepted:boolean}>();
+function acceptedChallenge(connection:RecoveryConnection){
+  const current=authentications.get(connection);
+  return current?.accepted ? current.challenge : undefined;
+}
+const authRequired = Symbol("authenticate this request");
+function authFailure(relay:string){
+  return new RecoveryFailure("unavailable","Recovery relay authentication failed.",relay,"auth-failed");
+}
+
+class RecoveryPool extends WalletRelayPool {
+  constructor(private readonly sign:AuthSigner){super("recovery");}
+
+  // nostr-tools 2.24.1 updates the challenge but caches the first successful
+  // AUTH until disconnect. Invalidate only that cache on a changed challenge.
+  readonly authenticate = async (relay:string, connection:RecoveryConnection, previous?:string) => {
+    const deadline=performance.now()+connection.publishTimeout;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    for(let pass=0;pass<2;pass++){
+      // A relay can deliver its challenge just after the refusal. Only wait
+      // when no usable challenge has arrived, within the same AUTH budget.
+      let delay=8;
+      while(connection.connected && performance.now()<deadline &&
+        (!connection["challenge"] || connection["challenge"]===previous)){
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        delay=Math.min(delay*2,128);
+      }
+      const challenge=connection["challenge"];
+      if(!connection.connected)throw authFailure(relay);
+      if(!challenge||typeof challenge!=="string"||challenge===previous){
+        connection.close();
+        throw authFailure(relay);
+      }
+      let state=authentications.get(connection);
+      // An older AUTH can time out after another request has already
+      // authenticated the replacement challenge on this socket.
+      if(state?.challenge===challenge&&state.accepted)return;
+      if(performance.now()>=deadline)throw authFailure(relay);
+      if(state?.challenge!==challenge){
+        if(state)connection["authPromise"]=undefined;
+        state={challenge,accepted:false};
+        authentications.set(connection,state);
+      }
+      try {
+        // The SDK timeout starts only after signing. An obsolete reply cannot
+        // authorize a replay or tear down a newer authentication.
+        await Promise.race([connection.auth(this.sign),new Promise<never>((_,reject)=>{
+          timer=setTimeout(reject,Math.max(1,deadline-performance.now()));
+        })]);
+        if(connection["challenge"]!==challenge)continue;
+        state.accepted=true;
+        return;
+      } catch {
+        if(connection["challenge"]!==challenge)continue;
+        if(connection.connected)connection.close();
+        throw authFailure(relay);
+      } finally {clearTimeout(timer);}
+    }
+    throw authFailure(relay);
+  };
+
+  // Both reads and writes may be replayed once, only on explicit demand
+  // from the original socket. A second refusal retires its stale AUTH.
+  async request<T>(relay:string, connection:RecoveryConnection, send:()=>Promise<T>){
+    for(let pass=0;;pass++){
+      const previous=acceptedChallenge(connection);
+      try{return await send();}
+      catch(error){
+        if(error!==authRequired&&!(error instanceof Error&&authenticationRequired(error.message)))throw error;
+        if(pass){
+          if(connection.connected&&connection["challenge"]===previous)connection.close();
+          throw authFailure(relay);
+        }
+        await this.authenticate(relay,connection,previous);
+      }
+    }
+  }
+
+  // The generic publisher can resolve a failed dial as a string and only
+  // handles one spelling of auth-required.
+  override publish(relays:string[],event:Event,_options?:Parameters<SimplePool["publish"]>[2]){
+    return relays.map(async relay=>{
+      const connection=await this.ensureRelay(relay,{connectionTimeout:4000}).catch(()=>{
+        throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay,"connect-failed");
+      });
+      return this.request(relay,connection,()=>connection.publish(event));
+    });
   }
 }
 
@@ -356,7 +443,7 @@ class RecoveryWriteTimeout extends RecoveryFailure {
 // selected replica. Routine wallet/trade replication uses the background outbox.
 export class RecoveryReplicas {
   readonly relays: string[];
-  readonly pool:SimplePool;
+  readonly pool:RecoveryPool;
   private closed = false;
   private jobs: RelayJob[] = [];
   private running = new Set<{relay:string;background:boolean}>();
@@ -390,17 +477,15 @@ export class RecoveryReplicas {
   }
   readonly #key:Uint8Array;
   private readonly author:string;
-  private readonly signBackup:AuthSigner;
   constructor(relays: string[], backupKey: Uint8Array) {
     this.#key = backupKey;
     this.author = getPublicKey(backupKey);
     this.relays = validateReplicas(relays);
     // NIP-42 authenticates the socket. Coordinator traffic has its own pool.
-    this.pool = new WalletRelayPool("recovery");
-    this.signBackup = async event => {
+    this.pool = new RecoveryPool(async event => {
       if (this.closed || event.kind !== 22242) throw new Error("Invalid recovery authentication request.");
       return finalizeEvent({...event,tags:backupAuthTags(event.tags)}, this.#key);
-    };
+    });
     activeReplicas.add(this);
   }
   drainNow(){if(!this.closed)this.drain();}
@@ -439,7 +524,7 @@ export class RecoveryReplicas {
     // Explicit checkpoints and reads may wait without occupying execution slots.
     this.jobs=this.jobs.filter(job=>{
       if(job.waitForRetry||job.critical||now>=this.retryAfter(job.relay))return true;
-      job.cancel(new RecoveryFailure("unavailable","Recovery relay retry is pending.",job.relay));return false;
+      job.cancel(new RecoveryFailure("unavailable","Recovery relay retry is pending.",job.relay,"cooldown"));return false;
     });
     // Two slots remain available to financial checkpoints even if an audit or
     // background read stalls. Queued low-priority work yields between requests.
@@ -513,112 +598,91 @@ export class RecoveryReplicas {
         onEvent(event);
       }, onGap, onDisconnect, undefined, undefined, {
         after: this.retryAfter, failed: this.failed, ready: this.communicated,
-        authenticate: (_url, connection) => connection.auth(this.signBackup),
+        authenticate: this.pool.authenticate,
       });
     const stop = Object.assign(() => { close(); this.stops.delete(stop); }, { resume: close.resume, wake: close.wake });
     this.stops.add(stop);
     return stop;
   }
-  private async query(
-    relay: string,
-    filter: Filter & { limit: number },
-  ): Promise<Event[]> {
-    // A cold connection has its own bounded wait. Starting the read deadline
-    // before TLS/websocket setup gave a six-second handshake only five seconds
-    // to finish, leaving healthy replicas with no actual readback window.
-    let connection;
-    try{connection=await this.pool.ensureRelay(relay,{connectionTimeout:6000});}
-    catch{throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);}
-    if(this.closed)throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);
+  private async query(relay:string, filter:Filter & {limit:number}):Promise<Event[]> {
+    const connection=await this.pool.ensureRelay(relay,{connectionTimeout:6000}).catch(()=>{
+      recordRecoveryCheck?.(relay,{outcome:"connect-failed"});
+      throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay,"connect-failed");
+    });
     const started=performance.now();timings.relayReads++;
-    const readTime = pinnedOnion || onionHost(new URL(relay).hostname) ? onionRelayRoundTrip : 5000;
-    const deadline = Date.now() + readTime;
-    return new Promise((resolve, reject) => {
-      let finished = false;
-      let subscription: { close(reason?: string): void } | undefined;
-      const events = new Map<string,Event>();
-      const finish = (error?: Error) => {
-        if (finished) return;
-        finished = true;
-        timings.relayReadMs+=performance.now()-started;
-        clearTimeout(timer);
+    try {
+      return await this.pool.request(relay,connection,()=>this.readPage(relay,connection,filter));
+    }catch(error){
+      recordRecoveryCheck?.(relay,{outcome:error instanceof RecoveryFailure?error.issue.reason??"read-failed":"read-failed"});
+      throw error;
+    }finally{timings.relayReadMs+=performance.now()-started;}
+  }
+  // Each REQ owns its timer, events and end marker. A CLOSED subscription can
+  // still emit a synthetic EOSE while AUTH or its replacement is in flight.
+  private readPage(relay:string, connection:RecoveryConnection, filter:Filter & {limit:number}) {
+    const budget=pinnedOnion||onionHost(new URL(relay).hostname)?onionRelayRoundTrip:5000;
+    const deadline=performance.now()+budget;
+    return new Promise<Event[]>((resolve,reject)=>{
+      let done=false,subscription:{close(reason?:string):void}|undefined;
+      const events=new Map<string,Event>();
+      const finish=(error?:Error|typeof authRequired)=>{
+        if(done)return;
+        done=true;clearTimeout(timer);
         subscription?.close("arket-read-finished");
-        if (error) reject(error);
-        else resolve([...events.values()]);
+        if(error)reject(error);else resolve([...events.values()]);
       };
-      const timer = setTimeout(
-        () => finish(new RecoveryFailure("unavailable","Recovery relay did not finish its readback.",relay)),
-        readTime,
-      );
-      // nostr-tools also invokes oneose on its own timeout. Keep that timeout
-      // past our deadline so an unavailable replica cannot look conclusively empty.
-      let authenticated=false;
-      const subscribe=()=>{if(finished)return;try {
-          subscription = connection.subscribe([{...filter,kinds:[KIND],authors:[this.author]}], {
-            eoseTimeout: readTime + 1000, // The read deadline wins over synthetic EOSE.
-            onevent: (event) => {
-              if (finished) return;
-              timings.readbackBytes+=new TextEncoder().encode(JSON.stringify(event)).length;
-              // A live subscription echo may precede the same stored event's
-              // historical replay/EOSE. Bound DISTINCT records, while retaining
-              // exact-byte checks and counting every received payload's bytes.
-              const previous=events.get(event.id);
-              if(previous){
-                if(previous.sig!==event.sig||previous.content!==event.content)
-                  finish(new Error("Recovery relay returned conflicting bytes for one event ID."));
-                return;
-              }
-              if (events.size >= filter.limit)
-                finish(new Error("Recovery relay exceeded the read limit."));
-              else events.set(event.id,event);
-            },
-            oneose: () =>
-              finish(
-                Date.now() >= deadline
-                  ? new RecoveryFailure("unavailable","Recovery readback timed out.",relay)
-                  : undefined,
-              ),
-            onclose: reason => {
-              if(finished)return;
-              if(authenticationRequired(reason)){
-                if(!authenticated){authenticated=true;void connection.auth(this.signBackup).then(subscribe,()=>{
-                  finish(new RecoveryFailure("unavailable","Recovery relay authentication failed.",relay));connection.close();
-                });return;}
-              }
-              finish(new RecoveryFailure("unavailable","Recovery relay disconnected before readback completed.",relay));
-            },
-          });
-          if (finished) subscription.close("arket-read-finished");
-      } catch {finish(new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay));}};
-      subscribe();
+      const timeout=()=>finish(new RecoveryFailure("unavailable","Recovery relay did not finish its readback.",relay,"read-timeout"));
+      const timer=setTimeout(timeout,budget);
+      try{
+        if(this.closed||connection.connected===false){
+          finish(new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay,"disconnected"));
+          return;
+        }
+        const sub=connection.subscribe([{...filter,kinds:[KIND],authors:[this.author]}],{
+          eoseTimeout:budget+1000,
+          onevent:event=>{
+            if(done)return;
+            timings.readbackBytes+=new TextEncoder().encode(JSON.stringify(event)).length;
+            const previous=events.get(event.id);
+            if(previous){
+              if(previous.sig!==event.sig||previous.content!==event.content)
+                finish(new Error("Recovery relay returned conflicting bytes for one event ID."));
+            }else if(events.size>=filter.limit)finish(new Error("Recovery relay exceeded the read limit."));
+            else events.set(event.id,event);
+          },
+          oneose:()=>{if(performance.now()>=deadline)timeout();else finish();},
+          onclose:reason=>{
+            subscription=undefined; // CLOSED already released the subscription.
+            if(done)return;
+            if(authenticationRequired(reason))return finish(authRequired);
+            const refused=connection.connected&&reason!=="relay connection closed by us";
+            finish(new RecoveryFailure("unavailable",refused?"Recovery relay refused the read.":"Recovery relay disconnected before readback completed.",relay,refused?"read-refused":"disconnected"));
+          },
+        });
+        if(!done)subscription=sub;
+        else if(!sub.closed)sub.close("arket-read-finished");
+      }catch{finish(new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay,"disconnected"));}
     });
   }
   private async acknowledgeAt(relay: string, event: Event): Promise<void> {
     const started=performance.now();timings.relayPublications++;
     timings.backupBytes+=new TextEncoder().encode(JSON.stringify(event)).length;
-    const [accepted] = this.pool.publish([relay], event, { maxWait: 5000, onauth:this.signBackup });
     try{
-      const reason = await accepted;
-      if (reason.startsWith("connection failure:")) throw new Error(reason);
+      await this.pool.publish([relay],event)[0];
       recordRecoveryCheck?.(relay,{outcome:"acknowledged",elapsedMs:performance.now()-started});
     }catch(error){
       const timedOut=error instanceof Error&&error.message==="publish timed out";
-      recordRecoveryCheck?.(relay,{
-        outcome:timedOut?"write-timeout":"write-failed",
-        elapsedMs:performance.now()-started,
-      });
-      if(timedOut)throw new RecoveryWriteTimeout(relay);
-      throw new RecoveryFailure("unavailable","Recovery relay did not acknowledge the saved record.",relay);
+      recordRecoveryCheck?.(relay,{outcome:timedOut?"write-timeout":"write-failed",elapsedMs:performance.now()-started});
+      if(error instanceof RecoveryFailure)throw error;
+      const uncertain=timedOut||error instanceof Error&&/^relay connection (closed|failed)$/.test(error.message);
+      throw new RecoveryFailure("unavailable","Recovery relay did not acknowledge the saved record.",relay,uncertain?"write-unacked":"write-refused");
     }finally{timings.relayPublishMs+=performance.now()-started;}
   }
   private async missingAt(relay:string,events:Event[],message:string):Promise<Event[]> {
     const missing:Event[]=[];
     for(let offset=0;offset<events.length;offset+=PAGE_SIZE){
       const batch=events.slice(offset,offset+PAGE_SIZE);
-      const matches=await this.query(relay,{ids:batch.map(event=>event.id),limit:batch.length}).catch(error=>{
-        recordRecoveryCheck?.(relay,{outcome:"read-failed",expected:batch.length});
-        throw error;
-      });
+      const matches=await this.query(relay,{ids:batch.map(event=>event.id),limit:batch.length});
       const readback=new Map(matches.map(event=>[event.id,event]));
       const before=missing.length;
       let invalid=false;
@@ -638,16 +702,17 @@ export class RecoveryReplicas {
   private async verifyAt(relay:string,events:Event[],message="Recovery relay acknowledged a record without exact readback.") {
     if((await this.missingAt(relay,events,message)).length)throw new RecoveryFailure("incomplete",message,relay);
   }
-  private publication(relay: string, event: Event, critical: boolean, aborted?:()=>boolean) {
+  private publication(relay: string, event: Event, critical: boolean, aborted?:()=>boolean, waitForRetry=critical) {
     this.remember(event); // Own publication echoes are not remote changes.
     const key = `${relay}:${event.id}`;
     const existing = this.publications.get(key);
     if (existing) {
       existing.job.critical ||= critical;
+      existing.job.waitForRetry ||= waitForRetry;
       this.drain();
       return existing.result;
     }
-    const scheduled = this.schedule(relay,() => this.acknowledgeAt(relay, event), critical,aborted,critical);
+    const scheduled = this.schedule(relay,() => this.acknowledgeAt(relay, event), critical,aborted,waitForRetry);
     const result = scheduled.result.finally(() => this.publications.delete(key));
     this.publications.set(key, { job: scheduled.job, result });
     return result;
@@ -679,7 +744,7 @@ export class RecoveryReplicas {
       if(acknowledged?.has(item))return;
       try{await this.publication(relay,item,critical,stopped);acknowledged?.add(item);}
       catch(error){
-        if(!critical&&!this.closed&&error instanceof RecoveryWriteTimeout){
+        if(!critical&&!this.closed&&error instanceof RecoveryFailure&&error.issue.reason==="write-unacked"){
           this.uncertainCopies.add(copy);
           if(this.uncertainCopies.size>MAX_QUEUED)this.uncertainCopies.delete(this.uncertainCopies.values().next().value!);
         }
@@ -833,7 +898,7 @@ export class RecoveryReplicas {
     await validate?.(heads);
     for (const event of [...events.values()].sort((a, b) => a.created_at - b.created_at))
       this.remember(event);
-    await Promise.all(
+    const repairs=await Promise.allSettled(
       this.relays.map(async (relay, index) => {
         // Replacement certifies the selected set: acknowledge every exact
         // record on every selected service, including retained locations.
@@ -841,31 +906,40 @@ export class RecoveryReplicas {
         const missing = [...events.values()].filter(
           event => original.length || !results[index].has(event.id),
         );
-        // Bounded repair concurrency shares the existing connection. Known
-        // events are never republished; parents are repaired just like heads.
-        for (let offset = 0; offset < missing.length; offset += 4) {
-          const batch = await Promise.allSettled(
-            missing
-              .slice(offset, offset + 4)
-              // Share ACKs with in-flight checkpoints. nostr-tools has one
-              // resolver per relay/event: publishing it twice concurrently
-              // replaces that resolver and can strand the earlier checkpoint.
-              .map((event) => this.publication(relay, event, false)),
-          );
-          for (const result of batch)
-            if (result.status === "rejected") throw result.reason;
+        // Only one background write can run per relay. An audit may wait
+        // through cooldown. Outbox work still returns promptly to durable storage.
+        let canRecover=!original.length;
+        for(const event of missing){
+          try{await this.publication(relay,event,false,undefined,true);}
+          catch(error){
+            // A lost OK during routine repair is ambiguous. Exact verification
+            // below must still succeed. Replacements always require every OK.
+            if(!canRecover||this.closed||!(error instanceof RecoveryFailure)||error.issue.reason!=="write-unacked")throw error;
+            canRecover=false;
+          }
         }
         if (missing.length || original.length) {
           // Re-read the entire known manifest on this repaired replica. Testing
           // just its heads (or the union of both relays) misses an evicted parent.
           const required = [...events.values()];
-          for (let offset = 0; offset < required.length; offset += 100) {
-            const batch = required.slice(offset, offset + 100);
-            await this.schedule(relay,()=>this.verifyAt(relay,batch,"Recovery replica did not retain the complete history.")).result;
+          for (let offset = 0; offset < required.length; offset += PAGE_SIZE) {
+            const batch = required.slice(offset, offset + PAGE_SIZE);
+            const verify=()=>this.schedule(relay,()=>this.verifyAt(relay,batch,"Recovery replica did not retain the complete history.")).result;
+            try{await verify();}
+            catch(error){
+              // Only repeat a read after transport loss, once per repaired
+              // store. Keep the queue's cooldown and never replay a write.
+              if(!canRecover||this.closed||!(error instanceof RecoveryFailure)||error.issue.reason!=="disconnected")throw error;
+              canRecover=false;
+              await verify();
+            }
           }
         }
       }),
     );
+    // Keep ownership of every in-flight repair until it settles. Releasing
+    // the borrowed reader earlier can race the outbox or the next audit.
+    for(const result of repairs)if(result.status==="rejected")throw result.reason;
     return heads;
   }
 }
@@ -890,7 +964,7 @@ export function relayHints(pool:SimplePool,relays:string[],closed:()=>boolean,
       const generation=++state.generation;
       const owned=()=>!stopped&&!closed()&&state.generation===generation;
       let count = 0;
-      let catchingUp = true;
+      let catchingUp = true, ended=false;
       state.retrying=false;
       const reconnect = () => {
         if (!owned() || state.timer) return;
@@ -918,28 +992,33 @@ export function relayHints(pool:SimplePool,relays:string[],closed:()=>boolean,
         if (!owned()) return;
         state.connection=connection;
         const initial = filter(state);
+        const previous = retry && acceptedChallenge(connection);
         state.deadline=setTimeout(reconnect,6000);
         state.subscription = connection.subscribe([initial], {
           eoseTimeout: 7000, // Our six-second deadline invalidates synthetic EOSE.
           onevent: event => {
-            if (!owned()) return;
+            if (ended||!owned()) return;
             state.attempt=0;state.early=false;retry?.ready(state.relay);
             state.since = Math.max(state.since, Math.min(event.created_at, Math.floor(Date.now() / 1000)) - 30);
             if (catchingUp && ++count === PAGE_SIZE) onGap?.(state.relay); // Larger gaps require explicit audit.
             onEvent(event);
           },
-          oneose: () => { if(!owned())return;clearTimeout(state.deadline);catchingUp = false; state.attempt = 0;state.early=false;retry?.ready(state.relay);onReady?.(state.relay); },
+          oneose: () => { if(ended||!owned())return;state.authentication=undefined;clearTimeout(state.deadline);catchingUp = false; state.attempt = 0;state.early=false;retry?.ready(state.relay);onReady?.(state.relay); },
           onclose: reason=>{
-            if(!owned())return;
+            if(ended||!owned())return;
+            ended=true;state.subscription=undefined;state.connection=undefined;
             if(authenticationRequired(reason)){
               clearTimeout(state.deadline);
-              if(retry?.authenticate){
-                const refused=()=>{if(owned()){reconnect();connection.close();}};
-                if(state.authentication===connection){refused();return;}
+              if(retry){
+                if(state.authentication===connection){
+                  reconnect();
+                  if(connection.connected&&connection["challenge"]===previous)connection.close();
+                  return;
+                }
                 state.authentication=connection;
-                void retry.authenticate(state.relay,connection).then(()=>{
-                  if(owned()){state.subscription=undefined;open(state);}
-                },refused);return;
+                void retry.authenticate(state.relay,connection,previous).then(()=>{
+                  if(owned())open(state);
+                },reconnect);return;
               }
             }
             reconnect();
@@ -976,7 +1055,7 @@ export function relayHints(pool:SimplePool,relays:string[],closed:()=>boolean,
         try{
           const filters=filter(state);
           subscription=connection.subscribe([{...filters,ids:["0".repeat(64)],limit:1}],
-            {eoseTimeout:7000,oneose:()=>finish(),onevent:()=>finish(),onclose:()=>finish()});
+            {eoseTimeout:7000,oneose:()=>finish(),onevent:()=>finish(),onclose:()=>{subscription=undefined;finish();}});
           if(finished)subscription.close();
         }catch{finish(true);}
       }

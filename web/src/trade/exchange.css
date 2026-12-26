@@ -159,7 +159,8 @@
 }
 .exchange-line { flex: 1; border-bottom: 1px dashed currentColor; opacity: .45; }
 .exchange-mark { width: clamp(36px,12cqi,44px); height: auto; overflow: visible; flex: none; }
-.exchange-shackle { transform-origin: 16px 12px; transform: rotate(-26deg); }
+.exchange-shackle { transform-origin: 16px 12px; }
+.trade-exchange[data-scene="match"] .exchange-shackle { transform: rotate(-26deg); }
 .trade-exchange[data-scene="dispute"] .exchange-link { color: var(--caution); }
 .trade-exchange[data-scene="complete"] { --trade-portrait: clamp(58px,10dvh,86px); --direction: 1; }
 .trade-exchange[data-buyer="self"] { --direction: -1; }
@@ -432,7 +433,7 @@
   .trade-exchange[data-scene="match"] .identity-portrait { animation: exchange-approach .34s var(--ease); }
   .trade-exchange .trade-persona:not(.is-own) { --from-side: 6px; }
   .trade-exchange:is([data-scene="review"],[data-scene="match"]) .exchange-mark { animation: exchange-arrive .31s var(--ease); }
-  .exchange-columns { animation: exchange-bank .31s .08s var(--ease) backwards; transform-origin: 24px 17px; }
+  .exchange-shackle { transition: transform .2s var(--ease); }
   .exchange-stroke { animation: exchange-draw .4s .12s var(--ease) backwards; }
   .exchange-sheet { animation: exchange-fold .27s .65s ease-out forwards; }
   .chat-message { animation: exchange-arrive .2s var(--ease); }
@@ -441,7 +442,6 @@
   @keyframes taker-wait { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
   @keyframes exchange-arrive { from { transform: translateY(3px) scale(.96); } }
   @keyframes exchange-approach { from { transform: translateX(var(--from-side,-6px)); } }
-  @keyframes exchange-bank { from { transform: scaleY(0); } }
   @keyframes exchange-draw { from { stroke-dasharray: 1; stroke-dashoffset: 1; } to { stroke-dasharray: 1; stroke-dashoffset: 0; } }
   @keyframes exchange-fold { to { opacity: 0; } }
 }

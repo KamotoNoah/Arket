@@ -825,8 +825,12 @@ The wallet and coordinator use integer sats and fiat minor units with canonical 
 wire values. Both parties sign `arket-market-v5`, which binds the two-output escrow
 and its payment and renewal rules. Currency ranges are inclusive. Both the publication
 estimate and the accepted trade must fit the signed sat limits (default 22,000–5,000,000). The shared catalog
-(`server/internal/market/catalog.json`) contains RoboSats' 80 currency codes, 65 named
-payment methods and a Custom category with speed classes and local assets. The coordinator averages fresh
+(`server/internal/market/catalog.json`) contains 80 currency codes, 89 named
+payment methods and a Custom category with speed classes and local assets. The
+[24 gift card and code options](https://github.com/RoboSats/robosats/blob/3073bddac8dbbec7fa1fb4f0b31505aad6532457/frontend/src/components/PaymentMethods/MethodList.ts)
+share one icon and use regular timing by default. The generic Amazon filter matches
+all Amazon regions. Operator limits and signed terms always use the exact method.
+The coordinator averages fresh
 [public BTC prices](docs/market-prices.md) in the background and signs each requested
 currency quote (`arket.rate.v1`, source `market`). A retained quote remains verifiable after the acceptance deadline.
 
@@ -1211,7 +1215,7 @@ The coordinator cannot use the reserve to complete a match by itself.
 
 #### Funding deadline and returns
 
-The coordinator includes maker funding-window choices and defaults in the existing wallet-network configuration. The offer wizard and worker use that policy for new drafts, and draft admission checks the selected duration. The fastest category in a mixed offer sets the funding choices. By default instant methods allow 2, 2.5 or 3 hours (default 2.5). Regular and slow methods each allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both peers can read chat immediately. The seller can write once the coordinator observes the principal. The separate payment clock starts at verified escrow readiness.
+The coordinator includes maker funding-window choices and defaults in the existing wallet-network configuration. The offer wizard and worker use that policy for new drafts, and draft admission checks the selected duration. The fastest category in a mixed offer sets the funding choices. By default instant methods allow 2, 2.5 or 3 hours (default 2.5). Regular and slow methods each allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both traders can read chat at match. The buyer can write immediately. The seller can write once the coordinator verifies the buyer’s payout and opens the payment window.
 
 The taker can claim a missed pairing at `matchedAt + fundingWindow`. The
 [publication script](contracts/Offer.ark) uses a separate, potentially later
@@ -1292,7 +1296,8 @@ enough observed lifetime to reach the later deadline plus the reserve.
 The verified buyer payout starts both clocks. Its `arket.timing.v3` proof
 binds the selected method, payment window, readiness time and payment deadline.
 The chat deadline follows the payment deadline unless both traders signed
-`chatSeconds` for that method. The row lock rejects new chat writes when the
+`chatSeconds` for that method. A cancellation request preserves the previous
+state’s chat permissions and deadline. The row lock rejects new chat writes when the
 chat deadline arrives. The room and CLI use the same trade guidance for
 both clocks. They suggest exchanging payment instructions only while chat
 is writable and the payment window is open. The buyer can still report a
@@ -1453,7 +1458,7 @@ publication drains cannot restart failed preparation before its backoff expires.
 The [trade room projection](web/src/trade/room-view.ts) reconciles local commands
 and per-trade wallet feedback with the latest trade details. It uses the resulting
 progress for sync and funding review, then projects chat hints and action controls.
-A seller can chat while waiting for buyer approval. A signed payment report
+A seller can read messages while waiting for buyer approval. A signed payment report
 supersedes a late locking message and lets the seller review release. The wallet
 still verifies consent independently. `scripts/check-boundaries.mjs` keeps the
 projection independent of React and wallet execution.

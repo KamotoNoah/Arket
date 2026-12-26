@@ -82,8 +82,8 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
 
     const reconcilePairing=matched&&actor===trade.taker&&d.outcome==="pairing"&&!!d.pairingConsent;
     const verifyingSecurity=next==="securing";
-    // A confirmed seller contribution opens chat. The buyer can pair or
-    // approve later, even if the seller's lock callbacks haven't returned.
+    // Once the seller has locked the principal they have no further action
+    // while the buyer pairs or approves. Keep the transcript readable.
     const sellerDone=role==="seller"&&sellerFunded(trade,d)&&(!local||local==="lock")&&
       (!progress?.pending||progress.intent==="secure");
     const openingWallet=!wallet.connected&&wallet.preparation?.phase==="connecting";
@@ -111,14 +111,12 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     }
 
     function chatHint(){
-      if(!matched)return;
-      if(guide.closure)return role==="buyer"?"No payment is due.":undefined;
-      if(role==="buyer")return sellerFunded(trade,d)
+      if(chat==="locked")return busy&&!sellerDone?undefined:guide.chatRestriction;
+      if(!matched||role!=="buyer")return;
+      if(guide.closure)return "No payment is due.";
+      return sellerFunded(trade,d)
         ?"Wait until escrow is ready before paying."
-        :"The seller can reply once they lock their Bitcoin.";
-      if(!canChat)return needsFunding&&fundingReady&&!busy&&!saleReserve
-        ?"You can read messages now. Lock your Bitcoin to reply."
-        :"You can read messages now and reply once your Bitcoin is locked.";
+        :"The seller can reply once the payment window opens.";
     }
 
     function nextAction(){

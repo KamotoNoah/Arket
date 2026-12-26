@@ -40,6 +40,9 @@ export async function relayFixture(options:{stallHandshake?:boolean}={}) {
     disconnectOnRead: false,
     rejectWrites: false,
     requireAuth: false,
+    rotateOnNextRead: undefined as "before"|"after"|undefined,
+    denyAuthenticatedRead: false,
+    beforeAuth: undefined as (()=>Promise<void>)|undefined,
     authRequiredReason: "ERROR: auth-required: requested filter requires authentication",
     rejectAuth: false,
     authAttempts:0,
@@ -71,7 +74,7 @@ export async function relayFixture(options:{stallHandshake?:boolean}={}) {
   };
   server.on("connection", (socket) => {
     fixture.connections++;
-    const connection=fixture.connections,challenge=crypto.randomUUID();let authenticated:string|undefined;
+    const connection=fixture.connections;let challenge=crypto.randomUUID();let authenticated:string|undefined;
     if(fixture.requireAuth)socket.send(JSON.stringify(["AUTH",challenge]));
     changes.emit("change");
     socket.on("close", () => { pending.delete(socket); changes.emit("change"); });
@@ -81,6 +84,8 @@ export async function relayFixture(options:{stallHandshake?:boolean}={}) {
       if(socket.readyState!==1)return;
       if(message[0]==="AUTH"){
         fixture.authAttempts++;
+        await fixture.beforeAuth?.();
+        if(socket.readyState!==1)return;
         const event=message[1] as Event;
         const accepted=!fixture.rejectAuth&&verifyEvent(event)&&event.kind===22242&&event.content===""&&
           event.tags.some(tag=>tag[0]==="challenge"&&tag[1]===challenge)&&
@@ -112,9 +117,18 @@ export async function relayFixture(options:{stallHandshake?:boolean}={}) {
         // One request may carry several filters; a relay matches any of them.
         const request = message.slice(2) as Filter[];
         for (const filter of request) fixture.reads.push(filter);
+        const rotate=fixture.rotateOnNextRead;
+        if(rotate){
+          fixture.rotateOnNextRead=undefined;
+          authenticated=undefined;
+          challenge=crypto.randomUUID();
+          if(rotate==="before")socket.send(JSON.stringify(["AUTH",challenge]));
+        }
         if(fixture.requireAuth&&request.some(filter=>filter.kinds?.includes(78)&&
-          (!authenticated||filter.authors?.length!==1||filter.authors[0]!==authenticated))){
-          socket.send(JSON.stringify(["CLOSED",message[1],fixture.authRequiredReason]));return;
+          (!authenticated||fixture.denyAuthenticatedRead||filter.authors?.length!==1||filter.authors[0]!==authenticated))){
+          socket.send(JSON.stringify(["CLOSED",message[1],fixture.authRequiredReason]));
+          if(rotate==="after")socket.send(JSON.stringify(["AUTH",challenge]));
+          return;
         }
         let own = pending.get(socket);
         if (!own) { own = new Map(); pending.set(socket, own); }
