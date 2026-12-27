@@ -35,42 +35,39 @@ test("bounded outbox admission reaches beyond four unresolved heads without disc
  }finally{outbox.close();key.fill(0);}
 });
 
-test("lost acknowledgements recover stored events and resend only the missing exact event", async () => {
+test("lost acknowledgements recover stored events and resend only the missing exact event", {timeout:30000}, async () => {
   const a = await relayFixture(), b = await relayFixture();
-  a.loseAcks = b.loseAcks = true; // Stored, but every OK reply is lost.
+  a.loseAcks = b.loseAcks = true;
+  a.disconnectOnLostAck = b.disconnectOnLostAck = true;
   const account = crypto.randomUUID(), key = generateSecretKey();
   const replicas = new RecoveryReplicas([a.url,b.url],key), outbox = new RecoveryOutbox(account, replicas);
   try {
     const records = await Promise.all([1,2,3].map(i=>queueRecovery(account,key,`exit:ack-${i}`,{kind:"exit",fixture:i},true)));
     const persisted = records.map(record => record.event);
-    outbox.wake();
-    const started=performance.now();
-    for (let attempt = 0; attempt < 200 && !persisted.every(event => a.records.has(event.id) && b.records.has(event.id)); attempt++) await latency(120);
-    assert.ok(persisted.every(event => a.records.has(event.id) && b.records.has(event.id)));
-    const allStoredMs=performance.now()-started;
-    let pending = await pendingReplication(account);
-    assert.equal(pending.length, persisted.length, "lost acknowledgements stay pending");
+    // Finish all three unacknowledged writes before starting recovery. A
+    // running outbox can already verify one copy while the next is queued.
+    for (const event of persisted) {
+      replicas.wake();
+      assert.deepEqual(await replicas.replicate(event,[]),[],"a lost OK is not proof of storage");
+      assert.ok(a.records.has(event.id) && b.records.has(event.id));
+    }
+    assert.equal((await pendingReplication(account)).length, persisted.length, "lost acknowledgements stay pending");
     // One stored event disappears before retry. Exact readback can acknowledge
     // the other copies without publishing again.
     const missing = persisted[0]!;
     a.records.delete(missing.id);
-    const firstWrites = a.writes.length;
-    const secondWrites = b.writes.length;
     a.loseAcks = b.loseAcks = false;
-    for (let attempt = 0; attempt < 600; attempt++) {
-      pending = await pendingReplication(account);
-      if (!pending.length) break;
-      await latency(120);
-    }
+    replicas.wake();
+    await outbox.flush();
     assert.equal((await pendingReplication(account)).length, 0);
-    assert.deepEqual(a.writes.slice(firstWrites), [missing.id]);
-    assert.equal(b.writes.length, secondWrites);
+    const ids=persisted.map(event=>event.id);
+    assert.deepEqual(a.writes,[...ids,missing.id]);
+    assert.deepEqual(b.writes,ids);
     for (const event of persisted) {
       const bytes = JSON.stringify(event);
       assert.ok(JSON.stringify(a.records.get(event.id)) === bytes, "first relay retained the original wire event");
       assert.ok(JSON.stringify(b.records.get(event.id)) === bytes, "second relay retained the original wire event");
     }
-    console.info(JSON.stringify({fixture:"every ACK lost then recovered",records:persisted.length,allStoredMs:Math.round(allStoredMs),completionMs:Math.round(performance.now()-started),exactRetry:true}));
   } finally { outbox.close(); replicas.close(); key.fill(0); await a.close(); await b.close(); }
 });
 

@@ -1129,6 +1129,7 @@ function ReadyTradeRoom({
         className={`trade-actions ${conversation||settling ? "is-conversation" : ""} ${d.dispute && !busy && !failure ? "is-passive" : ""}`}
         data-trade-state={trade.state}
         data-trade-id={trade.id}
+        data-trade-revision={trade.revision}
         data-feedback-ms={feedbackMs}
         data-release={release||undefined}
         data-locked-outputs={d.locks.length}

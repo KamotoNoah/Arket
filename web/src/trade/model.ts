@@ -1233,8 +1233,7 @@ export function renewedReleaseDigest(trade:Trade,d:TradeDetails):string{
   return hex(sha256(new TextEncoder().encode(JSON.stringify(terms))));
 }
 
-// Either wallet can save the next free renewal during release review. Only
-// the signed advance approval and its scheduling metadata may have changed.
+// Either wallet can save the next free renewal during release review.
 // An executed renewal changes outpoints and requires a new review.
 export function sameReleaseAfterRenewalApproval(before:Trade,after:Trade,actor:string){
   if(before.id!==after.id||before.state!=="payment_sent"||after.state!=="payment_sent"||
@@ -1247,8 +1246,12 @@ export function sameReleaseAfterRenewalApproval(before:Trade,after:Trade,actor:s
       !verifiedTraderCommandBytes(before.id,authorization))return false;
     const p=JSON.parse(c.payload);
     if(p.generation!==current.generation||p.dispute!==undefined||!p.refresh||(p.refresh.feeSats??0)!==0||!sameEscrowLocks(p.locks,current.locks))return false;
+    // Only a maker's detail read attaches the original pairing proof. A
+    // snapshot can omit it. Keep comparing the signed consent and all locks.
+    if(prior.pairingSignatures!==current.pairingSignatures&&
+      (actor!==before.maker||prior.pairingSignatures!==undefined&&current.pairingSignatures!==undefined))return false;
     const terms=(t:Trade,d:TradeDetails)=>JSON.stringify({...t,revision:undefined,event_at:undefined,event_seq:undefined,
-      details:{...d,renewal:undefined,followUpAt:undefined}});
+      details:{...d,pairingSignatures:undefined,renewal:undefined,followUpAt:undefined}});
     if(terms(before,prior)!==terms(after,current))return false;
     validateDisputeRefresh(before,prior,prior.locks,c.actor,p.refresh);
     return true;

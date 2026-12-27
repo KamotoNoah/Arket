@@ -644,6 +644,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       }finally{await context.close();}
     }else {
       await buyer.context().setOffline(true);
+      let resumeApproval:(()=>void)|undefined;
       try{
         if(quietRenewal){
           const before=await renewEscrow();
@@ -653,21 +654,48 @@ IDBObjectStore.prototype.put=function(value,...args){
             // The buyer stays offline. The unlocked seller can authorize the
             // next batch in the background, without reopening this room.
             await waitForRenewalApproval();
+            // Let the approval for the replacement locks arrive during
+            // review. Route it through the fixture that can hold the request.
+            transport.beforeMessage=async()=>false;
+            let release!:()=>void;
+            const held=new Promise<void>(resolve=>{release=resolve;});
+            const stop=f.serviceHook(async(request,phase)=>{
+              if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="renew_escrow")await held;
+            });
+            resumeApproval=()=>{stop();transport.beforeMessage=undefined;release();};
             await renewEscrow();
           }
           await openSavedTrade(seller,id);
-          const renewed=JSON.parse((await f.trade(id)).details!);
+          const latest=await f.trade(id),renewed=JSON.parse(latest.details!);
           expect(renewed.deadline).toBe(before.deadline);
           expect(renewed.paymentReport).toEqual(before.paymentReport);
           expect(renewed.renewalHistory?.length??0).toBe(makerRole==="seller"?1:0);
           expect(renewed.payout).toBeUndefined();
+          // Both renewals say payment_sent and show the same signing roles.
+          // Opening a review on the previous locks correctly invalidates it
+          // as soon as the seller receives the replacement.
+          const active=seller.locator(`[data-trade-id="${id}"]`);
+          const sellerAt=(revision:string)=>expect.poll(async()=>BigInt(await active.getAttribute("data-trade-revision")??0),
+            {timeout:30000,message:"Seller has received the renewed escrow"}).toBeGreaterThanOrEqual(BigInt(revision));
+          await sellerAt(latest.revision);
           await seller.getByRole("button",{name:"Release Bitcoin",exact:true}).click();
           const review=seller.getByRole("dialog",{name:"Release Bitcoin?"});
+          for(const lock of renewed.locks)
+            await expect(review.getByRole("button",{name:`Copy VTXO outpoint ${lock.txid}:${lock.vout}`,exact:true})).toBeVisible();
           const who=review.getByRole("button",{name:"About who signs"});
           await who.click();
           await expect(review.getByRole("list",{name:"Who signs"})).toContainText("Agreed payout after renewal");
           await who.press("Escape");
-          await review.getByRole("button",{name:"Confirm payment and release"}).click();
+          await expect(who).toHaveAttribute("aria-expanded","false");
+          if(resumeApproval){
+            resumeApproval();
+            resumeApproval=undefined;
+            await waitForRenewalApproval();
+            await sellerAt((await f.trade(id)).revision);
+          }
+          const confirm=review.getByRole("button",{name:"Confirm payment and release"});
+          await expect(confirm).toBeEnabled();
+          await confirm.click();
         }else await confirmTradeAction(seller,"Release Bitcoin");
         await expect(seller.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","completed",{timeout:30000});
         const result=JSON.parse((await f.trade(id)).details!);
@@ -680,7 +708,7 @@ IDBObjectStore.prototype.put=function(value,...args){
           expect(JSON.parse(consent).payoutDigest).toMatch(/^[0-9a-f]{64}$/);
           expect(consent.length).toBeLessThan(200);
         }
-      }finally{await buyer.context().setOffline(false);}
+      }finally{resumeApproval?.();await buyer.context().setOffline(false);}
       if(quietRenewal){
         await expect(buyer.locator(".trade-actions .receipt")).toContainText("Your Bitcoin is ready to spend.",{timeout:30000});
         expect(f.serviceCalls.filter(c=>c.action==="replace_payout")).toHaveLength(0);

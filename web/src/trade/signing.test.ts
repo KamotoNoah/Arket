@@ -269,6 +269,14 @@ test("a verified free renewal from either trader keeps an unchanged release revi
   const approved=reviewAfterRenewalApproval(review,next())!;
   assert.equal(tradeReviewIsCurrent(approved,next(),actor,"session"),true);
   assert.equal(tradeReviewIsCurrent(approved,next(),actor,"other-session"),false);
+  // Only the maker's detail response includes the pairing proof. Either
+  // side of the approval can instead come from a snapshot.
+  const proof={pairingSignatures:"AQID"};
+  const detail=captureTradeReview({...f.trade,details:JSON.stringify({...f.data,...proof})},actor,"session",{action:"release"});
+  assert.equal(tradeReviewIsCurrent(reviewAfterRenewalApproval(detail,next())!,next(),actor,"session"),true);
+  assert.equal(tradeReviewIsCurrent(reviewAfterRenewalApproval(review,next(proof))!,next(proof),actor,"session"),true);
+  assert.equal(reviewAfterRenewalApproval(detail,next({pairingSignatures:"BAUG"})),detail);
+  assert.equal(reviewAfterRenewalApproval(detail,next({pairingConsent:advance})),detail);
   const buyerApproval=next({renewal:renewalConsent(f,"buyer","renew_escrow",{...payload,refresh:await signDisputeRefresh(f.buyer,f.buyerMember,f.trade)})});
   assert.equal(tradeReviewIsCurrent(reviewAfterRenewalApproval(review,buyerApproval)!,buyerApproval,actor,"session"),true);
   for(const changes of [
