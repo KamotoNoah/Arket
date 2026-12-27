@@ -82,7 +82,7 @@ function TradePreview() {
   };
   const actions:TradeRoomActions={
     tradeIdentity:async id=>({actor:actors[id]??fixture.actor,chatPublicKey:actors[id]??fixture.actor}),
-    prepareMarketplace:async()=>{},prepareTrade:async()=>{},
+    prepareMarketplace:async()=>{},prepareTrade:async()=>{},paymentInstructions:async()=>"",
     escrowRenewal:async()=>({}),
     bitcoinDispute:async()=>({}),
     tradeChat:async (current,after)=>{

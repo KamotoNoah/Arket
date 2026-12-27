@@ -1,4 +1,5 @@
 import type {Trade} from "../protocol";
+import type {WalletState} from "../wallet/types";
 import type {LockedOutput,TradeDetails} from "./model";
 import {participantRole} from "./lifecycle";
 
@@ -85,6 +86,24 @@ export function historyOrder(a:Trade,b:Trade){
 export function offerStage(trade:Trade){
  if(trade.state==="draft")return 0;
  if(trade.state==="listed"||trade.state==="paused")return 1;
+}
+
+export function currentFeedback(trade:Trade,wallet:Pick<WalletState,"tradeFeedback">,participant:boolean){
+  const feedback=wallet.tradeFeedback?.[trade.id];
+  if(!feedback)return;
+  // A public removal can beat our private match. Keep the submitted take or
+  // its return visible until the wallet resolves it, even on a newer listing.
+  if(participant||!feedback.pending){
+    if(feedback.revision?BigInt(feedback.revision)<BigInt(trade.revision):feedback.phase&&feedback.phase!==trade.state)return;
+  }
+  // Stage-only callbacks can arrive after the receipt, with no phase or
+  // with the receipt's own revision. The completed step cannot own the room.
+  if(feedback.pending&&(
+    feedback.intent==="secure"&&(trade.state==="funded"||trade.state==="payment_sent")||
+    feedback.intent==="publish"&&trade.state==="listed"||
+    feedback.intent==="match"&&participant
+  ))return;
+  return feedback;
 }
 
 // The same user action can span several provider calls and trade revisions.

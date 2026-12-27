@@ -267,7 +267,7 @@ func TestSellerChatRequiresPaymentReadiness(t *testing.T) {
 			t.Helper()
 			for _, actor := range []string{"maker", peer, "outsider"} {
 				want := Role(trade, actor) == "buyer"
-				command := wire.TradeCommand{Action: "chat", Actor: actor}
+				command := wire.TradeCommand{Action: "chat", Actor: actor, Payload: "{}"}
 				failure := CheckLockedTrade(trade, trade, d, command, true, 1)
 				if CanWriteTradeChat(trade, d, actor) != want || (failure.Code == "") != want {
 					t.Fatalf("maker=%s actor=%s state=%s locks=%d paired=%t want chat=%t", makerRole, actor, trade.State, len(d.Locks), d.MakerBondPaired, want)

@@ -848,19 +848,21 @@ function serve(f:Awaited<ReturnType<typeof fixture>>,reply:(request:ServiceReque
  let consumed=0;f.relay.changes.on("event",()=>{while(consumed<f.requests.length)reply(f.requests[consumed++]!);});
 }
 
-test("only a peer event with matching private sequence can supply a trade detail",async()=>{
+test("only a matching peer update or coordinator-completed maker pairing can carry private details",async()=>{
  const f=await fixture(),accepted:string[]=[];
- const events=["valid","sender","wrong detail","wrong update","public"].map((mode,index)=>{
+ const events=["valid","sender","wrong detail","wrong update","public","pairing","other state","other id","other revision"].map((mode,index)=>{
   const seq=String(index+1);
   return {seq,change:{kind:mode==="public"?"listing_changed":"trade_changed",trade_id:mode,revision:"4",
-    update:{seq:mode==="wrong update"?"0":seq,source:mode==="sender"?"you":"peer"},
-    detail:{id:mode,event_seq:mode==="wrong detail"?"0":seq,revision:"4",details:"{}"}}};
+    update:{seq:mode==="wrong update"?"0":seq,source:["sender","pairing","other state"].includes(mode)?"you":"peer",
+      action:mode==="sender"?"match":"complete",state:"matched"},
+    detail:{id:mode==="other id"?"another":mode,event_seq:mode==="wrong detail"?"0":seq,
+      state:mode==="other state"?"funded":"matched",revision:mode==="other revision"?"5":"4",details:"{}"}}};
  });
- serve(f,request=>f.reply(request,{events,cursor:"5",more:false}));
+ serve(f,request=>f.reply(request,{events,cursor:String(events.length),more:false}));
  const stop=f.channel.observe("0",change=>accepted.push(change.detail?.id??"-"),()=>{});
  try{
-  await until(()=>accepted.length===5);
-  assert.deepEqual(accepted,["valid","-","-","-","-"]);
+  await until(()=>accepted.length===events.length);
+  assert.deepEqual(accepted,["valid","-","-","-","-","pairing","-","-","-"]);
  }finally{stop();await f.close();}
 });
 

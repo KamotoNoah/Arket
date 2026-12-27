@@ -3,12 +3,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateSecretKey } from "nostr-tools/pure";
 import { Proof, P2A, signAndSubmitOffchainTx, type VirtualCoin } from "@arkade-os/sdk";
-import { hex } from "../protocol";
+import { hex, toBase64 } from "../protocol";
 import {timings} from "./timings";
 import { relayFixture } from "../../test/relay-fixture";
 import { earlyCancelFixture } from "../../test/early-cancel-fixture";
+import { sellerPairingFixture } from "../../test/seller-pairing-fixture";
 import { takeFundingFixture, preparedPayoutFixture, preparedRenewedReleaseFixture, renewalConsent, renewEscrowFixture, reportPaymentFixture, ruleFixture, tradeCryptoFixture } from "../../test/trade-fixture";
-import { checkpointTrade, details, earlyReturnTrade, payoutTemplate, releaseApproval, renewedReleaseDigest } from "../trade/model";
+import { checkpointTrade, details, earlyReturnTrade, payoutTemplate, releaseApproval, renewedReleaseDigest, settlementPlan } from "../trade/model";
 import { contributionRoles } from "../trade/terms";
 import { prepareBuyerApproval, preparePeerPayout, signDisputeRefresh, signPayout } from "./trade";
 import {
@@ -27,6 +28,50 @@ import { RecoveryOutbox } from "./recovery-outbox";
 import { recoveryDigest, decodeRecovery, RecoveryReplicas, recoveryBundle } from "./recovery";
 import { FinancialPending, ProviderConfirmationRequired } from "./types";
 import { localRecovery, recoveryRecord, saveRecovery,recordedTimings,measured,watchRecoveryRecords,retainRecoveryReplica } from "./recovery-store";
+
+test("pairing receipts verify every operator signature and exact output without requesting virtual transactions",async t=>{
+  const f=await sellerPairingFixture();
+  t.after(()=>f.close());
+  const {seller,sellerMember:member,pairingConsent,operation:id,released}=f;
+  const journal=new FinancialJournal(seller.accountID,seller.recovery);
+  const snapshot=checkpointTrade(settlementPlan(f.trade,{outcome:"pairing",pairingConsent}));
+  const request=withholdCheckpoints(released);
+  await journal.preparePayment(request,{destination:member.address,member,snapshot,
+    pendingProof:released.pendingProof,checkpointTxs:released.checkpointTxs},()=>{},"observation");
+  const operator=hex(await f.operator.xOnlyPublicKey());
+  const ark=await f.operator.sign(financialPSBT(request.signedArkTx));
+  const proof=new Uint8Array(128*ark.inputsLength);
+  for(let i=0;i<ark.inputsLength;i++){
+    const cp=await f.operator.sign(financialPSBT(request.checkpointTxs[i]));
+    proof.set(ark.getInput(i).tapScriptSig!.find(([key])=>hex(key.pubKey)===operator)![1],128*i);
+    proof.set(cp.getInput(0).tapScriptSig![0][1],128*i+64);
+  }
+  const coins=Array.from({length:ark.outputsLength-1},(_,vout)=>{
+    const output=ark.getOutput(vout);
+    return {txid:id,vout,value:Number(output.amount),script:hex(output.script!)} as VirtualCoin;
+  });
+  let reads=0;
+  const recover=(encoded:string)=>journal.recoverPairing(id,member,pairingConsent,{
+    async getVirtualTxs():Promise<never>{assert.fail("a supplied receipt must never fall back to the indexer");},
+    async getVtxos(){reads++;return {vtxos:coins};},
+  },operator,()=>{},encoded);
+  const encoded=toBase64(proof);
+  for(const invalid of ["",encoded.slice(4),encoded+"AAAA","!"+encoded.slice(1)])
+    await assert.rejects(recover(invalid),/Ark signatures/);
+  for(const offset of [0,64,proof.length-1]){
+    const corrupt=proof.slice();
+    corrupt[offset]^=1;
+    await assert.rejects(recover(toBase64(corrupt)),/signature/i);
+  }
+  assert.equal(reads,0);
+  coins[0].value++;
+  await assert.rejects(recover(encoded),/observation differs/);
+  assert.equal(await journal.saved(id,"finalize"),undefined);
+  coins[0].value--;
+  await recover(encoded);
+  assert.equal(reads,2);
+  assert.equal(journal.operations.get(id)?.status,"observed");
+});
 
 test("unlock authenticates reservations and terminal receipts; unrelated and completed history stays lazy",async t=>{
   const f=await fixture();
@@ -863,7 +908,7 @@ async function retainApproval(journal:FinancialJournal,f:ApprovalFixture,snapsho
   return financialPSBT(payout.signedArkTx).id;
 }
 
-for(const outcome of ["verified","ineligible","session changed"] as const)
+for(const outcome of ["verified","preview in flight","ineligible","session changed"] as const)
 test(`buyer signing overlaps seller lock verification without committing early (${outcome})`,{timeout:15000},async t=>{
   const f=await tradeCryptoFixture("seller"),account=crypto.randomUUID();
   t.after(()=>f.close());
@@ -871,8 +916,11 @@ test(`buyer signing overlaps seller lock verification without committing early (
   const trade={...f.trade,state:"matched" as const,details:JSON.stringify({...f.data,payout:undefined,releaseConsent:undefined})};
   let ready!:()=>void,release!:()=>void,observing=false,closed=false;
   const signed=new Promise<void>(resolve=>{ready=resolve;}),held=new Promise<void>(resolve=>{release=resolve;});
+  let finishPreview:((payout:typeof f.early)=>void)|undefined;
+  const preSigned=outcome==="preview in flight"?new Promise<typeof f.early>(resolve=>{finishPreview=resolve;}):undefined;
   const approval=prepareBuyerApproval(f.wallet,f.buyer,f.buyerMember,trade,journal,{
-    observe:async()=>{observing=true;await held;if(outcome==="ineligible")throw new Error("ineligible");return 123;},
+    preSigned,
+    observe:async()=>{observing=true;finishPreview?.(f.early);await held;if(outcome==="ineligible")throw new Error("ineligible");return 123;},
     destination:async()=>{assert.ok(observing);ready();return "fixture";},
     current:()=>{if(closed)throw new Error("session changed");},
   });
@@ -881,8 +929,9 @@ test(`buyer signing overlaps seller lock verification without committing early (
   assert.deepEqual(await localRecovery(account),[]);
   closed=outcome==="session changed";
   release();
-  if(outcome==="verified"){
+  if(outcome==="verified"||preSigned){
     const {payout,expiry}=await approval;
+    if(preSigned)assert.equal(payout,f.early);
     assert.equal(expiry,123);
     assert.ok(await recoveryRecord(account,`financial:${financialPSBT(payout.signedArkTx).id}:submit`));
   }else{
@@ -910,7 +959,7 @@ test("replacement approval retries reuse the signed payout for the exact renewed
     assert.notEqual(id,old);
     const restored=new FinancialJournal(account,f.buyer.recovery,await localFinancialReservations(account,f.buyer.recovery));
     const {payout:retry}=await prepareBuyerApproval(f.wallet,f.buyer,f.buyerMember,{...f.trade,revision:"99"},restored,
-      {...checks,preSigned:f.early,destination:async()=>assert.fail("retry should reuse the saved destination")});
+      {...checks,preSigned:Promise.resolve(f.early),destination:async()=>assert.fail("retry should reuse the saved destination")});
     assert.deepEqual(retry,first);
     assert.equal((await recoveryRecord(account,`financial:${id}:submit`))?.event.id,record.event.id);
     assert.equal(restored.operations.size,2);

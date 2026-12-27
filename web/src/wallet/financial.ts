@@ -19,7 +19,7 @@ import {
   type OperatorProvider, type WalletContractType,
   type IndexerProvider,
 } from "@arkade-os/sdk";
-import { TradeValidationError, NETWORK, hex, type Trade } from "../protocol";
+import { TradeValidationError, NETWORK, fromBase64, hex, toBase64, unhex, type Trade } from "../protocol";
 import { recoveryDigest, decodeRecovery, recoveryBundle, financialEntity, terminalRecoveryRecord, type RecoveryHead, type RecoveryRecord } from "./recovery";
 import {
   queueRecovery,
@@ -232,6 +232,32 @@ function paymentCheckpoints(payment:TradePayment,pairs:ReturnType<typeof matchCh
     if(!signed)throw new Error("Financial trade exact checkpoint shares are missing.");
     return psbtString(combineTapscriptSigs(signed,server));
   });
+}
+
+// Each input carries two default-sighash signatures, Ark then checkpoint.
+// Only the local approval supplies the transactions and signed leaf hashes.
+// finalizationObserved verifies every signature before checking the outputs.
+function pairingReceipt(parsed:ReturnType<typeof parseSubmit>,payment:TradePayment,operator:string,proof:string):PendingTx{
+  const size=parsed.inputs.length*128;
+  const invalid=()=>new TradeValidationError("The paired deposit’s Ark signatures are invalid.");
+  if(typeof proof!=="string"||proof.length!==4*Math.ceil(size/3))throw invalid();
+  let bytes:Uint8Array;
+  try{bytes=fromBase64(proof);}catch{throw invalid();}
+  if(bytes.length!==size||toBase64(bytes)!==proof)throw invalid();
+  const pubKey=unhex(operator),ark=parsed.tx.clone();
+  function attach(tx:Transaction,index:number,offset:number,approved:Transaction){
+    const leafHash=approved.getInput(index).tapScriptSig?.[0]?.[0].leafHash;
+    if(!leafHash)throw invalid();
+    tx.updateInput(index,{tapScriptSig:[[{pubKey,leafHash},bytes.subarray(offset,offset+64)]]},true);
+  }
+  const signedCheckpointTxs=parsed.inputs.map(({checkpoint},i)=>{
+    const approved=financialPSBT(payment.checkpointTxs[i]),copy=checkpoint.clone();
+    if(approved.id!==copy.id)throw invalid();
+    attach(ark,i,i*128,parsed.tx);
+    attach(copy,0,i*128+64,approved);
+    return psbtString(copy);
+  });
+  return {arkTxid:parsed.tx.id,finalArkTx:psbtString(ark),signedCheckpointTxs};
 }
 
 // After a lost submit reply a finalized pairing is no longer in Ark's pending
@@ -524,9 +550,9 @@ export class FinancialJournal {
     this.verifiedPairing={digest,id};
     return id;
   }
-  async preparePayment(request:Submit,payment:TradePayment,current:()=>void=()=>{}) {
+  async preparePayment(request:Submit,payment:TradePayment,current:()=>void=()=>{},source?:"observation") {
     const id=this.verifyPayment(request,payment);
-    return this.prepare(id,{stage:"submit",protocol:"arket.market.v1",request,payment},current);
+    return this.prepare(id,{stage:"submit",protocol:"arket.market.v1",request,payment},current,undefined,source);
   }
   async prepare(id: string, value: FinancialRecord,current:()=>void=()=>{},retained?:LoadedPhase,source?:"observation") {
     if(value.stage==="superseded"&&(!this.operations.get(id)||!supersedesApproval(this.operations.get(id)!,this.operations.get(value.replacement))))
@@ -684,7 +710,7 @@ export class FinancialJournal {
   // The maker can close after submit, before storing finalize. If a peer or
   // monitor completed this pairing, recover evidence only. Never dispatch,
   // sign or treat a market receipt alone as proof of the Ark outputs.
-  recoverPairing(id:string,member:TradeMember,consent:SignedTradeCommand,indexer:Pick<IndexerProvider,"getVtxos"|"getVirtualTxs">,active:string,current:()=>void){
+  recoverPairing(id:string,member:TradeMember,consent:SignedTradeCommand,indexer:Pick<IndexerProvider,"getVtxos"|"getVirtualTxs">,active:string,current:()=>void,proof?:string){
     return this.run(async()=>{
       current();
       const op=this.operations.get(id);
@@ -704,7 +730,9 @@ export class FinancialJournal {
       }
       const phase=await this.phase(id,"finalize");current();
       if(phase.value)return;
-      const response=await this.response(id,phase)??await indexedPairing(indexer,parsed,operator,current);
+      const response=proof===undefined
+        ?await this.response(id,phase)??await indexedPairing(indexer,parsed,operator,current)
+        :pairingReceipt(parsed,payment,operator,proof);
       current();
       if(!await finalizationObserved(indexer,submit.request,response,operator))throw new ProviderConfirmationRequired();
       current();

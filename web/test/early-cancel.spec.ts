@@ -4,6 +4,7 @@ import {
   openSavedTrade,
 } from "../../scripts/live-browser";
 import {test,expect,type Page} from "@playwright/test";
+import {waitForTradeAccess} from "../../scripts/live-trade";
 import {ArkAddress} from "@arkade-os/sdk";
 import {hex} from "../src/protocol";
 import type {components} from "../src/api.gen";
@@ -140,7 +141,10 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
    finally{owner.coordination.fill(0);owner.recovery.fill(0);owner.lifecycles.fill(0);}
    restoredContext=await browser.newContext({viewport:{width,height:900},reducedMotion:"reduce"});peerPage=await restoredContext.newPage();
    peerPage.on("pageerror",error=>errors.push(error.message));
-   await peerPage.goto(f.url);await restoreWallet(peerPage,phrases.get(maker)!);await navigate(peerPage,"Trades");
+   await peerPage.goto(f.url);await restoreWallet(peerPage,phrases.get(maker)!);
+   // Phrase restore unlocks the shell before its private index is ready.
+   // A hidden selected room can already exist while the list is withheld.
+   await waitForTradeAccess(peerPage);
   }else if(canceller==="taker")await unlock(peerPage);
   else{await navigate(peerPage,"Trades");}
   const collect=peerPage.getByRole("button",{name:/^Return my [\d,]+ sats$/});
@@ -182,7 +186,11 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
  }catch(error){
   const pages:[string,typeof maker][]=[["maker",maker],["taker",taker],...(restoredContext?.pages().map((page,i)=>[`restored-${i}`,page] as [string,typeof maker])??[])];
   for(const [name,page]of pages){
-   const diagnostic={page:name,alerts:await page.getByRole("alert").allTextContents(),feedback:await page.locator(".feedback").allTextContents(),states:await page.locator("[data-trade-state]").evaluateAll(nodes=>nodes.map(node=>node.getAttribute("data-trade-state"))),sdk:{submit:f.calls.submitArk,finalize:f.calls.finalizeArk},commands:f.serviceCalls.filter(call=>call.operation==="command").map(call=>call.action).slice(-20)};
+   const index=await page.locator("[data-application]").evaluateAll(nodes=>nodes.map(node=>({
+    page:node.getAttribute("data-diagnostic-page"),ready:node.getAttribute("data-owned-trades-ready"),
+    roomVisible:!!node.querySelector("[data-trade-state]")?.getClientRects().length,
+   })));
+   const diagnostic={page:name,index,alerts:await page.getByRole("alert").allTextContents(),feedback:await page.locator(".feedback").allTextContents(),states:await page.locator("[data-trade-state]").evaluateAll(nodes=>nodes.map(node=>node.getAttribute("data-trade-state"))),sdk:{submit:f.calls.submitArk,finalize:f.calls.finalizeArk},commands:f.serviceCalls.filter(call=>call.operation==="command").map(call=>call.action).slice(-20)};
    console.log(JSON.stringify(diagnostic));await test.info().attach(name,{body:JSON.stringify(diagnostic),contentType:"application/json"});
    await uiCapture(page,`early-cancel/${makerRole}-${canceller}`,`failed-${name}`,true);
   }
@@ -193,7 +201,8 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
 test("the buyer can observe a complete seller pairing with the seller offline",async({browser})=>{
  test.setTimeout(180000);
  // Leave a short real window to pair before the signed funding deadline.
- const f=await boardingFixture({clockOffset:60-3*3600,verifyArkScripts:true});
+ let beforeFinalize:(()=>void)|undefined;
+ const f=await boardingFixture({clockOffset:60-3*3600,verifyArkScripts:true,beforeArkFinalize:async()=>beforeFinalize?.()});
  const makerContext=await browser.newContext(),buyerContext=await browser.newContext({viewport:{width:390,height:844}});
  const maker=await makerContext.newPage(),buyer=await buyerContext.newPage();
  let resumeBuyer!:()=>void;
@@ -215,46 +224,35 @@ test("the buyer can observe a complete seller pairing with the seller offline",a
   await reviewFundedTake(buyer);
   await confirmFundedTake(buyer);
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("matched");
-  // Ark accepts pairing while its index is unavailable to the coordinator.
-  // Interrupt the maker's fallback after the wallet observes the output.
+  // Pairing can be submitted only after the coordinator checks the inputs.
+  // Lose its index at finalization so the buyer must independently observe
+  // the new output after the seller has gone offline.
   const beforePairing=f.calls.finalizeArk;
-  const {maker:seller,taker}=await f.trade(id);
-  let buyerAttempted=false;
-  let conditional="";
-  const fallbacks:string[]=[];
+  const {taker}=await f.trade(id);
+  beforeFinalize=()=>{beforeFinalize=undefined;f.coordinatorVtxoOutage(true);};
+  const completions:{actor:string;operation:string}[]=[];
+  const start=f.serviceCalls.length;
   const stop=f.serviceHook(async(request,phase)=>{
-   const input=JSON.parse(request.payload);
-   if(request.operation==="execute"&&input.authorization.command.phase==="finalize"&&
-      input.completion?.command.trade_id===id&&input.completion.command.actor===seller){
-    if(phase==="request"){
-     conditional=JSON.stringify(input.completion);
-     // The coordinator also retries in the background. Keep its index
-     // offline while both wallets can still observe the output independently.
-     f.coordinatorVtxoOutage(true);
-    }
-   }
-   if(phase==="request"&&request.operation==="command"&&input.command?.action==="complete"&&input.command.trade_id===id){
-    // Both wallets can observe the same output. Only the seller must replay
-    // its exact conditional command. Hold the buyer's independent observation
-    // until the seller has left, even if the buyer reaches the relay first.
-    if(input.command.actor===taker){buyerAttempted=true;return sellerOffline;}
-    fallbacks.push(JSON.stringify(input));
-    return false;
-   }
+   if(phase!=="request"||request.operation!=="command")return;
+   const {command}=JSON.parse(request.payload);
+   if(command.action!=="complete"||command.trade_id!==id)return;
+   completions.push({actor:command.actor,operation:JSON.parse(command.payload).operation});
+   if(command.actor===taker)return sellerOffline;
+   return false;
   });
   await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
   await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(beforePairing+1);
-  await expect.poll(()=>fallbacks.length,{timeout:15000}).toBeGreaterThan(0);
   const pairing=details(await f.trade(id));
   expect(pairing.outcome).toBe("pairing");
   const pairedOutput=JSON.parse(pairing.pairingConsent!.command.payload).operation;
   expect(pairedOutput).toMatch(/^[0-9a-f]{64}$/);
   await expect.poll(()=>f.coins.some(coin=>coin.outpoint.txid===pairedOutput&&coin.outpoint.vout===0)).toBe(true);
   await maker.goto("about:blank");
-  await expect.poll(()=>buyerAttempted,{timeout:15000}).toBe(true);
+  await expect.poll(()=>completions.length,{timeout:15000}).toBeGreaterThan(0);
+  expect(completions.every(c=>c.actor===taker&&c.operation===pairedOutput)).toBe(true);
+  expect(f.serviceCalls.slice(start).filter(c=>c.operation==="execute")).toEqual([]);
   stop();
   f.coordinatorVtxoOutage(false);
-  expect(new Set(fallbacks)).toEqual(new Set([conditional]));
   resumeBuyer();
   await expect(buyer.getByRole("button",{name:"Check progress",exact:true})).toHaveCount(0);
   await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);

@@ -30,7 +30,7 @@ If Rabbit posted the offer, Owl would lock 105,000 sats together when accepting.
 
 ### Inspect: Ready to pay · Authorize the payout
 
-Rabbit’s wallet checks both escrow outputs, then signs one payout PSBT, two checkpoint PSBTs and a proof for looking up the transaction. The payout fixes the amounts and destinations. Once Arket verifies it, the payment clock starts.
+Rabbit’s wallet can sign one payout PSBT, two checkpoint PSBTs and a proof for looking up the transaction while Owl’s transfer finishes. It checks both escrow outputs before sending the approval. The payout fixes the amounts and destinations. Once Arket verifies it, the payment clock starts.
 
 For [escrow renewal](../wallet/renewal.md#what-happens-when-escrow-renews), the wallet signs a registration proof and two partial **forfeit PSBTs**. These let Arket and the provider renew both outputs once for free. Separate, time-limited permissions let them check or cancel a stalled request without moving funds.
 

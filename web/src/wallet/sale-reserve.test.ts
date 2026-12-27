@@ -10,7 +10,6 @@ import {offchainFixture,fixtureStanding} from "../../test/offchain-fixture";
 import {signDirectFixture,tradeCryptoFixture} from "../../test/trade-fixture";
 import {details,fundingTarget,selectTradeAmount,settlementPlan,tradeCommandSlot,verifyTradeConsent} from "../trade/model";
 import {hex} from "../protocol";
-import {requireFreshInputs} from "./payment";
 import {PinnedArkProvider,walletNetwork} from "./ark";
 import {escrowContract} from "./contracts";
 import {FinancialJournal,localFinancialReservations,validateFunding} from "./financial";
@@ -100,7 +99,7 @@ test("publication selects enough for both recipients and sends the sale to the s
         throw stop;
       },
     });
-    const publish=()=>f.provider.fundTrade(f.member,f.draft,f.funding.standing,{authorize:async()=>{}});
+    const publish=()=>f.provider.fundTrade(f.member,f.draft,async()=>f.funding.standing,{authorize:async()=>{}});
     await assert.rejects(publish,PublishRefusal);
     available=105000;
     await assert.rejects(publish,error=>error===stop);
@@ -113,9 +112,8 @@ test("publication reserves the precise wallet output across reload and pairs onl
     const expected=[{txid:f.txid,vout:1}];
     assert.deepEqual(reservedInputs(f.journal.operations.values()),expected);
     assert.deepEqual(await f.repo.getLockedVtxoOutpoints(),expected);
-    const {payout,pairing}=await f.pair();
-    assert.equal(pairing.operation,financialPSBT(payout.signedArkTx).id);
-    await requireFreshInputs(f.provider.wallet!,withholdCheckpoints(payout),pairing);
+    const {payout,operation}=await f.pair();
+    assert.equal(operation,financialPSBT(payout.signedArkTx).id);
     assert.deepEqual(parseSubmit(payout).inputs.map(({txid,vout})=>({txid,vout})),[{txid:f.txid,vout:0},...expected]);
     assert.equal(financialPSBT(payout.signedArkTx).getOutput(0).amount,105000n);
     const spend={stage:"submit" as const,protocol:"arket.market.v1" as const,request:withholdCheckpoints(payout),payment:{destination:f.member.address,
@@ -220,7 +218,7 @@ test("restoring a retired sale releases only its output before the original fund
   }finally{f.close();}
 });
 
-test("automatic funding cannot use another publication, changed mandate, short-lived output, extra coins or dust",async()=>{
+test("automatic funding cannot use another publication, changed mandate, short-lived output, extra coins or dust",async t=>{
   const f=await fixture();
   try{
     const original=details(f.trade);
@@ -246,8 +244,13 @@ test("automatic funding cannot use another publication, changed mandate, short-l
     const more=atRate("99000");
     await assert.rejects(f.pair(true,more),/reserve/);
     assert.equal(f.selected(),0);
-    const {payout:manual,pairing}=await f.pair(false,more);
-    await requireFreshInputs(f.provider.wallet!,withholdCheckpoints(manual),pairing);
+    t.mock.method(f.provider.wallet!.indexerProvider,"getVtxos",async()=>{
+      await Promise.resolve();
+      assert.equal(f.selected(),1,"manual eligibility and reserve checks overlap");
+      return {vtxos:[f.coin]};
+    });
+    const {payout:manual,operation:manualID}=await f.pair(false,more);
+    assert.equal(manualID,financialPSBT(manual.signedArkTx).id);
     assert.equal(financialPSBT(manual.signedArkTx).getOutput(0).amount,BigInt(more.trade.principal_sats)+5000n);
     assert.equal(f.selected(),1);
   }finally{f.close();}

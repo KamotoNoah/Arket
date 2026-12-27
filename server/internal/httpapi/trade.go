@@ -1029,10 +1029,10 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			}
 			var observed, conflict bool
 			if a.Ark != nil {
-				if admission.observeOperation == "" && a.Offchain != nil && t.Taker != nil && c.Actor == *t.Taker && d.FundingDeadline > 0 && time.Now().Unix() >= d.FundingDeadline {
+				if admission.observeOperation == "" && a.Offchain != nil && t.Taker != nil && c.Actor == *t.Taker && d.FundingDeadline > 0 {
 					observed, conflict, err = a.resumePairing(ctx, t, d, lock, false)
 					if err != nil {
-						slog.Warn("recovering expired bond pairing", "error", err)
+						slog.Warn("checking approved bond pairing", "error", err)
 					}
 				} else {
 					observed, err = a.observePairing(ctx, lock)
@@ -1094,6 +1094,14 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	if e != nil {
 		failure = internalError(e)
 		return
+	}
+	if out.Status == 200 && c.Action == "pair_bond" && a.Service != nil {
+		// Only a committed approval can wake execution. The trade itself
+		// survives a restart or a full buffer for the periodic sweep.
+		select {
+		case a.Service.pairings <- t.Id:
+		default:
+		}
 	}
 	if out.Status == 200 && c.Action == "draft" && d.Rollover != nil {
 		advance, cancel := context.WithTimeout(ctx, 5*time.Second)

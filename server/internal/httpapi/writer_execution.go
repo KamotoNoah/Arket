@@ -265,12 +265,6 @@ func checkTradePayout(trade wire.Trade, matchedTakeReturn bool, c wire.WriterCom
 		}
 		return nil
 	}
-	if d.Outcome == "pairing" {
-		if !matchesTradeSpend(trade, d, c, nil) || market.VerifyFinalCheckpoints(finalCheckpoints, d.Released.CheckpointTxs) != nil {
-			return errors.New("pairing finalization requires the approved checkpoints")
-		}
-		return nil
-	}
 	if d.Outcome == "early_refund" {
 		d, err = market.EarlyReturnPlan(trade, d, c.Scope.Actor)
 		if err != nil {
@@ -287,21 +281,18 @@ func checkTradePayout(trade wire.Trade, matchedTakeReturn bool, c wire.WriterCom
 }
 
 func matchesTradeSpend(trade wire.Trade, d market.TradeDetails, c wire.WriterCommand, submit *writerSubmission) bool {
-	if trade.State != "releasing" && d.Outcome != "pairing" {
-		return true
-	}
-	if c.Scope == nil || d.Released == nil {
+	// Reject new wallet submissions before reserving a writer. The scope
+	// check can still admit an exact earlier submission for receipt replay.
+	if d.Outcome == "pairing" {
 		return false
 	}
-	if d.Outcome == "pairing" {
-		if trade.State != "matched" || c.Scope.Actor != trade.Maker || submit != nil && submit.SignedArkTx != d.Released.SignedArkTx {
-			return false
-		}
-	} else if market.Role(trade, c.Scope.Actor) != "seller" {
+	if trade.State != "releasing" {
+		return true
+	}
+	if c.Scope == nil || d.Released == nil || market.Role(trade, c.Scope.Actor) != "seller" {
 		return false
 	}
 	tx, err := market.ParsePSBT(d.Released.SignedArkTx)
-	// Pairing finalization checks its signed checkpoints separately.
 	return err == nil && tx.UnsignedTx.TxID() == c.OperationId &&
 		(submit == nil || sameCheckpointTransactions(submit.CheckpointTxs, d.Released.CheckpointTxs))
 }

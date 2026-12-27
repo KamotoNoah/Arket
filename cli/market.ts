@@ -14,6 +14,7 @@ import {freshPersonaAppearance} from "../web/src/ui/animals/identity.mjs";
 import {wallet} from "../web/src/wallet/client";
 import type {ChatResult,TradeActionRequest,WalletState} from "../web/src/wallet/types";
 import {draftTerms,room,signing,summary} from "./market-view";
+import {listenForTrade} from "./trade-wait";
 
 type Args=Record<string,string>;
 
@@ -121,19 +122,41 @@ async function take(trade:Trade,actor:string,session:string,args:Args){
     acceptedDescription:d.contractDescription?d.makerConsent.signature:undefined},actor);
 }
 
-async function act(command:TradeActionRequest,actor:string,availability?:AvailabilityState){
+async function perform(command:TradeActionRequest){
   const reply=await wallet.tradeAction(command);
   if(reply.availabilityFailure)throw new Error(reply.availabilityFailure);
   const saved=savedOfferChange(command.trade.id,reply.pendingAvailability);
   if(saved)throw new Error(`Check the saved result with offer ${saved.action} before changing the offer.`);
   // A saved receipt may predate the current trade, including a later match.
-  if(reply.trade){
-    const latest=command.retryRevision!==undefined&&BigInt(reply.trade.revision)<BigInt(command.trade.revision)?command.trade:reply.trade;
-    return room(latest,actor,Date.now(),command.action===availability?.action?undefined:availability);
-  }
+  if(reply.trade)return command.retryRevision!==undefined&&BigInt(reply.trade.revision)<BigInt(command.trade.revision)?command.trade:reply.trade;
   // An unchanged sync intentionally omits the trade in the worker reply.
-  if(command.action==="sync")return room(command.trade,actor,Date.now(),availability);
+  if(command.action==="sync")return command.trade;
   throw new Error("Result is pending. Check trades before retrying.");
+}
+
+async function act(command:TradeActionRequest,actor:string,availability?:AvailabilityState){
+  const latest=await perform(command);
+  return room(latest,actor,Date.now(),command.action===availability?.action?undefined:availability);
+}
+
+// A one-shot buyer has no open trade room to observe the coordinator's
+// pairing. Finish this approved sync only for the same match and pairing.
+async function syncBuyer(trade:Trade,actor:string,session:string){
+  let next=await perform({trade,action:"sync"});
+  const before=details(trade),pending=details(next);
+  const approved=before.pairingConsent?.signature??pending.pairingConsent?.signature;
+  if(next.state==="matched"&&approved&&pending.outcome==="pairing"){
+    if(trade.event_seq)await listenForTrade(trade.id,trade.event_seq,10,{afterRevision:next.revision});
+    next=await request<Trade>("trade",{id:trade.id});
+  }
+  const after=details(next);
+  if(wallet.snapshot().sessionActor!==session||next.id!==trade.id||roleOf(next,actor)!=="buyer"||
+     after.generation!==before.generation||after.takerConsent?.signature!==before.takerConsent?.signature||
+     (approved&&approved!==after.pairingConsent?.signature))throw new Error("Trade changed. Review it again.");
+  verifyTradeConsent(next);
+  if(approved&&next.state==="matched"&&after.makerBondPaired&&!after.outcome)
+    next=await perform({trade:next,action:"sync"});
+  return room(next,actor,Date.now());
 }
 
 async function caseChat(trade:Trade,after?:string,text?:string){
@@ -187,6 +210,8 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
       action==="sync"?"Resume saved work, including authorized funding, buyer payout approval and settlement.":undefined;
     const review=approval(op,args,session,{...base,effect,retryRevision},trade);
     if(review)return review;
+    if(action==="sync"&&trade.state==="matched"&&!d.makerBondPaired&&(!d.outcome||d.outcome==="pairing")&&roleOf(trade,actor)==="buyer")
+      return syncBuyer(trade,actor,session);
     return act({trade,action,retryRevision},actor,availability);
   }
   const captured=captureTradeReview(trade,actor,session,{action});

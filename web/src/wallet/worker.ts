@@ -23,6 +23,7 @@ import {
   type WalletKeys
 } from "./keys";
 import {installVault, loadVault, walletLockName, walletLockWaitMs, decryptPhrase, encryptPhrase, openReload, sealReload, exportDeviceVaultKey, openDeviceVault, vaultDeviceBinding, type VaultEnvelope } from "./vault";
+import {paymentInstructions} from "./payment-instructions";
 import { loadWalletSettings, saveWalletFlag,deviceScope,offerPresets,automaticSaleFunding,tradeUpdateRead,cachedTrades,cachedActivity,walletSnapshotWriter } from "./storage";
 import { recoveryDigest, type RecoveryReplicas, validateReplicas, decodeRecovery } from "./recovery";
 import { RecoveryReaders } from "./recovery-readers";
@@ -95,6 +96,7 @@ async function exitArchive(owner: WalletKeys, reader: RecoveryReplicas) {
   return {records,exitPackages,destination};
 }
 let keys: WalletKeys | undefined;
+let instructions:ReturnType<typeof paymentInstructions>|undefined;
 // An unprotected phrase exists only in this worker until explicit device protection.
 let creationPhrase:string|undefined;
 let writer: WriterSession | undefined;
@@ -183,6 +185,7 @@ function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
     syncBusy:()=>!current()||admission.busy(),
     enqueue:work=>{void admission.enqueue(work);},
     role:trade=>roleOf(trade,tradeActor(owner,trade.id)),
+    pendingInstructions:id=>!!instructions?.get(id),
     pendingPairing:(trade,actor)=>!!state.financialRecovery?.unresolved&&!!pendingMakerPairing(financialJournal,trade,actor),
     checkRenewal:async(id,generation)=>{
       if(!connection)await handle({method:"connect"});
@@ -357,7 +360,7 @@ function trades(){
     },scheduleStandingRetry);
     await publishStanding().catch(()=>{});
   };
-  const session=tradeSession({keys:owner,device:device!,connection:active,journal,outbox,sessionActor:state.sessionActor!,standing,access:coordinator,
+  const session=tradeSession({keys:owner,instructions,device:device!,connection:active,journal,outbox,sessionActor:state.sessionActor!,standing,access:coordinator,
     archiveStanding:cursor=>{if(!current()||!writer)throw new TradeValidationError("Wallet session changed.");return writer.archive(cursor);},
     chatResult:chat=>{if(current())self.postMessage({chat});},
     capture:(trade,member)=>{
@@ -473,12 +476,15 @@ async function adopt(phrase: string) {
     diagnosticStage("session.adopt.identity",at);at=performance.now();
     // Local authenticated records establish exclusions before ordinary dispatch.
     // Remote recovery remains an explicit marketplace/retained-operation action.
+    instructions=paymentInstructions(next,changed);
     const [recovered, settings, reservations, autoFundSales] = await Promise.all([
       localFinancialReservations(next.accountID, next.recovery),
       loadWalletSettings(),
       EscrowReservations.open(next.accountID,next.recovery),
       // An unreadable preference leaves new offers manual without blocking unlock.
       automaticSaleFunding(next,undefined,changed).catch(()=>false),
+      // A damaged optional note must never prevent access to funds.
+      instructions.open().catch(()=>{}),
     ]);
     changed();
     // The last validated network and balance display open immediately; live
@@ -716,6 +722,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
 function discardKeys(yieldWriter=false) {
   notices?.close();notices=undefined;
   lockGeneration++;
+  instructions=undefined;
   receiveViewOpen=false;
   // The SDK wallet belongs to the discarded session: its subscriptions,
   // maintenance and signer callbacks close before any later session opens
@@ -900,7 +907,7 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
   }
 }
 
-async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"marketIdle"|"resume"|"receiveView"|"retryTorRelay"|"destination"|"tradeObserved"|"offerPolicy"|"offerPresets"|"tradeUpdateRead"|"deviceVaultKey"}>, display?:(reply:WalletReply)=>void): Promise<WalletReply> {
+async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"marketIdle"|"resume"|"receiveView"|"retryTorRelay"|"destination"|"tradeObserved"|"offerPolicy"|"offerPresets"|"paymentInstructions"|"tradeUpdateRead"|"deviceVaultKey"}>, display?:(reply:WalletReply)=>void): Promise<WalletReply> {
   if(command.method==="reviewTrade"){if(!admission.foreground)await trades().review(command.trade);return {};}
   if(command.method==="serviceWatch")throw new Error("Market observations use the session owner.");
   if(command.method==="service")throw new Error("Service requests use the session owner.");
@@ -1057,6 +1064,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     const pendingAvailability:NonNullable<WalletReply["pendingAvailability"]>=[];
     const pendingTakes:string[]=[];
     const ownActors=new Map(own.map(member=>[member.id,member.actor]));
+    for(const id of ownActors.keys())if(instructions?.get(id))pendingTradeIDs.push(id);
     // Display and discovery share authenticated membership, not a wait for
     // pending commands. An ended session cannot publish either result.
     const projection=cachedTrades(owner!,undefined,current).then(saved=>{
@@ -2020,13 +2028,13 @@ self.onmessage = (
     },guard);
     const response=operation==="authenticate"?await channel.authenticateSession():
      detail&&typeof detail.id==="string"&&!detail.summary&&!detail.standing_actor
-      ?await readTradeWithMatchReceipt(detail.id,tradeActor(owner!,detail.id),input=>read("trade",input),guard)
+      ?await readTradeWithMatchReceipt(detail.id,tradeActor(owner!,detail.id),input=>read("trade",input),guard,trading?.observeMatchReceipt)
       :operation==="trade"||operation==="chat"||operation==="snapshot"?await read(operation,payload):await channel.once(operation,payload,undefined,guard);
     guard();
     // Retain authenticated individual reads before handing them to the page.
     if(trading&&response.status===200&&(operation==="listing"||detail&&!detail.summary&&!detail.standing_actor)){
       const trade=JSON.parse(response.payload) as Trade;
-      if(trade?.details)trading.observeFee(trade);
+      if(trade?.details)trading.observeRead(trade);
     }
     self.postMessage({id,result:{service:response}});
    })().catch(error=>self.postMessage({id,error:error instanceof Error?error.message:"Service unavailable."}));return;
@@ -2136,6 +2144,13 @@ self.onmessage = (
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),
       async guard=>({offerPolicy:await readOfferPolicy(!!command.refresh,guard)}),
       ()=>"The market settings are unavailable.");
+    return;
+  }
+  if(command.method==="paymentInstructions"){
+    const notes=instructions;
+    admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>notes?captureSession():undefined,
+      async ()=>({paymentInstructions:await notes!.template(command.paymentMethod,command.currency)}),
+      ()=>"Could not open your saved payment instructions.");
     return;
   }
   if(command.method==="offerPresets"){

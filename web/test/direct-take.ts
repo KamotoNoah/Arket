@@ -378,7 +378,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
         const reopened=winnerSession();
         // As in worker.ts, bind the authenticated read before handing the
         // projected trade back to the new session. No second read is needed.
-        reopened.observeFee(displayed);
+        reopened.observeRead(displayed);
         try{
           await assert.rejects(reopened.action({trade:displayed,action:"sync"}),/exact keys or payout destination/);
         }finally{reopened.close();await writeMember(win.owner);}

@@ -441,7 +441,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 				failure = internalError(e)
 				break
 			}
-			a.includePeerTrade(ctx, session, page.Events)
+			a.includeTradeDetail(ctx, session, page.Events)
 			respond(page)
 		default:
 			failure = &applicationError{400, "operation", "Unsupported service operation."}
@@ -456,15 +456,18 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 }
 
 // The common live page is one private change, sometimes followed by the
-// removal of its public listing. The author already receives a command receipt.
+// removal of its public listing. Command authors normally have their
+// own receipt. A coordinator-completed pairing has no maker command reply.
 // Use the same participant projection as a detail read. An intervening commit
 // must never move the event past its captured cursor.
-func (a *API) includePeerTrade(ctx context.Context, session authSession, events []store.Event) {
+func (a *API) includeTradeDetail(ctx context.Context, session authSession, events []store.Event) {
 	if len(events) != 1 && !(len(events) == 2 && events[1].Change.Kind == wire.ListingRemoved && events[1].Change.TradeId == events[0].Change.TradeId) {
 		return
 	}
 	change := &events[0].Change
-	if change.Kind != wire.TradeChanged || change.Update == nil || change.Update.Source != "peer" {
+	update := change.Update
+	if change.Kind != wire.TradeChanged || update == nil ||
+		update.Source != "peer" && !(update.Action == "complete" && update.State == "matched") {
 		return
 	}
 	trade, failure := a.tradeCall(ctx, session, change.TradeId, false)

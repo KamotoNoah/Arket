@@ -21,7 +21,7 @@ func completionSigned(t *testing.T, actor *browser, trade wire.Trade, operation 
 	return signed
 }
 
-func TestMakerCompletionRequiresExactObservationAndReplaysAfterDisconnect(t *testing.T) {
+func TestPendingMakerObservationNeedsExactOutputAndNeverAuthorizesDispatch(t *testing.T) {
 	f, coin := pendingPairing(t)
 	api := f.buyer.api
 	d, _ := market.ReadDetails(f.trade)
@@ -31,8 +31,8 @@ func TestMakerCompletionRequiresExactObservationAndReplaysAfterDisconnect(t *tes
 	if err := api.authorizeWriterCompletion(cmd, &signed); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkWriterCompletion(f.trade, d, cmd, &signed, nil); err != nil {
-		t.Fatal(err)
+	if checkWriterCompletion(f.trade, d, cmd, &signed, nil) == nil {
+		t.Fatal("an observation signature authorized a pairing dispatch")
 	}
 	t.Run("reject different authority and stale intent before observation", func(t *testing.T) {
 		checkRejectedPairing(t, f, d, cmd, signed)

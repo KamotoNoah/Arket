@@ -108,36 +108,59 @@ func executeCall(t *testing.T, s *httptest.Server, request wire.WriterExecution,
 	return []byte(r.Payload)
 }
 
-func TestPairingDispatchBoundToMakerAndApprovedSpend(t *testing.T) {
+func TestPairingRefusesWalletDispatchEvenWithExactApproval(t *testing.T) {
 	id, payload, _ := executionPayload(t, 0)
 	var submit writerSubmission
 	if err := json.Unmarshal([]byte(payload), &submit); err != nil {
 		t.Fatal(err)
 	}
-	d := market.TradeDetails{Outcome: "pairing", Released: &market.Submission{
-		SignedArkTx: submit.SignedArkTx, CheckpointTxs: submit.CheckpointTxs,
-	}}
 	taker := "taker"
 	trade := wire.Trade{Id: "trade", Maker: "maker", Taker: &taker, State: "matched"}
+	command := scopedCommand(wire.WriterCommand{Key: trade.Maker, Action: "dispatch", OperationId: id}, trade.Id)
+	d := market.TradeDetails{Generation: command.Scope.Generation, Outcome: "pairing", Released: &market.Submission{
+		SignedArkTx: submit.SignedArkTx, CheckpointTxs: submit.CheckpointTxs,
+	}}
+	market.PutDetails(&trade, d)
 	for _, role := range []wire.TradeMakerRole{"buyer", "seller"} {
 		trade.MakerRole = role
-		command := scopedCommand(wire.WriterCommand{Key: trade.Maker, OperationId: id}, trade.Id)
-		if !matchesTradeSpend(trade, d, command, nil) || !matchesTradeSpend(trade, d, command, &submit) {
-			t.Fatal("maker lost the approved pairing")
+		for _, actor := range []string{trade.Maker, taker} {
+			command.Scope.Actor, command.Phase = actor, "submit"
+			if matchesTradeSpend(trade, d, command, &submit) || checkTradePayout(trade, false, command, submit, nil, nil) == nil {
+				t.Fatalf("%s trade: %s could submit the pairing", role, actor)
+			}
+			command.Phase = "finalize"
+			if checkTradePayout(trade, false, command, writerSubmission{}, submit.CheckpointTxs, nil) == nil {
+				t.Fatalf("%s trade: %s could finalize the pairing", role, actor)
+			}
 		}
-		changed := submit
-		changed.SignedArkTx = ""
-		if matchesTradeSpend(trade, d, command, &changed) || matchesTradeSpend(trade, d, command, &writerSubmission{SignedArkTx: submit.SignedArkTx}) {
-			t.Fatal("altered pairing reached the writer")
-		}
-		command.Scope.Actor = taker
-		if matchesTradeSpend(trade, d, command, &submit) || matchesTradeSpend(trade, d, command, nil) {
-			t.Fatal("taker could dispatch the maker's pairing")
-		}
-		command.Scope.Actor, command.OperationId = trade.Maker, randomToken()
-		if matchesTradeSpend(trade, d, command, &submit) {
-			t.Fatal("pairing operation changed")
-		}
+	}
+}
+
+func TestPairingRefusesNewWriterBeforeReservationAndPreservesEarlierReceipt(t *testing.T) {
+	db, server, maker := setupTradeWriter(t)
+	requireWriter(t, server, maker.sign("claim", "0", "", "", ""), 200)
+	id, payload, _ := executionPayload(t, 0)
+	earlier := executionCommand(maker, "1", id, "submit", payload)
+	receipt := executeCall(t, server, earlier, 200)
+	pairing, payload, _ := executionPayload(t, 1)
+	var released market.Submission
+	if err := json.Unmarshal([]byte(payload), &released); err != nil {
+		t.Fatal(err)
+	}
+	var trade wire.Trade
+	market.PutDetails(&trade, market.TradeDetails{Generation: maker.scope.Generation, Outcome: "pairing", Released: &released})
+	if _, err := db.Pool.Exec(t.Context(), `UPDATE arket_v1.trades SET state='matched', details=$1 WHERE id=$2`, trade.Details, maker.scope.TradeId); err != nil {
+		t.Fatal(err)
+	}
+	request := executionCommand(maker, "1", pairing, "submit", payload)
+	if got := executeCall(t, server, request, 409); !bytes.Contains(got, []byte("trade_state")) {
+		t.Fatalf("new pairing reached writer admission: %s", got)
+	}
+	if got := executeCall(t, server, earlier, 200); !bytes.Equal(got, receipt) {
+		t.Fatal("pairing prevented recovery of the saved submission")
+	}
+	if fixtureAPI(server).Offchain.(*executionTransport).submits != 1 {
+		t.Fatal("wallet dispatched while the coordinator owned pairing")
 	}
 }
 

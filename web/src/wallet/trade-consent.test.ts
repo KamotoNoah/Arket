@@ -10,6 +10,7 @@ import {paidTradeFixture,renewalConsent,tradeCryptoFixture,signDirectFixture,rul
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {signDisputeRefresh,signPayout} from "./trade";
 import {returnContributions} from "../trade/terms";
+import {verifyRate} from "../trade/rates";
 import {financialPSBT} from "./psbt";
 
 test("indexed fees validate the exact receiver and index without a treasury account in the app",async()=>{
@@ -56,6 +57,14 @@ test("draft and match consent accept reordered fields and reject changed trade t
   f.trade.state="funded";
   await signDirectFixture(f);
   verifyTradeConsent(f.trade);
+  // The same authenticated quote and script can appear in many revisions.
+  // A prior success must never extend the price window or mask a new delay.
+  const {rate,arbiter,delay}=f.data;
+  const quoted=Date.parse(rate.as_of);
+  verifyRate(rate,arbiter,true,quoted);
+  assert.throws(()=>verifyRate(rate,arbiter,true,quoted+16*60_000),/expired/);
+  assert.throws(()=>verifyTradeConsent(f.trade,{...f.data,delay:delay+512}),/observed take output/);
+  verifyTradeConsent(structuredClone(f.trade));
   for(const change of [
     {directFunding:undefined},{directFunding:{fundingWindow:5400}},
     {latestMatchAt:undefined},{latestMatchAt:499999999},{latestMatchAt:0xffffffff},

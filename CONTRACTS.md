@@ -274,11 +274,14 @@ requires its connector and signed forfeit. The coordinator verifies the full amo
 retired input independently. If the provider already swept the maker deposit,
 the penalty may remain pending. This does not block the taker's own return.
 
-Once the maker signs and the coordinator accepts pairing, the coordinator
-can finish a pending Ark transaction while both wallets are closed. If Ark
-has no pending transaction, only the maker's wallet can submit before the
-funding deadline. Afterward the coordinator can resume that exact signed
-submission on its own or at the taker's request. Completion always requires
+Once the coordinator accepts the signed pairing it immediately starts
+[executing the exact transaction](server/internal/httpapi/pairing_recovery.go).
+The maker can disconnect. A monitor sweep can resume interrupted work after
+30 seconds. Submission requires an empty pending lookup and fresh evidence
+that the original inputs remain spendable. The coordinator verifies the
+operator's response before sending the approved checkpoints and saves the
+operator signatures for the maker's independent verification. After a
+successful finalization, retries only check for the output. Completion requires
 observation of the exact output, including after a lost finalization reply.
 If another confirmed spend of a seller wallet input makes the pairing
 impossible, the taker can use the original timeout process once the coordinator
@@ -291,8 +294,11 @@ The coordinator's "funded" label cannot substitute for those observations.
 
 The buyer's wallet prepares the exact payout, its two checkpoints, the
 pending-transaction lookup proof and a separate zero-fee renewal for both
-inputs. A buyer-maker can prepare the payout while pairing finishes. The
-coordinator checks the paired outputs before admitting the payout.
+inputs. The buyer can sign the payout locally while pairing finishes.
+A buyer taking a sale can use the seller's signed pairing transaction ID
+to predict output zero. The wallet keeps this signature in memory and only
+uses it if the verified terms and both observed outputs match. The coordinator
+checks the paired outputs before admitting the payout.
 
 The browser durably saves this authorization before disclosing it. The
 `payout` command carries it to the coordinator, which checks the expected
@@ -308,6 +314,14 @@ the timing proof. The payment and chat clocks start here.
 ### Step 5. Exchange instructions and report payment
 
 Once the trade is funded, the traders use encrypted chat to exchange payment details. The buyer pays the seller outside Arket using the method in the offer.
+
+A seller can approve a private message for this trade during the funding
+review. The same device can send it while unlocked once the payment window
+opens, provided both payment and chat are still open. The wallet binds this
+permission to the seller's signed contribution. The coordinator sees a signed
+`fundedOnly` flag alongside the encrypted message and checks the current state
+and both deadlines before accepting it. Remembering the text for a payment
+method and currency grants no permission to send it again.
 
 The buyer chooses **I've sent** and signs a `paid` command. The coordinator records
 `payment_sent`. The seller still needs to check their own account.

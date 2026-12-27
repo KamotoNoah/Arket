@@ -1,4 +1,4 @@
-import {receiveArkAddress,connectWallet,createWallet,password} from "./helpers";
+import {expectPublished,receiveArkAddress,connectWallet,createWallet,password} from "./helpers";
 import {confirmFundedTake,confirmOffer,confirmTradeAction,prepareOfferReview,reviewFundedTake,navigate} from "../../scripts/live-browser";
 import { test, expect } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
@@ -168,6 +168,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
       const bar=page.getByRole("progressbar",{name:"Trade action in progress"});
       try {
         await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+        await expect(page.getByText("You can leave this screen. Keep Arket open and unlocked.",{exact:true})).toBeVisible();
         await submit.entered;
         await expect(status).toHaveText("Publishing your offer…");
         await expect(bar).toHaveCSS("height","3px");
@@ -187,11 +188,18 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
         expect(Math.abs(labelBounds.x-barBounds.x)).toBeLessThanOrEqual(1);
         expect(labelBounds.y+labelBounds.height).toBeLessThanOrEqual(barBounds.y);
         await uiCapture(page,"home/390","publishing-status",true);
+        await navigate(page,"Home");
+        const progress=page.getByRole("button",{name:"View progress",exact:true});
+        await expect(page.getByRole("status").filter({has:progress})).toContainText("Publishing your offer…");
+        await expect(tradesNav.locator(".nav-count")).toHaveCount(0);
+        expect(await sendOffset()).toBeCloseTo(beforeOffer,0);
+        await progress.click();
+        await expect(status).toHaveText("Publishing your offer…");
       } finally {submit.release();finishDeposit();finishPublish();stop();}
     } else {
       await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
     }
-    await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
+    expect(await expectPublished(page,f)).toBe(id);
     await navigate(page,"Home");
     const offerPreview=tradesSummary.getByRole("region",{name:"Your public offers",exact:true});
     await expect(offerPreview.locator(`[data-activity-trade="${id}"]`)).toContainText("Open offer");
@@ -228,9 +236,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
       await createOffer.click();
       await prepareOfferReview(page);await confirmOffer(page);
       await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
-      const room=page.locator("[data-trade-state]");
-      await expect(room).toHaveAttribute("data-trade-state","listed");
-      const otherOffer=await room.getAttribute("data-trade-id");
+      const otherOffer=await expectPublished(page,f);
       await navigate(page,"Home");
       const peerContext=await browser.newContext();
       try {

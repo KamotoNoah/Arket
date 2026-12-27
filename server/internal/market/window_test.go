@@ -357,8 +357,8 @@ func TestCategoryWindowsAppliedAtomically(t *testing.T) {
 	}
 }
 
-func TestChatUsesSignedOptionAndVerifiedReadiness(t *testing.T) {
-	const readyAt = 1772816400
+func signedChatWindow(t *testing.T, readyAt int64) (wire.Trade, TradeDetails) {
+	t.Helper()
 	authority, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)
@@ -377,8 +377,63 @@ func TestChatUsesSignedOptionAndVerifiedReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.MatchProof, d.TimingProof = &match, &timing
+	return trade, d
+}
+
+func TestFundedOnlyChatRequiresOpenSellerWindow(t *testing.T) {
+	const readyAt = 1772816400
+	const instructions = `{"cipher":"encrypted","commitment":"commitment","fundedOnly":true}`
+	if p, err := DecodeTradePayload(instructions); err != nil || !p.FundedOnly {
+		t.Fatal("the signed chat payload must preserve its delivery restriction")
+	}
+	trade, d := signedChatWindow(t, readyAt)
+	peer := "taker"
+	trade.Taker = &peer
+	for _, makerRole := range []wire.TradeMakerRole{"buyer", "seller"} {
+		trade.MakerRole = makerRole
+		seller, buyer := trade.Maker, peer
+		if makerRole == "buyer" {
+			seller, buyer = buyer, seller
+		}
+		// The submitted snapshot was funded. Only the locked row decides
+		// whether the queued message may still arrive.
+		check := func(state wire.TradeState, actor string, at int64, automatic, want bool) {
+			t.Helper()
+			current := trade
+			current.State = state
+			c := wire.TradeCommand{Action: "chat", Actor: actor, Payload: "{}"}
+			if automatic {
+				c.Payload = instructions
+			}
+			failure := CheckLockedTrade(current, trade, d, c, true, at)
+			if (failure.Code == "") != want || !want && failure.Code != "chat_closed" {
+				t.Fatalf("maker=%s actor=%s state=%s at=%d automatic=%t want allowed=%t got %+v", makerRole, actor, state, at, automatic, want, failure)
+			}
+		}
+		d.PaymentOptions[0].ChatSeconds = 3600
+		check("funded", seller, readyAt-1, true, false)
+		check("funded", seller, readyAt, true, true)
+		check("funded", buyer, readyAt, true, false)
+		check("funded", buyer, readyAt, false, true)
+		check("funded", seller, d.ChatDeadline(), true, false)
+		d.PaymentOptions[0].ChatSeconds = 6 * 3600
+		check("funded", seller, d.Deadline-1, true, true)
+		check("funded", seller, d.Deadline, true, false)
+		check("funded", seller, d.Deadline, false, true)
+		d.CancellationState = "funded"
+		for _, state := range []wire.TradeState{"payment_sent", "cancelling"} {
+			check(state, seller, readyAt+1, true, false)
+			check(state, seller, readyAt+1, false, true)
+		}
+		d.CancellationState = ""
+	}
+}
+
+func TestChatUsesSignedOptionAndVerifiedReadiness(t *testing.T) {
+	const readyAt = 1772816400
+	trade, d := signedChatWindow(t, readyAt)
 	checkChat := func(at int64) bool {
-		return CheckLockedTrade(trade, trade, d, wire.TradeCommand{Action: "chat", Actor: trade.Maker}, true, at).Code == ""
+		return CheckLockedTrade(trade, trade, d, wire.TradeCommand{Action: "chat", Actor: trade.Maker, Payload: "{}"}, true, at).Code == ""
 	}
 	if !checkChat(readyAt+3599) || checkChat(readyAt+3600) {
 		t.Fatal("chat must close at the independent deadline")

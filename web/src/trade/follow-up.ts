@@ -52,7 +52,7 @@ export function followUpFor(trade:Trade,role?:Role){
   if(role && syncOwner(trade,role,payout,withdrawal)==="worker")action="sync";
   else if(role && (renew || replace && role==="buyer"))action="renew_escrow";
 
-  // Give the maker a chance to complete pairing before the taker tries.
+  // Let the coordinator record pairing before the taker checks the output.
   // A newer state or the funding cutoff always wins the race.
   const retryAt=trade.state==="matched" && role && role!==trade.maker_role &&
     d?.outcome==="pairing" && d.pairingConsent && d.fundingDeadline

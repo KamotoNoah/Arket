@@ -16,17 +16,19 @@ async function head(id:string){
   return {event,cursor};
 }
 
-async function listen(id:string,cursor:string,seconds:number,signal:AbortSignal){
-  signal.throwIfAborted();
+export async function listenForTrade(id:string,cursor:string,seconds:number,{signal,afterRevision}:{signal?:AbortSignal;afterRevision?:string}){
+  signal?.throwIfAborted();
   await new Promise<void>((resolve,reject)=>{
-    const cancel=()=>finish(signal.reason);
+    const cancel=()=>finish(signal?.reason);
     const stop=wallet.watchMarket(cursor,change=>{
-      if(change.trade_id===id&&(change.kind==="trade_changed"||change.kind==="chat_changed"))finish();
+      if(change.trade_id!==id)return;
+      if(change.kind==="trade_changed"&&(afterRevision===undefined||newerSequence(change.revision,afterRevision)))finish();
+      if(change.kind==="chat_changed"&&afterRevision===undefined)finish();
     },error=>{if(error)finish(error);});
     const timer=setTimeout(finish,seconds*1000);
-    signal.addEventListener("abort",cancel,{once:true});
+    signal?.addEventListener("abort",cancel,{once:true});
     function finish(error?:unknown){
-      clearTimeout(timer);stop();signal.removeEventListener("abort",cancel);
+      clearTimeout(timer);stop();signal?.removeEventListener("abort",cancel);
       if(error)reject(error);else resolve();
     }
   });
@@ -44,7 +46,7 @@ export async function waitForTrade({id,after,timeout}:Record<string,string>,sess
   if(newerSequence(baseline,initial.event.seq))throw Error("Cursor is ahead of this trade. Use its last cursor or 0.");
   let {event}=initial;
   if(baseline===event.seq){
-    await listen(id,initial.cursor,Number(timeout??25),signal);
+    await listenForTrade(id,initial.cursor,Number(timeout??25),{signal});
     // A missed relay hint must not turn an already committed change into
     // an idle result. Check once on timeout as well as on wake.
     signal.throwIfAborted();

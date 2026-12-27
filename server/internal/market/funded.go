@@ -258,6 +258,7 @@ type TradeDetails struct {
 	Executor                string                             `json:"executor,omitempty"`
 	MakerBondPaired         bool                               `json:"makerBondPaired,omitempty"`
 	PairingConsent          *wire.SignedTradeCommand           `json:"pairingConsent,omitempty"`
+	PairingSignatures       []byte                             `json:"pairingSignatures,omitempty"`
 	Allocation              *Allocation                        `json:"allocation,omitempty"`
 	Bitcoin                 *BitcoinSettlement                 `json:"bitcoin,omitempty"`
 	Dispute                 *wire.SignedTradeCommand           `json:"dispute,omitempty"`
@@ -363,6 +364,7 @@ type TradePayload struct {
 	Ciphers          []string                 `json:"ciphers,omitempty"`
 	Cipher           string                   `json:"cipher,omitempty"`
 	Commitment       string                   `json:"commitment,omitempty"`
+	FundedOnly       bool                     `json:"fundedOnly,omitempty"`
 	Standing         *StandingWindowEnvelope  `json:"standing,omitempty"`
 	StandingRevision *string                  `json:"standingRevision,omitempty"`
 	Count            int                      `json:"count,omitempty"`

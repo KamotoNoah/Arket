@@ -6,7 +6,7 @@ import {
   receiveArkAddress,spendRestoredBalance,restoreWallet,unlockWallet,createConnectedWallet,
   setupParticipants,setAutomaticSaleFunding,
 } from "./helpers";
-import {confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview} from "../../scripts/live-browser";
+import {confirmFundedTake,confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview,reviewFundedTake} from "../../scripts/live-browser";
 
 for(const makerRole of ["buyer","seller"] as const)
 for(const mode of makerRole==="seller"?["pair","prefunded","lost-pairing-reply","timeout","offline-before-submit","offline-before-finalize"] as const:["pair","timeout"] as const)
@@ -68,7 +68,8 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     const held=new Promise<void>(resolve=>{
       resumeMatch=()=>{coin.isSpent=false;resolve();};
     });
-    let checkingMatch=false;
+    let checkingMatch:()=>void;
+    const matchRequested=new Promise<void>(resolve=>{checkingMatch=resolve;});
     const writerActions:string[]=[];
     const unhook=timeout?undefined:f.serviceHook(async(request,phase)=>{
       if(phase==="request"&&request.operation==="take"){
@@ -78,17 +79,27 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
           const command=take.claim?.command;
           if(command?.scope?.trade_id===id)writerActions.push(`prepare:${command.action}:${command.expected_fence}`);
         }
-        if(take.phase==="status"){checkingMatch=true;await Promise.race([held,new Promise<void>(resolve=>setTimeout(resolve,8000))]);}
+        if(take.phase==="status"){checkingMatch();await held;}
       }
       if(phase==="request"&&request.operation==="writer"){
         const {command}=JSON.parse(request.payload);
         if(command.scope?.trade_id===id)writerActions.push(command.action);
       }
     });
-    await confirmTradeAction(taker,`Lock ${amount} sats and accept offer`);
+    const note="Use reference Willow on the transfer.";
+    const queueNote=makerRole==="buyer"&&mode==="pair";
+    if(queueNote){
+      await reviewFundedTake(taker);
+      const review=taker.getByRole("dialog");
+      await review.getByRole("checkbox",{name:"Send payment instructions when escrow is ready"}).check();
+      await review.getByRole("textbox",{name:"Private payment instructions"}).fill(note);
+      await confirmFundedTake(taker);
+    }else await confirmTradeAction(taker,`Lock ${amount} sats and accept offer`);
     if(!timeout){
       const status=taker.locator("#trade-next-action");
-      await expect.poll(()=>checkingMatch).toBe(true);
+      // Funding precedes this read. Inspect the UI while the fixture holds
+      // the actual status request, then release it explicitly (also in finally).
+      await test.step("Wait for the funded take status request",()=>matchRequested,{timeout:15000});
       await expect(status).toHaveText("Securing your trade…");
       await expect(status).toHaveCSS("animation-name","none");
       const animation=await taker.locator(".trade-working").evaluate(bar=>getComputedStyle(bar,"::after").animationName);
@@ -162,6 +173,10 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     await expect(taker.locator("[data-trade-state]").getByRole("progressbar")).toHaveCount(0);
     expect(!!listed.directFunding?.autoPairBuyer).toBe(makerRole==="buyer");
     const submits=f.calls.submitArk;
+    if(queueNote){
+      await taker.getByRole("button",{name:"Lock wallet",exact:true}).click();
+      await expect(taker.getByLabel("Wallet password",{exact:true})).toBeVisible();
+    }
     await unlockWallet(maker);
     if(makerRole==="buyer"||mode==="prefunded"){
       await navigate(maker,"Home");
@@ -174,21 +189,16 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       await expect(secure).toContainText("existing 5,000-sat deposit");
       await expect(secure).toContainText("100,000 sats from your wallet");
       if(interrupted){
-        let blocked=false;
-        const phaseToBlock=mode==="offline-before-submit"?"submit":"finalize";
-        const stop=f.serviceHook(async(request,phase)=>{
-          if(phase==="request"&&request.operation==="execute"&&JSON.parse(request.payload).authorization.command.phase===phaseToBlock){
-            blocked=true;return false;
-          }
-        });
+        // Interrupt the coordinator at the provider boundary. No wallet
+        // dispatch should be needed after the signed command commits.
+        const blocked=f.interruptNextArkRequest(mode==="offline-before-submit"?"submit":"finalize");
         await secure.getByRole("button",{name:"Confirm and secure trade",exact:true}).click();
-        await expect.poll(()=>blocked,{timeout:15000}).toBe(true);
+        await test.step("Reach the approved Ark operation",()=>blocked,{timeout:15000});
         await makerContext.close();
         const admitted=details(await f.trade(id));
         expect(admitted.outcome).toBe("pairing");
         expect(admitted.pairingConsent).toBeDefined();
         expect(admitted.released).toBeDefined();
-        stop();
         await f.pauseService();
         const finalizedBeforeRestart=f.calls.finalizeArk;
         let laterCompletions=0;
@@ -248,6 +258,12 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
     await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
     if(makerRole==="buyer"){
+      expect(f.serviceCalls.filter(call=>call.trade===id&&call.action==="chat")).toHaveLength(0);
+      await taker.reload();
+      await unlockWallet(taker);
+      await expect.poll(()=>f.serviceCalls.filter(call=>call.trade===id&&call.action==="chat"&&call.operation==="command").length,{timeout:30000}).toBe(1);
+      await openSavedTrade(taker,id);
+      await expect(chat.getByText(note,{exact:true})).toBeVisible();
       await expect(composer).toBeEnabled({timeout:30000});
       await composer.fill("I’m here.");
       await expect(send).toBeEnabled();

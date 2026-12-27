@@ -31,6 +31,9 @@ test("Home ranks personal deadlines and actions before waiting, including the si
  assert.equal(input[0].id,"0");
 });
 test("funding alerts follow the maker clock and switch to taker recovery at the exact deadline",()=>{
+ const pairing=prioritizeTrades([row("trade","matched",{...funding(),outcome:"pairing"})],own,fundingWarning);
+ assert.deepEqual(pairing.priorities.get("trade"),{rank:5,label:"Lock approved"});
+ assert.equal(pairing.reminders.length,0);
  for(const role of ["buyer","seller"] as const){
   const rows=[row("trade","matched",funding(),role)];
   const taker=()=>"taker";

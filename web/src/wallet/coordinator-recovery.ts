@@ -29,6 +29,7 @@ export function takeStatusRequest(signed:SignedTradeCommand):components["schemas
 
 export async function readTradeWithMatchReceipt(
   id:string,actor:string,read:(payload:TradeDetailRequest)=>Promise<ServiceResponse>,current:()=>void,
+  retained?:(row:VerifiedMatch)=>void,
 ){
   const pending=new Map<string,{id:string;signed:SignedTradeCommand}>();
   try{
@@ -47,7 +48,7 @@ export async function readTradeWithMatchReceipt(
   const row=pending.get(receipt.command_id);
   if(response.status===200&&row){
     try{
-      await retainMatchReceipt(row,receipt,current);
+      await retainMatchReceipt(row,receipt,current,retained);
     }catch{/* Retain the pending command for its direct receipt lookup. */}
   }
   current();

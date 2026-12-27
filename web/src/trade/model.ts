@@ -67,7 +67,7 @@ type RecordedTradeDetails={latestMatchAt:number;paymentOptions:import("./payment
   matchProof?:{window:number;matchedAt:number;signature:string};
   publicDuration:number;publicUntil?:number;draftExpiresAt?:number;discardedAt?:number;
   makerStanding?:string;takerStanding?:string;paymentMethod:string;rate:ExchangeRate;acceptedRate?:ExchangeRate;generation:string;maker:Participant;taker?:Participant;arbiter:string;operator:string;
-  makerBondPaired?:true;pairingConsent?:SignedTradeCommand;
+  makerBondPaired?:true;pairingConsent?:SignedTradeCommand;pairingSignatures?:string;
   bitcoin?:{handoff?:string;progress?:{stage:string;txid?:string;step:number;total:number};operation:string;digest:string;generation:string;ruling:string;preparation:string;parent:string;child:string;feeSats:number;feeRate:number;feeAddress:string;feeRoots:Record<string,string>;consent:SignedTradeCommand;
     ancestors:BitcoinAncestorFees;
     observed?:{txid:string;blockHash:string;height:number}[]};
@@ -586,9 +586,21 @@ export function lockValue(trade:Trade,d:Pick<TradeDetails,"makerBondPaired">,rol
   const sale=contributionOwner(role,trade.maker_role)==="seller"&&(role==="taker_bond"||d.makerBondPaired);
   return Number(contributionAmount(trade,role)+(sale?contributionAmount(trade,"principal"):0n));
 }
+// Rebuilding a Taproot tree for every view of the same contribution is
+// expensive. Only reuse the exact binding-to-script comparison. Outpoints,
+// value, signer selection and observation must still be checked separately.
+const verifiedScripts=new Set<string>();
 function validLock(trade:Trade,d:TradeDetails,l:LockedOutput,pairedScript?:string){
-  return completeLock(l)&&lockRoles.includes(l.role)&&l.value===lockValue(trade,d,l.role)&&/^[0-9a-f]{64}$/.test(l.txid)&&
-    Number.isSafeInteger(l.vout)&&l.vout>=0&&l.vout<=0xffffffff&&l.script===(pairedScript??hex(escrowContract(binding(trade,l.role,d)).pkScript));
+  if(!completeLock(l)||!lockRoles.includes(l.role)||l.value!==lockValue(trade,d,l.role)||!/^[0-9a-f]{64}$/.test(l.txid)||
+    !Number.isSafeInteger(l.vout)||l.vout<0||l.vout>0xffffffff||typeof l.script!=="string")return false;
+  if(pairedScript!==undefined)return l.script===pairedScript;
+  const contract=binding(trade,l.role,d);
+  const key=hex(sha256(new TextEncoder().encode(JSON.stringify([contract,l.script]))));
+  if(verifiedScripts.has(key))return true;
+  if(l.script!==hex(escrowContract(contract).pkScript))return false;
+  if(verifiedScripts.size===16)verifiedScripts.delete(verifiedScripts.values().next().value!);
+  verifiedScripts.add(key);
+  return true;
 }
 function validContributions(trade:Trade,d:TradeDetails,locks=d.locks){
   if(d.locks!==locks)d={...d,locks};

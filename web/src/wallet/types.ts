@@ -206,6 +206,7 @@ export type WalletCommand =
  | {method:"yieldWriter";account:string}
  | {method:"cacheTrades";trades:import("../protocol").Trade[]}
  | {method:"offerPolicy";refresh?:boolean}
+ | {method:"paymentInstructions";paymentMethod:string;currency:string}
  | {method:"offerPresets";values?:import("../trade/presets").OfferPreset[]}
  | {method:"tradeUpdateRead";mark?:import("./storage").TradeUpdateMark}
  | {method:"serviceWatch";watch:string;after?:string}
@@ -256,7 +257,7 @@ export type WalletCommand =
   | {method:"reviewTrade";trade?:import("../protocol").Trade}
   | {method:"escrowRenewal";trade:import("../protocol").Trade;reviewID?:string}
   | {method:"tradeStart";terms:import("../trade/catalog").OfferTerms}
-  | {method:"tradeAction";trade:import("../protocol").Trade;action:"renew_offer"|"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;fundingClosure?:boolean;acceptedDescription?:string;retryRevision?:string}
+  | {method:"tradeAction";trade:import("../protocol").Trade;action:"renew_offer"|"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;paymentInstructions?:{text:string;remember:boolean};fundingClosure?:boolean;acceptedDescription?:string;retryRevision?:string}
   | {method:"tradeEvidence";trade:import("../protocol").Trade;statement:string;chatDisclosure:"all"|"none"}
   | {method:"caseChat";trade:import("../protocol").Trade;after?:string;message?:{id:string;text:string}}
   | {method:"tradeChat";admissionOnly?:boolean;after?:string;trade:import("../protocol").Trade;text?:string}
@@ -281,6 +282,7 @@ export type WalletReply = {
   deposits?:NonNullable<WalletState["receiving"]>["deposits"];
  reload?:{ticket:string;capsule:import("./reload-session").ReloadCapsule};
  offerPolicy?:import("../trade/offer-limits").OfferTimingPolicy;
+ paymentInstructions?:string;
  offerPresets?:import("../trade/presets").OfferPreset[];
  tradeUpdateRead?:import("./storage").TradeUpdateRead;
  service?:import("../service").ServiceResponse;

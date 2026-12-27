@@ -36,7 +36,7 @@ import {stampPaymentReady,paidTradeFixture,tradeCryptoFixture,disputeCryptoFixtu
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {arbiterCommand} from "./dispute";
 import {walletNetwork} from "./ark";
-import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
+import {sellerPairingConsent,sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {FinancialJournal,localFinancialReservations} from "./financial";
 import {financialPSBT, psbtString, withholdCheckpoints} from "./psbt";
 import {signDisputeRefresh,signPayout} from "./trade";
@@ -1418,23 +1418,72 @@ for(const mode of ['coalesced review','failed allocation','closed session','newe
  }finally{release();owner.close();walletNetwork.arbiter=prior;f.close();}
 });
 
+for(const changed of [false,true])
+test(`buyer taker signs during seller pairing, withholds approval until observation and ${changed?"discards a superseded spend":"reuses the exact spend"}`,async t=>{
+ const f=await sellerPairingFixture(),{trade,data:d,buyer,buyerMember}=f;
+ const prior={arbiter:walletNetwork.arbiter,signer:walletNetwork.signer,feeAddress:walletNetwork.feeAddress};
+ t.after(()=>{Object.assign(walletNetwork,prior);f.close();});
+ Object.assign(walletNetwork,{arbiter:d.arbiter,signer:"02"+d.operator,feeAddress:d.feeAddress});
+ const {DefaultContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
+ const operatorPubkey=await f.operator.xOnlyPublicKey();
+ await writeMember({...buyerMember,descriptor:await identityDescriptor(buyer.bitcoin),
+  params:DefaultContractHandler.serializeParams({pubKey:await buyer.bitcoin.xOnlyPublicKey(),serverPubKey:operatorPubkey,csvTimelock:{type:"seconds",value:BigInt(d.delay)}})});
+ const consent=changed?sellerPairingConsent(trade,f.seller,"ab".repeat(32)):f.pairingConsent;
+ const pairing=(proof:SignedTradeCommand)=>({...trade,revision:"6",details:JSON.stringify({...d,outcome:"pairing",pairingConsent:proof})});
+ const output=financialPSBT(f.released.signedArkTx).getOutput(0);
+ const locks=[{role:"maker_bond",txid:f.operation,vout:0,value:Number(output.amount),script:hex(output.script!)},d.locks[1]];
+ const secured={...trade,revision:"7",details:JSON.stringify({...d,locks,makerBondPaired:true,pairingConsent:f.pairingConsent})};
+ let templates=0,observations=0,reads=0;
+ const channel=serviceUnit(async operation=>{
+  assert.equal(operation,"trade");reads++;
+  return Response.json(trade);
+ });
+ channel.grant=async()=>{};
+ const journal=new FinancialJournal(buyer.accountID,buyer.recovery);
+ const wallet={...f.wallet,identity:buyer.bitcoin,operatorPubkey,
+  get serverUnrollScript(){templates++;return f.wallet.serverUnrollScript;},
+  async signerForDescriptor(){return buyer.bitcoin;},
+  async advanceSigningDescriptorWatermark(){},
+  async getContractManager(){return {async createContract(contract:unknown){return contract;}};},
+  contractRepository:{async getContractsPage(){return {items:[],page:{current:1,total:1}};}},
+  indexerProvider:{async getVtxos(){observations++;return {vtxos:[locks[1]]};}},
+ };
+ const session=tradeSession({keys:buyer,journal,connection:{wallet},standing:{},access:async()=>channel,
+  sessionActor:"01".repeat(32),capture(){},progress(){},reservationsKnown:()=>true} as unknown as Parameters<typeof tradeSession>[0]);
+ t.after(()=>session.close());
+ await session.checkRenewal(trade.id,d.generation);
+ assert.throws(()=>session.observeRead(pairing({...consent,signature:"ff".repeat(64)})),/maker authorization/);
+ assert.equal(templates,0);
+ session.observeRead(pairing(consent));
+ session.observeRead(pairing(consent));
+ assert.equal(templates,1);
+ assert.equal(observations,0);
+ assert.equal(journal.operations.size,0);
+ await assert.rejects(session.action({trade:secured,action:"sync"}),/exact funding is not currently eligible/);
+ assert.equal(templates,changed?2:1);
+ assert.equal(reads,1);
+ assert.equal(observations,1);
+ assert.equal(journal.operations.size,0);
+});
+
 for(const mode of [
  "tampered pairing reply",
- "tampered complete lock",
- "disconnect during tradePayout",
- "disconnect during complete",
+ "tampered paired lock",
+ "missing paired input",
  "disconnect during payout",
  "buyer closed after submit",
  "seller closed after submit",
+ "seller closed before pairing reply",
+ "seller interrupted journal write",
  "seller fresh",
  "seller authorized reserve",
  "seller stale revision",
  "seller tampered approval",
  "seller lost reservation reply",
- "seller interrupted pairing",
 ] as const)
-test(`single-pass sync survives mid-flow disconnects without duplicate Ark effects and refuses corrupted data: ${mode}`,async()=>{
+test(`coordinator-owned pairing requires exact Ark evidence without a competing wallet dispatch: ${mode}`,async()=>{
  const seller=mode.startsWith("seller ");
+ const missed=mode==="seller closed before pairing reply"||mode==="seller interrupted journal write";
  const closedAfterSubmit=mode==="buyer closed after submit"||mode==="seller closed after submit";
  const mixed=seller?await sellerPairingFixture():undefined;
  if(mixed&&mode==="seller authorized reserve"){
@@ -1442,6 +1491,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
   await signDirectFixture(mixed);
  }
  const f=mixed??await earlyCancelFixture("buyer","buyer",false);
+ f.trade.revision="4";
  const maker=seller?f.seller:f.buyer;
  const prior={arbiter:walletNetwork.arbiter,signer:walletNetwork.signer,fee:walletNetwork.feeAddress};
  walletNetwork.arbiter=f.data.arbiter;
@@ -1463,44 +1513,23 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
  const pairedLocks=f.data.locks.map(l=>l.role==="maker_bond"?{role:"maker_bond" as const,txid:pairOperationID,vout:0,value:Number(pairedOut.amount),script:hex(pairedOut.script!)}:l);
 
  let currentTrade=structuredClone(f.trade);
- let pairBondCalls=0,completeCalls=0,payoutCalls=0,tradePayoutCalls=0,resumeCalls=0;
+ let pairBondCalls=0,payoutCalls=0,records=0;
+ let pairingReply:Response|undefined;
  let preparations=0,claims=0,expiresAt=new Date(Date.now()+(seller?5000:120_000)).toISOString();
  let failedOnce=false;
  const device=crypto.getRandomValues(new Uint8Array(32)),devicePub=hex(ed25519.getPublicKey(device));
- let activeOperation="";
- let completion:SignedTradeCommand|undefined;
- function pairedReceipt(signed:SignedTradeCommand){
-  const locks=mode==="tampered complete lock"
-   ?pairedLocks.map(l=>l.role==="maker_bond"?{...l,value:4999}:l)
-   :pairedLocks;
-  const d={...details(currentTrade),outcome:undefined,released:undefined,makerBondPaired:true as const,locks};
-  currentTrade={...currentTrade,revision:"6",details:JSON.stringify(d)};
-  return {command_id:signed.command.command_id,trade:currentTrade};
- }
- async function finalizePairing(snapshot:Trade,execution:import("./ark").TradeExecution){
-  const {commands,receive}=await execution.payout!(pairOperationID,snapshot);
-  assert.equal(commands.preparation,undefined,"pairing has no payout preparation");
-  completion=commands.completion;
-  assert.ok(completion);
-  assert.equal(completion.command.action,"complete");
-  assert.equal(completion.command.expected_revision,"5");
-  assert.deepEqual(JSON.parse(completion.command.payload),{generation:f.data.generation,operation:pairOperationID});
-  const deferred=mode==="disconnect during complete"||mode==="seller interrupted pairing";
-  await receive(deferred?{}:{completion:pairedReceipt(completion)});
- }
-
  const channel=serviceUnit(async(operation,options)=>{
   if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
   if(operation==="authorize")return new Response(null,{status:204});
-  if(operation==="receipt")return Response.json({code:"not_found"},{status:404});
+  if(operation==="receipt")return pairingReply?.clone()??Response.json({code:"not_found"},{status:404});
   if(operation==="trade"){
    return Response.json(currentTrade);
   }
   if(operation==="writer"){
    const req=JSON.parse(options.body as string);
-   if(req.command.action==="reconcile")activeOperation="";
+   assert.notEqual(req.command.action,"dispatch","only the coordinator dispatches the pairing");
    if(req.command.action==="claim"){claims++;expiresAt=new Date(Date.now()+120_000).toISOString();}
-   return Response.json({fence:"1",device:devicePub,expires_at:expiresAt,active_operation:activeOperation});
+   return Response.json({fence:"1",device:devicePub,expires_at:expiresAt,active_operation:""});
   }
   assert.equal(operation,"command");
   const signed=JSON.parse(options.body as string) as SignedTradeCommand;
@@ -1526,21 +1555,15 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
    }
    const d={...details(currentTrade),outcome:"pairing" as const,pairingConsent:pairingConsent??signed,released};
    currentTrade={...currentTrade,revision:"5",details:JSON.stringify(d)};
-   return Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
-  }
-  if(action==="complete"){
-   completeCalls++;
-   assert.deepEqual(signed,completion);
-   if(mode==="disconnect during complete"&&!failedOnce){
-    failedOnce=true;
-    throw new TypeError("Simulated network disconnect during complete");
-   }
-   const receipt=pairedReceipt(signed);
-   if(mode==="seller interrupted pairing")throw new TypeError("Lost pairing completion reply");
-   return Response.json(receipt,{headers});
+   const reply=Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
+   if(missed)pairingReply=reply.clone();
+   if(mode==="seller closed before pairing reply")throw new TypeError("Lost committed pairing reply");
+   return reply;
   }
   if(action==="payout"){
    payoutCalls++;
+   assert.equal(journal.operations.get(pairOperationID)?.status,"observed");
+   assert.ok(escrowReads>0,"the buyer must independently check both current locks");
    if(mode==="disconnect during payout"&&!failedOnce){
     failedOnce=true;
     throw new TypeError("Simulated network disconnect during payout");
@@ -1564,7 +1587,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
 
  let journal=new FinancialJournal(maker.accountID,maker.recovery);
  const stages:TradeProgress[]=[];
- let virtual:string[]=[],virtualReads=0,wrongChange=false;
+ let virtual:string[]=[],virtualReads=0,wrongChange=false,escrowReads=0;
  const wallet={
   ...f.wallet,
   identity:maker.bitcoin,
@@ -1573,12 +1596,15 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
   indexerProvider:{
    async getVirtualTxs(ids:string[]){
     virtualReads++;
-    assert.ok(closedAfterSubmit&&seller,"use the retained operator receipt when available");
     assert.deepEqual(ids,virtual.map(value=>financialPSBT(value).id));
     return {txs:[...virtual].reverse()};
    },
    async getVtxos({outpoints}:{outpoints:{txid:string;vout:number}[]}){
     const locks=details(currentTrade).locks;
+    if(outpoints.some(o=>o.txid===pairOperationID)&&outpoints.some(o=>o.txid===pairedLocks[1].txid)){
+     escrowReads++;
+     if(mode==="missing paired input")return {vtxos:[locks[1]]};
+    }
     return {vtxos:outpoints.map(o=>{
      if(o.txid===pairOperationID&&o.vout===1){
       const change=pairingTx.getOutput(1);
@@ -1606,53 +1632,21 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
     preparations++;
     assert.equal(execution.automaticSale,mode==="seller authorized reserve");
     assert.ok(Date.parse(expiresAt)>Date.now()+60_000,"renew the near-expiry writer lease before preparing wallet inputs");
-    return {payout:mixed!.payout,pairing:{operation:pairOperationID,started:Date.now(),tick:performance.now(),coins:mixed!.coins}};
+    return {payout:mixed!.payout,operation:pairOperationID};
    },
    async fundTrade(){assert.fail("pairing and the sale must share one transaction");},
-   async tradePayout(_m:unknown,snapshot:Trade,payout:import("../trade/model").Payout,_take:undefined,execution:import("./ark").TradeExecution){
-    tradePayoutCalls++;
-    activeOperation=pairOperationID;
-    await journal.preparePayment(
-     withholdCheckpoints(payout),
-     {destination:f.data.maker.address,member,snapshot:checkpointTrade(snapshot),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs},
-    );
-    if(closedAfterSubmit){
-     const sign=async(raw:string)=>psbtString(await f.operator.sign(financialPSBT(raw)));
-     const finalArkTx=await sign(payout.signedArkTx);
-     if(seller)virtual=[finalArkTx,...await Promise.all(payout.checkpointTxs.map(sign))];
-     else await journal.saveResponse(pairOperationID,{arkTxid:pairOperationID,finalArkTx,
-       signedCheckpointTxs:await Promise.all(withholdCheckpoints(payout).checkpointTxs.map(sign))});
-     pairedReceipt(details(currentTrade).pairingConsent!);
-     throw new TypeError("Closed before saving finalize");
-    }
-    if(mode==="disconnect during tradePayout"&&!failedOnce){
-     failedOnce=true;
-     throw new TypeError("Simulated network disconnect during tradePayout");
-    }
-    await journal.prepare(pairOperationID,{
-     stage:"finalize",
-     protocol:"arket.market.v1",
-     request:{arkTxid:pairOperationID,finalCheckpointTxs:payout.checkpointTxs},
-     response:{arkTxid:pairOperationID,finalArkTx:payout.signedArkTx,signedCheckpointTxs:payout.checkpointTxs},
-    });
-    await finalizePairing(checkpointTrade(snapshot),execution);
-    await journal.prepare(pairOperationID,{stage:"observed",arkTxid:pairOperationID});
-   },
-   async resume(id:string,execution:import("./ark").TradeExecution){
-    resumeCalls++;
-    const submit=await journal.saved(id,"submit");
-    if(submit?.stage==="submit"&&!await journal.saved(id,"finalize")){
-     const cps=submit.payment?submit.payment.checkpointTxs:submit.request.checkpointTxs;
-     await journal.prepare(id,{
-      stage:"finalize",
-      protocol:"arket.market.v1",
-      request:{arkTxid:id,finalCheckpointTxs:cps},
-      response:{arkTxid:id,finalArkTx:submit.request.signedArkTx,signedCheckpointTxs:cps},
-     });
-     assert.ok(submit.payment);
-     await finalizePairing(submit.payment.snapshot,execution);
-    }
-    await journal.prepare(id,{stage:"observed",arkTxid:id});
+   async tradePayout(){assert.fail("the wallet must not submit the coordinator’s pairing");},
+   async resume(){assert.fail("the wallet must not resume a coordinator-owned pairing");},
+   async recordPairing(owner:TradeMember,plan:import("../trade/model").SettlementPlan,payout:import("../trade/model").Payout){
+    if(mode==="seller interrupted journal write"&&!failedOnce){failedOnce=true;throw new Error("Interrupted journal write");}
+    records++;
+    assert.equal(owner.actor,member.actor);
+    assert.equal(plan.outcome,"pairing");
+    assert.deepEqual(payout,mixed?.released??details(currentTrade).released);
+    const {PinnedArkProvider}=await import("./ark");
+    const provider=new PinnedArkProvider(walletNetwork,()=>journal,maker.accountID);
+    provider.wallet=wallet;
+    await provider.recordPairing(owner,plan,payout);
    },
   } as unknown as Parameters<typeof tradeSession>[0]["connection"],
   journal,
@@ -1668,133 +1662,148 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
 
  let session=openSession();
  try{
-  if(closedAfterSubmit){
-   await assert.rejects(session.action({trade:currentTrade,action:seller?"lock":"sync"}),/Closed before saving finalize/);
-   session.close();
-   journal=new FinancialJournal(maker.accountID,maker.recovery,await localFinancialReservations(maker.accountID,maker.recovery));
-   session=openSession();
-   const follow=()=>session.followTrade(currentTrade);
-   const pending=()=>assert.equal(journal.operations.get(pairOperationID)?.status,"uncertain");
-   pending();
-   if(mixed){
-    const signed=virtual[1];
-    virtual[1]=mixed.released.checkpointTxs[0];
-    await assert.rejects(follow(),/missing the Ark signature/);
-    virtual[1]=signed;
-    wrongChange=true;
-    await assert.rejects(follow(),/observation differs/);
-    wrongChange=false;
-    pending();
-    assert.equal(await journal.saved(pairOperationID,"finalize"),undefined);
-   }
-   if(mixed){
-    // The other party can already have opened the payment window. There is
-    // no saved completion command and funded trades are normally passive.
-    const d=details(currentTrade);
-    d.payout=await signPayout(f.wallet,f.buyer,f.buyerMember,currentTrade);
-    await stampPaymentReady(f.arbiter,currentTrade.id,d,Math.floor(Date.now()/1000));
-    currentTrade={...currentTrade,state:"funded",revision:"7",details:JSON.stringify(d)};
-    const completed:Trade[]=[],failures:unknown[]=[];
-    const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>{void work();},
-      pendingPairing:(trade,actor)=>!!pendingMakerPairing(journal,trade,actor),sync:session.followTrade,
-      failed:(_,error)=>failures.push(error),completed:value=>completed.push(value)});
-    try{
-     await Promise.all([worker.observe(currentTrade),worker.observe(currentTrade)]);
-     await worker.observe(currentTrade);
-     assert.deepEqual(failures,[]);
-     assert.deepEqual(completed,[currentTrade]);
-    }finally{worker.close();}
-   }else assert.equal((await follow()).state,"funded");
-   assert.equal(journal.operations.get(pairOperationID)?.status,"observed");
-   const final=await journal.phase(pairOperationID,"finalize");
-   assert.equal(final.value?.stage,"finalize");
-   assert.equal(final.record?.dispatch,undefined,"recovered evidence is never a prepared dispatch");
-   assert.equal(virtualReads,seller?3:0);
-   assert.equal(pairBondCalls,1);
-   assert.equal(tradePayoutCalls,1);
-   assert.equal(resumeCalls,0);
-   assert.equal(completeCalls,0);
-   assert.equal(payoutCalls,seller?0:1);
+  if(mode==="seller fresh"){
+   await session.action({trade:currentTrade,action:"sync"});
+   assert.equal(preparations,0,"a manual sale needs a fresh approval");
+   assert.equal(pairBondCalls,0);
+  }
+  const start=()=>session.action({trade:currentTrade,action:seller&&mode!=="seller authorized reserve"?"lock":"sync"});
+  if(mode==="tampered pairing reply"){
+   await assert.rejects(start(),/template|differ/);
+   assert.equal(records,0,"a corrupted pairing must not be recorded");
+   assert.equal(payoutCalls,0);
    return;
   }
-  if(seller){
-   const lock=()=>session.action({trade:currentTrade,action:"lock"});
-   if(mode==="seller fresh"||mode==="seller authorized reserve"){
-    if(mode==="seller fresh"){
-     await session.action({trade:currentTrade,action:"sync"});
-     assert.equal(preparations,0,"a manual sale needs a fresh approval");
-    }
-    const secured=mode==="seller fresh"?await lock():await session.action({trade:currentTrade,action:"sync"});
-    assert.deepEqual(stages.map(row=>row.trade?.revision),[f.trade.revision,"5"]);
-    assert.ok(stages.every(row=>row.funding&&row.intent==="secure"&&row.stage===tradeProgressText.secure));
-    assert.deepEqual(details(secured).locks,pairedLocks);
-    assert.equal(details(secured).makerBondPaired,true);
-    await assert.rejects(session.action({trade:secured,action:"lock"}),visibleValidation("This trade does not need seller funding."));
-    assert.equal(tradePayoutCalls,1);
-    assert.equal(completeCalls,0);
-    assert.ok(completion);
-   }else if(mode==="seller interrupted pairing"){
-    await assert.rejects(lock(),/Lost pairing completion reply/);
-    const resumed=await session.action({trade:currentTrade,action:"sync"});
-    assert.deepEqual(details(resumed).locks,pairedLocks);
-    assert.equal(tradePayoutCalls,1);
-   }else{
-    await assert.rejects(lock(),mode==="seller lost reservation reply"?/Uncertain reservation/:mode==="seller stale revision"?/Concurrent update/:/authorized output/);
-    assert.deepEqual(stages.map(row=>row.trade?.revision),[f.trade.revision]);
-    assert.equal(stages[0].intent,"secure");
-    assert.equal(tradePayoutCalls,0);
-    assert.equal(completeCalls,0);
-    assert.deepEqual(journal.reservations.inputs,mode==="seller stale revision"?[]:mixed!.coins.map(({txid,vout})=>({txid,vout})));
-    const pending=[];
-    for await(const saved of pendingCommands<SavedCommand>({trade:f.trade.id,actor:member.actor,action:"pair_bond"}))pending.push(saved.signed.command.payload);
-    if(mode==="seller lost reservation reply")assert.deepEqual(JSON.parse(pending[0]).payout,mixed!.payout);
-   }
+  if(mode==="seller lost reservation reply"||mode==="seller stale revision"||mode==="seller tampered approval"){
+   await assert.rejects(start(),mode==="seller lost reservation reply"?/Uncertain reservation/:mode==="seller stale revision"?/Concurrent update/:/authorized output/);
+   assert.deepEqual(stages.map(row=>row.trade?.revision),[f.trade.revision]);
+   assert.equal(stages[0].intent,"secure");
    assert.equal(preparations,1);
    assert.equal(claims,1);
    assert.equal(pairBondCalls,1);
+   assert.equal(records,0);
+   assert.equal(payoutCalls,0);
+   assert.deepEqual(journal.reservations.inputs,mode==="seller stale revision"?[]:mixed!.coins.map(({txid,vout})=>({txid,vout})));
+   if(mode==="seller lost reservation reply"){
+    const pending=[];
+    for await(const saved of pendingCommands<SavedCommand>({trade:f.trade.id,actor:member.actor,action:"pair_bond"}))pending.push(saved.signed.command.payload);
+    assert.deepEqual(JSON.parse(pending[0]).payout,mixed!.payout);
+   }
+   return;
+  }
+  if(missed){
+   await assert.rejects(start(),/Lost committed pairing reply|Interrupted journal write/);
+   assert.equal(await journal.saved(pairOperationID,"submit"),undefined);
+   const pending=[];
+   for await(const row of pendingCommands<SavedCommand>({trade:f.trade.id,actor:member.actor,action:"pair_bond"}))pending.push(row);
+   assert.equal(pending.length,1,"the pairing receipt must remain recoverable");
+  }
+  const pairing=missed?currentTrade:await start(),approved=details(pairing);
+  assert.equal(approved.outcome,"pairing");
+  assert.ok(approved.released&&approved.pairingConsent);
+  assert.equal(approved.makerBondPaired,undefined);
+  assert.equal(preparations,seller?1:0);
+  assert.equal(pairBondCalls,1);
+  assert.equal(records,missed?0:1);
+  assert.equal(payoutCalls,0);
+  assert.equal(virtualReads,0);
+  assert.equal(stages[0].trade?.revision,f.trade.revision);
+  assert.ok(stages.every(row=>row.funding&&row.intent==="secure"&&row.stage===tradeProgressText.secure));
+  if(seller&&!missed){
+   assert.equal(claims,1);
+   await assert.rejects(session.action({trade:pairing,action:"lock"}),visibleValidation("This trade does not need seller funding."));
+  }
+  if(closedAfterSubmit||missed){
+   session.close();
+   journal=new FinancialJournal(maker.accountID,maker.recovery,await localFinancialReservations(maker.accountID,maker.recovery));
+   session=openSession();
+  }
+  if(!missed){
+   const saved=await journal.saved(pairOperationID,"submit");
+   assert.ok(saved?.stage==="submit"&&saved.payment);
+   assert.equal((await journal.phase(pairOperationID,"submit")).record?.dispatch,undefined);
+   assert.deepEqual(saved.request,withholdCheckpoints(approved.released));
+   assert.deepEqual(details(saved.payment.snapshot).pairingConsent,approved.pairingConsent);
+   assert.equal(journal.operations.get(pairOperationID)?.status,"uncertain");
+  }
+  assert.equal(await journal.saved(pairOperationID,"finalize"),undefined);
+  const sign=async(raw:string)=>psbtString(await f.operator.sign(financialPSBT(raw)));
+  virtual=await Promise.all([approved.released.signedArkTx,...approved.released.checkpointTxs].map(sign));
+  const locks=mode==="tampered paired lock"?pairedLocks.map(l=>l.role==="maker_bond"?{...l,value:4999}:l):pairedLocks;
+  currentTrade={...currentTrade,revision:"6",details:JSON.stringify({...approved,outcome:undefined,released:undefined,makerBondPaired:true,locks})};
+  const follow=()=>session.followTrade(currentTrade);
+  if(mode==="tampered paired lock"){
+   await assert.rejects(follow(),/Financial paired deposit/);
+   assert.equal(virtualReads,0);
    assert.equal(payoutCalls,0);
    return;
   }
-  if(mode==="tampered pairing reply"){
-   await assert.rejects(session.action({trade:currentTrade,action:"sync"}),/template|differ/);
-   assert.equal(tradePayoutCalls,0,"corrupted pairing PSBT must never be signed or submitted");
-   assert.equal(completeCalls,0);
-   assert.equal(payoutCalls,0);
+  if(mode==="missing paired input"){
+   await assert.rejects(follow(),/exact funding is not currently eligible/);
+   assert.equal(escrowReads,1);
+   assert.equal(payoutCalls,0,"an unobserved lock must never receive buyer authorization");
    return;
   }
-  if(mode==="tampered complete lock"){
-   await assert.rejects(session.action({trade:currentTrade,action:"sync"}),/Financial paired deposit/);
-   assert.equal(tradePayoutCalls,1);
-   assert.equal(completeCalls,0);
-   assert.equal(payoutCalls,0,"corrupted completion lock must never receive buyer payout signature");
-   return;
+  if(mode==="seller closed after submit"){
+   const signed=virtual[1];
+   virtual[1]=approved.released.checkpointTxs[0];
+   await assert.rejects(follow(),/missing the Ark signature/);
+   virtual[1]=signed;
+   wrongChange=true;
+   await assert.rejects(follow(),/observation differs/);
+   wrongChange=false;
+   assert.equal(journal.operations.get(pairOperationID)?.status,"uncertain");
+   assert.equal(await journal.saved(pairOperationID,"finalize"),undefined);
   }
-  await assert.rejects(session.action({trade:currentTrade,action:"sync"}),/Simulated network disconnect/);
-  assert.equal(failedOnce,true);
- if(mode==="disconnect during payout"){
-  const previous=[...journal.operations.values()];
-  const approval=previous.find(op=>{
-   const submit=op.stages.get("submit");return submit?.stage==="submit"&&submit.payment?.purpose==="recipient-approval";
-  })!;
-  const submit=approval.stages.get("submit");
-  assert.ok(submit?.stage==="submit"&&submit.payment);
-  const id="af".repeat(32);
-  journal.operations.clear();
-  // Simulate an unrelated historical losing-take return appearing first in
-  // journal enumeration. It is never the buyer's authorization for this match.
-  journal.operations.set(id,{...approval,id,status:"observed",stages:new Map([["submit",{
-   ...submit,payment:{...submit.payment,purpose:undefined,takeFunding:"ad".repeat(32)},
-  }]])});
-  for(const op of previous)journal.operations.set(op.id,op);
- }
-  const resumed=await session.action({trade:currentTrade,action:"sync"});
-  assert.equal(resumed.state,"funded");
-  assert.ok(details(resumed).payout,"recovered trade must have verified buyer payout");
-  assert.equal(pairBondCalls,1,"pair_bond must not be repeated");
-  assert.equal(tradePayoutCalls,1,"Ark payout submission must not be repeated");
-  assert.equal(resumeCalls,mode==="disconnect during payout"?0:1);
-  assert.equal(completeCalls,mode==="disconnect during complete"?2:0);
-  assert.equal(payoutCalls,mode==="disconnect during payout"?2:1);
+  if(mode==="seller closed after submit"||missed){
+   // The buyer may already have opened the payment window before the maker returns.
+   const d=details(currentTrade);
+   d.payout=await signPayout(f.wallet,f.buyer,f.buyerMember,currentTrade);
+   await stampPaymentReady(f.arbiter,currentTrade.id,d,Math.floor(Date.now()/1000));
+   currentTrade={...currentTrade,state:"funded",revision:"7",details:JSON.stringify(d)};
+   const completed:Trade[]=[],failures:unknown[]=[];
+   const worker=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>{void work();},
+    pendingPairing:(trade,actor)=>!!pendingMakerPairing(journal,trade,actor),sync:session.followTrade,
+    failed:(_,error)=>failures.push(error),completed:value=>completed.push(value)});
+   try{
+    await Promise.all([worker.observe(currentTrade),worker.observe(currentTrade)]);
+    await worker.observe(currentTrade);
+    assert.deepEqual(failures,[]);
+    assert.deepEqual(completed,[currentTrade]);
+   }finally{worker.close();}
+  }else if(seller){
+   assert.deepEqual(await follow(),currentTrade);
+  }else{
+   if(mode==="disconnect during payout"){
+    await assert.rejects(follow(),/Simulated network disconnect/);
+    assert.equal(failedOnce,true);
+    const previous=[...journal.operations.values()];
+    const approval=previous.find(op=>{
+     const submit=op.stages.get("submit");return submit?.stage==="submit"&&submit.payment?.purpose==="recipient-approval";
+    })!;
+    const submit=approval.stages.get("submit");
+    assert.ok(submit?.stage==="submit"&&submit.payment);
+    const id="af".repeat(32);
+    journal.operations.clear();
+    // Simulate an unrelated historical losing-take return appearing first in
+    // journal enumeration. It is never the buyer's authorization for this match.
+    journal.operations.set(id,{...approval,id,status:"observed",stages:new Map([["submit",{
+     ...submit,payment:{...submit.payment,purpose:undefined,takeFunding:"ad".repeat(32)},
+    }]])});
+    for(const op of previous)journal.operations.set(op.id,op);
+   }
+   const funded=await follow();
+   assert.equal(funded.state,"funded");
+   assert.ok(details(funded).payout,"a recovered trade must have a verified buyer payout");
+  }
+  assert.equal(journal.operations.get(pairOperationID)?.status,"observed");
+  const final=await journal.phase(pairOperationID,"finalize");
+  assert.equal(final.value?.stage,"finalize");
+  assert.equal(final.record?.dispatch,undefined,"observed evidence is never a prepared dispatch");
+  assert.equal(virtualReads,mode==="seller closed after submit"?3:1);
+  assert.equal(pairBondCalls,1);
+  assert.equal(records,1);
+  assert.equal(payoutCalls,seller?0:mode==="disconnect during payout"?2:1);
  }finally{
   session.close();
   walletNetwork.arbiter=prior.arbiter;

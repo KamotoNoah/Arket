@@ -86,7 +86,9 @@ test(`terminal trade with the ${role} as maker ends in ${outcome === "completed"
     await seller.call("trade.lock", ref);
   }
   await seller.close();
-  await buyer.call("trade.sync", ref);
+  // A one-shot buyer has no open room to continue approval. The single
+  // confirmed sync must reach payment readiness before any read-only show.
+  assert.equal((await buyer.call("trade.sync", ref)).state, "funded");
   const state = async () => (await buyer.call<Trade>("trade.show", ref)).state;
   await expect.poll(state, { timeout: 30_000 }).toBe("funded");
   async function checkTrades(state: string, history = "false") {

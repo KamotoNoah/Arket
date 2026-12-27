@@ -1,5 +1,5 @@
 import {loginFixtureAdmin} from "./amber-fixture";
-import {receiveArkAddress,submitStatementWithoutChat,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
+import {expectPublished,receiveArkAddress,submitStatementWithoutChat,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
 import {
   reviewFundedTake,confirmFundedTake,reviewRuling,confirmOffer,prepareOfferReview,navigate,
   confirmTradeAction,openSavedTrade,
@@ -44,8 +44,8 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     await uiCapture(maker, `range/${makerRole}/${outcome}`, "offer-range", true);
     await confirmOffer(maker);
     const room = maker.locator("[data-trade-id]");
-    const id = (await room.getAttribute("data-trade-id"))!;
     await confirmTradeAction(maker, "Lock 10,000 sats and publish offer");
+    const id = await expectPublished(maker,f);
     const offer = taker.locator(`[data-offer-id="${id}"]`);
     const heading=taker.locator(".detail-navigation");
     await expect(offer).toContainText("$100.00–$200.00");
@@ -149,7 +149,18 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       heldFunding=f.holdArkSubmit(133460);finishFunding=heldFunding.release;
       await confirmTradeAction(seller, "Lock 123,460 sats");
       await heldFunding!.entered;await expect(seller.getByRole("button",{name:/^Receive [\d,]+ sats$/})).toHaveCount(0);
-      await expect(seller.getByRole("progressbar")).toBeVisible();heldFunding!.release();
+      const handoff="Lock approved. Arket will finish in the background.";
+      await expect(seller.locator("#trade-next-action")).toHaveText(handoff);
+      await expect(seller.getByText(/Keep Arket open and unlocked/)).toHaveCount(0);
+      if(outcome==="release"){
+        await navigate(seller,"Home");
+        await expect(homeRow).toContainText("Lock approved");
+        await homeRow.click();
+        await expect(seller.locator("#trade-next-action")).toHaveText(handoff);
+        await expect(seller.getByRole("progressbar")).toHaveCount(0);
+        await expect(seller.getByRole("textbox",{name:"Message",exact:true})).toHaveCount(0);
+      }
+      heldFunding!.release();
     }
     for (const page of [buyer, seller]) await expect(page.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
     await expect(buyer.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});

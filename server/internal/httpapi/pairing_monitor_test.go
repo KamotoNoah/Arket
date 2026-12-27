@@ -11,6 +11,7 @@ import (
 
 	"arket/server/internal/ark"
 	"arket/server/internal/market"
+	"arket/server/internal/store"
 	"arket/server/internal/wire"
 	"arket/server/test/walletfixture"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
@@ -24,6 +25,8 @@ type interruptedPairing struct {
 	index     *tradeIndexer
 	coin      types.Vtxo
 	pending   bool
+	indexLag  bool
+	lookupErr error
 	lookups   int
 }
 
@@ -33,8 +36,35 @@ func (p *interruptedPairing) PendingOffchainTx(ctx context.Context, operation, p
 		return "", nil, errors.New("pending lookup differed")
 	}
 	if !p.pending {
-		return "", nil, nil
+		return "", nil, p.lookupErr
 	}
+	return p.operatorReply(ctx)
+}
+
+func (p *interruptedPairing) SubmitTx(ctx context.Context, tx string, checkpoints []string) (string, string, []string, error) {
+	p.submits++
+	if p.pending || tx != p.approval.SignedArkTx || len(checkpoints) != len(p.approval.CheckpointTxs) {
+		return "", "", nil, errors.New("unexpected pairing submission")
+	}
+	for i, encoded := range p.approval.CheckpointTxs {
+		cp, err := market.ParsePSBT(encoded)
+		if err != nil {
+			return "", "", nil, err
+		}
+		unsigned, err := market.UnsignedCheckpoint(cp)
+		if err != nil || checkpoints[i] != unsigned {
+			return "", "", nil, errors.New("unexpected pairing checkpoint or early signature")
+		}
+	}
+	p.pending = true
+	if p.fail {
+		return "", "", nil, errors.New("dropped pairing submission reply")
+	}
+	final, signed, err := p.operatorReply(ctx)
+	return p.operation, final, signed, err
+}
+
+func (p *interruptedPairing) operatorReply(ctx context.Context) (string, []string, error) {
 	sign := p.operator.Identity.SignTransaction
 	tx, err := sign(ctx, p.approval.SignedArkTx, nil)
 	if err != nil {
@@ -64,6 +94,10 @@ func (p *interruptedPairing) FinalizeTx(_ context.Context, operation string, che
 	p.finalizes++
 	if operation != p.operation || market.VerifyFinalCheckpoints(checkpoints, p.approval.CheckpointTxs) != nil {
 		return errors.New("unexpected final checkpoints")
+	}
+	if p.indexLag {
+		p.pending = false
+		return nil
 	}
 	p.index.coins = append(p.index.coins, p.coin)
 	return errors.New("dropped finalization reply")
@@ -121,6 +155,7 @@ func testUnattendedPairing(t *testing.T, role string) {
 	transport := &interruptedPairing{operator: operator, index: reader}
 	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, Offchain: transport, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	server := httptest.NewServer(api.testHandler(nil))
+	api.Service.pairings = make(chan string, 1)
 	defer server.Close()
 	maker, taker := newBrowser(t, server), newBrowser(t, server)
 	f.Trade.Maker, f.Trade.Taker = maker.actor, &taker.actor
@@ -156,8 +191,22 @@ func testUnattendedPairing(t *testing.T, role string) {
 		receipt.Recovery = nil
 		p.PairingConsent = &receipt
 	}
+	var cursor wire.Snapshot
 	var accepted wire.Receipt
-	maker.call(t, "command", tradeSigned(maker, f.Trade, "pair_bond", p), 200, &accepted)
+	approval := tradeSigned(maker, f.Trade, "pair_bond", p)
+	maker.call(t, "command", approval, 200, &accepted)
+	select {
+	case id := <-api.Service.pairings:
+		if id != f.Trade.Id {
+			t.Fatal("wrong approved pairing scheduled")
+		}
+	default:
+		t.Fatal("the committed approval did not wake the pairing worker")
+	}
+	maker.call(t, "command", approval, 200, &accepted)
+	if len(api.Service.pairings) != 0 {
+		t.Fatal("replaying the receipt scheduled another submission")
+	}
 	current := func() (wire.Trade, market.TradeDetails) {
 		t.Helper()
 		trade, err := db.PublicTrade(ctx, f.Trade.Id)
@@ -171,6 +220,7 @@ func testUnattendedPairing(t *testing.T, role string) {
 		return trade, terms
 	}
 	trade, signed := current()
+	maker.call(t, "snapshot", map[string]bool{"listed": true}, 200, &cursor)
 	lock, err := market.PairingLock(trade, signed)
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +230,7 @@ func testUnattendedPairing(t *testing.T, role string) {
 	authority.Identity = resumeOnlyIdentity{authority.Identity}
 	tick()
 	if transport.lookups != 0 {
-		t.Fatal("did not give the wallet time to finish")
+		t.Fatal("the recovery sweep ran before the immediate worker had time to finish")
 	}
 	if _, err = db.Pool.Exec(ctx, `UPDATE arket_v1.events SET occurred_at=now()-interval '1 minute' WHERE trade_id=$1 AND action='pair_bond'`, trade.Id); err != nil {
 		t.Fatal(err)
@@ -216,10 +266,29 @@ func testUnattendedPairing(t *testing.T, role string) {
 	if err = guard.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate a wallet that finalized before the indexer reflected either
+	// side of the spend. An acknowledged effect permits observation only.
+	if _, err := db.Pool.Exec(ctx, `WITH w AS (
+		INSERT INTO arket_v1.wallet_writers(key,device,fence,expires_at)
+		VALUES ('finalized','device',1,now()) RETURNING key)
+		INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,account_key,input_points,effect_started,effect_result)
+		SELECT key,$1,'finalize','digest',$2,ARRAY[$3::text],true,$4 FROM w`,
+		lock.Txid, maker.actor, d.Locks[0].Txid+":0", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	tick()
+	if transport.lookups != 0 || transport.submits != 0 || transport.finalizes != 0 {
+		t.Fatal("repeated an acknowledged finalization while the indexer was behind")
+	}
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM arket_v1.writer_operations WHERE key='finalized'`); err != nil {
+		t.Fatal(err)
+	}
+	transport.lookupErr = context.DeadlineExceeded
 	tick()
 	if transport.lookups != 1 || transport.submits != 0 || transport.finalizes != 0 {
-		t.Fatalf("expected pending lookup only, got %+v", transport.lookups)
+		t.Fatal("an interrupted lookup must not authorize a submission")
 	}
+	transport.lookupErr = nil
 	wrong := transport.coin
 	wrong.Amount++
 	reader.coins = append(reader.coins, wrong)
@@ -227,29 +296,29 @@ func testUnattendedPairing(t *testing.T, role string) {
 		t.Fatal("wrong output treated as absent")
 	}
 	reader.coins = reader.coins[:len(reader.coins)-1]
-	if role == "buyer" {
-		api.FixtureOnlyClockOffset = signed.DirectFunding.FundingWindow + 5
-		transport.fail = true
-		tick()
-		if transport.submits != 1 || transport.finalizes != 0 {
-			t.Fatal("cutoff did not attempt the admitted transaction")
+	// The maker closed after approving but before submitting to Ark. The
+	// monitor must finish both roles well before the funding deadline.
+	if api.now() >= signed.FundingDeadline {
+		t.Fatal("expected a live funding window")
+	}
+	transport.fail = role == "seller"
+	transport.indexLag = role == "buyer"
+	tick()
+	if transport.fail {
+		if !transport.pending || transport.submits != 1 || transport.finalizes != 0 {
+			t.Fatal("expected one interrupted submission before cutoff")
 		}
+		tick()
 	}
-	transport.pending = true
-	tick()
-	got, terms := current()
-	if got.Revision != "7" || !market.FullySecuredMatch(got, terms) || terms.Locks[0] != lock || terms.Locks[1] != d.Locks[1] ||
-		terms.PaymentReadyAt != 0 || terms.Deadline != 0 || terms.Payout != nil || terms.Released != nil || terms.PairingConsent == nil || transport.finalizes != 1 {
-		t.Fatalf("lost finalization reply was not independently observed. revision %s finalizes %d", got.Revision, transport.finalizes)
-	}
-	reads := reader.reads
-	tick()
-	if err := api.advanceSavedPairing(ctx, trade, signed); err != nil || reader.reads != reads || transport.finalizes != 1 {
-		t.Fatal("stale monitor repeated pairing", err)
-	}
-	var events int
-	if err = db.Pool.QueryRow(ctx, `SELECT count(*) FROM arket_v1.events WHERE trade_id=$1 AND action='complete' AND state='matched' AND actor=$2 AND command_id IS NULL AND audience @> ARRAY[$3::text]`, trade.Id, maker.actor, taker.actor).Scan(&events); err != nil || events != 1 {
-		t.Fatal("expected exactly one private maker-funded notification", events, err)
+	if transport.indexLag {
+		// The provider acknowledged finalization and dropped its pending
+		// result. The indexer still shows the original inputs as spendable.
+		lookups := transport.lookups
+		tick()
+		got, terms := current()
+		if got.Revision != trade.Revision || terms.MakerBondPaired || transport.lookups != lookups || transport.submits != 1 || transport.finalizes != 1 {
+			t.Fatal("acknowledged recovery must wait only for observation")
+		}
 	}
 	// A wallet that was asleep during recovery can still have a stale
 	// dispatch in its journal. The writer must ask it to observe the spend.
@@ -276,7 +345,47 @@ func testUnattendedPairing(t *testing.T, role string) {
 	before := transport.submits
 	late := executionCommand(device, "1", lock.Txid, "submit", string(body))
 	var failure wire.Failure
-	if err := json.Unmarshal(executeCall(t, server, late, 409), &failure); err != nil || failure.Code != "financial_uncertain" || transport.submits != before {
+	expected := "financial_uncertain"
+	if transport.indexLag {
+		expected = "trade_state"
+	}
+	if err := json.Unmarshal(executeCall(t, server, late, 409), &failure); err != nil || string(failure.Code) != expected || transport.submits != before {
 		t.Fatal("a stale wallet must recover via observation", failure.Code, err)
+	}
+	if transport.indexLag {
+		reader.coins = append(reader.coins, transport.coin)
+		tick()
+	}
+	got, terms := current()
+	if got.Revision != "7" || !market.FullySecuredMatch(got, terms) || terms.Locks[0] != lock || terms.Locks[1] != d.Locks[1] ||
+		terms.PaymentReadyAt != 0 || terms.Deadline != 0 || terms.Payout != nil || terms.Released != nil || terms.PairingConsent == nil || transport.submits != 1 || transport.finalizes != 1 {
+		t.Fatalf("pairing was not independently observed. revision %s finalizes %d", got.Revision, transport.finalizes)
+	}
+	if len(terms.PairingSignatures) != 0 {
+		t.Fatal("operator evidence was persisted in the shared trade")
+	}
+	for actor, want := range map[string]int{maker.actor: len(signed.Released.CheckpointTxs) * 128, taker.actor: 0} {
+		view, err := db.Trade(ctx, []string{actor}, trade.Id, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		private, err := market.ReadDetails(view)
+		if err != nil || len(private.PairingSignatures) != want {
+			t.Fatal("wrong operator evidence in participant view", len(private.PairingSignatures), want, err)
+		}
+	}
+	var page struct{ Events []store.Event }
+	maker.call(t, "changes", map[string]string{"after": cursor.Cursor}, 200, &page)
+	if len(page.Events) != 1 || page.Events[0].Change.Detail == nil || page.Events[0].Change.Detail.Revision != got.Revision {
+		t.Fatal("maker did not receive the coordinator's observed pairing with its live update")
+	}
+	reads := reader.reads
+	tick()
+	if err := api.advanceSavedPairing(ctx, trade, signed); err != nil || reader.reads != reads || transport.finalizes != 1 {
+		t.Fatal("stale monitor repeated pairing", err)
+	}
+	var events int
+	if err = db.Pool.QueryRow(ctx, `SELECT count(*) FROM arket_v1.events WHERE trade_id=$1 AND action='complete' AND state='matched' AND actor=$2 AND command_id IS NULL AND audience @> ARRAY[$3::text]`, trade.Id, maker.actor, taker.actor).Scan(&events); err != nil || events != 1 {
+		t.Fatal("expected exactly one private maker-funded notification", events, err)
 	}
 }

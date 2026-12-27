@@ -527,6 +527,7 @@ export const wallet = {
   disableDeviceVault:()=>deviceVault<void>("disable"),
   unlockDeviceVault:()=>deviceVault<void>("unlock"),
  offerPolicy:(refresh=false)=>send({method:"offerPolicy",refresh}).then(reply=>reply.offerPolicy!),
+ paymentInstructions:(paymentMethod:string,currency:string)=>send({method:"paymentInstructions",paymentMethod,currency}).then(reply=>reply.paymentInstructions!),
  offerPresets:(values?:import("../trade/presets").OfferPreset[])=>send({method:"offerPresets",values}).then(reply=>reply.offerPresets!),
  cacheTrades:(trades:import("../protocol").Trade[])=>send({method:"cacheTrades",trades}).then(()=>{},()=>{}),
  tradeUpdateRead:(mark?:import("./storage").TradeUpdateMark)=>send({method:"tradeUpdateRead",mark}).then(reply=>reply.tradeUpdateRead!),

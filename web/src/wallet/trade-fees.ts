@@ -35,6 +35,7 @@ export function tradeFees(journal?:FinancialJournal){
   function observe(trade:Trade){
     const d=details(trade);
     if(!check(trade.id,d))approved.set(scope(trade.id,d),terms(d));
+    return d;
   }
   async function confirm(trade:Trade,d:TradeDetails,read:()=>Promise<Trade>){
     // verifyTradeConsent already verified the configured default. Even this

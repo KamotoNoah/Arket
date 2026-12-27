@@ -60,12 +60,14 @@ test("fresh publication and verified conversation reuse across trade switches",a
     await navigate(seller,"Market");
     await seller.locator(`[data-offer-id="${id}"]`).click();
     await reviewFundedTake(seller);
-    // Hold only the taker's writer reply. Its independent, read-only Match
-    // lookup should already be in flight, using the same signed reference.
+    // Exercise the fallback when a detail read hasn't supplied the winning
+    // receipt. The status probe must overlap the taker's writer reply.
     let unblock!:()=>void,payer="",held=false,reference:unknown,lookup:unknown;
     const writerReply=new Promise<void>(resolve=>{unblock=resolve;});
     const stop=fixture.serviceHook(async(request,phase)=>{
       const input=JSON.parse(request.payload);
+      if(phase==="reply"&&request.operation==="trade"&&input.id===id&&input.match_receipts?.length)
+        await writerReply;
       if(request.operation==="take"&&phase==="request"&&input.signed.command.trade_id===id){
         if(input.phase==="prepare"){
           payer=request.reply;

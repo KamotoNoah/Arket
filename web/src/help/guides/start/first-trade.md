@@ -41,7 +41,11 @@ If Owl [turned on automatic funding](../market/create-offer.md#can-my-wallet-fun
 
 Wait until **I’ve sent** is enabled before paying. Chat can open earlier.
 
-Rabbit keeps the wallet unlocked so it can check both deposits and the Bitcoin for sale, then sign the payout. The 24-hour payment window starts when Arket verifies the payout.
+Rabbit keeps the wallet unlocked so it can prepare the payout and check both deposits and the Bitcoin for sale. The 24-hour payment window starts when Arket verifies the payout.
+
+**Selling?** During the review to lock your Bitcoin, choose **Send payment instructions when escrow is ready** to prepare a private message for this buyer. Arket can send it in the background while your wallet is unlocked, or when you next unlock it on this device. The payment window and chat must both be open.
+
+**Remember on this device** saves the text for the same payment method and currency. You choose whether to send it each time.
 
 1. Owl shares the bank details in the trade chat. Rabbit checks the amount, currency and account details.
 2. Rabbit sends $100 directly to Owl’s bank account.

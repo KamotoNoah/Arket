@@ -6,7 +6,7 @@ import {fiat} from "./catalog";
 import {participantRole,sellerFunded} from "./lifecycle";
 import {saleReserveIssue} from "./terms";
 import {tradeGuidance} from "./trade-guidance";
-import {closedTrade,fundingWaiting,offerStage,tradeProgressText} from "./view";
+import {closedTrade,currentFeedback,fundingWaiting,offerStage,tradeProgressText} from "./view";
 
 const commandText={
   publish:tradeProgressText.publish,match:tradeProgressText.match,lock:"Locking your Bitcoin…",
@@ -29,24 +29,6 @@ type Display={
   funding:ReturnType<typeof fundingReviewState>;lockAmount:bigint;
   chatReady:boolean;failed:boolean;checking:boolean;
 };
-
-function currentFeedback(trade:Trade,wallet:Wallet,participant:boolean){
-  const feedback=wallet.tradeFeedback?.[trade.id];
-  if(!feedback)return;
-  // A public removal can beat our private match. Keep the submitted take or
-  // its return visible until the wallet resolves it, even on a newer listing.
-  if(participant||!feedback.pending){
-    if(feedback.revision?BigInt(feedback.revision)<BigInt(trade.revision):feedback.phase&&feedback.phase!==trade.state)return;
-  }
-  // Stage-only callbacks can arrive after the receipt, with no phase or
-  // with the receipt's own revision. The completed step cannot own the room.
-  if(feedback.pending&&(
-    feedback.intent==="secure"&&(trade.state==="funded"||trade.state==="payment_sent")||
-    feedback.intent==="publish"&&trade.state==="listed"||
-    feedback.intent==="match"&&participant
-  ))return;
-  return feedback;
-}
 
 // Sync and funding review need the same live command and worker progress as
 // the display. Resolve those first, then include their results in the view.
@@ -82,6 +64,9 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
 
     const reconcilePairing=matched&&actor===trade.taker&&d.outcome==="pairing"&&!!d.pairingConsent;
     const verifyingSecurity=next==="securing";
+    // Once the signed seller pairing is committed the coordinator can finish
+    // it without this wallet. The buyer still verifies the resulting output.
+    const pairingSubmitted=sellerMaker&&matched&&d.outcome==="pairing";
     // Once the seller has locked the principal they have no further action
     // while the buyer pairs or approves. Keep the transcript readable.
     const sellerDone=role==="seller"&&sellerFunded(trade,d)&&(!local||local==="lock")&&
@@ -111,7 +96,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     }
 
     function chatHint(){
-      if(chat==="locked")return busy&&!sellerDone?undefined:guide.chatRestriction;
+      if(chat==="locked")return pairingSubmitted||busy&&!sellerDone?undefined:guide.chatRestriction;
       if(!matched||role!=="buyer")return;
       if(guide.closure)return "No payment is due.";
       return sellerFunded(trade,d)
@@ -127,6 +112,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
       if(savedTake)return progress?.stage;
       if(verifyingSecurity){
         if(failed)return "Securing this trade is paused.";
+        if(pairingSubmitted)return "Lock approved. Arket will finish in the background.";
         if(!wallet.connected&&!openingWallet)return "Reconnect your wallet to continue securing this trade.";
         if(sellerDone)return openingWallet?"Opening your wallet…":undefined;
       }
@@ -185,7 +171,9 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     }
 
     const message=nextAction();
-    const status=message?{message,working:!automaticReturn&&running,
+    const status=message?{message,working:!automaticReturn&&!pairingSubmitted&&running,
+      leaveScreen:local==="publish"||local==="match"||local==="lock"||
+        !!(progress?.pending&&progress.funding&&!progress.takeRecovery),
       label:verifyingSecurity?"Securing trade funds":checkingFunds?"Checking available funds":undefined}
       :undefined;
     const control=busy?undefined:

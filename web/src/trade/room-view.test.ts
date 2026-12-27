@@ -89,9 +89,17 @@ test("the seller maker sees locking, then read-only chat while the buyer approve
 
   const waiting=project("buyer-funded",{command:lock,feedback:securing});
   assert.equal(waiting.message,"Locking your Bitcoin…");
+  assert.equal(waiting.status?.leaveScreen,true);
   assert.equal(waiting.control,undefined);
   assert.equal(waiting.canChat,false);
   assert.equal(waiting.chatHint,undefined);
+
+  const submitted=project("buyer-funded",{terms:{outcome:"pairing"},connected:false});
+  assert.equal(submitted.message,"Lock approved. Arket will finish in the background.");
+  assert.equal(submitted.status?.working,false);
+  assert.equal(submitted.control,undefined);
+  assert.equal(submitted.canChat,false);
+  assert.equal(submitted.chatHint,undefined);
 
   for(const options of [{command:lock,feedback:securing},{feedback:securing},{}]){
     const paired=project("seller-funded",options);

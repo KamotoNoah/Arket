@@ -503,7 +503,7 @@ func TestPeerChangeIncludesOnlyExactParticipantView(t *testing.T) {
 		case "backlog":
 			test = append(test, test[0])
 		}
-		api.includePeerTrade(t.Context(), session, test)
+		api.includeTradeDetail(t.Context(), session, test)
 		if test[0].Change.Detail != nil {
 			t.Fatal("unexpected trade detail", mode)
 		}

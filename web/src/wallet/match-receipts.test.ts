@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { DefaultContractHandler, identityDescriptor } from "@arkade-os/sdk";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { earlyCancelFixture } from "../../test/early-cancel-fixture";
@@ -12,7 +13,7 @@ import { read, retainMatchReceipts, writeCommand, writeMember } from "../trade/s
 import { walletNetwork } from "./ark";
 import { coordinatorRecovery, coordinatorRecoveryBytes, readTradeWithMatchReceipt } from "./coordinator-recovery";
 import { FinancialJournal } from "./financial";
-import { verifyMatchReceipt } from "./match-receipts";
+import { takeDecisions, verifyMatchReceipt } from "./match-receipts";
 import { recoveryBundle } from "./recovery";
 import { tradeCommands, tradeSession, type SavedCommand } from "./trade-runtime";
 import { RecoveryFailure } from "./types";
@@ -39,6 +40,82 @@ async function pendingMatch(t: TestContext, persist=true) {
   const response = (value:Receipt) => Response.json(value,{headers:{"Arket-Recovery-Receipt":storageProof}});
   return { f, saved, keys, member, receipt, response, load:()=>read<SavedCommand>("commands",saved.id) };
 }
+
+for(const phase of ["before","reading","waiting","rechecking","recovery"])
+test(`a retained Match cuts short only redundant status work (${phase})`,{timeout:10_000},async t=>{
+  const {member,saved,receipt,load}=await pendingMatch(t);
+  const decisions=takeDecisions(()=>{});
+  t.after(decisions.close);
+  const channel=serviceUnit(async()=>Response.json(receipt.trade));
+  const details=()=>readTradeWithMatchReceipt(member.id,member.actor,async input=>{
+    assert.deepEqual(input.match_receipts,[receipt.command_id]);
+    return {...await channel.once("trade",input),matchReceipt:receipt};
+  },()=>{},decisions.observeMatchReceipt);
+  if(phase==="before")await details();
+  let release!:()=>void,done=false;
+  const writer=new Promise<void>(resolve=>{release=resolve;});
+  const probes:AbortSignal[]=[];
+  const result=decisions.status(saved,async signal=>{
+    probes.push(signal!);
+    if(probes.length===1&&(phase==="waiting"||phase==="rechecking"))
+      return {state:"prepared",otherWinner:false,awaitingMatch:phase==="waiting"};
+    return new Promise<never>((_,reject)=>signal!.addEventListener("abort",()=>reject(signal!.reason),{once:true}));
+  },phase==="recovery"?undefined:writer).then(status=>{done=true;return status;});
+  if(phase==="waiting"||phase==="rechecking"){release();await setImmediate();}
+  if(phase!=="before")await details();
+  if(phase==="before"||phase==="reading"){
+    await setImmediate();
+    assert.equal(done,false);
+    release();
+  }
+  assert.deepEqual(await result,{state:"matched",otherWinner:false,receipt});
+  assert.equal(probes.length,phase==="before"?0:phase==="rechecking"?2:1);
+  assert.ok(probes.every(signal=>signal.aborted));
+  assert.deepEqual(await load(),{...saved,status:"done",receipt});
+});
+
+test("one retained Match is scoped to the exact operation and session and cannot mask a writer failure",async t=>{
+  const {saved,receipt}=await pendingMatch(t);
+  const {signed}=saved;
+  const decisions=takeDecisions(()=>{});
+  const row=verifyMatchReceipt(saved,receipt);
+  decisions.observeMatchReceipt(row);
+  const refused={state:"refused",otherWinner:false} as const;
+  const read=async()=>refused;
+  for(const changed of [
+    {...saved,id:crypto.randomUUID()},
+    {...saved,signed:{...signed,signature:"00".repeat(64)}},
+    {...saved,signed:{...signed,command:{...signed.command,command_id:crypto.randomUUID()}}},
+    {...saved,signed:{...signed,command:{...signed.command,payload:"{}"}}},
+    {...saved,signed:{...signed,recovery:{...signed.recovery!,digest:"00".repeat(32)}}},
+  ])assert.deepEqual(await decisions.status(changed,read),refused);
+  await assert.rejects(decisions.status(saved,async()=>assert.fail("unnecessary probe"),Promise.reject(new Error("writer refused"))),/writer refused/);
+  assert.deepEqual(await decisions.status(saved,read),refused);
+  decisions.observeMatchReceipt(row);
+  decisions.close();
+  decisions.observeMatchReceipt(row);
+  assert.deepEqual(await decisions.status(saved,read),refused);
+});
+
+test("a trade update can wake a Take but cannot replace a verified receipt or a return decision",async t=>{
+  const {saved,receipt,load}=await pendingMatch(t);
+  const decisions=takeDecisions(()=>{});
+  t.after(decisions.close);
+  let reads=0;
+  const status=decisions.status(saved,async()=>{
+    if(++reads===1)return {state:"prepared",awaitingMatch:true,otherWinner:false};
+    return {state:"return_authorized",otherWinner:true};
+  },Promise.resolve());
+  decisions.observeMatch(receipt.trade);
+  assert.deepEqual(await status,{state:"return_authorized",otherWinner:true});
+  assert.equal(reads,2);
+  assert.deepEqual(await load(),saved);
+  await assert.rejects(decisions.status(saved,async()=>({state:"matched",otherWinner:false,
+    receipt:{...receipt,command_id:crypto.randomUUID()}})),RecoveryFailure);
+  assert.deepEqual(await load(),saved);
+  await decisions.status(saved,async()=>({state:"matched",otherWinner:false,receipt}));
+  assert.deepEqual(await load(),{...saved,status:"done",receipt});
+});
 
 test("later trade follow-up requires an exact Match receipt even with a valid recovery signature",async t=>{
   const {f,keys,member,receipt,response,saved,load} = await pendingMatch(t);
@@ -107,19 +184,22 @@ test(`a delayed ${mismatch?"mismatched":"valid"} lookup preserves the transport 
   const commands=tradeCommands(keys,"01".repeat(32),{access:async()=>channel});
   const lookup=commands.lookupReceipt(saved);
   await started;
+  let retained=0;
   const details=(matchReceipt:Receipt)=>readTradeWithMatchReceipt(member.id,member.actor,async input=>{
     assert.deepEqual(input.match_receipts,[receipt.command_id]);
     const trade=await channel.once("trade",input);
     return {...trade,matchReceipt};
-  },()=>{});
+  },()=>{},()=>{retained++;});
   const transport=savedServiceAttempt(channel.prepare("command",saved.signed));
   try{
     const invalid=await details({...receipt,trade:{...receipt.trade,taker:"00".repeat(32)}});
     assert.equal(invalid.status,200);
     assert.equal("matchReceipt" in invalid,false);
+    assert.equal(retained,0);
     assert.deepEqual(await load(),saved);
     await writeCommand({...saved,transport},()=>{});
     await details(receipt);
+    assert.equal(retained,1);
     assert.deepEqual(await load(),{...saved,transport,status:"done",receipt});
   }finally{release();}
   if(mismatch)await assert.rejects(lookup,RecoveryFailure);

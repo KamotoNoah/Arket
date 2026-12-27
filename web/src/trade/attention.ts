@@ -1,6 +1,7 @@
 import type {Trade} from "../protocol";
 import {escrowRenewalAt,makerFundingDeadline,participantRole,readTradeDetails,rotationTarget} from "./lifecycle";
 import type {TradeDetails} from "./model";
+import {tradeProgressText} from "./view";
 
 export type TradeReminder={
   kind:"funding_due"|"payment_due"|"statement_due"|"recover"|"offer_due"|"escrow_due";
@@ -33,6 +34,7 @@ function tradeAttention(trade:Trade,actor:string|undefined,now:number,d:TradeDet
       return {rank:5,label:"Offer live",reminder:{...row,kind:"offer_due",at,until:end}};
     }
     case "matched":{
+      if(actor===trade.maker&&d.outcome==="pairing")return {rank:5,label:role==="seller"?"Lock approved":tradeProgressText.secure};
       const end=makerFundingDeadline(trade,d);
       if(!end||!d.matchedAt||d.matchProof?.matchedAt!==d.matchedAt||end<=d.matchedAt)return;
       if(actor===trade.taker){

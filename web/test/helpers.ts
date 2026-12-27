@@ -255,6 +255,18 @@ export async function waitForExitCoverage(page:Page,count:number){
   await expect(page.getByText(`Backed up for unilateral exit · ${count} ${count === 1 ? "output" : "outputs"}`,{exact:true})).toBeVisible({timeout:30000});
   await navigate(page,"Home");
 }
+// The review closes before the deposit has reached Ark. Wait for admission
+// of this offer before measuring whether its room reflects the new state.
+export async function expectPublished(page:Page,f:Awaited<ReturnType<typeof boardingFixture>>){
+  const room=page.locator("[data-trade-state]");
+  const id=await room.getAttribute("data-trade-id");
+  if(!id)throw new Error("Missing offer ID after approval");
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000,message:"Coordinator listing after deposit"}).toBe("listed");
+  await expect(room).toHaveAttribute("data-trade-id",id);
+  await expect(room).toHaveAttribute("data-trade-state","listed");
+  return id;
+}
+
 // Save a real wallet contribution without admitting it to the coordinator.
 export async function interruptPublication(page:Page,f:Awaited<ReturnType<typeof boardingFixture>>,
   relay:Awaited<ReturnType<typeof relayFixture>>,phrase:string){

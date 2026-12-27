@@ -45,6 +45,7 @@ export function tradeFollowUp(options:{
   syncBusy?:()=>boolean;
   enqueue:(work:()=>Promise<void>)=>void;
   sync:(trade:Trade)=>Promise<Trade>;
+  pendingInstructions?:(id:string)=>boolean;
   pendingPairing?:(trade:Trade,actor:string)=>boolean;
   role:(trade:Trade)=>Trade["maker_role"]|undefined;
   checkRenewal?:(id:string,generation:string)=>Promise<Trade>;
@@ -59,7 +60,8 @@ export function tradeFollowUp(options:{
   const checks=new Map<string,ReceiptCheck>();
   function checkReceipts(trade:Trade,actor:string){
     const id=trade.id;
-    const check:ReceiptCheck={trade,work:hasPendingPayoutCommand(id,actor).then(found=>{
+    const pairedMaker=actor===trade.maker&&!!trade.details&&!!details(trade).makerBondPaired;
+    const check:ReceiptCheck={trade,work:hasPendingPayoutCommand(id,actor,pairedMaker).then(found=>{
       // The buyer may have advanced past matched before the maker reopened.
       // A closed maker can have a submit and no local completion command.
       if(checks.get(id)!==check||!found&&!options.pendingPairing?.(check.trade,actor))return;
@@ -164,7 +166,7 @@ export function tradeFollowUp(options:{
           active.trade=result;
           const follow=followUpFor(result,options.role(result));
           trackRenewal(result,follow.watch);
-          if(follow.action&&BigInt(result.revision)>BigInt(trade.revision)){
+          if((follow.action||options.pendingInstructions?.(result.id))&&BigInt(result.revision)>BigInt(trade.revision)){
             item.trade=result;
             item.retryAt=follow.retryAt;
             item.failures=0;
@@ -222,7 +224,8 @@ export function tradeFollowUp(options:{
       }
       old.trade=trade;
     }else{
-      if(source==="existing"||!follow.start){
+      const note=trade.details&&trade.state!=="matched"&&trade.state!=="listed"&&options.pendingInstructions?.(trade.id);
+      if(!note&&(source==="existing"||!follow.start)){
         if(options.checkRenewal)wake();
         if(check)return check.work;
         const actor=role===trade.maker_role?trade.maker:trade.taker;

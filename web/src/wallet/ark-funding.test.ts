@@ -3,11 +3,12 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {InMemoryBatchRegistrationRepository,DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
 import {offchainFixture,fixtureStanding} from "../../test/offchain-fixture";
+import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {takeFundingFixture} from "../../test/trade-fixture";
 import {labFixture} from "../dev/trade-scenes";
 import {TradeValidationError,hex} from "../protocol";
 import {ESCROW_RESERVE} from "../trade/payment-timing";
-import {details,fundingTarget} from "../trade/model";
+import {details,fundingTarget,settlementPlan} from "../trade/model";
 import {labOfferPolicy} from "../dev/offer-policy";
 import {walletNetwork,PinnedArkProvider} from "./ark";
 import {classifyCommandError} from "./command-admission";
@@ -68,6 +69,24 @@ test("resuming requires a connected wallet and the saved submission",async()=>{
   await assert.rejects(provider.resume("operation"),surfaces("Recover the exact submission before resuming."));
 });
 
+test("a co-signed pairing is recorded for observation without a writer or a local dispatch",async t=>{
+  const f=await sellerPairingFixture();
+  t.after(()=>f.close());
+  const journal=new FinancialJournal(f.seller.accountID,f.seller.recovery);
+  const provider=new PinnedArkProvider(walletNetwork,()=>journal,f.seller.accountID);
+  provider.wallet={identity:f.seller.bitcoin} as unknown as Wallet;
+  const plan=settlementPlan(f.trade,{outcome:"pairing",pairingConsent:f.pairingConsent});
+  await assert.rejects(provider.recordPairing(f.sellerMember,plan,f.payout));
+  assert.equal(journal.operations.size,0);
+  await provider.recordPairing(f.sellerMember,plan,f.released);
+  const phase=await journal.phase(f.operation,"submit");
+  assert.ok(phase.value?.stage==="submit"&&phase.value.payment);
+  assert.equal(phase.record?.dispatch,undefined);
+  assert.equal(journal.operations.get(f.operation)?.status,"uncertain");
+  await assert.rejects(provider.resume(f.operation),FinancialPending);
+  assert.equal(await journal.saved(f.operation,"finalize"),undefined);
+});
+
 test("a local dispatch failure preserves whether a reservation may have reached the coordinator",async()=>{
   const {trade:sample,actor}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},Date.now());
   const trade={...sample,id:crypto.randomUUID(),details:JSON.stringify({...details(sample),generation:crypto.randomUUID()})};
@@ -88,7 +107,7 @@ test("a local dispatch failure preserves whether a reservation may have reached 
         throw new TradeValidationError(message);
       },
     } as unknown as Wallet;
-    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor),{
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,async()=>fixtureStanding(trade.id,actor),{
       authorize:async()=>{},
       funding:async()=>{if(phase==="during")throw new TradeValidationError(message);},
     }),error=>{
@@ -168,7 +187,7 @@ for(const type of ["default","delegate","executor"] as const)test(`${action} jou
         return provider.submitTx(tx,built.checkpoints.map(psbtString));
       },
     } as unknown as Wallet;
-    await assert.rejects(provider.fundTrade({id:trade.id,actor,generation:details(trade).generation} as never,trade,fixtureStanding(trade.id,actor),{authorize:async()=>{}}),
+    await assert.rejects(provider.fundTrade({id:trade.id,actor,generation:details(trade).generation} as never,trade,async()=>fixtureStanding(trade.id,actor),{authorize:async()=>{}}),
       index===0?error=>error===stop:/couldn’t verify where your change would return/);
   }
   assert.equal(writes,1);
@@ -250,7 +269,7 @@ for (const scenario of ["covered", "free renewal", "renewed too short", "missing
       if(scenario==="fee required")throw fee;
       if(scenario==="funding expired")t.mock.method(Date,"now",()=>now+60_000);
     }} as unknown as NonNullable<typeof provider.maintenance>;
-    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor),{authorize:async()=>{}}),
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,async()=>fixtureStanding(trade.id,actor),{authorize:async()=>{}}),
       error=>scenario==="missing expiry"?error instanceof TradeFundsUnavailable&&/verify when/.test(error.message):
         scenario==="renewed too short"?error instanceof TradeFundsUnavailable&&/need coverage through/.test(error.message):
         scenario==="funding expired"?error instanceof Error&&/window has ended/.test(error.message):scenario==="fee required"?error instanceof TradeFundsUnavailable&&/No fee was approved/.test(error.message):error===stop);
@@ -297,7 +316,7 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "renewal
       if(scenario==="renewal unavailable")throw new Error("provider-specific details");
       throw new RenewalPaused("fee","Renewal requires a fee.");
     }} as unknown as NonNullable<typeof provider.maintenance>;
-    await assert.rejects(provider.fundTrade({id:trade.id,actor:trade.maker} as never,trade,fixtureStanding(trade.id,trade.maker),{authorize:async()=>{}}),error=>{
+    await assert.rejects(provider.fundTrade({id:trade.id,actor:trade.maker} as never,trade,async()=>fixtureStanding(trade.id,trade.maker),{authorize:async()=>{}}),error=>{
       if(scenario==="pending")return error===pending;
       assert.ok(error instanceof PublishRefusal);
       assert.deepEqual(error.issue,scenario==="balance"?{kind:"balance",shortfall:2000}:
@@ -330,7 +349,7 @@ test("a take that ages during input renewal never reaches wallet.send",async()=>
   const clock=Date.now;
   try{
     Date.now=()=>now+(renewed?2000:0);
-    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor),{authorize:async()=>{}}),/price needs updating/);
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,async()=>fixtureStanding(trade.id,actor),{authorize:async()=>{}}),/price needs updating/);
     assert.ok(renewed);
   }finally{Date.now=clock;}
 });

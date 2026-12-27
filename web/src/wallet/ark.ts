@@ -58,7 +58,7 @@ import {
   MAX_ARK_INPUTS,
   MAX_ARK_PSBT_CHARS,
 } from "./psbt";
-import {requireFreshInputs, type SelectedEligibility, type PairingEligibility} from "./payment";
+import {requireFreshInputs, type SelectedEligibility} from "./payment";
 import {paymentAddress} from "./destination";
 import {validStandingEnvelope} from "./standing-window";
 import type {EscrowBinding} from "./contracts";
@@ -74,7 +74,6 @@ import {walletErrorMessage} from "./command-admission";
 // Invocation-local market hooks; unscoped recovery uses the same checks
 // resolved from the worker's current Trade session.
 export type TradeExecution = {
-  pairing?:PairingEligibility;
   funding?: (id:string,submit:SubmitRecord)=>Promise<Trade|undefined|void>;
   payout?: (id:string,trade:Trade)=>Promise<import("./writer").PayoutAuthorization>;
 };
@@ -345,7 +344,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
             submission(id);fence();
             return;
           }
-          await requireFreshInputs(wallet,saved.request,this.preparation&&"selection" in this.preparation?this.preparation.selection:execution?.pairing);
+          await requireFreshInputs(wallet,saved.request,this.preparation?.kind==="funding"?this.preparation.selection:undefined);
         }
         submission(id);fence(); // Recheck after asynchronous eligibility reads.
       },
@@ -621,12 +620,19 @@ export class PinnedArkProvider extends RestOperatorProvider {
       // Only the read-only wallet refresh can overlap admission. Keep this
       // preparation exclusive until all work settles, even on a refusal.
       const read=async()=>{
-        const held=reserve&&await readReservedSale(wallet,reserve);
+        // A manual top-up can check the reserved output and ordinary coins
+        // together. Neither read may extend the other one's freshness window.
+        let observed:number|undefined;
+        const [reserved,available]=await Promise.allSettled([
+          reserve&&readReservedSale(wallet,reserve).then(held=>{if(held)observed??=Date.now();return held;}),
+          execution.automaticSale?[]:readFunding().then(inputs=>{observed??=Date.now();return inputs;}),
+        ]);
+        if(reserved.status==="rejected")throw reserved.reason;
+        const held=reserved.value;
         if(execution.automaticSale&&(!held||held.value<amount))
           throw new TradeFundsUnavailable("The sale reserve can’t cover this match. Review funding.");
-        const observed=held&&Date.now();
-        // Only an explicit approval can supplement the original wallet output.
-        const inputs=execution.automaticSale?[]:await readFunding();
+        if(available.status==="rejected")throw available.reason;
+        const inputs=available.value;
         const coins=held?[held,...inputs.filter(c=>c.txid!==held.txid||c.vout!==held.vout)]:inputs;
         return {held,coins,until:(observed??Date.now())+30_000};
       };
@@ -694,27 +700,33 @@ export class PinnedArkProvider extends RestOperatorProvider {
       const bond=plan.locks[0];
       if(plan.outcome!=="pairing"||bond?.role!=="maker_bond")throw new TradeValidationError("The sale needs the original maker deposit.");
       const reserve=()=>salePublication(plan,member,journal.operations.get(bond.txid));
-      const started=Date.now(),tick=performance.now();
       const {coins,held,admission}=await this.selectTradeCoins(wallet,member,trade,"lock",Number(trade.principal_sats),execution,reserve());
       const deposit=admission.find(c=>c.txid===bond.txid&&c.vout===bond.vout);
       if(!deposit)throw new TradeValidationError("The seller’s deposit is missing from the escrow observation.");
       if(held&&!reserve())throw new TradeFundsUnavailable("The sale reserve is no longer active. Review funding.");
       if(execution.automaticSale&&(coins.length!==1||coins[0]!==held))
         throw new TradeValidationError("The selected inputs differ from the approved sale reserve.");
+      const now={timestamp:new Date()},approved=[deposit,...coins];
+      if(deposit.script!==bond.script||deposit.value!==bond.value||approved.some(coin=>coin.assets?.length||!canSpendOffchain(coin,now)))
+        throw new TradeValidationError("The seller’s deposit or sale inputs are no longer eligible.");
       this.checkSession();
       if(!this.spending.tradeWriter(trade).dispatchFence())throw new FinancialPending("The active trade device has changed.");
       const payout=await signSellerPairing(wallet,plan,maker,coins);
       const parsed=verifyMixedPayment(plan,payout,member,false);
+      if(parsed.inputs.length!==approved.length||parsed.inputs.some((input,index)=>{
+        const coin=approved[index];
+        return input.txid!==coin.txid||input.vout!==coin.vout||input.script!==coin.script||input.value!==BigInt(coin.value);
+      }))throw new TradeValidationError("The signed inputs differ from the approved sale.");
       await this.exclusions.checkSubmission(parsed,wallet.intentRepository,{publication:held?.txid});
       if(!plan.details.fundingDeadline||Date.now()>=plan.details.fundingDeadline*1000)throw new WalletRefusal("The funding window has ended.");
       this.checkSession();
       if(!this.spending.tradeWriter(trade).dispatchFence())throw new FinancialPending("The active trade device has changed.");
-      return {payout,pairing:{operation:parsed.tx.id,started,tick,coins:[deposit,...coins]}};
+      return {payout,operation:parsed.tx.id};
     }finally{this.finishPreparation();}
   }
-  async fundTrade(member:TradeMember,snapshot:Trade,standing:FundingApproval["standing"],execution:ContributionExecution) {
+  async fundTrade(member:TradeMember,snapshot:Trade,admit:()=>Promise<FundingApproval["standing"]>,execution:ContributionExecution) {
     const wallet=this.wallet,action=snapshot.state==="draft"?"publish":"take";
-    if(!wallet||!this.spending?.tradeWriter||this.preparation||!validStandingEnvelope(standing)||
+    if(!wallet||!this.spending?.tradeWriter||this.preparation||
       this.spending.reservationsKnown?.()===false||
       (action==="take"&&(snapshot.state!=="listed"||!details(snapshot).directFunding||snapshot.taker!==member.actor)))
       throw new Error("Writer coordination: this trade needs current device authority.");
@@ -723,7 +735,17 @@ export class PinnedArkProvider extends RestOperatorProvider {
     try{
       const terms=details(snapshot),target=fundingTarget(snapshot,member.actor,terms);
       const sale=action==="publish"?Number(terms.directFunding?.autoPairSellerMaxSats??0):0;
-      const selection=await this.selectTradeCoins(wallet,member,snapshot,action,target.value+sale,execution);
+      // The fresh wallet read can run through standing admission as well as
+      // the grant. Keep the grant behind a valid proof and a live session.
+      const selection=await this.selectTradeCoins(wallet,member,snapshot,action,target.value+sale,{
+        ...execution,authorize:async()=>{
+          const proof=await admit();
+          this.checkSession();
+          if(!validStandingEnvelope(proof))throw new TradeValidationError("The marketplace reputation proof is invalid.");
+          await execution.authorize();
+          return proof;
+        },
+      });
       if(action==="publish"&&!this.spending.tradeWriter(snapshot).dispatchFence())
         throw new FinancialPending("The active trade device has changed.");
       // Renewal and wallet sync can outlast the review. Only a new take gets a
@@ -747,7 +769,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
         reserved=id;
         return reservedTrade;
       });
-      const trade={member,snapshot:checkpointTrade(snapshot),standing,...(retryTag?{retryTag}:{})};
+      const trade={member,snapshot:checkpointTrade(snapshot),standing:selection.admission,...(retryTag?{retryTag}:{})};
       this.preparation={kind:"funding",trade,selection,execution:{funding}};
       this.sdkSince=performance.now();
       const retry=fundingRetryPacket(trade);
@@ -771,14 +793,31 @@ export class PinnedArkProvider extends RestOperatorProvider {
       });
     }finally{this.finishPreparation();}
   }
-  async tradePayout(member:TradeMember,snapshot:TradeInput,payout:Payout,takeFunding?:string,execution?:TradeExecution) {
-    const plan=settlementPlan(snapshot);
-    const journal=this.journal(),wallet=this.wallet,session=this.spending;
-    const id=financialPSBT(payout.signedArkTx).id;
-    if(!journal||!wallet||!session?.tradeWriter?.(plan.trade).dispatchFence(id))throw new TradeValidationError("This trade needs current device authority.");
+  private async savePayment(member:TradeMember,plan:ReturnType<typeof settlementPlan>,payout:Payout,takeFunding?:string) {
+    const journal=this.journal(),wallet=this.wallet;
+    if(!journal||!wallet)throw new TradeValidationError("Reconnect the wallet before recording the trade.");
+    const current=()=>{
+      this.checkSession();
+      if(this.wallet!==wallet||this.journal()!==journal)throw new TradeValidationError("Wallet session changed.");
+    };
+    current();
     const destination=await onchainAddress(wallet.identity);
     const request=withholdCheckpoints(payout);
-    await journal.preparePayment(request,{destination,member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,...(takeFunding?{takeFunding}:{})});
+    await journal.preparePayment(request,{destination,member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,...(takeFunding?{takeFunding}:{})},
+      current,plan.outcome==="pairing"?"observation":undefined);
+  }
+  // A co-signed pairing may already be in flight. Preserve the exact recovery
+  // evidence without claiming it was unsent or acquiring dispatch authority.
+  async recordPairing(member:TradeMember,plan:ReturnType<typeof settlementPlan>,payout:Payout) {
+    if(plan.outcome!=="pairing"||plan.trade.maker!==member.actor)
+      throw new TradeValidationError("The pairing does not belong to this maker.");
+    await this.savePayment(member,plan,payout);
+  }
+  async tradePayout(member:TradeMember,snapshot:TradeInput,payout:Payout,takeFunding?:string,execution?:TradeExecution) {
+    const plan=settlementPlan(snapshot);
+    const id=financialPSBT(payout.signedArkTx).id;
+    if(plan.outcome==="pairing"||!this.spending?.tradeWriter?.(plan.trade).dispatchFence(id))throw new TradeValidationError("This trade needs current device authority.");
+    await this.savePayment(member,plan,payout,takeFunding);
     return this.resume(id,execution);
   }
   async resume(id:string,execution?:TradeExecution) {
@@ -790,6 +829,8 @@ export class PinnedArkProvider extends RestOperatorProvider {
     const phase=await journal.phase(id,"submit"),saved=phase.value;
     if(saved?.stage!=="submit")throw new TradeValidationError("Recover the exact submission before resuming.");
     if(saved.payment)checkPaymentFields(saved.payment);
+    if(saved.payment&&details(saved.payment.snapshot).outcome==="pairing")
+      throw new FinancialPending("The coordinator is securing this trade. Waiting for the confirmed escrow.");
     if(saved.funding){
       validateFunding(saved.request,saved.funding);
       await installFundingContracts(wallet,saved.funding);
@@ -1041,6 +1082,7 @@ export async function connectArk(
       ordinaryObserved:(id:string,address:string,amount:string)=>transport.ordinaryObserved(id,address,amount),
       pairSale:(...args:Parameters<typeof transport.pairSale>)=>transport.pairSale(...args),
       fundTrade:(...args:Parameters<typeof transport.fundTrade>)=>transport.fundTrade(...args),
+      recordPairing:(...args:Parameters<typeof transport.recordPairing>)=>transport.recordPairing(...args),
       tradePayout:(...args:Parameters<typeof transport.tradePayout>)=>wallet.withTransactionLock(()=>transport.tradePayout(...args)),
       close,
     };

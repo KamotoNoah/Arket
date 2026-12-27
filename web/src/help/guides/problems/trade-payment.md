@@ -56,6 +56,8 @@ The person who posted the offer needs to [secure the trade](../start/first-trade
 
 If you’re buying, keep Arket unlocked so it can verify escrow and sign the payout. Wait until **I’ve sent** is enabled to pay.
 
+If Arket accepted the maker’s signed transfer before they went offline, it can resume that transfer even before the funding deadline.
+
 ## How do I recover locked funds?
 
 Keep Arket unlocked at the funding deadline. If the maker already signed, Arket may still finish securing the trade.

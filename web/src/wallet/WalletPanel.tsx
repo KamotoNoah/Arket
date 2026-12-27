@@ -113,6 +113,7 @@ export function WalletPanel({
   publicOffers = [],
   actorFor,
   pendingTrade,
+  pendingOffer,
   onOpenTrade,
   onAllTrades,
   dismissRestore,
@@ -136,6 +137,7 @@ export function WalletPanel({
   publicOffers?: Trade[];
   actorFor?: (trade: Trade) => string | undefined;
   pendingTrade?: Trade;
+  pendingOffer?: ReactNode;
   onOpenTrade?: (trade: Trade) => void;
   onAllTrades?: () => void;
   dismissRestore?: () => void;
@@ -586,6 +588,7 @@ export function WalletPanel({
             onClose={()=>setReceiptID(undefined)} onSettings={()=>{setReceiptID(undefined);onSettings("recovery");}}/>}
           </PaymentSummary>
         )}
+        {view === "wallet" && pendingOffer}
         {view === "wallet" && takeUpdates.map(row => (
           <div key={row.id} className="wallet-security-line" role="status">{row.stage}</div>
         ))}

@@ -627,8 +627,13 @@ export class CoordinatorChannel{
      diagnosticStage("service.cursor",callAt,{events:page.events.length,more:page.more?1:0});
      for(const event of page.events){
       const {detail,update}=event.change;
-      if(detail&&(event.change.kind!=="trade_changed"||update?.source!=="peer"||update.seq!==event.seq||detail.event_seq!==event.seq))
-        delete event.change.detail;
+      if(detail){
+        // The maker receives no separate completion reply for an approved pairing.
+        const pairing=update?.source==="you"&&update.action==="complete"&&update.state==="matched"&&detail.state==="matched";
+        if(event.change.kind!=="trade_changed"||!update||update.source!=="peer"&&!pairing||
+          update.seq!==event.seq||detail.event_seq!==event.seq||detail.id!==event.change.trade_id||detail.revision!==event.change.revision)
+          delete event.change.detail;
+      }
       onChange(event.change);
       cursor=event.seq;
      }

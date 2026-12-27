@@ -40,12 +40,12 @@ const TradeRoom=lazy(()=>loadTradeRoom().then(module=>({default:module.TradeRoom
 import { TradeNavigation, TradeOpening } from "./trade/TradeNavigation";
 import {MarketOffers,OwnedOffers,TradeList,isOffer,ownOffer,wasPublished,useOfferAvailability,defaultMarketFilter,type MarketFilter} from "./trade/TradeLists";
 import { timings } from "./wallet/timings";
-import { closedTrade, tradeStatus } from "./trade/view";
+import { closedTrade, currentFeedback, tradeStatus } from "./trade/view";
 import {mobileShell,desktopShell} from "./installed";
 import {DesktopActions} from "./ui/DesktopActions";
 import {forgetPlace,returnTrade,savedPlace} from "./trade/mobile-return";
 import {marketRates} from "./trade/client";
-import {readTradeDetails} from "./trade/lifecycle";
+import {participantRole, readTradeDetails} from "./trade/lifecycle";
 import {currentFunding,type FundingRequest} from "./trade/funding-request";
 import {AppHeader} from "./ui/AppHeader";
 import "./ui/session.css";
@@ -285,9 +285,9 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
   },[identity.accountID,identity.sessionActor,cachedDestination,market.ready,market.activityTrades,market.ownActor,market.ownReady,market.checking]);
   const trade = market.selected;
   const showTrade = tradeVisible && trade?.id===destination.trade;
+  const participant = trade && participantRole(trade, market.ownActor(trade));
   // A public review keeps the book mounted until the viewer joins the trade.
-  const marketReview = showTrade && destination.fromMarket && trade &&
-    !(trade.taker && [trade.maker, trade.taker].includes(market.ownActor(trade) ?? ""));
+  const marketReview = showTrade && destination.fromMarket && trade && !(trade.taker && participant);
   const returnOffer = useRef<string | undefined>(undefined);
   function closeTrade() {
     if (marketReview) returnOffer.current = trade.id;
@@ -337,6 +337,23 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     return { tradesInProgress, ownedOffers, publicOffers: ownedOffers.filter(wasPublished) };
   }, [market.trades, market.ownActor]);
   const tradesCount = tradesInProgress.length + publicOffers.length;
+  // The room stays mounted during navigation. Link back to its live action
+  // without counting a submitted take or draft as a confirmed trade.
+  const progress = trade && !tradeVisible && (route === "Home" || route === "Market" || tradesRoute)
+    ? currentFeedback(trade, identity, !!participant) : undefined;
+  const pendingOffer = trade && progress?.pending && !progress.takeRecovery &&
+    (progress.intent === "match" || progress.intent === "publish" && trade.state === "draft" && route === "Home") && (
+      <div className="wallet-security-line" role="status">
+        <span>{progress.stage}</span>
+        <Button variant="quiet" onClick={()=>openTrade(trade,preferredMethod,progress.intent==="match")}>View progress</Button>
+      </div>
+    );
+  // A matched seller already has a row. Replace its prompt while the wallet
+  // funds the sale, leaving the actual deadline and reminders untouched.
+  const priorities = progress?.pending && progress.intent === "secure" && progress.funding &&
+    trade?.state === "matched" && participant === "seller" && trade.maker_role === "seller"
+    ? new Map(market.priorities).set(trade.id, {rank:5, label:progress.stage})
+    : market.priorities;
   const nav: { name: Page; label?: string; icon: LucideIcon; count?: string }[] = [
     { name: "Home", icon: Home },
     { name: "Market", icon: ArrowLeftRight },
@@ -455,7 +472,8 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
             onBrowse={()=>{setMarketFilter(defaultMarketFilter);setPage("Market");}}
             onMarket={direction => {setMarketFilter(filter=>({...filter,direction}));setPage("Market");}}
             onCreateOffer={openOffer} draftPending={!!creating}
-            priorities={market.priorities}
+            priorities={priorities}
+            pendingOffer={pendingOffer}
             liveTrades={route === "Home" ? tradesInProgress.slice(0, 5) : []}
             publicOffers={route === "Home" ? publicOffers.slice(0, 5) : []}
             actorFor={market.ownActor}
@@ -501,6 +519,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
             hidden={walletView||route==="Home"}
           >
             <div className="trade-index-host" hidden={showTrade}>
+              {route !== "Home" && pendingOffer}
               {route==="Market"||marketReview?<MarketOffers readRate={route==="Market"?readMarketRate:undefined} filter={marketFilter} onFilter={setMarketFilter} trades={market.listings} actorFor={market.ownActor}
                 onOpen={(offer,method)=>openTrade(offer,method,true)} page={market.pages.market}
                 onMore={()=>void market.more("market")}
@@ -508,7 +527,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
                 tradesRoute?<div className="trades-sections">
 
                   {!restoringTrades && tradesInProgress.length > 0 &&
-                    <TradeList trades={tradesInProgress} priorities={market.priorities} actorFor={market.ownActor} onOpen={openTrade}
+                    <TradeList trades={tradesInProgress} priorities={priorities} actorFor={market.ownActor} onOpen={openTrade}
                       page={activePage} onMore={()=>void market.more("active")} showContinuation={false}/>}
                   <OwnedOffers trades={restoringTrades?[]:market.trades} actorFor={market.ownActor} onOpen={openTrade}
                     onClose={(trade,action)=>{openTrade(trade);setOfferReview({trade,action:action??"withdraw"});}} availability={availability}

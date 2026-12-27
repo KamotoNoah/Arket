@@ -184,7 +184,7 @@ export async function putSecret(account:string,key:string,value:Uint8Array,curre
 
 // Serialize each encrypted settings row independently of financial work.
 const settingsWork = new Map<string, Promise<unknown>>();
-async function encryptedSetting<T>(
+export async function encryptedSetting<T>(
   keys:WalletKeys, name:string, fallback:T, validate:(value:unknown)=>T,
   change:{replace:()=>T}|{merge:(saved:T)=>T}|undefined, current:()=>void,
 ):Promise<T>{
@@ -193,19 +193,19 @@ async function encryptedSetting<T>(
   const work=(async()=>{
     await previous?.catch(()=>{});
     current();
+    const raw=!change||"merge" in change?await getSecret(account,name):undefined;
+    current();
+    if(!raw&&!change)return fallback;
     const scope=await deviceScope(account);current();
     const key=await crypto.subtle.importKey("raw",new Uint8Array(deviceKey(keys,scope)),"AES-GCM",false,["encrypt","decrypt"]);current();
     const additionalData=new TextEncoder().encode(`arket.settings.v1\0${account}\0${name}`);
     let saved=fallback;
-    if(!change||"merge" in change){
-      const raw=await getSecret(account,name);current();
-      if(raw){
-        try{
-          const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:raw.slice(0,12),additionalData},key,raw.slice(12));
-          saved=validate(JSON.parse(new TextDecoder().decode(plain)));
-        }catch{throw new Error("Could not read saved settings. The encrypted records are retained.");}
-        current();
-      }
+    if(raw){
+      try{
+        const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:raw.slice(0,12),additionalData},key,raw.slice(12));
+        saved=validate(JSON.parse(new TextDecoder().decode(plain)));
+      }catch{throw new Error("Could not read saved settings. The encrypted records are retained.");}
+      current();
     }
     if(!change)return saved;
     const next="replace" in change?change.replace():change.merge(saved);

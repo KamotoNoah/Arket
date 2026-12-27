@@ -1185,12 +1185,15 @@ funding terms cannot accept a match.
 A buyer-maker's signed `autoPairBuyer` lets their unlocked wallet pair the
 deposit at its original value after verifying the winning take. A seller-maker
 pairs the deposit and funds the principal in one transaction. The coordinator
-checks the deposit and selected wallet inputs before co-signing. During that
-same approval the seller can reuse the exact input observations for less than
-two seconds from the start of admission. Slow replies and retries require a
-fresh read. Dispatch still checks SDK eligibility, exclusions and writer authority.
+checks the deposit and selected wallet inputs before co-signing. The wallet verifies the
+selected coins and the writer lease before signing. It saves the co-signed
+transaction for observation without scheduling a second submission.
 The wallet journal remembers the last verified seller pairing by a digest of
 the full request and payment, including signatures and consent.
+The wallet also keeps small, in-memory sets of successful signature and
+escrow script comparisons. They contain only digests of the exact inputs.
+Reading the same offer again still checks the amounts, deadlines, applicable
+operator and current transaction state.
 
 The buyer checks the maker's signed receipt and can sign locally while observing
 the outputs. Saving or sending approval requires verified locks and a current
@@ -1238,19 +1241,30 @@ alongside the independent taker return. The background worker recovers pending
 operator replies by exact transaction ID and saves the verified final checkpoint
 before dispatch. Both legs must be observed before the trade becomes refunded.
 
-The maker submits completion as soon as the provider confirms pairing. The
-taker waits up to two seconds for that update before independently checking
-the same operation. A newer paired state or the original funding deadline
-ends the wait immediately.
+Once `pair_bond` commits, the coordinator immediately schedules the approved
+transaction. Two workers share a bounded queue of trade IDs. They reload the
+saved approval, verify it and acquire the same input and operation locks as
+the [escrow monitor](server/internal/httpapi/pairing_recovery.go). A restart,
+an interrupted call or a full queue leaves the transaction eligible for a
+monitor sweep after 30 seconds. Neither the match nor a wallet preference
+authorizes dispatch on its own.
 
-If both wallets leave after the maker signs, the [escrow monitor](server/internal/httpapi/pairing_recovery.go)
-checks the saved pairing after a 30-second grace period. It verifies the
-maker's consent and the retained transaction, yields to a busy wallet writer
-and looks for the exact output. Before the funding deadline it can finish
-only a transaction already pending at Ark. At or after that deadline the
-monitor or taker can also resume the exact approved submission after a
-successful empty pending lookup. Checkpoint signatures stay withheld until
-the operator reply verifies. A lost finalization reply still requires exact
+Before submission the coordinator checks for the exact output, a pending
+transaction and fresh evidence that each original input is spendable.
+Before finalization it verifies the returned transaction and checkpoints
+and retains just the operator signatures in approved input order. A private
+maker detail read carries those signatures so the maker can verify the
+local transaction and checkpoints even if the indexer omits signatures.
+The wallet independently checks the outputs. Public listings and peer views
+never include this evidence.
+
+The taker waits up to two seconds for the pairing update before requesting
+an observation. A newer paired state or the funding deadline ends the wait.
+Before cutoff a taker check can finish an existing pending transaction at
+Ark, but cannot initiate submission. At cutoff the taker can resume the
+same approved operation.
+Acknowledged finalizations awaiting indexing only need observation.
+A lost finalization reply still requires exact
 output observation. The private update identifies the maker whose signed
 operation completed. The buyer must still authorize the payout before the
 payment clock starts.

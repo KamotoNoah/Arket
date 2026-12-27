@@ -238,6 +238,7 @@ type ServiceChannel struct {
 	routes          []*serviceRoute
 	publicationWake chan struct{}
 	observationWake chan struct{}
+	pairings        chan string
 }
 
 type serviceRoute struct {
@@ -286,7 +287,7 @@ func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []
 	return a.startServiceChannel(ctx, secret, relays), nil
 }
 func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, relays []string) *ServiceChannel {
-	channel := &ServiceChannel{secret: secret, api: a, observationWake: make(chan struct{}, 1)}
+	channel := &ServiceChannel{secret: secret, api: a, observationWake: make(chan struct{}, 1), pairings: make(chan string, 32)}
 	channel.Connection = wire.ServiceConnection{Coordinator: market.Coordinator, Network: market.Network, Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
 	// Read relay metadata in parallel once at startup. Unavailable metadata
 	// leaves expiry disabled on that route; service traffic can still proceed.
@@ -311,6 +312,12 @@ func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, r
 	go channel.notify(ctx)
 	if a.Store != nil && a.TradeAuthority != nil && a.Ark != nil {
 		go a.runPendingObservations(ctx, channel.observationWake)
+		if a.Offchain != nil {
+			// Keep a slow provider off the command and match observation paths.
+			for range 2 {
+				go a.runPairings(ctx, channel.pairings)
+			}
+		}
 	}
 	return channel
 }

@@ -506,7 +506,6 @@ test(`a short owned idle lease renews by exact fence and stops on conflict: ${ou
   };
   try{
     await writer.status();
-    assert.equal(await writer.acquire("payment","paired"),true);
     if(outcome.startsWith("writer_")){
       await assert.rejects(writer.acquire("payment"),{code:outcome});
       assert.equal(writer.dispatchFence(),undefined);

@@ -319,6 +319,14 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 	} else if chat && current.State != "matched" && (current.State != "cancelling" || currentDetails.CancellationState != "matched" || currentDetails.PaymentReadyAt != 0) &&
 		(lockedAt >= currentDetails.ChatDeadline() || VerifyTiming(current.Id, currentDetails, currentDetails.Arbiter) != nil) {
 		return wire.Failure{Code: "chat_closed", Message: "The chat deadline passed. You can still report, confirm or get help with payment."}
+	} else if chat && (current.State != "funded" || Role(current, c.Actor) != "seller" ||
+		lockedAt < currentDetails.PaymentReadyAt || lockedAt >= currentDetails.Deadline) {
+		// A queued message can outlive the payment window or race a payment
+		// report. Read its signed restriction only when manual chat is still
+		// allowed but automatic instructions would arrive outside that window.
+		if p, err := DecodeTradePayload(c.Payload); err != nil || p.FundedOnly {
+			return wire.Failure{Code: "chat_closed", Message: "Payment instructions can only be sent by the seller while payment is open."}
+		}
 	} else if (c.Action == "paid" || c.Action == "release") && (!currentDetails.matchesOfferWindow(current.TradeWindow) ||
 		VerifyMatch(current.Id, currentDetails, currentDetails.Arbiter) != nil ||
 		VerifyTiming(current.Id, currentDetails, currentDetails.Arbiter) != nil) {

@@ -191,14 +191,20 @@ func TestSellerPairingRegtest(t *testing.T) {
 		t.Fatal("sign seller pairing", err)
 	}
 	transport := &localPairingTransport{Client: client}
-	api := API{Offchain: transport}
+	api := API{Offchain: transport, Ark: &observer}
 	submit := func(id string, bundle market.Submission) {
 		t.Helper()
 		transport.submits, transport.lost = 0, false
-		if err := api.recoverPairing(ctx, id, bundle, true); !errors.Is(err, errDroppedPairing) {
+		retain := func(proof []byte) error {
+			if len(proof) != len(bundle.CheckpointTxs)*128 {
+				t.Fatal("missing operator signatures")
+			}
+			return nil
+		}
+		if err := api.recoverPairing(ctx, id, bundle, d.Operator, true, retain); !errors.Is(err, errDroppedPairing) {
 			t.Fatal("submit", err)
 		}
-		if err := api.recoverPairing(ctx, id, bundle, true); err != nil || transport.submits != 1 {
+		if err := api.recoverPairing(ctx, id, bundle, d.Operator, true, retain); err != nil || transport.submits != 1 {
 			t.Fatal("pending recovery", err, transport.submits)
 		}
 		observe(id)

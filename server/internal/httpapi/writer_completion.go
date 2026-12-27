@@ -50,6 +50,8 @@ func canCompleteFinalization(trade wire.Trade, d market.TradeDetails, cmd wire.T
 	}
 	switch d.Outcome {
 	case "pairing":
+		// An already armed observation can still acknowledge the exact
+		// output. It never grants permission for a new Ark effect.
 		return trade.State == "matched" && !d.MakerBondPaired && d.PairingConsent != nil && cmd.Actor == trade.Maker
 	case "withdrawal":
 		return trade.State == "withdrawing" && d.ReleaseConsent != nil && cmd.Actor == trade.Maker
@@ -63,6 +65,11 @@ func canCompleteFinalization(trade wire.Trade, d market.TradeDetails, cmd wire.T
 }
 
 func checkWriterCompletion(trade wire.Trade, d market.TradeDetails, c wire.WriterCommand, signed *wire.SignedTradeCommand, finalCheckpoints []string) error {
+	// Recheck under the dispatch locks, including a finalize without a
+	// completion command. Only the coordinator can execute a pairing.
+	if d.Outcome == "pairing" {
+		return errors.New("the coordinator executes the approved deposit pairing")
+	}
 	if signed != nil && !canCompleteFinalization(trade, d, signed.Command) {
 		return errors.New("trade is not ready for this completion")
 	}

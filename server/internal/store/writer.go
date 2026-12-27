@@ -337,16 +337,19 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatc
 	if err != nil || out.Status != 200 {
 		return out, err
 	}
-	var started bool
+	var startedOrRecovered bool
 	var saved []byte
 	var timing string
 	// Always recheck current authority, including retries with a historical
 	// successful command result. Handover cannot pass this session lock.
-	err = conn.QueryRow(ctx, `SELECT o.effect_started,o.effect_result,coalesce(o.effect_timing,'')
+	err = conn.QueryRow(ctx, `SELECT o.effect_started OR EXISTS(
+            SELECT 1 FROM arket_v1.commands WHERE actor=$7 AND command_id=$8),
+        o.effect_result,coalesce(o.effect_timing,'')
         FROM arket_v1.writer_operations o JOIN arket_v1.wallet_writers w ON w.key=o.key
         WHERE o.key=$1 AND o.operation_id=$2 AND o.phase=$3 AND o.digest=$4
         AND w.device=$5 AND w.fence=$6 AND NOT o.completed`,
-		key, c.OperationId, c.Phase, c.Digest, c.Device, c.ExpectedFence).Scan(&started, &saved, &timing)
+		key, c.OperationId, c.Phase, c.Digest, c.Device, c.ExpectedFence,
+		escrowReservationOwner, finalizedPairing(c.OperationId)).Scan(&startedOrRecovered, &saved, &timing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result(409, wire.Failure{Code: "writer_stale", Message: "Financial authority changed before the SDK call."}), nil
 	}
@@ -361,7 +364,7 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatc
 		}
 		return Result{Status: 200, Body: saved, Timing: readEffectTiming(timing), Replayed: true}, nil
 	}
-	if started {
+	if startedOrRecovered {
 		out = result(409, wire.Failure{Code: "financial_uncertain", Message: "The exact effect may already have reached Ark. Recover its response or observe outputs; do not resubmit."})
 		out.Timing = readEffectTiming(timing)
 		out.Replayed = true

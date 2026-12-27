@@ -216,7 +216,7 @@ async function signPlannedPayout(wallet:Wallet,keys:WalletKeys,member:TradeMembe
 
 export async function prepareBuyerApproval(wallet:Wallet,keys:WalletKeys,member:TradeMember,value:TradeInput,
   journal:FinancialJournal,{observe,destination,current,preSigned}:{
-    observe:()=>Promise<number|undefined>;destination:()=>Promise<string>;current:()=>void;preSigned?:Payout;
+    observe:()=>Promise<number|undefined>;destination:()=>Promise<string>;current:()=>void;preSigned?:Promise<Payout|undefined>;
   }){
   const plan=settlementPlan(value),d=plan.details;
   if(d.outcome||roleOf(plan,member.actor)!=="buyer"||member.id!==plan.trade.id||member.generation!==d.generation)
@@ -237,7 +237,7 @@ export async function prepareBuyerApproval(wallet:Wallet,keys:WalletKeys,member:
 // A quiet renewal can leave earlier approvals in the journal at the same
 // generation. A retry must disclose the exact approval for the new inputs.
 async function buyerApprovalCandidate(wallet:Wallet,keys:WalletKeys,member:TradeMember,plan:SettlementPlan,
-  journal:FinancialJournal,destination:()=>Promise<string>,current:()=>void,preSigned?:Payout){
+  journal:FinancialJournal,destination:()=>Promise<string>,current:()=>void,preSigned?:Promise<Payout|undefined>){
   const d=plan.details;
   const template=d.readinessProof?payoutTemplate(wallet,plan):undefined;
   const id=template?.arkTx.id??[...journal.operations.values()].find(op=>{
@@ -258,7 +258,9 @@ async function buyerApprovalCandidate(wallet:Wallet,keys:WalletKeys,member:Trade
     return {payout,request:saved.request,payment:retained};
   }
   if(id&&journal.operations.has(id))throw new Error("Financial trade buyer authorization is missing.");
-  const payout=preSigned??await signPlannedPayout(wallet,keys,member,plan,undefined,template);
+  const preview=preSigned&&await preSigned;
+  current();
+  const payout=preview??await signPlannedPayout(wallet,keys,member,plan,undefined,template);
   return {payout,request:withholdCheckpoints(payout),payment:{destination:await destination(),member,
     snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval" as const}};
 }

@@ -8,7 +8,7 @@ import {fiat,paymentAmount,satsForFiat,quotedOfferRange,currencyMinor,minorText,
 import type {marketRates} from "./client";
 import {takeRateUsable,verifyRate} from "./rates";
 import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,type ComponentProps,type ReactNode} from "react";
-import type { WalletState } from "../wallet/types";
+import type { TradeActionRequest, WalletState } from "../wallet/types";
 import { FinancialPending, PublishRefusal, WalletPaymentPending } from "../wallet/types";
 import {
   details,escrowRenewalPolicy,tradeMembershipRequired,
@@ -49,7 +49,50 @@ import {TradeSigningReview} from "./SigningReview";
 import {PaymentTerms,MethodChoices} from "./PaymentMethod";
 
 export type TradeRoomActions = ChatWallet & Pick<typeof import("../wallet/client").wallet,
-  "tradeIdentity" | "prepareTrade" | "prepareMarketplace" | "tradeAction" | "escrowRenewal" | "caseChat" | "tradeEvidence" | "bitcoinDispute">;
+  "tradeIdentity" | "prepareTrade" | "prepareMarketplace" | "tradeAction" | "paymentInstructions" | "escrowRenewal" | "caseChat" | "tradeEvidence" | "bitcoinDispute">;
+
+// The private text lives only in this review. Never attach it to offer terms
+// or to the review snapshot retained for a pending take.
+type Instructions=TradeActionRequest["paymentInstructions"];
+function SellerInstructions({wallet,method,currency,disabled,selection,ready}:{
+  wallet:TradeRoomActions;method:string;currency:string;disabled:boolean;
+  selection:{current:Instructions};ready:(valid:boolean)=>void;
+}){
+  const [note,setNote]=useState<Instructions|null>(); // undefined = off, null = loading
+  const [failed,setFailed]=useState(false);
+  useLayoutEffect(()=>{
+    selection.current=note??undefined;
+    ready(note===undefined||!!note?.text.trim());
+  },[note,selection,ready]);
+  useLayoutEffect(()=>()=>{selection.current=undefined;ready(true);},[selection,ready]);
+  useEffect(()=>{
+    if(note!==null)return;
+    let active=true;
+    void wallet.paymentInstructions(method,currency).then(text=>{
+      if(active)setNote({text,remember:!!text});
+    },()=>{if(active)setFailed(true);});
+    return ()=>{active=false;};
+  },[note,wallet,method,currency]);
+  return <section className="contract-description">
+    <label className="contract-description-consent">
+      <input type="checkbox" checked={note!==undefined} disabled={disabled} onChange={event=>{
+        setFailed(false);
+        setNote(event.target.checked?null:undefined);
+      }}/>
+      Send payment instructions when escrow is ready
+    </label>
+    {note===null?<p className="caption" role="status">{failed?"Couldn’t load saved instructions. Uncheck to continue without sending.":"Loading instructions…"}</p>:note&&<>
+      <Field label="Private payment instructions" hint="Arket sends these in the buyer’s chat when your wallet is unlocked on this device.">
+        <textarea rows={3} maxLength={1000} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={disabled} value={note.text}
+          onChange={event=>setNote({...note,text:event.target.value})}/>
+      </Field>
+      <label className="contract-description-consent">
+        <input type="checkbox" disabled={disabled} checked={note.remember} onChange={event=>setNote({...note,remember:event.target.checked})}/>
+        Remember on this device
+      </label>
+    </>}
+  </section>;
+}
 
 function offerDuration(seconds:number,adjective=false){
   const [value,unit]=seconds%86400===0?[seconds/86400,"day"]:seconds%3600===0?[seconds/3600,"hour"]:[seconds/60,"minute"];
@@ -59,8 +102,8 @@ function offerDuration(seconds:number,adjective=false){
 const statusText=(message?:string)=>message&&<span key={message} className="trade-status-transition progress-status-text">{message}</span>;
 const verifiedMilestone=(label?:string)=>label&&<span key={label} className="trade-status-milestone progress-status-text"><Check size={15} aria-hidden="true"/>{label}</span>;
 
-function TradeProgress({message,working,label}:{
-  message:string;working:boolean;label?:string;
+function TradeProgress({message,working,label,leaveScreen}:{
+  message:string;working:boolean;label?:string;leaveScreen:boolean;
 }){
   const delay=useProgressDelay(working,"action");
   return (
@@ -69,9 +112,9 @@ function TradeProgress({message,working,label}:{
         <p id="trade-next-action" className="trade-next-action" role="status">{message}</p>
         {delay>=250&&<TradeWorking label={label}/>}
       </div>
-      {delay>=8000&&<p className="caption" role="status">
-        Still working. Keep Arket open and unlocked.
-      </p>}
+      {working&&leaveScreen
+        ?<p className="caption">You can leave this screen. Keep Arket open and unlocked.</p>
+        :delay>=8000&&<p className="caption" role="status">Still working. Keep Arket open and unlocked.</p>}
     </div>
   );
 }
@@ -387,7 +430,7 @@ function ReadyTradeRoom({
       },
     }:undefined);
   },[thread,scope.admission,chatView,chatRevision,state.connected,trade,wallet]);
-  async function run(request:TradeReview|"decline"|"retract"|"sync") {
+  async function run(request:TradeReview|"decline"|"retract"|"sync",paymentInstructions?:Instructions) {
     const action=typeof request==="string"?request:request.action;
     let review=typeof request==="string"?undefined:request;
     clickStart.current = performance.now();
@@ -422,9 +465,9 @@ function ReadyTradeRoom({
       }
       const reply = review?.action==="match"
         ? await wallet.tradeAction({trade:current.current,action,appearance:review.choice.appearance,fiat:before.fiat_minor,
-            rate:review.terms.acceptedRate,paymentMethod:review.choice.method,
+            rate:review.terms.acceptedRate,paymentMethod:review.choice.method,...(paymentInstructions&&{paymentInstructions}),
             acceptedDescription:acceptedReview===review&&review.terms.contractDescription?review.terms.makerConsent.signature:undefined})
-        : await wallet.tradeAction({trade:before,action,fundingClosure:review?.earlyReturn?.kind==="closure"});
+        : await wallet.tradeAction({trade:before,action,fundingClosure:review?.earlyReturn?.kind==="closure",...(paymentInstructions&&{paymentInstructions})});
       if (reply.trade&&recovery.current.sessionActor===session) onTrade(reply.trade);
     } catch (e) {
       if (recovery.current.sessionActor!==session || current.current.id!==before.id ||
@@ -664,6 +707,11 @@ function ReadyTradeRoom({
   const reviewedOption=confirmation?.action==="match"?confirmation.terms.paymentOptions.find(o=>o.method===confirmation.choice.method):undefined;
   const instructionsReview=confirmation?.action==="match"&&confirmation.terms.contractDescription?confirmation:undefined;
   const instructionsAccepted=!instructionsReview||!reviewChanged&&acceptedReview===instructionsReview;
+  const sellerReview=visible&&state.status==="unlocked"&&status==="current"&&
+    (reviewedSecure||confirmation?.action==="match"&&confirmation.trade.maker_role==="buyer")?confirmation:undefined;
+  const sellerMethod=sellerReview?.action==="match"?sellerReview.choice.method:sellerReview?.terms.paymentMethod;
+  const privateNote=useRef<Instructions>(undefined);
+  const [noteReady,setNoteReady]=useState(true);
   const escrowExpiresSoon=rotating||!!d.escrowExpiresAt&&d.escrowExpiresAt*1000<=now+ESCROW_RENEWAL_WINDOW_MS;
   const renewalPolicy=escrowRenewalPolicy(trade,d,actor);
   const quietRenewalDue=renewalPolicy.quiet&&escrowExpiresSoon;
@@ -1419,7 +1467,7 @@ function ReadyTradeRoom({
           </dl>
         </Dialog>}
       <Dialog open={!!confirmation} onClose={()=>{if(!busy)setConfirmation(undefined);}}
-        focusSelector={instructionsReview?"[data-dialog-heading]":undefined}
+        focusSelector={instructionsReview||sellerMethod?"[data-dialog-heading]":undefined}
         title={closure?"Recover your locked funds?":reviewedSecure?"Secure trade?":financialReview?`Lock ${sats(String(reviewedAmount))} sats`:
           confirmation?.action==="paid"?"Confirm you sent the payment?":cancellation?(cancellation.penalty===confirmation?.lockedDeposit?"Cancel and forfeit your deposit?":"Cancel and pay a penalty?"):confirmation?.action==="return_cancelled"?"Return your locked funds?":confirmation?.action==="cancel"?"Request cancellation?":confirmation?.action==="refund"?"Agree to cancellation?":
           confirmation?.action==="accept_ruling"?"Approve dispute payment?":confirmation?.action==="release"?"Release Bitcoin?":confirmation?.action==="dispute"?"Open a dispute?":"Close this offer?"}
@@ -1427,17 +1475,18 @@ function ReadyTradeRoom({
           {priceChanged?<Button variant="primary" disabled={busy||rateLoading}
             onClick={()=>{if(!marketRate||rateError)refreshMatchPrice();else if(quote)ask("match");else setConfirmation(undefined);}}>
             {rateLoading?"Updating price…":rateError?"Retry price update":"Review current price"}
-          </Button>:financialReview&&!reviewChanged&&needsFunds?fundButton:<Button variant="primary" disabled={busy||reviewChanged||!instructionsAccepted||!!financialReview&&(!fundingReady||(confirmation?.action==="match"?reviewedAmount:required)>BigInt(state.availableSats??"0"))}
+          </Button>:financialReview&&!reviewChanged&&needsFunds?fundButton:<Button variant="primary" disabled={busy||reviewChanged||!instructionsAccepted||!noteReady||!!financialReview&&(!fundingReady||(confirmation?.action==="match"?reviewedAmount:required)>BigInt(state.availableSats??"0"))}
             onClick={()=>{
-              if(!confirmation||!instructionsAccepted)return;
+              if(!confirmation||!instructionsAccepted||!noteReady)return;
               const status=currentReview.current(confirmation);
               if(status==="changed"){setConfirmation(undefined);return;}
               if(status==="reprice"){
                 refreshMatchPrice();
                 return;
               }
+              const note=sellerMethod?privateNote.current:undefined;
               setConfirmation(undefined);
-              void run(confirmation);
+              void run(confirmation,note);
             }}>
             {reviewedSecure?"Confirm and secure trade":financialReview?`Lock ${sats(String(reviewedAmount))} sats to escrow`:cancellation?`Cancel and pay ${sats(String(cancellation.penalty))} sats`:closure||confirmation?.action==="return_cancelled"?"Return my funds":confirmation?.action==="cancel"?"Ask to cancel":confirmation?.action==="paid"?"Confirm payment sent":confirmation?.action==="accept_ruling"?"Confirm dispute payment":confirmation?.action==="release"?"Confirm payment and release":confirmation?.action==="dispute"?"Open dispute":confirmation?.action==="withdraw"?"Close offer":"Agree and return funds"}
           </Button>}
@@ -1503,6 +1552,8 @@ function ReadyTradeRoom({
                 I’ve read and accept the maker’s instructions.
               </label>
             </section>}
+            {sellerMethod&&<SellerInstructions key={JSON.stringify([state.accountID,state.sessionActor,trade.id,d.generation,sellerMethod,trade.fiat_currency])}
+              wallet={wallet} method={sellerMethod} currency={trade.fiat_currency} disabled={!!busy} selection={privateNote} ready={setNoteReady}/>}
           </>:closure?<>
             <p>The maker missed the funding deadline. Confirm to recover your full contribution.</p>
             <dl className="value-list">

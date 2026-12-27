@@ -16,7 +16,7 @@ import type {RecoveryBundle} from "./recovery";
 
 type WriterCommand = components["schemas"]["WriterCommand"];
 type WriterState = components["schemas"]["WriterState"];
-export type TradeWriterMode="fresh"|"take"|"paired";
+export type TradeWriterMode="fresh"|"take";
 const leaseMarginMs=90_000;
 export type PayoutAuthorization={
   commands:{preparation?:components["schemas"]["SignedTradeCommand"];completion:components["schemas"]["SignedTradeCommand"]};
@@ -218,14 +218,14 @@ export class WriterSession {
     this.accept(writer,order);
     return this.matches(writer)&&!!this.dispatchFence(operation);
   }
-  // The margin applies when starting work. A pairing already in progress
-  // and an active operation can continue under their exact dispatch fence.
+  // The margin applies when starting work. An active operation can
+  // continue under its exact dispatch fence.
   async acquire(operation?:string,mode?:TradeWriterMode){
     const journal=this.options.journal?.();
     if(!journal||!this.options.scope)return false;
     await this.waitReconcile();
     if(!this.current(journal))return false;
-    if(mode!=="take"&&this.fence(operation,mode==="paired"?0:leaseMarginMs))return true;
+    if(mode!=="take"&&this.fence(operation,leaseMarginMs))return true;
     // A short or released idle lease already identifies the fence to claim.
     // Ownership is decided under the coordinator lock. A stale fence or an
     // intervening operation stops this pass, including after a local release.

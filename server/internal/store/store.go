@@ -369,10 +369,27 @@ func participantTrade(ctx context.Context, q rowQuerier, actors []string, id str
 	}
 	var seq *string
 	var at *time.Time
-	trade, err := scanTrade(q.QueryRow(ctx, `SELECT `+columns+`,recent.seq::text,recent.occurred_at FROM arket_v1.trades t`+projection+` LEFT JOIN LATERAL(SELECT seq,occurred_at FROM arket_v1.events WHERE trade_id=t.id AND kind='trade_changed' ORDER BY seq DESC LIMIT 1) recent ON true WHERE id=$1 AND (maker=ANY($2) OR taker=ANY($2))`, id, actors), &seq, &at)
+	// Only the maker can reconstruct this spend. Keep its operator signatures
+	// out of stored trade details, peer responses, listings and summaries.
+	var proof []byte
+	evidence := "NULL::bytea"
+	if !summary {
+		evidence = `CASE WHEN t.maker=ANY($2) AND t.taker IS NOT NULL AND t.details::jsonb->>'makerBondPaired'='true'
+			THEN (SELECT result FROM arket_v1.commands WHERE actor='` + escrowReservationOwner + `'
+			AND command_id='pairing-proof:'||t.id||':'||(t.details::jsonb#>>'{pairingConsent,signature}')) END`
+	}
+	trade, err := scanTrade(q.QueryRow(ctx, `SELECT `+columns+`,recent.seq::text,recent.occurred_at,`+evidence+` FROM arket_v1.trades t`+projection+` LEFT JOIN LATERAL(SELECT seq,occurred_at FROM arket_v1.events WHERE trade_id=t.id AND kind='trade_changed' ORDER BY seq DESC LIMIT 1) recent ON true WHERE id=$1 AND (maker=ANY($2) OR taker=ANY($2))`, id, actors), &seq, &at, &proof)
 	trade.EventSeq = seq
 	if err == nil && !summary {
 		trade, err = participantView(trade, actors)
+		if err == nil && len(proof) > 0 {
+			d, e := market.ReadDetails(trade)
+			if e != nil {
+				return trade, e
+			}
+			d.PairingSignatures = proof
+			market.PutDetails(&trade, d)
+		}
 	}
 	if err == nil && summary {
 		d, e := market.ReadDetails(trade)
