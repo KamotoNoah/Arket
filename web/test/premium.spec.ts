@@ -44,7 +44,10 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
   const id=(await room.getAttribute("data-trade-id"))!,before=await f.trade(id);
   expect(before.principal_sats).toBe(principal);expect(details(before).premiumBps).toBe(Number(premium)*100);
   await page.getByRole("button",{name:"Pause offer",exact:true}).click();await expect(room).toHaveAttribute("data-trade-state","paused");
-  await page.reload();await unlockWallet(page,false);await navigate(page,"Trades");
+  // Explicit navigation during unlock cancels restoration of the saved room.
+  await page.reload();await unlockWallet(page,false);
+  await expect(room).toHaveAttribute("data-trade-id",id);
+  await expect(room).toHaveAttribute("data-trade-state","paused");
   await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
   const saved=page.locator(`[data-owned-offer="${id}"]`);await expect(saved.locator(".offer-fiat")).toHaveText(compact);
   await saved.getByRole("button",{name:"Resume offer",exact:true}).click();await expect(saved.getByRole("button",{name:"Pause offer",exact:true})).toBeVisible();

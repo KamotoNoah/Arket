@@ -4,7 +4,9 @@ import {setImmediate} from "node:timers/promises";
 import {labOfferPolicy} from "../web/src/dev/offer-policy";
 import {labCommand,labFixture,labRate,LAB_TIME,type SceneID} from "../web/src/dev/trade-scenes";
 import {CHAIN} from "../web/src/deployment";
-import type {Trade} from "../web/src/protocol";
+import {hex,type Trade} from "../web/src/protocol";
+import {sellerPairingConsent,sellerPairingFixture} from "../web/test/seller-pairing-fixture";
+import {financialPSBT} from "../web/src/wallet/psbt";
 import {disputeCryptoFixture,paidTradeFixture,paymentCommandFixture,renewEscrowFixture,signDirectFixture,tradeCryptoFixture} from "../web/test/trade-fixture";
 import {readTradeDetails} from "../web/src/trade/lifecycle";
 import {DEFAULT_ECONOMICS,type TradeEconomics} from "../web/src/trade/terms";
@@ -254,6 +256,59 @@ function tradeSession(t:TestContext,trade:Trade,actor?:string){
   if(actor)t.mock.method(wallet,"tradeIdentity",async()=>({actor}));
   return ()=>({status:"unlocked" as const,connected:true,sessionActor:"test-session"});
 }
+
+test("a confirmed sync follows only the same buyer, take and pairing across a missed update",async t=>{
+  const f=await sellerPairingFixture();
+  t.after(f.close);
+  const {data,operation,pairingConsent}=f;
+  const output=financialPSBT(f.released.signedArkTx).getOutput(0);
+  const locks=[{role:"maker_bond",txid:operation,vout:0,value:Number(output.amount),script:hex(output.script!)},data.locks[1]];
+  const paired={...data,pairingConsent,makerBondPaired:true,locks};
+  const pending={...f.trade,event_seq:"21",revision:"6",details:JSON.stringify({...data,pairingConsent,outcome:"pairing"})};
+  const latest={...pending,revision:"7",details:JSON.stringify(paired)};
+  const trade={...pending};
+  const state=tradeSession(t,trade,f.buyerMember.actor);
+  let current=true,stops=0;
+  t.mock.method(wallet,"snapshot",()=>current?state():{...state(),sessionActor:"different"});
+  t.mock.timers.enable({apis:["setTimeout"]});
+  t.mock.method(wallet,"watchMarket",(cursor:string)=>{
+    assert.equal(cursor,"21");
+    return ()=>{stops++;};
+  });
+  const calls:string[]=[];
+  t.mock.method(wallet,"tradeAction",async({trade,action}:Parameters<typeof wallet.tradeAction>[0])=>{
+    assert.equal(action,"sync");calls.push(trade.revision);
+    return {trade};
+  });
+  async function run(next:Trade,changedSession=false){
+    Object.assign(trade,pending);
+    current=true;calls.length=0;
+    const args={id:trade.id};
+    const {bind}=await market("trade.sync",args,state) as {bind:Record<string,string>};
+    assert.deepEqual(calls,[]);
+    const result=market("trade.sync",{...args,...bind,confirm:"true"},state);
+    await setImmediate();
+    t.mock.timers.tick(9999);
+    assert.deepEqual(calls,["6"]);
+    current=!changedSession;
+    Object.assign(trade,next);
+    t.mock.timers.tick(1);
+    return result;
+  }
+  await run(latest);
+  assert.deepEqual(calls,["6","7"]);
+  assert.equal(stops,1);
+  for(const change of [
+    {generation:crypto.randomUUID()},
+    {takerConsent:undefined},
+    {pairingConsent:sellerPairingConsent(f.trade,f.seller,operation)},
+  ]){
+    await assert.rejects(run({...latest,details:JSON.stringify({...paired,...change})}),/Trade changed/);
+    assert.deepEqual(calls,["6"]);
+  }
+  await assert.rejects(run(latest,true),/Trade changed/);
+  assert.deepEqual(calls,["6"]);
+});
 
 test("trade.message distinguishes refusal and delivery from pending 20 seconds after save",async t=>{
   const f=await paidTradeFixture();

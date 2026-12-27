@@ -147,14 +147,16 @@ export async function loadWalletSettings(): Promise<{
 }
 
 // Active routes and their history commit together, including on the first save.
-export async function saveReplicas(relays: string[]) {
+export async function saveReplicas(relays: string[], current=()=>{}) {
   const db=await vaultDatabase();
   try {
+    current();
     return await new Promise<string[]>((resolve,reject)=>{
       const tx=db.transaction("vault","readwrite",{durability:"strict"}),store=tx.objectStore("vault");
       const history=store.get("recoveryLocations");
       let locations:string[];
       history.onsuccess=()=>{
+        try{current();}catch{tx.abort();return;}
         locations=[...new Set<string>([...(history.result??[]),...relays])];
         store.put(locations,"recoveryLocations");
         store.put(relays,"replicas");

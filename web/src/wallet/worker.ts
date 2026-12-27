@@ -26,8 +26,7 @@ import {installVault, loadVault, walletLockName, walletLockWaitMs, decryptPhrase
 import {paymentInstructions} from "./payment-instructions";
 import { loadWalletSettings, saveWalletFlag,deviceScope,offerPresets,automaticSaleFunding,tradeUpdateRead,cachedTrades,cachedActivity,walletSnapshotWriter } from "./storage";
 import { recoveryDigest, type RecoveryReplicas, validateReplicas, decodeRecovery } from "./recovery";
-import { RecoveryReaders } from "./recovery-readers";
-import { RecoveryOutbox } from "./recovery-outbox";
+import { RecoveryLocations } from "./recovery-locations";
 import { exitDuration } from "./exit-timing";
 import {
   queueRecovery,
@@ -37,6 +36,7 @@ import {
   recoveryRecord,
   recoveryRecordKeys,
   recoveryOutput,
+  type SavedRecord,
   recordedTimingSpans
 } from "./recovery-store";
 import { ed25519 } from "@noble/curves/ed25519.js";
@@ -101,28 +101,27 @@ let instructions:ReturnType<typeof paymentInstructions>|undefined;
 let creationPhrase:string|undefined;
 let writer: WriterSession | undefined;
 let device:Uint8Array|undefined;
-let recoveryReaders: RecoveryReaders | undefined;
-let financialJournal: FinancialJournal | undefined;
-let outbox: RecoveryOutbox | undefined;
+let recovery: RecoveryLocations | undefined;
 let retention: ReturnType<typeof tradeRetention> | undefined;
 function retentionFor(owner:WalletKeys){
   return retention??=tradeRetention({
-    capture:()=>{const journal=financialJournal;return ()=>keys===owner&&financialJournal===journal;},
+    capture:()=>{const journal=recovery?.journal;return ()=>keys===owner&&recovery?.journal===journal;},
     actor:trade=>tradeActor(owner,trade.id),
     retainContext:(trade,guard)=>retainTradeContext(trade,owner,guard),
     claim:trade=>trades().account(trade),
     recover:trade=>trades().recoverRecipient(trade),
-    wake:()=>outbox?.wake(),
-    retry:()=>outbox?.retry(),
+    wake:()=>recovery?.outbox?.wake(),
+    retry:()=>recovery?.outbox?.retry(),
   });
 }
 function observeTrade(trade:Trade,parsed?:TradeDetails){
-  if(keys&&financialJournal)return retentionFor(keys).observe(trade,parsed);
+  if(keys&&recovery)return retentionFor(keys).observe(trade,parsed);
 }
 function createOutbox(owner:WalletKeys,journal:FinancialJournal,backups:RecoveryReplicas){
   const receiver=receiving;
-  return retentionFor(owner).createOutbox(owner.accountID,backups,{
-    current:()=>keys===owner&&financialJournal===journal,
+  if(state.relays!==backups.relays)state={...state,relays:backups.relays};
+  const box=retentionFor(owner).createOutbox(owner.accountID,backups,{
+    current:():boolean=>keys===owner&&recovery?.outbox===box,
     changed:acknowledged=>{
       if(acknowledged.some(saved=>!saved.entity.startsWith("rfq:"))){
         void journal.replicationChanged(acknowledged);
@@ -134,13 +133,12 @@ function createOutbox(owner:WalletKeys,journal:FinancialJournal,backups:Recovery
     },
     flushBackups:async()=>{await receiver?.flushBackups();},
     status:status=>{
-      if(recoveryReaders?.active!==backups)return;
       state={...state,backupSync:status};self.postMessage({state});
     },
   });
+  return box;
 }
 let exitCollector: ExitCollector | undefined;
-let stopWatch: (() => void) | undefined;
 let observer: Uint8Array | undefined;
 let connection: Awaited<ReturnType<typeof connectArk>> | undefined;
 // A lock owns the SDK wallet even while its pending reads are in flight.
@@ -186,7 +184,7 @@ function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
     enqueue:work=>{void admission.enqueue(work);},
     role:trade=>roleOf(trade,tradeActor(owner,trade.id)),
     pendingInstructions:id=>!!instructions?.get(id),
-    pendingPairing:(trade,actor)=>!!state.financialRecovery?.unresolved&&!!pendingMakerPairing(financialJournal,trade,actor),
+    pendingPairing:(trade,actor)=>!!state.financialRecovery?.unresolved&&!!pendingMakerPairing(recovery?.journal,trade,actor),
     checkRenewal:async(id,generation)=>{
       if(!connection)await handle({method:"connect"});
       if(busy())throw new FinancialBusy("Waiting for the current wallet operation.");
@@ -238,7 +236,7 @@ async function checkWithdrawal(id?:string){
 let observation:ReturnType<typeof observeWallet>|undefined;
 function activityChanged(){state={...state,activityRevision:(state.activityRevision??0)+1};}
 async function readActivity(request:ActivityRequest):Promise<WalletReply>{
-  const active=observation,journal=financialJournal,owner=keys;
+  const active=observation,journal=recovery?.journal,owner=keys;
   if(!owner||owner.accountID!==request.account)throw new Error("Wallet session changed.");
   const current=()=>{if(keys!==owner)throw new Error("Wallet session changed.");};
   if(request.local){
@@ -251,7 +249,7 @@ async function readActivity(request:ActivityRequest):Promise<WalletReply>{
     current();return {activity:{items:rows,updates:[],removed:[]}};
   }
   if(!active)throw new Error("Connect your wallet to load its activity.");
-  await journal?.loadHistory(()=>active===observation&&journal===financialJournal);
+  await journal?.loadHistory(()=>active===observation&&journal===recovery?.journal);
   const page=await active.read(request);
   if(active!==observation)throw new Error("Wallet session changed.");
   if(!request.before)void cachedActivity(owner,page.items,current).catch(()=>{});
@@ -313,13 +311,13 @@ function standingFor():StandingOwner{
   return standing;
 }
 function trades(){
-  const replicas = recoveryReaders?.active;
+  const outbox = recovery?.outbox;
   if(!keys||!connection)throw new TradeValidationError("Connect your wallet before opening this trade.");
-  if(!financialJournal)throw new TradeValidationError("The trade journal is unavailable.");
-  if(!replicas||!outbox)throw new TradeValidationError("Trade backups are unavailable. Check Backup & recovery before continuing.");
+  if(!recovery)throw new TradeValidationError("The trade journal is unavailable.");
+  if(!outbox)throw new TradeValidationError("Trade backups are unavailable. Check Backup & recovery before continuing.");
   if(trading)return trading;
-  const owner=keys,active=connection,journal=financialJournal,backups=replicas,writerOwner=writer!;
-  const current=()=>keys===owner&&connection===active&&financialJournal===journal&&recoveryReaders?.active===backups&&writer===writerOwner;
+  const owner=keys,active=connection,journal=recovery.journal,writerOwner=writer!;
+  const current=()=>keys===owner&&connection===active&&recovery?.outbox===outbox&&writer===writerOwner;
   const standing=standingFor();
   const publishStanding=async()=>{
     if(!current())return;
@@ -456,7 +454,6 @@ async function adopt(phrase: string) {
     diagnosticStage("session.adopt.lock",at);at=performance.now();
     notices?.close();notices=undefined;
     keys = next;
-    recoveryReaders = new RecoveryReaders(next.recovery);
     const scope=await deviceScope(next.accountID);changed();
     device=deviceKey(next,scope);
     const owned=new WriterSession(next,{device,publish:view=>{
@@ -469,7 +466,7 @@ async function adopt(phrase: string) {
       // The preparation belongs to the shared provider, not a displayed swap
       // phase. SDK funding must not inherit a concurrent trade's context.
       busy:()=>admission.ordinaryBitcoinBusy()||!!withdrawals?.running||!!connection?.batchActive()||!!connection?.preparing,
-      refresh:()=>observation?.refresh(),wakeOutbox:()=>outbox?.wake(),
+      refresh:()=>observation?.refresh(),wakeOutbox:()=>recovery?.outbox?.wake(),
       settled:wakeTradeSync,
       activityChanged:id=>observation?.invalidateHistory("lightning",id)??false,
     });
@@ -493,11 +490,10 @@ async function adopt(phrase: string) {
     if(savedNetwork?.origin===self.location.origin&&savedNetwork.config?.arkURL&&savedNetwork.config.signer)
       useCachedWalletNetwork(savedNetwork.config,()=>keys===next,()=>{if(keys===next)void refreshConfigurationView(next);});
     const saved=settings.walletSnapshot?.accountID===next.accountID?settings.walletSnapshot:undefined;
-    const relays = settings.replicas === undefined ? walletNetwork.recoveryRelays : settings.replicas;
-    if(relays!==undefined)recoveryReaders.ensure(relays);
     const journal=new FinancialJournal(next.accountID,next.recovery,recovered,
-      ()=>{if(financialJournal===journal)publishFinancialRecovery();},reservations);
-    financialJournal=journal;
+      ()=>{if(recovery?.journal===journal)publishFinancialRecovery();},reservations);
+    recovery=new RecoveryLocations(next.recovery,journal,settings.replicas,()=>walletNetwork.recoveryRelays,
+      (journal,reader)=>createOutbox(next,journal,reader));
     diagnosticStage("session.adopt.records",at);diagnosticStage("session.adopt",started);
     observer = crypto.getRandomValues(new Uint8Array(32));
     state = {
@@ -506,7 +502,7 @@ async function adopt(phrase: string) {
       sessionActor: hex(ed25519.getPublicKey(observer)),
       recoveryPublicKey: next.recoveryPublicKey,
       connected: false,
-      relays,
+      relays: recovery.active?.relays,
       recoveryLocations: settings.recoveryLocations,
       receivingEnabled: settings.receivingEnabled,
       delegationEnabled: settings.delegationEnabled,
@@ -537,14 +533,12 @@ async function finishOpening(phrase:string,vault:VaultEnvelope,ticket?:string):P
   return {state,reload};
 }
 // Configuration flags also arrive from its background refresh.
-function applyNetworkFlags(){
-  if(!keys)return;
-  state = { ...state, setupAvailable: !!walletNetwork.recoveryRelays,boardingEnabled:walletNetwork.boardingEnabled,lightningEnabled:walletNetwork.lightningEnabled,
-    bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance,...(recoveryReaders?.active||!walletNetwork.recoveryRelays?{}:{relays:validateReplicas(walletNetwork.recoveryRelays)}) };
-  self.postMessage({state});
-}
 function refreshConfigurationView(owner:WalletKeys){
-  applyNetworkFlags();attachReplicas();
+  if(keys!==owner)return;
+  recovery?.attach();
+  state = { ...state, setupAvailable: !!walletNetwork.recoveryRelays,boardingEnabled:walletNetwork.boardingEnabled,lightningEnabled:walletNetwork.lightningEnabled,
+    bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance };
+  self.postMessage({state});
   void refreshStanding(owner);
 }
 // Reputation is independent of opening Ark. Never restore an old state snapshot
@@ -556,18 +550,137 @@ async function refreshStanding(owner:WalletKeys){
   if(keys!==owner||walletNetwork.standingKeys!==issuer||state.standing!==previous)return;
   state={...state,standing:projection};self.postMessage({state});
 }
-function attachReplicas(){
-  // A connect or configuration refresh can finish during an archive check.
-  // Only that check may restart the outbox, once it has chosen the journal.
-  if(!keys||!financialJournal||state.backupSync?.phase==="checking")return;
-  let replicas = recoveryReaders?.active;
-  if (!replicas && walletNetwork.recoveryRelays) {
-    replicas = recoveryReaders!.ensure(walletNetwork.recoveryRelays);
-    financialJournal.invalidateFinalize();
-    state = {...state, relays: replicas.relays};
+async function auditArchive(owner: WalletKeys, locations: RecoveryLocations, requested: string[]) {
+  const relays = validateReplicas(requested);
+  const prior = locations.journal;
+  const current = () => {
+    if (keys !== owner || recovery !== locations) throw new Error("Recovery wallet session changed.");
+  };
+  const pending: {copy:SavedRecord;expected:string}[] = [];
+  let validatingRecords = false;
+  try {
+    state = {...state,recoveryVerified:false};
+    await locations.audit(relays, async (reader, original) => {
+      state = { ...state, recoveryIssue: undefined,
+        backupSync: {phase:"checking",batch:0,destinations:relays.map(url=>({url,copied:0}))} };
+      self.postMessage({state});
+      // Closing waits only for a local commit. Abandon any outstanding graph read.
+      await exitCollector?.close();
+      current();
+      exitCollector = undefined;
+      trading?.close();stopStandingRetry();trading=undefined;
+      standing=undefined;standingAccount="";standingIssuer="";
+      const local = await localRecovery(owner.accountID);
+      current();
+      const destination = await onchainAddress(owner.bitcoin);
+      current();
+      const members = new Map<string, TradeMember>();
+      let operations: ReturnType<typeof financialOperations> | undefined;
+      const heads = await reader.restore(local.flatMap(row=>[row.event,...row.parts??[]]), async records => {
+        current();
+        validatingRecords = true;
+        validateBitcoinRecords(records,destination);
+        for (const {record} of records.values()) if (record.payload.kind === "trade") {
+          const member = record.payload.member as TradeMember;
+          if (member.actor !== tradeActor(owner,member.id)) throw new RecoveryFailure("invalid");
+          members.set(member.id,member);
+        }
+        operations = financialOperations(records);
+        let lightning: typeof import("./lightning") | undefined;
+        for (const [entity,{record}] of records) if (entity.startsWith("rfq:")) {
+          const swap = record.payload as unknown as import("@arkade-os/swap").CorridorSwapRecord;
+          if (entity !== `rfq:${swap.id}`) throw new RecoveryFailure("invalid");
+          if (!lightning) {
+            validatingRecords = false;
+            lightning = await import("./lightning");
+            current();
+            validatingRecords = true;
+          }
+          lightning.lightningExitTerms(swap);
+        }
+        if (members.size && !connection) {
+          validatingRecords = false;
+          await handle({method:"connect"});
+          current();
+          validatingRecords = true;
+        }
+        const exits = await validateExitRecords(records,destination,binding=>{current();return escrowPublicKey(binding);},
+          new EsploraProvider(walletNetwork.bitcoinURL));
+        for (const material of exits) if (material.claim) {
+          const policy = await lightning?.lightningExitPolicy(material,records,owner.bitcoin);
+          if (policy?.kind !== "claim") throw new RecoveryFailure("invalid");
+        }
+        current();
+        validatingRecords = false;
+      }, original);
+      current();
+      if (!operations) throw new RecoveryFailure("invalid");
+      const reservations = await prior.reservations.withArchive(heads.values());
+      current();
+      for (const operation of operations) {
+        const submit = operation.stages.get("submit");
+        if (submit?.stage !== "submit") continue;
+        const member = submit.funding?.member ?? submit.payment?.member;
+        if (member) members.set(member.id,member);
+      }
+      if (members.size && !connection) await handle({method:"connect"});
+      for (const member of members.values()) {
+        current();
+        await installTradeMember(connection!.wallet,owner,member);
+        current();
+        await writeMember(member);
+      }
+      // Observations can advance during a relay read. Leave settled heads
+      // alone and compare every changed head with the original local ID.
+      const snapshot = new Map(local.map(row=>[row.entity,row]));
+      for (const [entity,{event,record,parts}] of heads) {
+        const previous = snapshot.get(entity);
+        const digest = recoveryDigest(record.payload),output = recoveryOutput(record.payload);
+        if (previous?.event.id===event.id && !previous.pending && !parts && !previous.parts &&
+            previous.digest===digest && previous.output===output) continue;
+        const copy:SavedRecord = {entity,event,parts,digest,output,pending:0};
+        // The proposed relays cannot settle work owed to the original
+        // outbox until the settings transaction commits.
+        if (previous?.pending && reader!==locations.active) pending.push({copy,expected:previous.event.id});
+        else await saveRecovery(owner.accountID,copy,current,previous?.event.id??null);
+      }
+      const journal = new FinancialJournal(owner.accountID,owner.recovery,operations,
+        ()=>{if(recovery?.journal===journal)publishFinancialRecovery();},reservations);
+      return {journal,heads};
+    }, async (saved,heads) => {
+      state = {...state,...saved,lightningSend:undefined};
+      for (const {copy,expected} of pending) await saveRecovery(owner.accountID,copy,current,expected);
+      current();
+      await receiving!.restore(heads);
+    }, () => {
+      // Unknown hints invalidate continuity once, without downloading history.
+      if (!state.recoveryVerified) return;
+      locations.journal.invalidateFinalize();
+      state = {...state,recoveryVerified:false};
+      self.postMessage({state});
+    });
+    current();
+    // Only coordinator catch-up establishes reservation admission.
+    state = {...state,recoveryVerified:true,recoveryRevision:(state.recoveryRevision??0)+1,backupSync:undefined};
+    receiving?.receivingHint();
+    refreshFinancialRecovery();
+    void writer!.status().catch(()=>{});
+    collectExits();
+  } catch (error) {
+    current();
+    const failure = error instanceof RecoveryFailure ? error : new RecoveryFailure(validatingRecords?"invalid":"check_failed");
+    state = {...state,recoveryVerified:false,recoveryIssue:failure.issue,backupSync:undefined};
+    throw failure;
+  } finally {
+    // A committed journal can change exclusions without an SDK contract
+    // event, even when Lightning could not finish restoring its records.
+    if (recovery === locations && locations.journal !== prior) {
+      publishFinancialRecovery();
+      void observation?.refresh().catch(()=>{});
+    }
   }
-  if(!outbox&&replicas){outbox=createOutbox(keys,financialJournal,replicas);outbox.wake();}
 }
+
 async function retainTradeContext(trade: Trade, owner: WalletKeys, guard: () => void) {
   // The coordinator can restore a ruled trade before this device has imported
   // its backup chain. Extend the archived head instead of creating a second root.
@@ -576,7 +689,7 @@ async function retainTradeContext(trade: Trade, owner: WalletKeys, guard: () => 
   const entity=`trade-context:${trade.id}`;
   if(!state.recoveryVerified && !await recoveryRecord(owner.accountID,entity)){
     guard();
-    const reader=recoveryReaders?.active;
+    const reader=recovery?.active;
     if(!reader)throw new RecoveryFailure({kind:"unavailable",reason:"no-reader"});
     const head=await reader.readHead(entity);
     guard();
@@ -597,7 +710,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
   active = await connectArk(
     owner.bitcoin,
     owner.accountID,
-    () => (current() ? financialJournal : undefined),
+    () => (current() ? recovery?.journal : undefined),
     {current,reservationsKnown:()=>!state.marketRecoveryRequired,
       maintenanceAllowed:reviewedWithdrawal=>current()&&!admission.ordinaryBitcoinBusy()&&(reviewedWithdrawal||!withdrawals?.running)&&!state.ordinaryCheckNeeded,
       receiving:()=>current()&&!!state.receivingEnabled,
@@ -664,7 +777,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
         collectExits();receiving?.receivingHint();self.postMessage({state});
       });
     const cacheSnapshot=walletSnapshotWriter(guard);
-    const observed=observeWallet(active.wallet,owner.accountID,()=>({operations:financialJournal?.operations.values()??[]}),
+    const observed=observeWallet(active.wallet,owner.accountID,()=>({operations:recovery?.journal.operations.values()??[]}),
       ({coins:_,...snapshot})=>{
         if(observation!==observed)return;
         if(!firstSnapshot){firstSnapshot=true;diagnosticStage("session.firstSnapshot",connectStarted);}
@@ -684,7 +797,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
         collectExits();refreshFinancialRecovery();receiving?.receivingHint();
       },()=>{
         if(observation!==observed)return;
-        financialJournal?.invalidateFinalize();state={...state,connected:false};self.postMessage({state});
+        recovery?.journal.invalidateFinalize();state={...state,connected:false};self.postMessage({state});
       },owned=>{
         if(observation!==observed)return;
         if(!owned){activityChanged();self.postMessage({state});}
@@ -707,15 +820,15 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
     throw error;
   }
   void active.registerOfflineRenewal().then(()=>{if(current())void observation?.refresh().catch(()=>{});}).catch(()=>{});
-  attachReplicas();
-  outbox?.wake();
+  if(recovery?.outbox)recovery.outbox.wake();
+  else recovery?.attach();
   publishFinancialRecovery();
   if(state.totalSats===undefined)void localArkSnapshot(active.wallet).then(({coins:_,...snapshot})=>{
     if(firstSnapshot||!current())return;
     activityChanged();state={...state,...snapshot};self.postMessage({state});
   }).catch(()=>{});
   diagnosticStage("session.connect",connectStarted);
-  if(financialJournal&&recoveryReaders?.active&&outbox&&!state.marketRecoveryRequired)
+  if(recovery?.outbox&&!state.marketRecoveryRequired)
     trades().recoverTakes();
 }
 
@@ -749,14 +862,9 @@ function discardKeys(yieldWriter=false) {
   keys?.recovery.fill(0);
   keys?.coordination.fill(0);
   keys = undefined;
-  financialJournal = undefined;
   trading=undefined;
   standing=undefined;standingAccount="";standingIssuer="";
-  outbox?.close();
-  outbox = undefined;
-  stopWatch?.();
-  stopWatch = undefined;
-  recoveryReaders?.close();recoveryReaders=undefined;closeCoordinator();reportTorRoute?.(false);
+  recovery?.close();recovery=undefined;closeCoordinator();reportTorRoute?.(false);
   creationPhrase=undefined;
   writer = undefined;
   const unlockWriter=release;release=undefined;
@@ -765,10 +873,10 @@ function discardKeys(yieldWriter=false) {
   state = { status: "locked", connected: false };
 }
 function publishFinancialRecovery() {
-  if (!financialJournal) return;
+  if (!recovery) return;
   activityChanged();
   state={...state,timings:{...timings}};
-  const financial = financialJournal.operations;
+  const financial = recovery.journal.operations;
   const summary:NonNullable<WalletState["financialRecovery"]>={unresolved:0,exitTargets:0,backupPending:0,observed:0};
   for(const operation of financial.values()){
     if(operation.status==="uncertain"){
@@ -803,7 +911,7 @@ async function grantTrade(id:string,owner:NonNullable<typeof keys>,session:strin
  await channel.grant(actor,nonce=>signTrade(sessionActorBytes(nonce,session,actor),owner,id),guard);guard();return actor;
 }
 function refreshFinancialRecovery() {
-  const journal = financialJournal;
+  const journal = recovery?.journal;
   if (!journal) return;
   // Hints join one bounded pass. Balance/UI publication never awaits this work.
   void journal.reconcile(observeArkFinalization);
@@ -821,10 +929,10 @@ async function escrowPublicKey(binding:EscrowBinding) {
   finally { child.fill(0); }
 }
 function collectExits() {
-  if (!keys || !connection || !canCollectExits() || !outbox) return;
+  if (!keys || !connection || !canCollectExits() || !recovery?.outbox) return;
   if (!exitCollector) {
     const active = connection;
-    const collector = new ExitCollector(active.wallet, keys.accountID, keys.recovery, outbox,
+    const collector = new ExitCollector(active.wallet, keys.accountID, keys.recovery, recovery.outbox,
       () => !admission.foregroundBusy(),
       () => connection === active && canCollectExits(),
       exitRecovery => {
@@ -836,7 +944,7 @@ function collectExits() {
   }
   const escrow:import("./contracts").EscrowExitRequest[]=[];
   const consumed=new Set<string>();
-  for(const operation of financialJournal?.operations.values()??[]){
+  for(const operation of recovery.journal.operations.values()){
     if(operation.status!=="observed")continue;
     const submit=operation.stages.get("submit");
     if(submit?.stage!=="submit"||submit.protocol!=="arket.market.v1")continue;
@@ -859,7 +967,7 @@ const admission=commandAdmission({
 });
 async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeStart"|"tradeAction"|"tradeChat"|"tradeEvidence"|"escrowRenewal"}>):Promise<WalletReply>{
   if(!keys)throw new Error("Unlock your wallet before opening this trade.");
-  if(!financialJournal)throw new TradeValidationError("The trade journal is unavailable.");
+  if(!recovery)throw new TradeValidationError("The trade journal is unavailable.");
   if(!connection)await handle({method:"connect"});
   const owner=keys;
   if(!owner)throw new TradeValidationError("Wallet session changed.");
@@ -1055,7 +1163,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     const current=()=>requireUnlockedSession(owner,session);
     const members=await allMarket<TradeMember>("members");
     current();
-    const pendingTradeIDs=[...financialJournal?.operations.values()??[]].flatMap(op=>{
+    const pendingTradeIDs=[...recovery?.journal.operations.values()??[]].flatMap(op=>{
       const submit=op.stages.get("submit");
       const member=submit?.stage==="submit"?(submit.funding?.member??submit.payment?.member):undefined;
       return op.status==="uncertain"&&member?.protocol==="arket.market.v1"?[member.id]:[];
@@ -1079,19 +1187,19 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       if(review||!needsTradeDetails(saved))continue;
       if(takeID)pendingTakes.push(takeID);
       pendingTradeIDs.push(id);
-      if(command.action==="chat"&&connection&&financialJournal&&recoveryReaders?.active&&outbox)
+      if(command.action==="chat"&&connection&&recovery?.outbox)
         trades().resumeChat(saved);
       const hint=availabilityHint(saved);
       if(hint)pendingAvailability.push(hint);
     }
-    if(keys===owner&&connection&&financialJournal&&recoveryReaders?.active&&outbox&&!state.marketRecoveryRequired)
+    if(keys===owner&&connection&&recovery?.outbox&&!state.marketRecoveryRequired)
       trades().recoverTakes(pendingTakes);
     await projection;
     current();
     return {tradeIDs:own.map(m=>m.id),pendingTradeIDs:[...new Set(pendingTradeIDs)],pendingAvailability};
   }
   if(command.method==="bitcoinDispute")return admission.runBitcoinExit(command,async abort=>{
-    const owner=keys,session=state.sessionActor,reader=recoveryReaders?.active;
+    const owner=keys,session=state.sessionActor,reader=recovery?.active;
     if(!walletNetwork.bitcoinDisputesAcceptance||!owner||!reader||!session)throw new Error("Connect a recovery wallet to a coordinator that supports unilateral exit.");
     const onStage=(exitStage:string)=>display?.({exitStage});
     onStage("Checking the latest ruling…");
@@ -1103,7 +1211,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       if(!active||connection!==active)throw new Error("Wallet session changed.");
     };
     guard();
-    const commands=tradeCommands(owner,session,{guard,access:coordinator,journal:financialJournal}),member=await readMarket<TradeMember>("members",command.trade.id);guard();
+    const commands=tradeCommands(owner,session,{guard,access:coordinator,journal:recovery?.journal}),member=await readMarket<TradeMember>("members",command.trade.id);guard();
     const reviewed=details(command.trade);
     if(!member||member.actor!==tradeActor(owner,command.trade.id)||member.generation!==reviewed.generation)throw new Error("Financial restore this trade's exact wallet membership first.");
     let trade=command.trade;
@@ -1121,7 +1229,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       if(existing?.event.id===head.event.id)continue;
       // A readable copy authenticates bytes, not all-replica retention. Keep
       // background retries and never rewrite an unchanged local head/ACK.
-      await saveRecovery(owner.accountID,{entity,event:head.event,parts:head.parts,digest:recoveryDigest(head.record.payload),pending:1,background:1},guard);guard();outbox?.wake();
+      await saveRecovery(owner.accountID,{entity,event:head.event,parts:head.parts,digest:recoveryDigest(head.record.payload),pending:1,background:1},guard);guard();recovery?.outbox?.wake();
     }
     const id=(await recoveryRecordKeys(owner.accountID,`bitcoin-outcome:${trade.id}:`))[0]?.split(":").at(-1);guard();
     const {bitcoinRecoveryProvider} = await import("./bitcoin-recovery");
@@ -1234,9 +1342,9 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
   }
   if(command.method==="restoreReservations"){
     if(!state.marketRecoveryRequired)return {state};
-    const owner=keys,journal=financialJournal,coordinator=writer;
+    const owner=keys,journal=recovery?.journal,coordinator=writer;
     if(!journal||!coordinator)throw new Error("Financial reservation recovery needs its original platform.");
-    const current=()=>keys===owner&&financialJournal===journal&&writer===coordinator;
+    const current=()=>keys===owner&&recovery?.journal===journal&&writer===coordinator;
     const guard=()=>{if(!current())throw new Error("Wallet session changed.");};
     const recoveryAt=performance.now();
     try{
@@ -1270,7 +1378,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     receiving?.receivingHint();
     startWalletMaintenance();
     publishFinancialRecovery();refreshFinancialRecovery();void observation?.refresh().catch(()=>{});
-    if(connection&&recoveryReaders?.active&&outbox){
+    if(connection&&recovery?.outbox){
       const recovered=trades();
       recovered.recoverTakes();
       void recovered.retryReputation().catch(()=>{});
@@ -1283,7 +1391,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     }
   }
   if(command.method==="send") {
-    if(!financialJournal)throw new Error("Wallet records are unavailable. Reopen your wallet.");
+    if(!recovery)throw new Error("Wallet records are unavailable. Reopen your wallet.");
     if(!connection) await handle({method:"connect"});
     const active=connection!,owner=keys;
     const sameSession=()=>connection===active&&keys===owner;
@@ -1309,7 +1417,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     return {state};
   }
   if (command.method === "prepareTradeExit") {
-    if (!recoveryReaders?.active || !outbox)
+    if (!recovery?.outbox)
       throw new Error("Open this wallet before saving its exit material.");
     const request=command.request,binding=request?.binding;
     if(!binding || JSON.stringify(request).length>4000 || !knownSigner(binding.keys?.operator,walletNetwork.signer.slice(2)))
@@ -1319,7 +1427,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     try { await saveEscrowExit(async()=>{
       if(!connection) await handle({method:"connect"});
       return connection!.wallet;
-    },keys.accountID,keys.recovery,request,owner,destination,outbox,canCollectExits); }
+    },keys.accountID,keys.recovery,request,owner,destination,recovery.outbox,canCollectExits); }
     catch(error) {
       if(error instanceof Error && /^(Recovery exit|Writer coordination)/.test(error.message)) throw error;
       throw new Error("Recovery exit backup did not finish. Retry these exact terms to finish saving both replicas.");
@@ -1354,7 +1462,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
   }
   if(command.method==="exportExits"){
     const owner = keys;
-    const {reader, release} = recoveryReaders!.borrow(command.relays);
+    const {reader, release} = recovery!.borrow(command.relays);
     const {exitPackages} = await exitArchive(owner, reader).finally(release);
     if(!exitPackages.length)throw new Error("No unilateral exit records have been saved yet.");
     // Compress the unchanged portable JSON here, keeping large stringify and
@@ -1367,7 +1475,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     return {exitExport};
   }
   if(command.method==="bitcoinRecovery")return admission.runBitcoinExit(command,async (abort,detach)=>{
-    const owner = keys!, readers = recoveryReaders!, session=state.sessionActor;
+    const owner = keys!, readers = recovery!, session=state.sessionActor;
     const activity=(exitStage:string)=>display?.({exitStage});
     const requireCurrent = () => {
       abort.signal.throwIfAborted();
@@ -1522,7 +1630,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
         if(await sdkPending(sdkWalletRepository(account)))throw new FinancialPending("A pending SDK payment may still spend these inputs. Check its provider outcome before starting a unilateral exit.");
         requireCurrent();
         await checkExitConflict();
-        for(const operation of financialJournal?.operations.values()??[])if(operation.status==="uncertain"){
+        for(const operation of recovery?.journal.operations.values()??[])if(operation.status==="uncertain"){
           const submit=operation.stages.get("submit");
           if(material.kind==="exit"&&submit?.stage==="submit"&&parseSubmit(submit.request).inputs.some(input=>targets.has(`${input.txid}:${input.vout}`)))throw new Error("An Ark payment is pending for these funds. Check that payment before continuing.");
         }
@@ -1604,174 +1712,11 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     }
   }
   if (command.method === "recovery") {
-    // Full restore is used by account opening and explicit Settings recovery.
-    // Live record writes never download the archive or use a mutable relay head
-    // as proof of exclusive ownership.
-
-    const owner = keys, readers = recoveryReaders!;
-    const requireCurrent = () => {
-      if (keys !== owner) throw new Error("Recovery wallet session changed.");
-    };
-    financialJournal?.invalidateFinalize();
-    state={...state,recoveryVerified:false};
-    // Financial phases already underway finish before the audit snapshot;
-    // graph reads are abandoned by their authority predicate, not awaited.
-    await financialJournal?.run(async()=>{});
-    const relays = validateReplicas(command.relays);
-    const {replicas:original}=await loadWalletSettings();
-    requireCurrent();
-    await exitCollector?.close();
-    requireCurrent();
-    exitCollector = undefined;
-    outbox?.close();
-    outbox=undefined;
-    stopWatch?.();
-    // Keep authenticated local input exclusions while the candidate archive is
-    // checked. A failed optional audit must neither free those inputs nor
-    // disconnect otherwise eligible ordinary SDK payments.
-    trading?.close();stopStandingRetry();trading=undefined;
-    standing=undefined;standingAccount="";standingIssuer="";
-    state = { ...state, recoveryVerified: false, recoveryIssue:undefined,
-      backupSync:{phase:"checking",batch:0,destinations:relays.map(url=>({url,copied:0}))} };
-    self.postMessage({ state });
-    const {reader: candidate, release} = readers.borrow(relays);
-    let validatingRecords=false;
-    try {
-      const replacing = original && !candidate.matches(original);
-      const local = await localRecovery(owner.accountID);
-      const destination=await onchainAddress(owner.bitcoin);
-      const heads = await candidate.restore(
-        local.flatMap(record=>[record.event,...record.parts??[]]),
-        async (records) => {
-          requireCurrent();
-          validatingRecords=true;
-          validateBitcoinRecords(records,destination);
-          for(const {record}of records.values())if(record.payload.kind==="trade"){
-            const member=record.payload.member as TradeMember;
-            if(member.actor!==tradeActor(owner,member.id))throw new RecoveryFailure("invalid");
-          }
-          financialOperations(records);
-          let lightning:typeof import("./lightning")|undefined;
-          for(const [entity,{record}]of records)if(entity.startsWith("rfq:")){
-            const swap=record.payload as unknown as import("@arkade-os/swap").CorridorSwapRecord;
-            if(entity!==`rfq:${swap.id}`)throw new Error("Saved Lightning record binding differs.");
-            if(!lightning){
-              validatingRecords=false;
-              lightning=await import("./lightning");
-              requireCurrent();
-              validatingRecords=true;
-            }
-            lightning.lightningExitTerms(swap);
-          }
-          if([...records.values()].some(({record})=>record.payload.kind==="trade")&&!connection){
-            validatingRecords=false;
-            await handle({method:"connect"});
-            validatingRecords=true;
-          }
-          await validateExitRecords(records,destination,escrowPublicKey,new EsploraProvider(walletNetwork.bitcoinURL));
-          for(const material of savedExitMaterials(records))if(material.claim){
-            const policy=await lightning?.lightningExitPolicy(material,records,owner.bitcoin);
-            if(policy?.kind!=="claim")throw new Error("Recovery combined claim is missing its exact Lightning terms.");
-          }
-          validatingRecords=false;
-        },
-        replacing?original:undefined,
-      );
-      requireCurrent();
-      const recoveredFinancial = financialOperations(heads);
-      const current=financialJournal?.reservations??new EscrowReservations(owner.accountID,owner.recovery);
-      const reservations=await current.withArchive(heads.values());
-      requireCurrent();
-      const recoveredMembers=new Map<string,TradeMember>();
-      for(const {record} of heads.values())if(record.payload.kind==="trade"){
-        const member=record.payload.member as TradeMember;
-        if(member.actor!==tradeActor(owner,member.id))throw new Error("Financial trade recovery belongs to another persona.");
-        recoveredMembers.set(member.id,member);
-      }
-      for(const operation of recoveredFinancial){
-        const submit=operation.stages.get("submit");if(submit?.stage!=="submit")continue;
-        const member=submit.funding?.member??submit.payment?.member;if(member)recoveredMembers.set(member.id,member);
-      }
-      requireCurrent();
-      if(recoveredMembers.size&&!connection)await handle({method:"connect"});
-      for(const member of recoveredMembers.values()){
-        requireCurrent();
-        await installTradeMember(connection!.wallet,owner,member);
-        requireCurrent();
-        await writeMember(member);
-      }
-      for (const [entity, { event, record,parts }] of heads) {
-        await saveRecovery(owner.accountID, {
-          entity,
-          event,parts,
-          digest: recoveryDigest(record.payload),
-          pending: 0,
-          output:recoveryOutput(record.payload),
-        });
-      }
-      // Account keys, derivation and operator settings are fixed by the phrase
-      // and app configuration. SDK restore reconstructs them; no replica record
-      // or publication is needed for this reconstructible identity view.
-      requireCurrent();
-      const recoveryLocations=await readers.adopt(candidate);
-      requireCurrent();
-      const journal = new FinancialJournal(
-        owner.accountID,
-        owner.recovery,
-        recoveredFinancial,
-        () => { if (financialJournal === journal) publishFinancialRecovery(); },
-        reservations,
-      );
-      financialJournal = journal;
-      state={...state,lightningSend:undefined};
-      await receiving!.restore(heads);
-      requireCurrent();
-      outbox = createOutbox(owner,journal,candidate);
-      const requireAudit = () => {
-        if (financialJournal !== journal || !state.recoveryVerified) return;
-        // The pool authenticates events and suppresses known IDs/own echoes.
-        // Coalesce unknown remote hints into one authority invalidation; never
-        // download history or install remote spending authority in routine sync.
-        journal.invalidateFinalize();state = { ...state, recoveryVerified: false };
-        self.postMessage({ state });
-      };
-      stopWatch = candidate.watch(requireAudit, requireAudit,()=>journal.invalidateFinalize());
-      requireCurrent();
-      state = {
-        ...state,
-        relays: candidate.relays,
-        recoveryLocations,
-        recoveryIssue:undefined,
-        recoveryVerified: true,
-        recoveryRevision: (state.recoveryRevision ?? 0) + 1,
-      };
-      // Authenticated replicas can lag a coordinator-accepted command. Import
-      // their records, but only coordinator catch-up establishes fresh-account
-      // completeness; a nonempty archive is not an admission checkpoint.
-      receiving?.receivingHint();
-      publishFinancialRecovery();
-      refreshFinancialRecovery();
-      // Input exclusions can change without an SDK contract event. Recompute
-      // the balance through its existing coalesced owner after admission.
-      void observation?.refresh().catch(()=>{});
-      // Show explicit handover for a recovered active intent. Merely auditing
-      // never claims authority, and coordinator failure cannot undo the audit.
-      void writer!.status().catch(()=>{});
-      outbox.wake();
-      collectExits();
-      return { state };
-    } catch (error) {
-      requireCurrent();
-      const failure=error instanceof RecoveryFailure?error:new RecoveryFailure(validatingRecords?"invalid":"check_failed");
-      state = { ...state, recoveryVerified: false, recoveryIssue:failure.issue, backupSync:undefined };
-      attachReplicas();
-      throw failure;
-    } finally {
-      release();
-    }
+    await auditArchive(keys,recovery!,command.relays);
+    return {state};
   }
   if (command.method === "prepareExits") {
-    if (!state.recoveryVerified || !recoveryReaders?.active || !outbox)
+    if (!state.recoveryVerified || !recovery?.outbox)
       throw new Error("Recovery verification is required before saving exit material.");
     if (!canCollectExits())
       throw new FinancialPending("A wallet operation is finishing. Retry when it finishes to collect new exit packages.");
@@ -1779,7 +1724,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     const collector = exitCollector;
     if (!collector) throw new FinancialPending("Recovery package collection is unavailable. Check the wallet connection and try again.");
     await collector.flush();
-    await outbox.flush();
+    await recovery.outbox.flush();
     if (!canCollectExits())
       throw new FinancialPending("A wallet operation is finishing. Retry when it finishes to collect new exit packages.");
     await collector.flush(); // Recount acknowledgement state; unchanged packages do no remote work.
@@ -1804,7 +1749,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     return {state};
   }
   if (command.method === "connect") {
-    financialJournal?.invalidateFinalize(); // Explicit reconnect/refresh replaces continuity evidence.
+    recovery?.journal.invalidateFinalize(); // Explicit reconnect/refresh replaces continuity evidence.
     if (!connection) {
       const pending=opening??=openWallet(keys,writer!);
       try{await pending;}finally{if(opening===pending)opening=undefined;}
@@ -1848,7 +1793,7 @@ self.onmessage = (
   const { id, command } = event.data;
   if(reportTorRoute&&["inspect","create","protect","unlock","restore"].includes(command.method))
     void rawCoordinator(reportTorRoute).catch(()=>reportTorRoute(false));
-  if(command.method==="networkChanged"){financialJournal?.invalidateFinalize();if(globalThis.navigator?.onLine!==false)notices?.wake();return;}
+  if(command.method==="networkChanged"){recovery?.journal.invalidateFinalize();if(globalThis.navigator?.onLine!==false)notices?.wake();return;}
   if(command.method==="marketIdle"){marketIdle=command.idle;return;}
   if(command.method==="receiveView"){receiveViewOpen=command.open&&state.status==="unlocked";return;}
   if (command.method === "retryTorRelay") {
@@ -1859,9 +1804,9 @@ self.onmessage = (
     // Returning to the foreground is a real change of conditions: relay
     // backoff restarts, pending retries dial now and idle sockets are probed.
     if(keys&&state.status==="unlocked"){
-      recoveryReaders?.active?.wake();wakeCoordinator();outbox?.wake();
+      recovery?.active?.wake();wakeCoordinator();recovery?.outbox?.wake();
       tradeQueue?.wake();
-      if(financialJournal?.operations.size)refreshFinancialRecovery();
+      if(recovery?.journal.operations.size)refreshFinancialRecovery();
       receiving?.receivingHint();
     }
     return;
@@ -1946,8 +1891,8 @@ self.onmessage = (
     // Accept unfinished retention independently of connection/financial work.
     // The outbox and standing owner commit it; display receipt is not a commit.
     if(!keys||state.status!=="unlocked"){self.postMessage({id,error:"Unlock your wallet first."});return;}
-    const owner=keys,journal=financialJournal,session=state.sessionActor;
-    const current=()=>{if(keys!==owner||financialJournal!==journal||state.sessionActor!==session)throw new Error("Wallet session changed.");};
+    const owner=keys,journal=recovery?.journal,session=state.sessionActor;
+    const current=()=>{if(keys!==owner||recovery?.journal!==journal||state.sessionActor!==session)throw new Error("Wallet session changed.");};
     void (async()=>{
       if(!command.trade.details){
         if(!journal)throw new Error("Recipient recovery needs its wallet journal.");
@@ -1986,8 +1931,8 @@ self.onmessage = (
     return;
   }
   if(command.method==="retryBackups"){
-    if(!keys||!outbox){self.postMessage({id,error:"Unlock your wallet first."});return;}
-    outbox.wake();self.postMessage({id,result:{}});return;
+    if(!keys||!recovery?.outbox){self.postMessage({id,error:"Unlock your wallet first."});return;}
+    recovery.outbox.wake();self.postMessage({id,result:{}});return;
   }
   if (command.method === "deviceVaultKey") {
     const owner=keys,session=state.sessionActor;
@@ -2202,7 +2147,7 @@ self.onmessage = (
       // Give the new client its reload capsule before replica progress can
       // publish an unlocked snapshot. All subscriptions keep this same owner.
       if(before!=="unlocked"&&result.state?.status==="unlocked"){
-        attachReplicas();
+        recovery?.attach();
       }
       commandStage();
     } catch (error) {

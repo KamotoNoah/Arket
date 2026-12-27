@@ -1,9 +1,18 @@
 import type {Trade} from "../protocol";
-import {escrowRenewalAt,hasPayoutPreparation,needsEscrowRenewal,needsRenewedPayout,readTradeDetails} from "./lifecycle";
+import {escrowRenewalAt,fullySecuredMatch,hasPayoutPreparation,needsEscrowRenewal,needsRenewedPayout,readTradeDetails} from "./lifecycle";
 import type {TradeDetails} from "./model";
 import {closedTrade} from "./view";
 
 type Role = Trade["maker_role"];
+
+// Several revisions stay matched. A paired receipt lets the buyer check
+// both locks for payout approval. It never substitutes for observation.
+export function pairingStep(trade:Trade,d:TradeDetails){
+  if(trade.state!=="matched")return;
+  if(d.outcome==="pairing"&&d.pairingConsent)return "observe";
+  if(!d.makerBondPaired&&d.outcome===undefined)return "pair";
+  if(fullySecuredMatch(trade,d))return "approve";
+}
 
 // The seller executes an agreed payout. Early cancellation has independent
 // return legs and must never be mistaken for the two-party agreement.
@@ -54,13 +63,13 @@ export function followUpFor(trade:Trade,role?:Role){
 
   // Let the coordinator record pairing before the taker checks the output.
   // A newer state or the funding cutoff always wins the race.
-  const retryAt=trade.state==="matched" && role && role!==trade.maker_role &&
-    d?.outcome==="pairing" && d.pairingConsent && d.fundingDeadline
+  const pairing=d&&pairingStep(trade,d);
+  const retryAt=pairing==="observe" && role && role!==trade.maker_role && d?.fundingDeadline
     ? Math.min(Date.now()+2000,d.fundingDeadline*1000) : 0;
 
   // Keep one transition past active work to reconcile its last receipt
   // and remove obsolete timers. A buyer checks receipts during settlement.
   const track=trade.state==="matched" || payout || withdrawal || !!watch || renew || replace;
   const notify=track || trade.state==="adjudicating" || !!d && !!retentionFor(trade,d);
-  return {action,watch,retryAt,track,notify,start:!!action || payout};
+  return {action,watch,retryAt,track,notify,start:!!action || payout,pairing};
 }

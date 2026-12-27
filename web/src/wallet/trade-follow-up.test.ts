@@ -643,6 +643,8 @@ test("a failed trade keeps its backoff while a healthy trade progresses and clos
   }finally{session.close();}
 });
 
+const pairedDetails=JSON.stringify({makerBondPaired:true,locks:[{role:"maker_bond"},{role:"taker_bond"}]});
+
 test("the taker lets the maker finish pairing but takes over promptly on silence or at cutoff",async t=>{
   t.mock.timers.enable({apis:["Date","setTimeout"],now:1000});
   const queue:(()=>Promise<void>)[]=[],checks:string[]=[];
@@ -657,7 +659,7 @@ test("the taker lets the maker finish pairing but takes over promptly on silence
     session.observe({...pairing("maker",60),maker_role:"buyer"});
     await queue.shift()!();
     t.mock.timers.tick(500);
-    session.observe({...trade("confirmed","3"),maker_role:"seller",details:JSON.stringify({makerBondPaired:true})});
+    session.observe({...trade("confirmed","3"),maker_role:"seller",details:pairedDetails});
     await queue.shift()!();
     t.mock.timers.tick(499);assert.equal(queue.length,0);
     t.mock.timers.tick(1);await queue.shift()!();
@@ -674,7 +676,7 @@ test("a confirmed pairing immediately wakes buyer approval during a long observa
   const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),failed:()=>{},
     sync:async value=>{
       checks.push(value.revision);
-      if(value.revision!=="7")throw new PairingObservationPending(value);
+      if(value.revision!=="8")throw new PairingObservationPending(value);
       return value;
     }});
   try{
@@ -684,10 +686,12 @@ test("a confirmed pairing immediately wakes buyer approval during a long observa
     }
     session.observe({...pairing,revision:"6"});
     assert.equal(queue.length,0,"a newer revision alone cannot bypass backoff");
-    session.observe({...pairing,revision:"7",details:JSON.stringify({makerBondPaired:true})});
+    session.observe({...pairing,revision:"7",details:JSON.stringify({makerBondPaired:true,locks:[{role:"maker_bond"}]})});
+    assert.equal(queue.length,0,"the paired flag alone cannot bypass backoff");
+    session.observe({...pairing,revision:"8",details:pairedDetails});
     assert.equal(queue.length,1);
     await queue.shift()!();
-    assert.equal(checks.at(-1),"7");
+    assert.equal(checks.at(-1),"8");
     t.mock.timers.tick(60000);
     assert.equal(queue.length,0);
   }finally{session.close();}

@@ -6,16 +6,21 @@ import {after,test,type TestContext} from "node:test";
 import {setImmediate} from "node:timers/promises";
 import {IndexedDBBatchRegistrationRepository,IndexedDBWalletRepository,Wallet} from "@arkade-os/sdk";
 import {emptyArkBalance} from "../../test/ark-fixture";
+import {relayFixture} from "../../test/relay-fixture";
 import {COORDINATOR,NETWORK,type Trade} from "../protocol";
 import {configureWalletNetwork,walletNetwork} from "./ark";
-import {newPhrase} from "./keys";
-import {RecoveryReplicas} from "./recovery";
+import {deriveKeys,newPhrase} from "./keys";
+import {ReceivingSession} from "./lightning";
+import {RecoveryReplicas,validateReplicas} from "./recovery";
 import {RecoveryOutbox} from "./recovery-outbox";
+import {queueRecovery,recoveryRecord,watchRecoveryRecords} from "./recovery-store";
+import {loadWalletSettings} from "./storage";
+import {WriterSession} from "./writer";
 import {RecoveryFailure,type WalletCommand,type WalletReply} from "./types";
 
 // Send commands through the worker's real message handler, including the
 // independent discovery path that can join a queued connect during startup.
-type Reply={id:string;result?:WalletReply;error?:string};
+type Reply={id:string;result?:WalletReply;state?:WalletReply["state"];error?:string};
 const requests=new Map<string,(reply:Reply)=>void>();
 const location=new URL("http://localhost");
 const previous=Object.getOwnPropertyDescriptor(globalThis,"self");
@@ -94,9 +99,10 @@ async function opening(t:TestContext,hold:"ordinary"|"maintenance"|"subscription
       restore:async()=>{calls.discoveries++;},dispose:async()=>{calls.disposed.push(id);},
     };
   });
-  const restored=await stateAfter({method:"restore",phrase:newPhrase(),password});
+  const phrase=newPhrase();
+  const restored=await stateAfter({method:"restore",phrase,password});
   assert.equal(restored.status,"unlocked");
-  return {calls,entered:entered.promise,release:release.open,reject:()=>{fail=true;release.open();}};
+  return {calls,phrase,entered:entered.promise,release:release.open,reject:()=>{fail=true;release.open();}};
 }
 
 const handoffDispute={method:"bitcoinDispute",action:"handoff",trade:{id:"disputed",details:"{}"} as Trade} as const;
@@ -133,6 +139,116 @@ test("discovery cannot restart the backup outbox while an archive check owns it"
   const failed=await audit;
   assert.match(failed.error!,/too long/);
   assert.equal(wakes.mock.callCount(),1,"resume the original replicas exactly once after failure");
+});
+
+test("locking during replacement closes both readers and a late audit cannot restart backups",async t=>{
+  await exitOpening(t);
+  const entered=gate(),release=gate();
+  t.after(release.open);
+  const closed=t.mock.method(RecoveryReplicas.prototype,"close");
+  const wakes=t.mock.method(RecoveryOutbox.prototype,"wake");
+  t.mock.method(RecoveryReplicas.prototype,"restore",async()=>{
+    entered.open();
+    await release.promise;
+    return new Map();
+  });
+  const audit=send({method:"recovery",relays:[relays[0],"ws://localhost:8103"]});
+  await entered.promise;
+  lock();
+  release.open();
+  const failed=await audit;
+  assert.equal(failed.state?.status,"locked");
+  assert.equal((await loadWalletSettings()).replicas,undefined);
+  assert.equal(closed.mock.callCount(),2);
+  assert.notEqual(closed.mock.calls[0].this,closed.mock.calls[1].this);
+  assert.equal(wakes.mock.callCount(),0);
+});
+
+async function archiveFixture(t:TestContext){
+  const {phrase}=await opening(t,"ordinary");
+  const {accountID,recovery}=deriveKeys(phrase);
+  const [a,b,c]=await Promise.all([relayFixture(),relayFixture(),relayFixture()]);
+  t.after(async()=>{await Promise.all([a.close(),b.close(),c.close()]);});
+  t.mock.method(WriterSession.prototype,"status",async()=>{throw new Error("Coordinator unavailable");});
+  const first=validateReplicas([a.url,b.url]),next=validateReplicas([b.url,c.url]);
+  function copied(entity:string){
+    const done=gate();
+    t.after(watchRecoveryRecords(accountID,row=>{if(row.entity===entity&&!row.pending)done.open();}));
+    return done.promise;
+  }
+  return {accountID,recovery,a,b,c,first,next,copied};
+}
+
+test("an archive read cannot undo a newer trade observation saved while checking the relays",{timeout:15000},async t=>{
+  const {accountID,recovery,c,first,next,copied}=await archiveFixture(t);
+  const entity="trade-context:observed";
+  const save=(revision:string)=>queueRecovery(accountID,recovery,entity,{kind:"trade-context",trade:{id:"observed",revision}});
+  await stateAfter({method:"recovery",relays:first});
+  const initial=copied(entity);
+  const old=await save("1");
+  await initial;
+  const updated=copied(entity);
+  let observed:string|undefined;
+  c.beforeRead=async()=>{
+    c.beforeRead=undefined;
+    observed=(await save("2")).event.id;
+  };
+  const checked=await stateAfter({method:"recovery",relays:next});
+  assert.equal(checked.recoveryVerified,true);
+  assert.ok(observed&&observed!==old.event.id);
+  assert.equal((await recoveryRecord(accountID,entity))?.event.id,observed);
+  await updated;
+  assert.deepEqual(c.writes,[old.event.id,observed]);
+});
+
+for(const failure of ["saving locations","restoring Lightning"] as const)
+test(`a failure while ${failure} keeps the displayed and saved locations aligned with the next backup`,{timeout:15000},async t=>{
+  const {accountID,recovery,a,b,c,first,next,copied}=await archiveFixture(t);
+  const hold=t.mock.method(RecoveryOutbox.prototype,"wake",()=>{});
+  const checked=await stateAfter({method:"recovery",relays:first});
+  assert.equal(checked.recoveryVerified,true);
+  assert.equal(checked.marketRecoveryRequired,true);
+  const pending=await queueRecovery(accountID,recovery,"trade-context:before-audit",{kind:"trade-context"});
+  hold.mock.restore();
+  const committed=failure==="restoring Lightning";
+  let interrupted=false;
+  if(committed){
+    // Opening a receipt starts the same lazy Lightning owner used by restore.
+    await send({method:"lightningDetails",id:"missing"});
+    t.mock.method(ReceivingSession.prototype,"restore",async()=>{
+      interrupted=true;
+      throw new Error("Lightning record unavailable");
+    });
+  }else{
+    const put=IDBObjectStore.prototype.put;
+    t.mock.method(IDBObjectStore.prototype,"put",function(this:IDBObjectStore,value:unknown,key?:IDBValidKey){
+      const request=put.call(this,value,key);
+      if(this.name==="vault"&&key==="replicas"){interrupted=true;this.transaction.abort();}
+      return request;
+    });
+  }
+  const settled=copied(pending.entity);
+  const failed=await send({method:"recovery",relays:next});
+  assert.equal(interrupted,true);
+  assert.equal(failed.state?.recoveryIssue?.kind,"check_failed");
+  assert.equal(failed.state?.recoveryVerified,false);
+  assert.equal(failed.state?.marketRecoveryRequired,true);
+  assert.notEqual(failed.state?.backupSync?.phase,"checking");
+  const saved=await loadWalletSettings();
+  assert.deepEqual(saved.replicas,committed?next:first);
+  assert.deepEqual(saved.recoveryLocations,committed?[...first,next[1]]:first);
+  assert.deepEqual(failed.state?.relays,saved.replicas);
+  assert.deepEqual(failed.state?.recoveryLocations,saved.recoveryLocations);
+  await settled;
+
+  const entity="trade-context:after-audit",finished=copied(entity);
+  const record=await queueRecovery(accountID,recovery,entity,{kind:"trade-context"});
+  await finished;
+  // The proposed locations got the pending row during validation. If saving
+  // failed, the original outbox must still finish that copy as well.
+  assert.deepEqual(a.writes,committed?[]:[pending.event.id,record.event.id]);
+  assert.deepEqual(c.writes,committed?[pending.event.id,record.event.id]:[pending.event.id]);
+  assert.deepEqual([...new Set(b.writes)],[pending.event.id,record.event.id]);
 });
 
 test("only one dispute handoff reaches membership when the SDK wallet is still opening",async t=>{

@@ -1,6 +1,6 @@
 import type {Trade} from "../protocol";
 import {checkpointTrade,details,type TradeDetails} from "../trade/model";
-import {followUpFor,retentionFor,syncOwner} from "../trade/follow-up";
+import {followUpFor,pairingStep,retentionFor,syncOwner} from "../trade/follow-up";
 import {hasPendingPayoutCommand} from "../trade/storage";
 import type {BackupStatus} from "./backup-status";
 import {RecoveryOutbox} from "./recovery-outbox";
@@ -217,8 +217,7 @@ export function tradeFollowUp(options:{
       // Both sides still say "matched" when the paired output arrives.
       // Backoff for an absent output must not delay the buyer's next approval.
       if(!old.failures||old.retryAt===Infinity||old.trade.state!==trade.state||
-        trade.state==="matched"&&old.trade.details&&details(old.trade).outcome==="pairing"&&
-        trade.details&&details(trade).makerBondPaired){
+        follow.pairing==="approve"&&(!old.trade.details||pairingStep(old.trade,details(old.trade))!=="approve")){
         old.retryAt=follow.retryAt;
         old.failures=0;
       }

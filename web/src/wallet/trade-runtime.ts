@@ -25,7 +25,6 @@ import {
   escrowLockHistory, originalDisputeLocks, releaseApproval, renewedReleaseDigest, sameReleaseAfterRenewalApproval, verifyRenewedRelease,
   participant,
   payoutExecutor,
-  payoutPeer,
   payoutTemplate,
   rolloverTemplate,
   roleOf,
@@ -56,7 +55,7 @@ import {
   type TradeMember,
 } from "../trade/model";
 import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameSignedFields,sellerChatRestriction} from "../trade/lifecycle";
-import {followUpFor} from "../trade/follow-up";
+import {followUpFor,pairingStep} from "../trade/follow-up";
 import {psbtString, financialPSBT, parseSubmit} from "./psbt";
 import {read,writeCommand,writeCommandRefusal,type CommandRefusal,writeMember,pendingCommands,commandReceipts,exclusive} from "../trade/storage";
 import {signTrade,tradeActor,tradeChatPublicKey,type WalletKeys} from "./keys";
@@ -1908,7 +1907,8 @@ export function tradeSession(s:Session){
     const role=roleOf(activePlan,member.actor);
     const cap=d.directFunding?.autoPairSellerMaxSats;
     const automaticSale=!securePrincipal&&role==="seller"&&!!cap&&!saleReserveIssue(BigInt(cap),BigInt(trade.principal_sats));
-    if(trade.state==="matched"&&!d.makerBondPaired&&d.outcome===undefined&&
+    const pairing=pairingStep(trade,d);
+    if(pairing==="pair"&&
       ((securePrincipal||automaticSale||d.directFunding?.autoPairBuyer&&role==="buyer")&&!!d.fundingDeadline&&Date.now()<d.fundingDeadline*1000)&&member.actor===trade.maker&&d.locks.some(lock=>lock.role==="taker_bond")&&Object.keys(d.funding??{}).length===0){
       if(automaticSale)verifyTerms(trade);
       requireIdle(activePlan);
@@ -1974,7 +1974,7 @@ export function tradeSession(s:Session){
         }
       }
     }
-    if(trade.state==="matched"&&d.outcome===undefined&&d.locks.length===2&&d.makerBondPaired&&role===payoutPeer(activePlan,d)){
+    if(pairing==="approve"&&role==="buyer"){
       return measured(keys.accountID,trade.id,"buyer authorization",async()=>{
       const preview=buyerPreview?.id===trade.id?buyerPreview:undefined;
       if(preview)buyerPreview=undefined;

@@ -375,6 +375,7 @@ export async function validateExitRecords(records: Map<string, { record: Recover
       (!value.escrow || (value.holder??value.escrow.keys[value.escrow.owner])!==await escrowOwner(value.escrow)))
       throw new Error("Recovery exit is not bound to this wallet and funding generation.");
   }));
+  return exits;
 }
 
 // Finalize itself is the durable escrow package. Do not publish a second copy or

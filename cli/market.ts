@@ -11,6 +11,7 @@ import {captureTradeReview,depositTerms,tradeReviewIsCurrent} from "../web/src/t
 import {depositSats,makerFeeSats} from "../web/src/trade/terms";
 import {closedTrade} from "../web/src/trade/view";
 import {freshPersonaAppearance} from "../web/src/ui/animals/identity.mjs";
+import {syncThroughPairing} from "../web/src/wallet/buyer-sync";
 import {wallet} from "../web/src/wallet/client";
 import type {ChatResult,TradeActionRequest,WalletState} from "../web/src/wallet/types";
 import {draftTerms,room,signing,summary} from "./market-view";
@@ -139,26 +140,6 @@ async function act(command:TradeActionRequest,actor:string,availability?:Availab
   return room(latest,actor,Date.now(),command.action===availability?.action?undefined:availability);
 }
 
-// A one-shot buyer has no open trade room to observe the coordinator's
-// pairing. Finish this approved sync only for the same match and pairing.
-async function syncBuyer(trade:Trade,actor:string,session:string){
-  let next=await perform({trade,action:"sync"});
-  const before=details(trade),pending=details(next);
-  const approved=before.pairingConsent?.signature??pending.pairingConsent?.signature;
-  if(next.state==="matched"&&approved&&pending.outcome==="pairing"){
-    if(trade.event_seq)await listenForTrade(trade.id,trade.event_seq,10,{afterRevision:next.revision});
-    next=await request<Trade>("trade",{id:trade.id});
-  }
-  const after=details(next);
-  if(wallet.snapshot().sessionActor!==session||next.id!==trade.id||roleOf(next,actor)!=="buyer"||
-     after.generation!==before.generation||after.takerConsent?.signature!==before.takerConsent?.signature||
-     (approved&&approved!==after.pairingConsent?.signature))throw new Error("Trade changed. Review it again.");
-  verifyTradeConsent(next);
-  if(approved&&next.state==="matched"&&after.makerBondPaired&&!after.outcome)
-    next=await perform({trade:next,action:"sync"});
-  return room(next,actor,Date.now());
-}
-
 async function caseChat(trade:Trade,after?:string,text?:string){
   const page=await wallet.caseChat(trade,after,text?{id:crypto.randomUUID(),text}:undefined);
   return {id:trade.id,...page,cursor:page.messages.at(-1)?.id??after,actions:page.closed?[]:["trade.reply"]};
@@ -210,8 +191,17 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
       action==="sync"?"Resume saved work, including authorized funding, buyer payout approval and settlement.":undefined;
     const review=approval(op,args,session,{...base,effect,retryRevision},trade);
     if(review)return review;
-    if(action==="sync"&&trade.state==="matched"&&!d.makerBondPaired&&(!d.outcome||d.outcome==="pairing")&&roleOf(trade,actor)==="buyer")
-      return syncBuyer(trade,actor,session);
+    if(action==="sync"){
+      const latest=await syncThroughPairing(trade,actor,d,{
+        current:()=>wallet.snapshot().sessionActor===session,
+        sync:value=>perform({trade:value,action}),
+        observe:async pending=>{
+          if(trade.event_seq)await listenForTrade(trade.id,trade.event_seq,10,{afterRevision:pending.revision});
+          return request<Trade>("trade",{id:trade.id});
+        },
+      });
+      return room(latest,actor,Date.now(),availability);
+    }
     return act({trade,action,retryRevision},actor,availability);
   }
   const captured=captureTradeReview(trade,actor,session,{action});

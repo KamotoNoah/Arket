@@ -279,6 +279,12 @@ The projection, worker and room use the same
 match or seller release even with the room closed. Either trader can renew
 escrow. Only the buyer can replace a missing payout before reporting payment.
 The worker checks membership and the current authority before acting.
+Pairing can finish while the trade still says `matched`. The worker and
+[one-shot buyer sync](web/src/wallet/buyer-sync.ts) use the same pairing
+steps. A confirmed CLI sync may wait up to ten seconds outside the financial
+queue, then read the trade again. Only the same wallet session, generation,
+winning take and pairing consent can continue to the buyer's check of both
+locks. Reading a trade or waiting for an update grants no authority.
 Before reporting success or failure, [wallet follow-up](web/src/wallet/trade-follow-up.ts)
 checks the session and latest queued revision. A late reply leaves feedback
 pending for the newer check. Saved Take recovery reports its own outcome.
@@ -1405,7 +1411,12 @@ completed queue, empty and unknown status from native counts and the four-record
 page without payload scans or polling.
 
 New accounts use the coordinator deployment routes as their recovery defaults when at
-least two are configured. Existing saved locations prevail until verified replacement.
+least two are configured. The [recovery locations module](web/src/wallet/recovery-locations.ts)
+owns the active reader, journal and outbox for the wallet session. An archive
+audit pauses the outbox. Until the verified locations are saved, a failure
+resumes the original set with its pending copies. Once saved, the new locations and journal stay
+active even if restoring Lightning records fails. The failed audit still
+leaves recovery unverified.
 
 `ExitCollector` (`web/src/wallet/exit-collector.ts`) gathers and authenticates signed exit
 graphs in bounded batches. Actual Bitcoin recovery (`web/src/wallet/bitcoin-recovery.ts`,
