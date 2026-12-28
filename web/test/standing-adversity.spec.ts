@@ -218,7 +218,7 @@ for(const expired of [false,true])test(expired
       await expect(maker.getByText("This draft has expired. Create a new offer.")).toBeVisible({timeout:30000});
       expect((await f.trade(id)).state).toBe("draft");
       expect(f.calls.submitArk).toBe(submissions);
-      expect(f.serviceCalls.filter(c=>c.trade===id&&c.action==="funding"&&c.operation==="command")).toHaveLength(1);
+      expect(f.serviceCalls.filter(c=>c.trade===id&&c.action==="funding"&&c.operation==="execute")).toHaveLength(1);
       return;
     }
     await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});
@@ -247,7 +247,7 @@ for(const expired of [false,true])test(expired
       }finally{db.close();}
     },{id,restorePending});
     expect(await refusedCommands(true)).toBe(1);
-    const fundingCalls=()=>f.serviceCalls.filter(c=>c.action==="funding"&&c.operation==="command").length;
+    const fundingCalls=()=>f.serviceCalls.filter(c=>c.action==="funding"&&c.operation==="execute").length;
     const beforeReopen=fundingCalls();
     await maker.reload();await unlockWallet(maker);await openSavedTrade(maker,id);
     await expect(room).toHaveAttribute("data-trade-state","listed");

@@ -66,7 +66,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    if(request.operation==="writer"&&!JSON.parse(request.payload).command?.scope?.trade_id)administrative.push("writer");
    if(request.operation==="execute"){
     const execution=JSON.parse(request.payload);
-    if(execution.preparation)settlements.push(execution);
+    if(execution.preparation?.command.action==="prepared")settlements.push(execution);
    }
   });
   const config=await f.configuration();

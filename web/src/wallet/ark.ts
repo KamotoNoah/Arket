@@ -53,6 +53,7 @@ import {
 import {
   verifySubmissionResponse,
   parseSubmit,
+  type PendingTx,
   financialPSBT,
   withholdCheckpoints,
   MAX_ARK_INPUTS,
@@ -70,15 +71,18 @@ import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
 import {WalletPaymentPending,FinancialPending,RenewalPaused,ProviderConfirmationRequired,BatchConnectionUnavailable,PublishRefusal,TradeFundsUnavailable,WalletRefusal} from "./types";
 import {walletErrorMessage} from "./command-admission";
+import type {FinalizationAuthorization,ReservationAuthorization,WriterSession} from "./writer";
 
 // Invocation-local market hooks; unscoped recovery uses the same checks
 // resolved from the worker's current Trade session.
 export type TradeExecution = {
-  funding?: (id:string,submit:SubmitRecord)=>Promise<Trade|undefined|void>;
-  payout?: (id:string,trade:Trade)=>Promise<import("./writer").PayoutAuthorization>;
+  funding?: (id:string,submit:SubmitRecord)=>Promise<ReservationAuthorization|void>;
+  finalizing?: (id:string,submit:SubmitRecord)=>Promise<FinalizationAuthorization|void>;
+  payout?: (id:string,trade:Trade)=>Promise<FinalizationAuthorization>;
 };
 type ContributionExecution<T=void> = TradeExecution & {
   authorize:()=>Promise<T>;
+  observed?:(operation:string)=>void;
   automaticSale?:boolean;
 };
 
@@ -89,7 +93,7 @@ type SpendingSession={maintenanceAllowed?:(reviewedWithdrawal?:boolean)=>boolean
   maintenanceChanged?:(state:{phase:"running"|"ready"|"paused";stage:string;reason?:"provider"|"fee"|"recovery"|"outcome"})=>void;
   refresh?:()=>Promise<unknown>;
   settled?:()=>void;
-  tradeWriter?:(trade:Trade)=>import("./writer").WriterSession;
+  tradeWriter?:(trade:Trade)=>WriterSession;
   sdkWithdrawalChanged?:(value:NonNullable<import("./types").WalletState["withdrawal"]>)=>void;
   intentChanged?:(id:string)=>void;
   escrowOwner:(binding:EscrowBinding)=>Promise<string>;
@@ -233,6 +237,23 @@ async function installFundingContracts(wallet:Wallet,funding:EscrowFunding){
   }
 }
 
+// The SDK normally refreshes the affected contracts before delivering its
+// wallet event. A matching transaction on the existing stream can start the
+// independent exact-output read while the coordinator reply is in flight.
+class FundingIndexer extends RestIndexerProvider {
+  finalizing?:{id:string;check:()=>void};
+  override async *getSubscription(...args:Parameters<RestIndexerProvider["getSubscription"]>){
+    for await(const event of super.getSubscription(...args)){
+      const pending=this.finalizing;
+      if(pending&&(event.txid===pending.id||event.newVtxos?.some(coin=>coin.txid===pending.id))){
+        this.finalizing=undefined;
+        pending.check();
+      }
+      yield event;
+    }
+  }
+}
+
 export class PinnedArkProvider extends RestOperatorProvider {
   wallet?: Wallet;
   // One preparation owns SDK exclusion and its exact consent. Lightning send
@@ -241,7 +262,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
     | {kind:"loading"}
     | {kind:"sdk-recovery"}
     | {kind:"payment";dispatched:boolean}
-    | {kind:"funding";trade:FundingApproval;selection:SelectedEligibility;execution:TradeExecution};
+    | {kind:"funding";trade:FundingApproval;selection:SelectedEligibility;execution:TradeExecution;observed?:ContributionExecution["observed"]};
   get preparing() { return this.preparation !== undefined; }
   private sdkSince?:number;
   private batchStream?:{ready:Promise<void>;signal:AbortSignal};
@@ -286,7 +307,8 @@ export class PinnedArkProvider extends RestOperatorProvider {
       if(submit.payment)checkPaymentFields(submit.payment);
       return submit;
     };
-    let payout:import("./writer").PayoutAuthorization|undefined;
+    let reservation:ReservationAuthorization|undefined,completion:FinalizationAuthorization|undefined;
+    let earlyProof:{response:PendingTx;verified:Promise<boolean>}|undefined;
     const transport:Pick<OperatorProvider,"submitTx"|"finalizeTx">={
         submitTx: async (signedArkTx, checkpointTxs) => {
           const parsed=parseSubmit({signedArkTx,checkpointTxs}),id=parsed.tx.id,saved=submission(id);
@@ -295,14 +317,26 @@ export class PinnedArkProvider extends RestOperatorProvider {
             throw new Error("Financial trade checkpoint signatures must remain withheld until finalization.");
           const recovery=await recoveryRecord(this.account,`financial:${id}:submit`);
           await this.exclusions.checkSubmission(parsed,wallet.intentRepository,saved);
-          return writer.execute(fence(),id,"submit",{signedArkTx,checkpointTxs},recovery,fence);
+          return writer.execute(fence(),id,"submit",{signedArkTx,checkpointTxs},recovery,fence,reservation);
         },
         finalizeTx: async (arkTxid,finalCheckpointTxs) => {
-          submission(arkTxid);
+          const saved=submission(arkTxid);
           const beforeSend=()=>{fence();journal.checkFinalize(arkTxid);};
           beforeSend();
           const recovery=await recoveryRecord(this.account,`financial:${arkTxid}:finalize`);
-          await writer.execute(fence(),arkTxid,"finalize",{arkTxid,finalCheckpointTxs},recovery,beforeSend,payout);
+          const feed=saved.funding&&!recover&&wallet.indexerProvider instanceof FundingIndexer?wallet.indexerProvider:undefined;
+          const final=journal.operations.get(arkTxid)?.stages.get("finalize");
+          if(feed&&final?.stage==="finalize")feed.finalizing={id:arkTxid,check:()=>{
+            // Speculate on the read only. The hint never advances the journal.
+            if(this.journal()!==journal)return;
+            const {response}=final;
+            earlyProof={response,verified:observeArkFinalization(saved.request,response,saved).catch(()=>false)};
+          }};
+          try{
+            await writer.execute(fence(),arkTxid,"finalize",{arkTxid,finalCheckpointTxs},recovery,beforeSend,completion);
+          }finally{
+            if(feed)feed.finalizing=undefined;
+          }
         },
       };
     let funded = false;
@@ -310,28 +344,28 @@ export class PinnedArkProvider extends RestOperatorProvider {
       transport,
       journal,
       async (id,phase,saved) => {
-        const destination=await onchainAddress(wallet.identity);
         if(saved.funding) {
           const {target:{binding}}=validateFunding(saved.request,saved.funding);
+          const [destination,owner]=await Promise.all([onchainAddress(wallet.identity),session.escrowOwner(binding)]);
           if(saved.funding.destination!==destination) throw new TradeValidationError("Escrow recovery wallet destination differs.");
-          if(binding.keys.operator!==walletNetwork.signer.slice(2)||
-            binding.keys[binding.owner]!==await session.escrowOwner(binding))
+          if(binding.keys.operator!==walletNetwork.signer.slice(2)||binding.keys[binding.owner]!==owner)
             throw new TradeValidationError("Escrow funding is not bound to this wallet, platform and trade generation.");
           await installFundingContracts(wallet,saved.funding);
         }else{
-          if(saved.payment.destination!==destination)throw new TradeValidationError("Payment recovery wallet destination differs.");
+          if(saved.payment.destination!==await onchainAddress(wallet.identity))throw new TradeValidationError("Payment recovery wallet destination differs.");
           if(journal.verifyPayment(saved.request,saved.payment)!==id)throw new Error("Financial payment differs from the saved operation.");
         }
         if(saved.funding&&!funded){
           const reserve=execution?.funding;
           if(!reserve)throw new Error("Financial trade funding reservation is unavailable.");
-          await reserve(id,saved);
+          reservation=(await reserve(id,saved))??undefined;
           funded=true;
         }
+        if(phase==="finalize"&&saved.funding)completion=(await execution?.finalizing?.(id,saved))??undefined;
         if(phase==="finalize" && saved.payment&&!saved.payment.takeFunding){
           const prepare=execution?.payout;
           if(!prepare)throw new Error("Financial trade recovery acknowledgement is unavailable.");
-          payout=await prepare(id,saved.payment.snapshot);
+          completion=await prepare(id,saved.payment.snapshot);
         }
         if(phase==="submit") {
           // A durable coordinator reply must remain readable after inputs are
@@ -381,7 +415,16 @@ export class PinnedArkProvider extends RestOperatorProvider {
         }
         return undefined;
       },
-      observeArkFinalization,
+      async(request,response,saved)=>{
+        // The journal retains the exact response object for this dispatch.
+        // A stale indexer result must not swallow the ordinary post-reply read.
+        if(earlyProof?.response===response){
+          const verified=await earlyProof.verified;
+          this.checkSession();
+          if(verified)return true;
+        }
+        return observeArkFinalization(request,response,saved);
+      },
       recover?transport:undefined,
       fence,
     );
@@ -442,8 +485,9 @@ export class PinnedArkProvider extends RestOperatorProvider {
       if(info.maxTxWeight!==undefined&&BigInt(weight)>info.maxTxWeight)
         throw new TradeFundsUnavailable("This contribution exceeds the Ark provider’s input size limit. Renew your Ark funds in Wallet and try again.");
     }
-    const destination=await onchainAddress(this.wallet.identity);
-    const ownership=await fundingOwnership(this.wallet,parsed);
+    const [destination,ownership]=await Promise.all([
+      onchainAddress(this.wallet.identity),fundingOwnership(this.wallet,parsed),
+    ]);
     const funding:EscrowFunding={destination,...ownership,...f.trade};
     await journal.prepareFunding(request,funding);
     if(this.preparation!==f||this.journal()!==journal) throw new TradeValidationError("Recovery authority changed during preparation.");
@@ -461,7 +505,12 @@ export class PinnedArkProvider extends RestOperatorProvider {
       finally{timings.sdkMs+=performance.now()-started;}
     }
     if(this.preparation.kind!=="funding")throw new TradeValidationError("Trade finalization needs the current funding approval.");
-    return this.tradeProvider(id).finalizeTx(id,checkpoints);
+    const preparation=this.preparation;
+    await this.tradeProvider(id).finalizeTx(id,checkpoints);
+    // The journal has independently observed the exact outputs. The SDK
+    // still has local bookkeeping to do before it releases the wallet.
+    this.checkSession();
+    if(this.preparation===preparation)preparation.observed?.(id);
   }
   // Only the current SDK maintenance operation may open a batch or send effects.
   private batchProvider(){
@@ -759,18 +808,19 @@ export class PinnedArkProvider extends RestOperatorProvider {
       });
       const retryTag=needsRetryTag?crypto.randomUUID():undefined;
       // Wallet.send enters the provider once for submit and again for finalize.
-      // Only this invocation can reuse the reservation from its exact submit.
+      // Only this invocation can reuse the authorization for its exact submit.
       const reserve=execution.funding;
-      let reserved:string|undefined,reservedTrade:Trade|undefined,reservationRequested=false;
+      let authorized:string|undefined,reservationRequested=false;
       const funding:TradeExecution["funding"]=reserve&& (async(id,saved)=>{
-        if(reserved===id)return reservedTrade;
+        if(authorized===id)return;
         reservationRequested=true;
-        reservedTrade=(await reserve(id,saved))??undefined;
-        reserved=id;
-        return reservedTrade;
+        const reservation=await reserve(id,saved);
+        authorized=id;
+        return reservation;
       });
       const trade={member,snapshot:checkpointTrade(snapshot),standing:selection.admission,...(retryTag?{retryTag}:{})};
-      this.preparation={kind:"funding",trade,selection,execution:{funding}};
+      this.preparation={kind:"funding",trade,selection,execution:{funding,finalizing:execution.finalizing},
+        observed:id=>{if(id===authorized)execution.observed?.(id);}};
       this.sdkSince=performance.now();
       const retry=fundingRetryPacket(trade);
       const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];
@@ -784,8 +834,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
           throw new WalletRefusal(error.message,{cause:error});
         }
         if(walletErrorMessage(error)||error instanceof FundingAdmissionRefused)throw error;
-        if(reserved)throw new FinancialPending("The trade service reserved this contribution. Arket needs to check the exact transaction with the wallet provider.");
-        if(reservationRequested)throw new FinancialPending("Arket couldn’t confirm the trade service’s reservation. Check the exact saved contribution.");
+        if(reservationRequested)throw new FinancialPending("Arket saved your contribution but couldn’t confirm its status. Check progress before continuing.");
         if(validUntil&&Date.now()>=validUntil*1000)throw new WalletRefusal("The price needs updating. Review the current rate before locking funds.");
         if(error instanceof Error&&error.message.startsWith("Cannot sign input for "))
           throw new WalletRefusal("Arket couldn’t sign with the selected wallet inputs. Their signing details are missing. Your trade approval is saved.");
@@ -991,7 +1040,7 @@ export async function connectArk(
       oneShotSubmit: false,
       manualOnchainSync: true,
       operatorProvider: provider,
-      indexerProvider: indexer,
+      indexerProvider: new FundingIndexer(walletNetwork.url),
       onchainProvider: { ...arkOnly,
         getCoins: address=>addressRead(()=>explorer.getCoins(address)),
         getTransactions: address=>addressRead(()=>explorer.getTransactions(address)),

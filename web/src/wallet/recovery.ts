@@ -52,17 +52,21 @@ export type RecoveryHead = RecoveryBundle & { record: RecoveryRecord };
 export const retryDelay = (attempt: number) => Math.min(60_000, 1000 * 2 ** Math.min(attempt, 6));
 export const relayRetryDelay=(attempt:number,random=Math.random)=>Math.min(60_000,retryDelay(attempt)+Math.round(retryDelay(attempt)*0.2*Math.max(0,Math.min(1,random()))));
 const serviceBusyUntil = new Map<string, number>();
-const activeReplicas = new Set<{ drainNow(): void }>();
-export function noteServiceRelayActivity(relays: readonly string[], until: number) {
+const activeReplicas = new Set<RecoveryReplicas>();
+export function noteServiceRelayActivity(relays: readonly string[], phase: "request" | "execute" | "idle") {
+  const until=phase==="idle"?0:Date.now()+(phase==="execute"?300:1200);
   for (const raw of relays) {
     let url: string;
     try { url = normalizeURL(pinnedOnion ? canonicalRecoveryRelay(new URL(raw)).href : raw); } catch { continue; }
-    if (until <= Date.now()) serviceBusyUntil.delete(url);
+    if (!until) serviceBusyUntil.delete(url);
     else serviceBusyUntil.set(url, Math.max(serviceBusyUntil.get(url) ?? 0, until));
   }
-  if (until <= Date.now()) for (const replica of activeReplicas) replica.drainNow();
+  // Once execution has its turn on the wire, the next wait can be the
+  // operator's. Copies can make progress without waiting for its reply.
+  if (phase!=="request") for (const replica of activeReplicas) replica.drainNow(until);
 }
-type RelayJob = { critical: boolean; relay:string; waitForRetry:boolean; start(): void; cancel(error?: Error): void };
+type RelayWork = "copy" | "audit" | "checkpoint";
+type RelayJob = { work:RelayWork; relay:string; start(): void; cancel(error?: Error): void };
 type AuthSigner=(event:EventTemplate)=>Promise<VerifiedEvent>;
 type RecoveryConnection = Awaited<ReturnType<SimplePool["ensureRelay"]>>;
 type HintRetry={after:(relay:string)=>number;failed:(relay:string)=>void;ready:(relay:string)=>void;
@@ -456,6 +460,7 @@ export class RecoveryReplicas {
   private stops = new Set<(()=>void)&{resume?:()=>void;wake?:()=>void}>();
   private known = new Set<string>();
   private retryTimer?:ReturnType<typeof setTimeout>;
+  private copyPause?:{until:number};
   private retries = new Map<string,{attempt:number;after:number;early?:number}>();
   private retryAfter=(relay:string)=>this.retries.get(relay)?.after??0;
   private failed=(relay:string)=>{
@@ -488,7 +493,23 @@ export class RecoveryReplicas {
     });
     activeReplicas.add(this);
   }
-  drainNow(){if(!this.closed)this.drain();}
+  drainNow(resumeBy=0){
+    if(this.closed)return;
+    if(resumeBy&&this.copyPause)this.copyPause.until=Math.min(this.copyPause.until,resumeBy);
+    this.drain();
+  }
+  // Give signed funding messages first use of a slow uplink. Only automatic
+  // replica traffic yields. Reads, required checkpoints and work on the wire
+  // continue. The queue's own timer bounds the wait even if funding stalls.
+  deferAutomaticCopies(){
+    if(this.closed||this.copyPause&&this.copyPause.until>Date.now())return;
+    const pause=this.copyPause={until:Date.now()+10_000};
+    return ()=>{
+      if(this.copyPause!==pause)return;
+      this.copyPause=undefined;
+      this.drainNow();
+    };
+  }
   resume(){
     if(this.closed)return;
     for(const state of this.retries.values())if(!state.early&&state.after>Date.now()){state.early=state.after;state.after=Date.now();}
@@ -523,47 +544,45 @@ export class RecoveryReplicas {
     // Background publication returns its retained copies to the outbox promptly.
     // Explicit checkpoints and reads may wait without occupying execution slots.
     this.jobs=this.jobs.filter(job=>{
-      if(job.waitForRetry||job.critical||now>=this.retryAfter(job.relay))return true;
+      if(job.work!=="copy"||now>=this.retryAfter(job.relay))return true;
       job.cancel(new RecoveryFailure("unavailable","Recovery relay retry is pending.",job.relay,"cooldown"));return false;
     });
+    const readyAt=(job:RelayJob)=>Math.max(this.retryAfter(job.relay),
+      job.work==="checkpoint"?0:serviceBusyUntil.get(job.relay)??0,job.work==="copy"?this.copyPause?.until??0:0);
     // Two slots remain available to financial checkpoints even if an audit or
     // background read stalls. Queued low-priority work yields between requests.
-    this.jobs.sort((a, b) => Number(b.critical) - Number(a.critical));
+    this.jobs.sort((a, b) => Number(b.work==="checkpoint") - Number(a.work==="checkpoint"));
     while (!this.closed && this.running.size < 4) {
       let background=0;
       for(const job of this.running)if(job.background)background++;
       // Leave one global slot for the other replica, including when every
       // request to this relay stalls. The same cap covers reads and writes.
       const available=(job:RelayJob)=>{
-        if(now<this.retryAfter(job.relay))return false;
-        if(!job.critical&&now<(serviceBusyUntil.get(job.relay)??0))return false;
-        if(!job.critical&&background>=2)return false;
+        if(now<readyAt(job))return false;
+        if(job.work!=="checkpoint"&&background>=2)return false;
         let onRelay=0,backgroundOnRelay=0;
         for(const active of this.running)if(active.relay===job.relay){onRelay++;if(active.background)backgroundOnRelay++;}
-        return onRelay<3&&(job.critical||backgroundOnRelay<1);
+        return onRelay<3&&(job.work==="checkpoint"||backgroundOnRelay<1);
       };
       // Financial work normally goes first. After eight starts, admit one
       // waiting recovery job when capacity permits so a stream of checkpoints
       // cannot starve it forever; the two-background-job bound stays intact.
-      const recovery=this.financialStarts>=8?this.jobs.findIndex(job=>!job.critical&&available(job)):-1;
+      const recovery=this.financialStarts>=8?this.jobs.findIndex(job=>job.work!=="checkpoint"&&available(job)):-1;
       const index = recovery>=0?recovery:this.jobs.findIndex(available);
       if (index < 0) break;
       this.jobs.splice(index, 1)[0].start();
     }
     // Retry admission belongs to this same bounded queue. Waiting routes use
     // no execution slot and cannot consume the healthy route's read capacity.
-    const next=Math.min(
-      ...this.jobs.map(job=>this.retryAfter(job.relay)).filter(after=>after>now),
-      ...this.jobs.filter(job=>!job.critical).map(job=>serviceBusyUntil.get(job.relay)??0).filter(after=>after>now),
-    );
+    const next=Math.min(...this.jobs.map(readyAt).filter(after=>after>now));
     if(!this.closed&&Number.isFinite(next))this.retryTimer=setTimeout(()=>this.drain(),Math.max(1,next-Date.now()));
   }
-  private schedule<T>(relay:string,action: () => Promise<T>, critical = false,aborted?:()=>boolean,waitForRetry=true) {
+  private schedule<T>(relay:string,action: () => Promise<T>, work:RelayWork="audit",aborted?:()=>boolean) {
     let job: RelayJob;
     const result = new Promise<T>((resolve, reject) => {
-      job = { critical, relay,waitForRetry, cancel: (error = new Error("Recovery session closed.")) => reject(error), start: () => {
+      job = { work, relay, cancel: (error = new Error("Recovery session closed.")) => reject(error), start: () => {
         if(aborted?.()){job.cancel();return;}
-        const low = !job.critical;
+        const low = job.work!=="checkpoint";
         const active={relay,background:low};
         this.running.add(active);
         this.financialStarts=low?0:Math.min(8,this.financialStarts+1);
@@ -578,8 +597,8 @@ export class RecoveryReplicas {
       // Bound retained work as well as active requests. Background callers keep
       // their exact records in the durable outbox; overload is never a readback.
       // Reserve a job per selected replica for each financial phase.
-      else if (this.jobs.length >= MAX_QUEUED || !critical &&
-        this.jobs.filter(job => !job.critical).length >= MAX_QUEUED - 2 * this.relays.length)
+      else if (this.jobs.length >= MAX_QUEUED || work!=="checkpoint" &&
+        this.jobs.filter(job => job.work!=="checkpoint").length >= MAX_QUEUED - 2 * this.relays.length)
         job.cancel(new Error("Recovery queue is full. Retry the saved record."));
       else this.jobs.push(job);
     });
@@ -702,17 +721,16 @@ export class RecoveryReplicas {
   private async verifyAt(relay:string,events:Event[],message="Recovery relay acknowledged a record without exact readback.") {
     if((await this.missingAt(relay,events,message)).length)throw new RecoveryFailure("incomplete",message,relay);
   }
-  private publication(relay: string, event: Event, critical: boolean, aborted?:()=>boolean, waitForRetry=critical) {
+  private publication(relay: string, event: Event, work:RelayWork, aborted?:()=>boolean) {
     this.remember(event); // Own publication echoes are not remote changes.
     const key = `${relay}:${event.id}`;
     const existing = this.publications.get(key);
     if (existing) {
-      existing.job.critical ||= critical;
-      existing.job.waitForRetry ||= waitForRetry;
+      if(work==="checkpoint"||existing.job.work==="copy")existing.job.work=work;
       this.drain();
       return existing.result;
     }
-    const scheduled = this.schedule(relay,() => this.acknowledgeAt(relay, event), critical,aborted,waitForRetry);
+    const scheduled = this.schedule(relay,() => this.acknowledgeAt(relay, event), work,aborted);
     const result = scheduled.result.finally(() => this.publications.delete(key));
     this.publications.set(key, { job: scheduled.job, result });
     return result;
@@ -728,11 +746,11 @@ export class RecoveryReplicas {
       return part;
     });
   }
-  private async checkpointBundleAt(relay:string,event:Event,parts:Event[],critical:boolean,retryUnavailable?:AbortSignal) {
+  private async checkpointBundleAt(relay:string,event:Event,parts:Event[],work:"copy"|"checkpoint",retryUnavailable?:AbortSignal) {
     const events=[event,...parts],copy=`${relay}:${event.id}`;
     let pending=parts,writeManifest=true;
-    if(!critical&&this.uncertainCopies.has(copy)){
-      const missing=await this.schedule(relay,()=>this.missingAt(relay,events,"Recovery relay returned invalid saved bytes."),false,undefined,false).result;
+    if(work==="copy"&&this.uncertainCopies.has(copy)){
+      const missing=await this.schedule(relay,()=>this.missingAt(relay,events,"Recovery relay returned invalid saved bytes."),"copy").result;
       if(!missing.length){this.uncertainCopies.delete(copy);return;}
       writeManifest=missing[0]===event;
       pending=writeManifest?missing.slice(1):missing;
@@ -742,9 +760,9 @@ export class RecoveryReplicas {
     const acknowledged=retryUnavailable && new Set<Event>();
     const publish=async(item:Event,stopped?:()=>boolean)=>{
       if(acknowledged?.has(item))return;
-      try{await this.publication(relay,item,critical,stopped);acknowledged?.add(item);}
+      try{await this.publication(relay,item,work,stopped);acknowledged?.add(item);}
       catch(error){
-        if(!critical&&!this.closed&&error instanceof RecoveryFailure&&error.issue.reason==="write-unacked"){
+        if(work==="copy"&&!this.closed&&error instanceof RecoveryFailure&&error.issue.reason==="write-unacked"){
           this.uncertainCopies.add(copy);
           if(this.uncertainCopies.size>MAX_QUEUED)this.uncertainCopies.delete(this.uncertainCopies.values().next().value!);
         }
@@ -763,7 +781,7 @@ export class RecoveryReplicas {
       }));
       if(failed)throw failure;
       if(writeManifest)await publish(event,stopped);
-      await this.schedule(relay,()=>this.verifyAt(relay,events),critical,stopped,critical).result;
+      await this.schedule(relay,()=>this.verifyAt(relay,events),work,stopped).result;
     };
     try{await save();}
     catch(error){
@@ -780,7 +798,7 @@ export class RecoveryReplicas {
     const key=options ? `${event.id}:retry` : event.id;
     const existing=this.barriers.get(key);if(existing)return existing;
     const started=performance.now();
-    const result=Promise.allSettled(this.relays.map(relay=>this.checkpointBundleAt(relay,event,parts,true,options?.retryUnavailable))).then(results=>{
+    const result=Promise.allSettled(this.relays.map(relay=>this.checkpointBundleAt(relay,event,parts,"checkpoint",options?.retryUnavailable))).then(results=>{
       options?.retryUnavailable.throwIfAborted();
       for(const result of results)if(result.status==="rejected")throw result.reason;
     }).finally(()=>{this.barriers.delete(key);timings.relayMs+=performance.now()-started;});
@@ -791,7 +809,7 @@ export class RecoveryReplicas {
     parts=this.storageParts(event,parts);
     const accepted = new Set(retained.filter(relay => this.relays.includes(relay)));
     await Promise.allSettled(this.relays.filter(relay => !accepted.has(relay)).map(async relay => {
-      await this.checkpointBundleAt(relay,event,parts,false);
+      await this.checkpointBundleAt(relay,event,parts,"copy");
       if(this.closed)return;
       await verified(relay);
       accepted.add(relay);
@@ -910,7 +928,7 @@ export class RecoveryReplicas {
         // through cooldown. Outbox work still returns promptly to durable storage.
         let canRecover=!original.length;
         for(const event of missing){
-          try{await this.publication(relay,event,false,undefined,true);}
+          try{await this.publication(relay,event,"audit");}
           catch(error){
             // A lost OK during routine repair is ambiguous. Exact verification
             // below must still succeed. Replacements always require every OK.

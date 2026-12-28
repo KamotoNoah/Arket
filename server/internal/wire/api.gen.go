@@ -391,15 +391,6 @@ type Failure struct {
 	Message string `json:"message"`
 }
 
-// FinalizationReceipts defines model for FinalizationReceipts.
-type FinalizationReceipts struct {
-	Completion  *Receipt `json:"completion,omitempty"`
-	Preparation *Receipt `json:"preparation,omitempty"`
-
-	// Recovery Recovery signature for the preparation command
-	Recovery *string `json:"recovery,omitempty"`
-}
-
 // FundingWindowPolicy defines model for FundingWindowPolicy.
 type FundingWindowPolicy struct {
 	Choices []int `json:"choices"`
@@ -533,7 +524,7 @@ type ServiceResponse struct {
 	Digest string `json:"digest"`
 	Id     string `json:"id"`
 
-	// MatchReceipt A saved funded-match receipt requested by its taker on an authenticated full trade read.
+	// MatchReceipt A saved funded-match receipt for the authenticated taker on a full trade read or its exact live match event.
 	MatchReceipt  *Receipt                `json:"matchReceipt,omitempty"`
 	Network       DeploymentNetwork       `json:"network"`
 	Operation     string                  `json:"operation"`
@@ -833,7 +824,7 @@ type WriterCommandAction string
 // WriterCommandPhase defines model for WriterCommand.Phase.
 type WriterCommandPhase string
 
-// WriterExecution defines model for WriterExecution.
+// WriterExecution A maker may accompany submit with a signed funding reservation and finalize with a signed publish command for that exact deposit. Payout finalization carries prepared and complete commands instead. Completion always requires independent observation.
 type WriterExecution struct {
 	Authorization SignedWriterCommand `json:"authorization"`
 	Completion    *SignedTradeCommand `json:"completion,omitempty"`
@@ -842,6 +833,20 @@ type WriterExecution struct {
 	Payload     string              `json:"payload"`
 	Preparation *SignedTradeCommand `json:"preparation,omitempty"`
 	Recovery    CoordinatorRecovery `json:"recovery"`
+}
+
+// WriterReceipts defines model for WriterReceipts.
+type WriterReceipts struct {
+	Completion  *Receipt `json:"completion,omitempty"`
+	Preparation *Receipt `json:"preparation,omitempty"`
+
+	// Recovery Recovery signature for the accompanying funding, publish or prepared command
+	Recovery   *string `json:"recovery,omitempty"`
+	Submission *struct {
+		ArkTxid             string   `json:"arkTxid"`
+		FinalArkTx          string   `json:"finalArkTx"`
+		SignedCheckpointTxs []string `json:"signedCheckpointTxs"`
+	} `json:"submission,omitempty"`
 }
 
 // WriterState defines model for WriterState.

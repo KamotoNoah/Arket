@@ -1,8 +1,8 @@
 import type { components } from "../api.gen";
 import { TradeValidationError, type Receipt, type Trade } from "../protocol";
 import { sameSignedFields } from "../trade/lifecycle";
-import { details, verifyTradeConsent, type SignedTradeCommand } from "../trade/model";
-import { retainMatchReceipts } from "../trade/storage";
+import { details, tradeCommandSlot, verifyTradeConsent, type SignedTradeCommand } from "../trade/model";
+import { read, retainMatchReceipts } from "../trade/storage";
 import { RecoveryFailure } from "./types";
 
 type SavedMatch = { id: string; signed: SignedTradeCommand };
@@ -40,6 +40,22 @@ export async function retainMatchReceipt(saved: SavedMatch, receipt: Receipt, cu
   return row.receipt;
 }
 
+// A live event can arrive before the first status call. Its consent locates
+// a journal slot but can never supply the command we verify against.
+export async function retainLiveMatchReceipt(receipt:Receipt,actor:string,current:()=>void,
+  retained?:(row:VerifiedMatch)=>void){
+  const {trade}=receipt;
+  if(trade.taker!==actor)return false;
+  const command=details(trade).takerConsent?.command;
+  if(command?.action!=="match"||command.actor!==actor||command.trade_id!==trade.id||
+    command.command_id!==receipt.command_id)return false;
+  const saved=await read<SavedMatch & {status:string}>("commands",tradeCommandSlot(command));
+  current();
+  if(saved?.status!=="pending"||!saved.signed.recovery)return false;
+  await retainMatchReceipt(saved,receipt,current,retained);
+  return true;
+}
+
 type TakeStatus = components["schemas"]["TakeStatus"];
 export type TakeDecision = TakeStatus & ({state:"matched";receipt:Receipt}|{state:Exclude<TakeStatus["state"],"matched">});
 
@@ -63,34 +79,42 @@ export function takeDecisions(current:()=>void){
     if(waiter&&sameTake(row,waiter.saved))waiter.accept(row);
     else recent=row;
   }
-  function won({receipt}:VerifiedMatch):TakeDecision{
-    return {state:"matched",otherWinner:false,receipt};
-  }
   async function status(saved:SavedMatch,read:(signal?:AbortSignal)=>Promise<TakeStatus>,
-    reconciling?:Promise<unknown>):Promise<TakeDecision>{
-    async function checked(result:TakeStatus):Promise<TakeDecision>{
-      if(result.state!=="matched")return {...result,state:result.state};
-      if(!result.receipt)throw new TradeValidationError("The coordinator hasn’t provided the receipt for this match. Check the trade before continuing.");
-      const receipt=await retainMatchReceipt(saved,result.receipt,current);
-      return {...result,state:"matched",receipt};
+    reconciling?:Promise<unknown>,accepted?:(trade:Trade)=>void):Promise<TakeDecision>{
+    function won({receipt}:VerifiedMatch):TakeDecision{
+      current();
+      accepted?.(receipt.trade);
+      return {state:"matched",otherWinner:false,receipt};
     }
     if(recent&&sameTake(saved,recent)){
       const row=recent;recent=undefined;
-      await reconciling;current();
-      return won(row);
+      try{return won(row);}
+      finally{await reconciling;current();}
     }
     const id=saved.signed.command.trade_id,controller=new AbortController();
     // Recovery gets one ordinary read. Only foreground probes share a short deadline.
     const signal=reconciling?AbortSignal.any([controller.signal,AbortSignal.timeout(5_000)]):controller.signal;
-    let winner:TakeDecision|undefined,accept!:(result:TakeDecision)=>void,wake!:()=>void;
-    const received=new Promise<TakeDecision>(resolve=>{accept=resolve;});
+    // Status and details share one notification after the exact receipt is
+    // durable. The wallet can show the match while the writer catches up.
+    let winner=false,accept!:(row:VerifiedMatch)=>void,wake!:()=>void;
+    const received=new Promise<VerifiedMatch>(resolve=>{accept=resolve;}).then(won);
     const update=new Promise<void>(resolve=>{wake=resolve;});
     function stop(){wake();controller.abort();}
+    // Resolve the race before aborting the redundant read.
+    void received.then(stop,stop);
     const waiter={saved,wake,stop,accept(row:VerifiedMatch){
-      winner??=won(row);accept(winner);stop();
+      winner=true;accept(row);
     }};
     waiters.set(id,waiter);
-    const probe=()=>Promise.race([received,read(signal)]);
+    async function probe():Promise<TakeDecision>{
+      const result=await Promise.race([received,read(signal)]);
+      current();
+      if(winner)return received;
+      if(result.state!=="matched")return {...result,state:result.state};
+      if(!result.receipt)throw new TradeValidationError("The coordinator hasn’t provided the receipt for this match. Check the trade before continuing.");
+      await retainMatchReceipt(saved,result.receipt,current,waiter.accept);
+      return received;
+    }
     let timer:ReturnType<typeof setTimeout>|undefined;
     try{
       // Only a committed win is immutable. Reconcile the writer even if
@@ -98,17 +122,17 @@ export function takeDecisions(current:()=>void){
       const [writer,result]=await Promise.allSettled([reconciling,probe()]);
       current();
       if(writer.status==="rejected")throw writer.reason;
-      if(winner)return winner;
+      if(winner)return received;
       if(result.status==="rejected")throw result.reason;
-      if(!reconciling||result.value.state==="matched")return checked(result.value);
+      if(!reconciling)return result.value;
       if(result.value.awaitingMatch&&!result.value.otherWinner){
         timer=setTimeout(wake,750);
         await update;current();
       }
-      if(winner)return winner;
+      if(winner)return received;
       const last=await probe();
       current();
-      return winner??checked(last);
+      return winner?received:last;
     }finally{
       clearTimeout(timer);
       if(waiters.get(id)===waiter)waiters.delete(id);

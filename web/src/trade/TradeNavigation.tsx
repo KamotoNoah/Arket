@@ -10,7 +10,11 @@ import type {TradeDetails} from "./model";
 import {readTradeDetails} from "./lifecycle";
 import {fiat,paymentMethodLabel,premiumPercent} from "./catalog";
 
-export function TradeWorking({label="Trade action in progress"}:{label?:string}){
+export function TradeWorking({label="Trade action in progress",step}:{label?:string;step?:number}){
+  if(step)return <div className="publication-progress" role="progressbar" aria-label={label}
+    aria-valuemin={0} aria-valuemax={4} aria-valuenow={step-1} aria-valuetext={`Step ${step} of 4`}>
+    {[1,2,3,4].map(at=><span key={at} className={at===step?"trade-working":at<step?"is-done":undefined}/>)}
+  </div>;
   return <div className="trade-working" role="progressbar" aria-label={label}/>;
 }
 

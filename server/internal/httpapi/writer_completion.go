@@ -6,11 +6,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
 func completionPayload(generation, operation string) string {
 	return `{"generation":"` + generation + `","operation":"` + operation + `"}`
+}
+
+// A maker authorizes only one output of this writer's exact transaction.
+// The trade transition checks the contract, amount and standing window.
+func depositCommand(c wire.WriterCommand, signed *wire.SignedTradeCommand) (market.TradePayload, bool) {
+	cmd := signed.Command
+	p, err := market.DecodeTradePayload(cmd.Payload)
+	return p, err == nil && c.Scope != nil && cmd.Actor == c.Scope.Actor && cmd.TradeId == c.Scope.TradeId &&
+		signed.TakeObservation == nil && signed.Recovery != nil && signed.Recovery.Account == c.Key &&
+		p.Generation == c.Scope.Generation && p.Operation == c.OperationId && p.Standing != nil &&
+		len(p.Locks) == 1 && p.Locks[0].Role == "maker_bond" && p.Locks[0].Txid == c.OperationId
 }
 
 // The authenticated writer binds the device to this actor and operation.
@@ -20,10 +32,20 @@ func (a *API) authorizeWriterCompletion(c wire.WriterCommand, signed *wire.Signe
 		return nil
 	}
 	cmd := signed.Command
-	if c.Action != "dispatch" || c.Phase != "finalize" || c.Scope == nil ||
-		signed.Recovery != nil || signed.TakeObservation != nil || cmd.Action != "complete" ||
-		cmd.Actor != c.Scope.Actor || cmd.TradeId != c.Scope.TradeId ||
-		cmd.Payload != completionPayload(c.Scope.Generation, c.OperationId) {
+	valid := c.Action == "dispatch" && c.Phase == "finalize" && c.Scope != nil &&
+		signed.TakeObservation == nil && cmd.Actor == c.Scope.Actor && cmd.TradeId == c.Scope.TradeId
+	if valid && cmd.Action == "publish" {
+		p, ok := depositCommand(c, signed)
+		valid = ok
+		if ok {
+			_, refusal := a.privateStanding(cmd, p.Standing)
+			valid = refusal == ""
+		}
+	} else if valid {
+		valid = cmd.Action == "complete" && signed.Recovery == nil &&
+			cmd.Payload == completionPayload(c.Scope.Generation, c.OperationId)
+	}
+	if !valid {
 		return &applicationError{400, "invalid_completion", "Completion must authorize this exact trade finalization."}
 	}
 	if _, ok := a.tradeAuthorization(authSession{Actors: []string{c.Scope.Actor}}, *signed); !ok {
@@ -69,6 +91,16 @@ func checkWriterCompletion(trade wire.Trade, d market.TradeDetails, c wire.Write
 	// completion command. Only the coordinator can execute a pairing.
 	if d.Outcome == "pairing" {
 		return errors.New("the coordinator executes the approved deposit pairing")
+	}
+	if signed != nil && signed.Command.Action == "publish" {
+		p, ok := depositCommand(c, signed)
+		reserved := d.Funding[trade.Maker]
+		if !ok || trade.State != "draft" || trade.Maker != c.Scope.Actor || trade.Id != c.Scope.TradeId ||
+			d.Generation != p.Generation || trade.Revision != signed.Command.ExpectedRevision ||
+			reserved.Operation != c.OperationId || !slices.Equal(reserved.Locks, p.Locks) {
+			return errors.New("publication differs from the reserved deposit")
+		}
+		return nil
 	}
 	if signed != nil && !canCompleteFinalization(trade, d, signed.Command) {
 		return errors.New("trade is not ready for this completion")

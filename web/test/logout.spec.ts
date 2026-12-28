@@ -32,11 +32,11 @@ test('logout checks phrase backup, stops the session and preserves exact contrib
   await dialog.getByRole('button',{name:'Cancel',exact:true}).click();await expect(logout).toBeFocused();
   await page.setViewportSize({width:390,height:844});await logout.click();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await uiCapture(page,'logout','confirmation-phone',true);await page.keyboard.press('Escape');await page.setViewportSize({width:1280,height:720});
   await navigate(page,'Market');await page.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(page);await confirmOffer(page);const id=(await page.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
-  const stop=f.serviceHook(async(request,phase)=>{if(request.operation==='command'&&JSON.parse(request.payload).command.action==='funding'&&phase==='reply'){lost=true;return false;}});
-  await confirmTradeAction(page,'Lock 5,000 sats and publish offer');await expect.poll(()=>lost).toBe(true);expect(f.calls.submitArk).toBe(0);
+  const stop=f.serviceHook(async(request,phase)=>{if(request.operation==='execute'&&JSON.parse(request.payload).preparation?.command.action==='funding'&&phase==='reply'){lost=true;return false;}});
+  await confirmTradeAction(page,'Lock 5,000 sats and publish offer');await expect.poll(()=>lost).toBe(true);expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(0);
   await navigate(page,'Settings');await page.getByRole('button',{name:'Wallet lock',exact:true}).click();const before=await retained(page);expect(before.heads.length).toBeGreaterThan(0);
   await logout.click();await backup.check();await confirm.click();await expect(page.getByRole('heading',{name:'Trade bitcoin. Keep your keys.',exact:true})).toBeVisible();
-  const after=await retained(page);expect(after.account).toBeUndefined();expect(after.device).toBe(before.device);expect(after.heads).toEqual(before.heads);expect(f.calls.submitArk).toBe(0);stop();
+  const after=await retained(page);expect(after.account).toBeUndefined();expect(after.device).toBe(before.device);expect(after.heads).toEqual(before.heads);expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(0);stop();
   await page.reload();await expect(page.getByRole('heading',{name:'Trade bitcoin. Keep your keys.',exact:true})).toBeVisible();
   await restoreWallet(page,phrase,false);await openSavedTrade(page,id);await expect(page.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed',{timeout:30000});
   expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);

@@ -272,9 +272,26 @@ func TestIndependentReturnStandingDoesNotWaitForOfflinePeer(t *testing.T) {
 			d.EarlyCancellation.Returns[actor.actor] = leg
 			market.PutDetails(&current, d)
 			observed := completionSigned(t, actor, current, leg.Observed)
+			// A completion can be reported by another device. Its operation
+			// selects the pending leg, even with a different command ID.
+			other := strings.Repeat("ab", 32)
+			for _, operation := range []string{leg.Observed, other} {
+				job := completionSigned(t, actor, current, operation)
+				if _, err := f.db.Pool.Exec(ctx, `INSERT INTO arket_v1.pending_observations
+ (actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at)
+ VALUES ($1,$2,$3,$4,$5,$6,$1,$2,now()+interval '1 minute')`,
+					actor.actor, job.Command.CommandId, current.Id, current.Revision, operation, job); err != nil {
+					t.Fatal(err)
+				}
+			}
 			applied, err := f.db.ApplyTrade(ctx, observed.Command, current, nil, time.Time{}, nil)
 			if err != nil || applied.Status != 200 || json.Unmarshal(applied.Body, &receipt) != nil {
 				t.Fatalf("commit independent return observation: %v, status %d", err, applied.Status)
+			}
+			var remaining []string
+			if err := f.db.Pool.QueryRow(ctx, `SELECT array_agg(operation) FROM arket_v1.pending_observations WHERE trade_id=$1`,
+				current.Id).Scan(&remaining); err != nil || !slices.Equal(remaining, []string{other}) {
+				t.Fatal("completion must retire only its exact pending return", remaining, err)
 			}
 			current = receipt.Trade
 			checkReturnStanding(t, f, current, actor, peer, true)

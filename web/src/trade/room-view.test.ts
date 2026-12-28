@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {CHAIN} from "../deployment";
-import {labFixture,LAB_TIME,type SceneID,type TraderRole} from "../dev/trade-scenes";
+import {labCommand,labFixture,LAB_TIME,type SceneID,type TraderRole} from "../dev/trade-scenes";
 import type {TradeProgress} from "../wallet/types";
 import {contributionTotal,details,type TradeDetails} from "./model";
 import {tradeRoomStatus,type RoomCommand,type RoomFailure} from "./room-view";
@@ -29,6 +29,70 @@ function project(scene:SceneID,{maker="seller",viewer="seller",feedback,terms:ch
 
 const lock={action:"lock",phase:"matched"} as const;
 const securing={stage:tradeProgressText.secure,intent:"secure",pending:true} as const;
+
+test("publication progress follows the reservation, checked submission and observed deposit, then yields to the listing",()=>{
+  const command={action:"publish",phase:"draft"} as const;
+  assert.equal(project("draft").stage,0);
+  const starting=project("draft",{command});
+  assert.equal(starting.publishing,true);
+  assert.equal(starting.stage,1);
+  assert.equal(starting.publicationStep,1);
+  assert.equal(starting.message,tradeProgressText.publish);
+  assert.equal(starting.control,undefined);
+  for(const [milestone,stage,step] of [["prepared","Locking your deposit…",2],["submitted","Confirming your deposit…",3]] as const){
+    const waiting=project("draft",{command,feedback:{stage,milestone,pending:true,intent:"publish",funding:true}});
+    assert.equal(waiting.publicationStep,step);
+    assert.equal(waiting.message,stage);
+    assert.equal(waiting.control,undefined);
+  }
+  const feedback={stage:"Deposit locked. Publishing…",pending:true,intent:"publish",milestone:"deposit"} as const;
+  for(const local of [command,undefined]){
+    const sending=project("draft",{command:local,feedback});
+    assert.equal(sending.publishing,true);
+    assert.equal(sending.publicationStep,4);
+    assert.equal(sending.message,feedback.stage);
+    assert.equal(sending.status?.working,true);
+    assert.equal(sending.control,undefined);
+  }
+  const listed=project("listed",{command,feedback});
+  assert.equal(listed.publishing,false);
+  assert.equal(listed.publicationStep,undefined);
+  assert.equal(listed.busy,false);
+  assert.equal(listed.status,undefined);
+});
+
+test("a funded take awaits its own winning receipt without a second action or premature chat",()=>{
+  const feedback={intent:"match",milestone:"contribution",stage:"Funds locked. Confirming the match…",pending:true} as const;
+  const room=project("listed",{viewer:"buyer",command:{action:"match",phase:"listed"},feedback});
+  assert.equal(room.message,feedback.stage);
+  assert.equal(room.status?.working,false);
+  assert.equal(room.control,undefined);
+  assert.equal(room.canChat,false);
+  assert.equal(room.conversation,false);
+  const accepted=project("buyer-funded",{viewer:"buyer",feedback});
+  assert.equal(accepted.busy,false);
+  assert.equal(accepted.conversation,true);
+  assert.equal(accepted.canChat,true);
+});
+
+test("only committed batch approvals make an interactive return passive",()=>{
+  const {actor}=labFixture({scene:"withdrawing",maker:"seller",viewer:"seller"});
+  const approval=labCommand("withdraw",actor);
+  const approved=project("withdrawing",{terms:{releaseConsent:approval}});
+  assert.equal(approved.message,"Deposit return approved.");
+  assert.equal(approved.status?.working,false);
+  const {trade}=labFixture({scene:"early-cancelled",maker:"seller",viewer:"seller"});
+  const earlyCancellation=details(trade).earlyCancellation!;
+  const leg=earlyCancellation.returns[actor];
+  delete leg.observed;
+  const command={action:"cancel_early",phase:"refunding"} as const;
+  assert.equal(project("early-cancelled",{terms:{earlyCancellation},command}).status?.working,true);
+  leg.batch=true;
+  const pending=project("early-cancelled",{terms:{earlyCancellation},command});
+  assert.equal(pending.message,"Return approved.");
+  assert.equal(pending.status?.working,false);
+  assert.notEqual(project("early-cancelled",{terms:{earlyCancellation},viewer:"buyer"}).message,pending.message);
+});
 
 test("coordinator expiry is a passive wait even across the retry time, but a manual withdrawal still shows progress",()=>{
   const at=LAB_TIME/1000-3600;
@@ -89,7 +153,7 @@ test("the seller maker sees locking, then read-only chat while the buyer approve
 
   const waiting=project("buyer-funded",{command:lock,feedback:securing});
   assert.equal(waiting.message,"Locking your Bitcoin…");
-  assert.equal(waiting.status?.leaveScreen,true);
+  assert.equal(waiting.status?.working,true);
   assert.equal(waiting.control,undefined);
   assert.equal(waiting.canChat,false);
   assert.equal(waiting.chatHint,undefined);
@@ -101,7 +165,7 @@ test("the seller maker sees locking, then read-only chat while the buyer approve
   assert.equal(submitted.canChat,false);
   assert.equal(submitted.chatHint,undefined);
 
-  for(const options of [{command:lock,feedback:securing},{feedback:securing},{}]){
+  for(const options of [{command:lock,feedback:securing},{feedback:securing},{connected:false},{}]){
     const paired=project("seller-funded",options);
     assert.equal(paired.status,undefined);
     assert.equal(paired.canChat,false);

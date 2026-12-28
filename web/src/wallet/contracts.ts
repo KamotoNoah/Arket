@@ -27,30 +27,51 @@ function contractKey(value:string,...assigned:string[]){
   return unhex(value);
 }
 
-export function escrowContract(binding: EscrowBinding) {
+// Only share the public tree for an exact binding. The SDK exposes mutable
+// byte arrays, so signing callers always get a fresh contract. Neither amounts
+// nor evidence that an output actually exists belong in this cache.
+const trees=new Map<string,ReturnType<typeof escrowTree>>();
+export function clearEscrowTrees(){trees.clear();}
+function contract(binding: EscrowBinding,reuse:boolean) {
   const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-  if (!binding || !uuid.test(binding.tradeID) || !uuid.test(binding.generation) ||
+  if (!binding || typeof binding.tradeID!=="string" || !uuid.test(binding.tradeID) ||
+    typeof binding.generation!=="string" || !uuid.test(binding.generation) ||
     !lockRoles.includes(binding.role) ||
     !["buyer","seller"].includes(binding.maker) || !["buyer","seller"].includes(binding.owner) ||
     binding.owner!==contributionOwner(binding.role,binding.maker) ||
     !Number.isSafeInteger(binding.delaySeconds) || binding.delaySeconds < 512 || binding.delaySeconds > 65535*512 || binding.delaySeconds%512)
     throw new Error("Recovery exit contract binding is incomplete.");
   const {keys,penaltyAt,paired} = binding, delay = { type: "seconds" as const, value: BigInt(binding.delaySeconds) };
-  const operator=contractKey(keys.operator),arbiter=contractKey(keys.arbiter,keys.operator);
-  if (binding.role === "maker_bond" && paired===undefined) {
+  const unpaired=binding.role==="maker_bond"&&paired===undefined;
+  if (unpaired) {
     if (penaltyAt===undefined || !Number.isSafeInteger(penaltyAt) || penaltyAt<500000000 || penaltyAt>0xffffffff)
       throw new TradeValidationError("Invalid publication bond timelock.");
-    return offerTree(contractKey(keys[binding.maker],keys.arbiter,keys.operator),arbiter,operator,delay,BigInt(penaltyAt));
-  }
-  if (penaltyAt!==undefined || paired!==undefined && (paired!==true || binding.role!=="maker_bond"))
+  } else if (penaltyAt!==undefined || paired!==undefined && (paired!==true || binding.role!=="maker_bond"))
     throw new TradeValidationError("Unexpected escrow pairing or timelock.");
-  const buyer=contractKey(keys.buyer,keys.arbiter,keys.operator);
-  const seller=contractKey(keys.seller,keys.buyer,keys.arbiter,keys.operator);
-  return escrowTree(buyer,seller,arbiter,operator,delay);
+  const signers=[keys.buyer,keys.seller,keys.arbiter,keys.operator];
+  const key=reuse&&signers.every(k=>typeof k==="string"&&k.length<=64)
+    ?JSON.stringify([binding.tradeID,binding.generation,binding.role,binding.maker,binding.owner,binding.delaySeconds,paired,penaltyAt,...signers]):undefined;
+  const saved=key&&trees.get(key);
+  if(saved)return saved;
+  const operator=contractKey(keys.operator),arbiter=contractKey(keys.arbiter,keys.operator);
+  const tree=unpaired
+    ?offerTree(contractKey(keys[binding.maker],keys.arbiter,keys.operator),arbiter,operator,delay,BigInt(penaltyAt!))
+    :escrowTree(contractKey(keys.buyer,keys.arbiter,keys.operator),contractKey(keys.seller,keys.buyer,keys.arbiter,keys.operator),arbiter,operator,delay);
+  if(key){
+    if(trees.size===16)trees.delete(trees.keys().next().value!);
+    trees.set(key,tree);
+  }
+  return tree;
+}
+export function escrowContract(binding:EscrowBinding){return contract(binding,false);}
+export function escrowScript(binding:EscrowBinding){return hex(contract(binding,true).pkScript);}
+export function escrowRecipient(binding:EscrowBinding,hrp:string){
+  const tree=contract(binding,true);
+  return {address:tree.address(hrp,unhex(binding.keys.operator)).encode(),tapTree:tree.encode()};
 }
 
 export function escrowOutput(request: EscrowExitRequest) {
-  const { binding, txid, vout, value } = request, script = hex(escrowContract(binding).pkScript);
+  const { binding, txid, vout, value } = request, script = escrowScript(binding);
   if (!validEconomics(binding.economics)) throw new Error("Recovery exit has invalid trade terms.");
   const terms = binding.economics ?? DEFAULT_ECONOMICS;
   const includesSale=binding.owner==="seller"&&(binding.role==="taker_bond"||binding.paired);

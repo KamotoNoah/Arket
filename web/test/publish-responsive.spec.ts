@@ -40,21 +40,38 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   for(const page of pages){await page.goto(f.url+'/?diagnostics=1');await createWallet(page);await navigate(page,'Home');await connectWallet(page);
    await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);await page.keyboard.press('Escape');
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');await page.locator('.splash-layer').waitFor({state:'hidden'});await navigate(page,'Market');}
-  const [maker,taker]=pages;await maker.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(maker,{role});await confirmOffer(maker);
+  const [maker,taker]=pages;
+  await maker.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();
+  phase='review';
+  await prepareOfferReview(maker,{role});
+  const preparation=()=>trace.filter(t=>t.phase==='review'&&t.event==='request'&&
+    ['challenge','authorize','command','writer','execute'].includes(t.operation)).map(t=>t.action??t.operation);
+  await expect.poll(preparation).toEqual(['challenge']);
+  await confirmOffer(maker);
+  await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','draft');
+  expect(preparation()).toEqual(['challenge','authorize','draft']);
   const draft=await report(maker);
   expect(draft.timings.reduce((n:number,t:any)=>n+(t.tradeMemberAllocations??0),0)).toBe(1);
   await recording(maker);phase='publish';const publishedAt=await approve(maker,'Lock 5,000 sats and publish offer');
-  await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed',{timeout:30000});const publishMs=Date.now()-publishedAt,publish=await report(maker),id=(await maker.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
+  const room=maker.locator('[data-trade-state]');
+  await expect(room).toHaveAttribute('data-trade-state','listed',{timeout:30000});
+  const publishMs=Number(await room.getAttribute("data-publish-to-listed-ms")),publish=await report(maker),id=(await maker.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
+  const publication=f.serviceCalls.filter(c=>c.trade===id&&(c.action==="funding"||c.action==="publish"));
+  expect(publication.map(c=>[c.operation,c.action])).toEqual([["execute","funding"],["execute","publish"]]);
+  expect(publishMs).toBeGreaterThan(0);
+  expect(publishMs).toBeLessThanOrEqual(Date.now()-publishedAt+1);
   await taker.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(taker);
   await recording(maker);await recording(taker);phase='accept';const acceptedAt=await lockApprovedTake(taker);
-  await expect.poll(async()=>details(await f.trade(id)).locks.length,{timeout:30000}).toBe(2);
-  const contributionMs=Date.now()-acceptedAt,accept=await report(taker),makerAccept=await report(maker);
+  // Measure from the taker's approval, including for a seller maker who
+  // has yet to approve the sale. Never attribute that wait to chat.
+  const [contributionMs,chatReadyMs]=await Promise.all([
+   expect.poll(async()=>details(await f.trade(id)).locks.length,{timeout:30000}).toBe(2).then(()=>Date.now()-acceptedAt),
+   expect(taker.getByRole('region',{name:'Chat',exact:true})).toBeVisible({timeout:30000}).then(()=>Date.now()-acceptedAt),
+  ]);
+  const accept=await report(taker),makerAccept=await report(maker);
   expect(accept.timings.reduce((n:number,t:any)=>n+(t.tradeMemberAllocations??0),0)).toBeLessThanOrEqual(1);
-  let chatFrom=acceptedAt;
-  if(role==='seller'){phase='secure trade';chatFrom=await approve(maker,/^Lock [\d,]+ sats$/);}
-  await expect(taker.getByRole('region',{name:'Chat',exact:true})).toBeVisible({timeout:30000});
-  const chatReadyMs=Date.now()-chatFrom;
+  if(role==='seller'){phase='secure trade';await approve(maker,/^Lock [\d,]+ sats$/);}
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
   expect(details(await f.trade(id)).locks).toHaveLength(2);
   const buyer=role==='buyer'?maker:taker,seller=role==='seller'?maker:taker;
@@ -78,18 +95,23 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   const releaseToBuyerBalanceMs=Date.now()-releaseAt;
   expect(f.calls.submitArk).toBe(4);
   expect(f.calls.finalizeArk).toBe(f.calls.submitArk);
-  console.info(JSON.stringify({fixture:'publish responsiveness',role,acceptFeedbackMs,lockFeedbackMs,paymentReadyMs,matchRequests,releaseToBuyerBalanceMs,publishMs,contributionMs,chatReadyMs,publishedAt,acceptedAt,chatFrom,trace:trace.filter(t=>t.phase!=='setup'),publish,accept,makerAccept,submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
+  console.info(JSON.stringify({fixture:'publish responsiveness',role,acceptFeedbackMs,lockFeedbackMs,paymentReadyMs,matchRequests,releaseToBuyerBalanceMs,publishMs,contributionMs,chatReadyMs,publishedAt,acceptedAt,trace:trace.filter(t=>t.phase!=='setup'),publish,accept,makerAccept,submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
  }finally{await Promise.all(contexts.map(c=>c.close()));await f.close();await Promise.all(relays.map(r=>r.close()));}
 });
+
+function holdRequest(){
+ let signal!:()=>void,release!:()=>void;
+ const entered=new Promise<void>(resolve=>{signal=resolve;});
+ const blocked=new Promise<void>(resolve=>{release=resolve;});
+ return {entered,release,hold(){signal();return blocked;}};
+}
 
 test('buyer maker keeps trade terms in place while funds are secured',async({browser})=>{
  test.setTimeout(90000);
  const f=await boardingFixture(),contexts=await Promise.all([browser.newContext({viewport:{width:1280,height:720}}),browser.newContext()]);
  const [maker,taker]=await Promise.all(contexts.map(c=>c.newPage()));
- let releasePairing!:()=>void,releasePayout!:()=>void,releaseChat!:()=>void;
- const pairing=new Promise<void>(resolve=>{releasePairing=resolve;});
- const payout=new Promise<void>(resolve=>{releasePayout=resolve;});
- const openingChat=new Promise<void>(resolve=>{releaseChat=resolve;});
+ const pairing=holdRequest(),payout=holdRequest(),openingChat=holdRequest(),writer=holdRequest(),fallback=holdRequest();
+ let takerActor="",takerSession:string|undefined;
  let funding:ReturnType<typeof f.holdArkSubmit>|undefined;
  try{
   for(const page of [maker,taker]){
@@ -106,16 +128,28 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   const actions=maker.locator('[data-trade-state]');
   const id=await expectPublished(maker,f);
   f.serviceHook(async(request,phase)=>{
+   if(phase==='request'&&request.operation==='take'){
+    takerActor=JSON.parse(request.payload).signed?.command?.actor??takerActor;
+    takerSession=request.session;
+   }
+   // Only the authenticated live match can supply the taker's winning
+   // receipt while status and participant reads are both held back.
+   if(phase==='reply'&&takerSession&&request.session===takerSession&&
+     (request.operation==='take'&&JSON.parse(request.payload).phase==='status'||
+      request.operation==='trade'&&JSON.parse(request.payload).id===id))await fallback.hold();
+   if(phase==='reply'&&request.operation==='writer'&&takerActor){
+    const {command}=JSON.parse(request.payload);
+    if(command.action==='reconcile'&&command.scope?.actor===takerActor)await writer.hold();
+   }
    if(phase!=='request')return;
-   if(request.operation==='chat')await openingChat;
+   if(request.operation==='chat')await openingChat.hold();
    if(request.operation!=='command')return;
    const {action}=JSON.parse(request.payload).command;
-   if(action==='pair_bond')await pairing;
-   if(action==='payout')await payout;
+   if(action==='pair_bond')await pairing.hold();
+   if(action==='payout')await payout.hold();
   });
   await taker.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(taker);
-  const from=f.serviceCalls.length;
   funding=f.holdArkSubmit();await lockApprovedTake(taker);
   await funding.entered;await expect(actions).toHaveAttribute('data-trade-state','listed');
   expect((await f.trade(id)).taker).toBeUndefined();
@@ -123,21 +157,26 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   const paid=maker.getByRole('button',{name:/^I've sent /});
   await expect(chat).toHaveCount(0);
   funding.release();
-  await expect.poll(()=>f.serviceCalls.slice(from).some(call=>call.action==='pair_bond')).toBe(true);
+  await test.step("Wait for the taker’s writer reconciliation",()=>writer.entered,{timeout:15000});
+  const sellerChat=taker.getByRole('region',{name:'Chat',exact:true});
+  expect(takerSession).toBeTruthy();
+  await expect(sellerChat).toBeVisible();
+  await expect(sellerChat.getByLabel('Message',{exact:true})).toHaveCount(0);
+  fallback.release();writer.release();
+  await test.step("Wait for the signed pairing",()=>pairing.entered,{timeout:15000});
   await expect(chat).toBeVisible();
   await expect(paid).toHaveCount(0);
   await expect(chat).toContainText("Wait until escrow is ready before paying.");
   await uiCapture(maker,'buyer-maker-secure','pairing',true);
-  releaseChat();
+  openingChat.release();
   await expect(maker.getByLabel('Message',{exact:true})).toBeEnabled();
-  const sellerChat=taker.getByRole('region',{name:'Chat',exact:true});
   const sellerComposer=sellerChat.getByLabel('Message',{exact:true});
   await expect(sellerChat.getByRole('status')).toHaveText(['Chat opens when the payment window starts.']);
   await expect(sellerComposer).toHaveCount(0);
   const terms=maker.getByRole('region',{name:'Trade amounts and platform fees'});
   await expect(terms).toContainText('100,000');
-  releasePairing();
-  await expect.poll(()=>f.serviceCalls.slice(from).some(call=>call.action==='payout')).toBe(true);
+  pairing.release();
+  await test.step("Wait for the buyer’s payout approval",()=>payout.entered,{timeout:15000});
   await expect(paid).toHaveCount(0);
   await expect(sellerComposer).toHaveCount(0);
   await expect(maker.locator('#trade-next-action')).toHaveText('Securing your trade…');
@@ -150,7 +189,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   await expect(send).toBeEnabled();
   await send.hover();
   await maker.mouse.down();
-  releasePayout();
+  payout.release();
   await expect(actions).toHaveAttribute('data-trade-state','funded');
   await expect(paid).toBeEnabled();
   await maker.mouse.up();
@@ -172,16 +211,31 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   expect(await composer.boundingBox()).toEqual(position);
   expect(f.calls.submitArk).toBe(3);expect(f.calls.finalizeArk).toBe(3);
  }finally{
-  funding?.release();releasePairing();releasePayout();releaseChat();
+  funding?.release();fallback.release();writer.release();pairing.release();payout.release();openingChat.release();
   await Promise.all(contexts.map(c=>c.close()));await f.close();
  }
 });
 
 
 for(const mode of ['navigation','lost acceptance','offer paused','offer closed after refusal','withdrawal and lost refund reply'] as const)test(`approved contribution continues through ${mode} without a replacement`,async({browser})=>{
- test.setTimeout(120000);const role=mode==='navigation'||mode==='withdrawal and lost refund reply'?'buyer':'seller',f=await boardingFixture(),contexts=await Promise.all([browser.newContext(),browser.newContext({viewport:{width:390,height:844}})]),pages=await Promise.all(contexts.map(c=>c.newPage()));
+ test.setTimeout(120000);
+ const role=mode==='navigation'||mode==='withdrawal and lost refund reply'?'buyer':'seller';
+ const finalize=holdRequest(),reply=holdRequest(),outputs=holdRequest();
+ const laggingIndex=mode==='lost acceptance';
+ let confirming="",awaitingReply=false,proofReads=0;
+ const f=await boardingFixture({beforeVtxoRead:async points=>{
+   if(!confirming)return;
+   const exact=points.some(p=>p.startsWith(confirming+":"));
+   if(exact)proofReads++;
+   const stale=laggingIndex&&exact&&proofReads===1;
+   // Hold balance sync too. The exact-output read must be able to start
+   // before either that sync or the coordinator reply has finished.
+   await outputs.hold();
+   if(stale)return "empty";
+ }});
+ const contexts=await Promise.all([browser.newContext(),browser.newContext({viewport:{width:390,height:844}})]),pages=await Promise.all(contexts.map(c=>c.newPage()));
  let held:ReturnType<typeof f.holdArkSubmit>|undefined;const matchIDs=new Set<string>();
- let droppedReceipt=false;
+ let droppedReceipt=false,takerSession:string|undefined;
  let releaseReply!:()=>void,releaseStarted!:()=>void;
  const holdRelease=new Promise<void>(resolve=>{releaseReply=resolve;}),releaseEntered=new Promise<void>(resolve=>{releaseStarted=resolve;});
  let takerPhrase="",makerAddress="";
@@ -189,20 +243,35 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
   for(const page of pages){await page.goto(f.url);const phrase=await createWallet(page);if(page===pages[1])takerPhrase=phrase;await navigate(page,'Home');await connectWallet(page);
    await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);if(page===pages[0])makerAddress=address;await page.keyboard.press('Escape');await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');await page.locator('.splash-layer').waitFor({state:'hidden'});await navigate(page,'Market');}
   const [maker,taker]=pages;await maker.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(maker,{role});await confirmOffer(maker);
-  let resumePublish:()=>void=()=>{},publishing=false;
-  const publishHeld=new Promise<void>(resolve=>{resumePublish=resolve;});
-  const stopPublish=mode==='navigation'?f.serviceHook(async(request,phase)=>{
-   if(phase==='request'&&request.operation==='command'&&JSON.parse(request.payload).command?.action==='publish')
-    {publishing=true;await Promise.race([publishHeld,new Promise<void>(resolve=>setTimeout(resolve,8000))]);}
+  const stopPublish=mode==='navigation'||laggingIndex?f.serviceHook(async(request,phase)=>{
+   const execution=request.operation==="execute"&&JSON.parse(request.payload).authorization.command;
+   if(execution?.phase==="finalize"){
+    if(phase==="request"){confirming=execution.operation_id;await finalize.hold();}
+    if(phase==="reply"){awaitingReply=true;await reply.hold();}
+   }
   }):undefined;
   try{
    await confirmTradeAction(maker,'Lock 5,000 sats and publish offer');
    if(stopPublish){
-    await expect.poll(()=>publishing).toBe(true);
-    await expect(maker.locator('#trade-next-action')).toHaveText('Publishing your offer…');
+    await expect.poll(()=>!!confirming).toBe(true);
+    await expect(maker.locator("#trade-next-action")).toHaveText("Confirming your deposit…");
     await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','draft');
+    const panel=await maker.locator('[data-trade-state]').elementHandle();
+    finalize.release();
+    await expect.poll(()=>({awaitingReply,proofReads}),{timeout:15000}).toEqual({awaitingReply:true,proofReads:1});
+    // The coordinator verified the exact output while the wallet's own
+    // read and the finalize reply are both held. No extra round trip.
+    const id=(await maker.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
+    expect((await f.trade(id)).state).toBe("listed");
+    reply.release();outputs.release();
+    await expect.poll(()=>proofReads).toBe(laggingIndex?2:1);
+    await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed');
+    expect(await panel.evaluate(el=>el.isConnected)).toBe(true);
+    expect(f.serviceCalls.filter(c=>c.operation==="command"&&c.action==="publish")).toHaveLength(0);
    }
-  }finally{resumePublish();stopPublish?.();}
+  }finally{
+   confirming="";finalize.release();reply.release();outputs.release();stopPublish?.();
+  }
   await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed',{timeout:30000});const id=(await maker.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
   await expect(maker.locator('.trade-personas .trade-taker-waiting')).toHaveText('Waiting for a taker');
   f.serviceHook(async(request,phase)=>{
@@ -215,11 +284,11 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
     return false;
    }
    const take=request.operation==='take'&&data.signed?.command?.trade_id===id;
-   if(take&&phase==='request')matchIDs.add(data.signed.command.command_id);
-   // A verified detail read can now beat the status probe. Lose the first
-   // winning reply on either path and still require the original command.
+   if(take&&phase==='request'){matchIDs.add(data.signed.command.command_id);takerSession=request.session;}
+   // Lose the first winning reply on any of the taker's three paths.
    if(mode==='lost acceptance'&&!droppedReceipt&&phase==='reply'&&
-      (take&&data.phase==='status'||request.operation==='trade'&&data.id===id&&data.match_receipts?.some((key:string)=>matchIDs.has(key)))&&
+      (take&&data.phase==='status'||request.operation==='changes'&&takerSession&&request.session===takerSession||
+       request.operation==='trade'&&data.id===id&&data.match_receipts?.some((key:string)=>matchIDs.has(key)))&&
       (await f.trade(id)).state==='matched'&&!droppedReceipt){
     droppedReceipt=true;return false;
    }
@@ -381,6 +450,43 @@ test('shared progress scenes retain keyboard navigation, reduced motion and loca
  await expect(page.getByRole('button',{name:/accept offer$/})).toHaveCount(0);await expect(page.getByRole('progressbar',{name:'Trade action in progress'})).toHaveCount(0);
 });
 
+async function fundedDraft(page:Page,f:Awaited<ReturnType<typeof boardingFixture>>,seller:boolean){
+ await page.goto(f.url);await createWallet(page);await connectWallet(page);
+ await page.getByRole('button',{name:'Receive',exact:true}).click();
+ const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);
+ await page.keyboard.press('Escape');
+ await f.fundVirtual(ArkAddress.decode(address).pkScript,seller?180056:18056);
+ await expect(page.locator('[data-wallet-balance]')).toContainText(seller?'180,056':'18,056');
+ await navigate(page,'Market');
+ await page.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();
+ await prepareOfferReview(page,{role:seller?'seller':'buyer'});await confirmOffer(page);
+ const room=page.locator('[data-trade-state]');
+ return {room,id:(await room.getAttribute('data-trade-id'))!};
+}
+
+test('approved publication finishes with the wallet closed during deposit finalization',async({page,context})=>{
+ const finalize=holdRequest();
+ let txid='';
+ const f=await boardingFixture({beforeArkFinalize:()=>finalize.hold(),afterArkFinalize:id=>{txid=id;}});
+ try{
+  const {id}=await fundedDraft(page,f,true);
+  await confirmTradeAction(page,'Lock 5,000 sats and publish offer');
+  await test.step('coordinator received the signed finalization',()=>finalize.entered,{timeout:15000});
+  await page.close();
+  expect((await f.trade(id)).state).toBe('draft');
+  finalize.release();
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe('listed');
+  expect(txid).toBeTruthy();
+  expect(details(await f.trade(id)).locks).toMatchObject([{role:'maker_bond',value:5000,txid}]);
+  const reopened=await context.newPage();
+  await reopened.goto(f.url);await unlockWallet(reopened);await openSavedTrade(reopened,id);
+  await expect(reopened.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed');
+  await navigate(reopened,'Home');
+  await expect(reopened.locator('[data-wallet-balance]')).toContainText('175,056');
+  expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([1,1]);
+ }finally{finalize.release();await f.close();}
+});
+
 for(const recover of ['immediately','after a later confirmation','after reload'] as const) test(`A lost deposit reply recovers ${recover} with one submission`,async({browser})=>{
  test.setTimeout(90000);
  const f=await boardingFixture(),context=await browser.newContext();
@@ -398,17 +504,8 @@ for(const recover of ['immediately','after a later confirmation','after reload']
  });
  const page=await context.newPage();
  try{
-  await page.goto(f.url);await createWallet(page);await connectWallet(page);
-  await page.getByRole('button',{name:'Receive',exact:true}).click();
-  const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);
-  await page.keyboard.press('Escape');
   const seller=recover==='after reload';
-  await f.fundVirtual(ArkAddress.decode(address).pkScript,seller?180056:18056);
-  await expect(page.locator('[data-wallet-balance]')).toContainText(seller?'180,056':'18,056');
-  await navigate(page,'Market');
-  await page.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();
-  await prepareOfferReview(page,{role:seller?'seller':'buyer'});await confirmOffer(page);
-  const room=page.locator('[data-trade-state]'),id=(await room.getAttribute('data-trade-id'))!;
+  const {room,id}=await fundedDraft(page,f,seller);
   f.hideArkPending(recover!=='immediately');f.loseArkSubmitReply();
   const held=seller?f.holdArkSubmit():undefined;
   try{

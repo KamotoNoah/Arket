@@ -38,8 +38,10 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   /** Fixture-only business-clock shift in seconds (isolated tests only). */
   clockOffset?:number;extraServiceRelays?:string[];bitcoinDisputes?:boolean;telegram?:boolean;webPush?:boolean;
   verifyArkScripts?:boolean;
+  afterArkFinalize?:(txid:string)=>void;
   signedSwapCheckpoint?:(script:string)=>boolean;
   beforeArkFinalize?:()=>Promise<void>;
+  beforeVtxoRead?:(outpoints:string[])=>Promise<void|"empty">;
   bitcoinHandler?:(request:import("node:http").IncomingMessage,response:import("node:http").ServerResponse)=>Promise<boolean>}={}){
   // The suite runner prebuilds once. Direct SDK/test callers build on first
   // use and publish atomically when several processes share a checkout.
@@ -329,6 +331,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
             // its origin. An unspent output has no spend transaction yet.
             expiresAt:String(now+fundingLifetime),isPreconfirmed:true,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
         }
+        options.afterArkFinalize?.(tx.id);
         pending.delete(tx.id);hint();
         if(dropArkFinalize){dropArkFinalize=false;throw new Error("fixture lost Ark finalize reply");}
         return json({});
@@ -368,6 +371,8 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         request.on("close",()=>stream.delete(response));return;
       }
       if(url.pathname==="/v1/indexer/vtxos"){
+        if(options.beforeVtxoRead&&await options.beforeVtxoRead(url.searchParams.getAll("outpoints"))==="empty")
+          return json({vtxos:[]});
         if(vtxoReadGate && (!vtxoReadScript || url.searchParams.getAll("scripts").includes(vtxoReadScript))){
           if(vtxoReadSkip>0)vtxoReadSkip--;
           else{
@@ -461,7 +466,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         for(const [id,old]of activeRequests)if(old.expires<Date.now()/1000)activeRequests.delete(id);
         if(activeRequests.size>=1024||[...activeRequests.values()].reduce((n,r)=>n+r.payload.length,request.payload.length)>32*1024*1024)throw new Error("Fixture request budget exceeded");activeRequests.set(replyToken(request.id,0),request);
         const payload=JSON.parse(request.payload);
-        const command=payload.command??payload.signed?.command;
+        const command=payload.command??payload.signed?.command??payload.preparation?.command??payload.completion?.command;
         serviceCalls.push({operation:request.operation,action:command?.action,trade:command?.trade_id,command:command?.command_id,
           ...(request.operation==="take"?{takePhase:payload.phase}:{})});
         for(const hook of serviceHooks)if(await hook(request,"request")===false)return false;
@@ -473,6 +478,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
     return {webFile:(name:string)=>join(webRoot,name),serviceRelay,serviceCalls,loseServiceAcks(value=true){serviceRelay.loseAcks=value;},pauseService:()=>rpc({Kind:"pause-service"}),resumeService:()=>rpc({Kind:"resume-service"}),disconnectServiceRelay:()=>serviceRelay.disconnect(),commandResult:async(command:unknown)=>(await rpc({Kind:"inspect-command",Command:command})).result!,async fulfillService(request:ServiceRequest,status:number,payload:unknown){const response:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:request.service,id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status,payload:JSON.stringify(payload)};for(const event of wrapServiceReply(response,arbiterKey,request.reply))serviceRelay.publish(event);},waitCommand(action:string){return new Promise<ServiceRequest>(resolve=>{const hook=async(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.action===action){serviceHooks.delete(hook);resolve(request);}};serviceHooks.add(hook);});},serviceHook(hook:(request:ServiceRequest,phase:"request"|"reply"|"delivered")=>Promise<boolean|void>){serviceHooks.add(hook);return ()=>serviceHooks.delete(hook);},configuration:async()=>{const channel=new CoordinatorChannel(await(await fetch(ready.url!+"/service.json")).json());try{const config=await channel.call<import("../src/api.gen").components["schemas"]["WalletNetwork"]>("configuration");if(!config.feeAddress||!config.arbiter)throw new Error("Fixture financial configuration unavailable");return {...config,feeAddress:config.feeAddress,arbiter:config.arbiter};}finally{channel.close();}},trade:async(id:string)=>(await rpc({Kind:"inspect-trade",ID:id})).trade!,bitcoinURL:endpoint+"/api",arbiterKey,url:ready.url!,adminURL:ready.adminURL!,calls,bitcoinRequests,get registration(){return batch?.intent;},forfeitCounts,coins,info,fundVirtual,hint,quietHints:(value:boolean)=>{quietHints=value;},
       vtxoOutage(value:boolean){vtxoUnavailable=value;},
       coordinatorVtxoOutage(value:boolean){coordinatorVtxoUnavailable=value;},
+      async arkPreflightOutage(value:boolean){await rpc({Kind:value?"pause-ark":"resume-ark"});},
       interruptNextArkRequest(phase:"submit"|"finalize"){
         return new Promise<void>(entered=>{interruptArk={phase,entered};});
       },

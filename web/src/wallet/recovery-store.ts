@@ -203,8 +203,12 @@ export async function saveRecovery(
             guard();
             if(refusedSubmit){
               const previousSubmit=submit?.result as SavedRecord|undefined;
+              const dispatch=previousSubmit?.dispatch,request=previousSubmit?.service?.request;
+              const eligible=dispatch?.state==="prepared"||dispatch?.state==="attempted"&&
+                request?.operation==="execute"&&request.digest===refusedSubmit.service?.request.digest;
               if(!previousSubmit||previousSubmit.event.id!==refusedSubmit.event.id||
-                previousSubmit.dispatch?.state!=="prepared"||previousSubmit.dispatch.response)
+                !eligible||dispatch.state!==refusedSubmit.dispatch?.state||dispatch.response||
+                request?.id!==refusedSubmit.service?.request.id)
                 throw new TradeValidationError("Funding dispatch changed before refusal was saved.");
               refused={...previousSubmit,dispatch:{state:"refused"}};
               records.put(refused);

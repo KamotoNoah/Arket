@@ -36,6 +36,7 @@ import {stampPaymentReady,paidTradeFixture,tradeCryptoFixture,disputeCryptoFixtu
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {arbiterCommand} from "./dispute";
 import {walletNetwork} from "./ark";
+import {recordedTimings} from "./recovery-store";
 import {sellerPairingConsent,sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {FinancialJournal,localFinancialReservations} from "./financial";
 import {financialPSBT, psbtString, withholdCheckpoints} from "./psbt";
@@ -127,14 +128,22 @@ test("draft expiry retires only a definitively refused funding reservation, neve
 
 for(const [action,status,code] of [
   ["publish",409,"publish_unobserved"],["publish",503,"unavailable"],["funding",503,"unavailable"],
-] as const)test(`${action} checks for a receipt and retries the exact command after ${code}`,async()=>{
-  const keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),actor=tradeIdentity(keys,id).actor;
-  const payload=action==="publish"?{locks:[{role:"maker_bond",txid:"01".repeat(32),vout:0}]}:{operation:"01".repeat(32)};
-  const command:TradeCommand={trade_id:id,actor,action,expected_revision:"2",command_id:crypto.randomUUID(),
+] as const)test(`${action} checks for a receipt and retries the exact command after ${code}`,async t=>{
+  const f=await withdrawalCryptoFixture(),{maker:keys,trade}=f;
+  t.after(()=>f.close());
+  const {locks,generation}=listedTerms(f),operation=locks[0].txid,actor=trade.maker;
+  const journal=new FinancialJournal(keys.accountID,keys.recovery);
+  const observation=t.mock.method(journal,"observe",async (id:string)=>id===operation);
+  const payload={locks,generation,operation};
+  const command:TradeCommand={trade_id:trade.id,actor,action,expected_revision:String(BigInt(trade.revision)-1n),command_id:crypto.randomUUID(),
     network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify(payload)};
-  const signed={command,signature:signTrade(tradeCommandBytes(command),keys,id)};
+  const signed={command,signature:signTrade(tradeCommandBytes(command),keys,trade.id)};
   const saved:SavedCommand={id:tradeCommandSlot(command),signed,status:"pending"};
-  const receipt={command_id:command.command_id,trade:{id,state:action==="publish"?"listed":"draft",revision:"3"}};
+  if(action==="funding"){
+    trade.state="draft";
+    trade.details=JSON.stringify({...details(trade),locks:[],funding:{[actor]:{operation,locks}}});
+  }
+  const receipt={command_id:command.command_id,trade};
   const attempts:string[]=[];
   let lookups=0;
   const channel=serviceUnit(async(operation,options)=>{
@@ -153,7 +162,7 @@ for(const [action,status,code] of [
     if(attempt.request.operation==="command")attempts.push(attempt.request.id);
     return send(attempt);
   };
-  const owner=tradeCommands(keys,"01".repeat(32),{access:async()=>channel});
+  const owner=tradeCommands(keys,"01".repeat(32),{access:async()=>channel,journal});
   await assert.rejects(owner.sendReceipt(saved,true),error=>{
     assert.match(walletErrorMessage(error)??"",status===409?/verify your deposit on Ark/:/temporarily unavailable/);
     return true;
@@ -170,6 +179,7 @@ for(const [action,status,code] of [
   assert.equal(attempts.length,2);
   assert.notEqual(attempts[0],attempts[1]);
   assert.equal((await read<SavedCommand>("commands",saved.id))?.status,"done");
+  assert.equal(observation.mock.callCount(),action==="publish"?1:0);
 });
 
 test("saved match renews transport only after an authenticated funding refusal",async t=>{
@@ -1398,6 +1408,32 @@ for(const mode of ['success','lost reply','failed persistence','session replacem
 });
 
 
+test("review prepares the maker bond and selected taker identity without admitting either wallet",async()=>{
+ const f=await tradeCryptoFixture("seller",undefined,undefined,undefined,false),prior=walletNetwork.arbiter;
+ walletNetwork.arbiter=f.data.arbiter;
+ const {taker,locks,...terms}=f.data,member=f.buyerMember;
+ const draft={...f.trade,state:"draft" as const,taker:undefined,details:JSON.stringify({...terms,locks:[]})};
+ const listing={...draft,state:"listed" as const,details:JSON.stringify({...terms,locks:[locks[0]]})};
+ let allocations=0;
+ function session(keys:typeof f.buyer){
+  const wallet={identity:keys.bitcoin,async getNewAddresses(){
+   allocations++;
+   return [{address:member.address,signingDescriptor:member.descriptor,contract:{type:"default",params:{pubKey:taker!.payoutKey},metadata:{signingDescriptor:member.descriptor}}}];
+  }};
+  return tradeSession({keys,sessionActor:"01".repeat(32),connection:{wallet},journal:{operations:new Map()},standing:{},access:async()=>{throw Error("unexpected network access");}} as unknown as Parameters<typeof tradeSession>[0]);
+ }
+ const maker=session(f.seller),buyer=session(f.buyer);
+ try{
+  await maker.review(draft);assert.equal(allocations,0);
+  await assert.rejects(maker.review({...draft,details:JSON.stringify({...terms,locks:[],latestMatchAt:0})}),/deadline/);
+  await Promise.all([buyer.review(listing),buyer.review(listing)]);await buyer.review(listing);
+  assert.equal(allocations,1);
+  assert.equal((await recordedTimings(f.buyer.accountID,listing.id)).filter(row=>row.step==="trade persona").length,1);
+  assert.equal(await read("members",listing.id),undefined);
+  assert.equal((await all<SavedCommand>("commands")).some(row=>row.signed.command.trade_id===listing.id),false);
+ }finally{maker.close();buyer.close();walletNetwork.arbiter=prior;f.close();}
+});
+
 for(const mode of ['coalesced review','failed allocation','closed session','newer selection'] as const)test(`selected review prepares one SDK descriptor without admitting a participant: ${mode}`,async()=>{
  const f=await tradeCryptoFixture('buyer'),prior=walletNetwork.arbiter;walletNetwork.arbiter=f.data.arbiter;
  let allocations=0,release!:()=>void;const gate=new Promise<void>(r=>release=r),member=f.buyerMember;
@@ -2135,27 +2171,33 @@ for(const competing of [false,true])test(`an attempted take claims the idle writ
  }finally{session.close();}
 });
 
-async function syncListedOffer(f:Awaited<ReturnType<typeof withdrawalCryptoFixture>>,access:()=>Promise<ServiceAccess>){
-  const {maker,member,trade}=f,d=details(trade);
+function listedTerms(f:Awaited<ReturnType<typeof withdrawalCryptoFixture>>){
+  const {trade}=f,d=details(trade);
   delete d.outcome;
   d.makerConsent=renewalConsent(f,"buyer","draft",{policy:trade.policy_id,currency:trade.fiat_currency,
     paymentOptions:d.paymentOptions,reserve:d.reserve,publicDuration:d.publicDuration,latestMatchAt:d.latestMatchAt,
     directFunding:d.directFunding,generation:d.generation,person:d.maker,makerRole:trade.maker_role,principal:trade.maximum_sats,
     minimum:trade.minimum_sats,fiat:trade.maximum_fiat_minor,minimumFiat:d.minimumFiat,rate:d.rate});
   trade.details=JSON.stringify(d);
+  return d;
+}
+
+async function syncListedOffer(f:Awaited<ReturnType<typeof withdrawalCryptoFixture>>,access:()=>Promise<ServiceAccess>,
+  journal=new FinancialJournal(f.maker.accountID,f.maker.recovery)){
+  const {maker,member,trade}=f;
+  listedTerms(f);
   const {DefaultContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
   const operatorPubkey=await f.operator.xOnlyPublicKey();
   await writeMember({...member,descriptor:await identityDescriptor(maker.bitcoin),params:DefaultContractHandler.serializeParams({
     pubKey:await maker.bitcoin.xOnlyPublicKey(),serverPubKey:operatorPubkey,csvTimelock:{type:"seconds",value:2048n}})});
   const wallet={...f.wallet,identity:maker.bitcoin,operatorPubkey,async signerForDescriptor(){return maker.bitcoin;},
     async advanceSigningDescriptorWatermark(){},async getContractManager(){return {async createContract(contract:unknown){return contract;}};}};
-  const journal=new FinancialJournal(maker.accountID,maker.recovery);
   const session=tradeSession({keys:maker,access,journal,standing:{},connection:{wallet},capture:()=>{}} as unknown as Parameters<typeof tradeSession>[0]);
   try{return await session.action({trade,action:"sync"});}
   finally{session.close();}
 }
 
-for(const code of ["revision_changed","trade_state","new revision","altered terms"] as const)
+for(const code of ["revision_changed","trade_state","new revision","altered terms","wrong revision","wrong lock","unobserved"] as const)
 test(`listed offer sync reconciles a lost publish reply (${code})`,async t=>{
   const f=await withdrawalCryptoFixture(),{maker,member,trade}=f,d=details(trade);
   const network={...walletNetwork};
@@ -2166,9 +2208,10 @@ test(`listed offer sync reconciles a lost publish reply (${code})`,async t=>{
   const channel=serviceUnit(async (operation,options)=>{
     calls.push(operation);
     if(operation==="command")throw new Error("Reply lost");
-    if(code==="new revision"||code==="altered terms"){
-      const signed=JSON.parse(options.body as string),next={...trade,revision:String(BigInt(trade.revision)+1n)};
+    if(code!=="revision_changed"&&code!=="trade_state"){
+      const signed=JSON.parse(options.body as string),next={...trade,revision:String(BigInt(trade.revision)+(code==="wrong revision"?2n:1n))};
       if(code==="altered terms")next.details=JSON.stringify({...details(trade),reserve:d.reserve+3600});
+      if(code==="wrong lock")next.details=JSON.stringify({...details(trade),locks:[{...d.locks[0],txid:"ef".repeat(32)}]});
       const signature=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery))));
       return Response.json({command_id:signed.command.command_id,trade:next},{headers:{"Arket-Recovery-Receipt":signature}});
     }
@@ -2176,21 +2219,46 @@ test(`listed offer sync reconciles a lost publish reply (${code})`,async t=>{
   });
   channel.grant=async()=>{};
   const access=async()=>channel;
-  const draft={...trade,state:"draft" as const,revision:String(BigInt(trade.revision)-1n)};
+  // A command receipt records the one revision committed by this command.
+  const draft={...trade,state:"draft" as const};
   await assert.rejects(tradeCommands(maker,"01".repeat(32),{access}).post(draft,"publish",{locks:d.locks}),/Reply lost/);
   const slot=tradeCommandSlot({trade_id:draft.id,action:"publish",expected_revision:draft.revision,payload:JSON.stringify({locks:d.locks})});
   const pending=await read<SavedCommand>("commands",slot);
   assert.ok(pending?.transport);
-  if(code==="altered terms")await assert.rejects(syncListedOffer(f,access),/signed escrow reserve differs/);
+  const journal=new FinancialJournal(maker.accountID,maker.recovery);
+  let visible=code!=="unobserved";
+  const observed=t.mock.method(journal,"observe",async (id:string)=>visible&&id===d.locks[0].txid);
+  const sync=()=>syncListedOffer(f,access,journal);
+  if(code==="altered terms")await assert.rejects(sync(),/signed escrow reserve differs/);
+  else if(code==="unobserved")await assert.rejects(sync(),/Waiting to verify the saved deposit/);
+  else if(code==="wrong revision"||code==="wrong lock")await assert.rejects(sync(),/offer receipt differs/);
   else{
-    const updated=await syncListedOffer(f,access);
+    const updated=await sync();
     assert.equal(updated.state,"listed");
     assert.equal(BigInt(updated.revision),BigInt(trade.revision)+(code==="new revision"?1n:0n));
   }
   assert.deepEqual(calls,["command","receipt"]);
   const retained=await read<SavedCommand>("commands",slot);
-  if(code==="new revision"||code==="altered terms")assert.equal(retained?.status,"done");
+  assert.equal(observed.mock.callCount(),code==="new revision"||code==="unobserved"?1:0);
+  if(code==="new revision")assert.equal(retained?.status,"done");
   else assert.deepEqual(retained,code==="revision_changed"?{...pending,status:"rejected"}:pending);
+  if(code==="unobserved"){
+    visible=true;
+    assert.equal((await sync()).state,"listed");
+    const completed=await read<SavedCommand>("commands",slot);
+    assert.equal(completed?.status,"done");
+    assert.deepEqual(completed?.signed,pending.signed);
+    assert.deepEqual(calls,["command","receipt","receipt"]);
+  }
+  if(code==="wrong lock"){
+    // Even a previously retained result must match the original approval.
+    const other={...trade,revision:String(BigInt(draft.revision)+1n),details:JSON.stringify({...d,locks:[]})};
+    await writeCommand({...pending,status:"done",receipt:{command_id:pending.signed.command.command_id,trade:other}},()=>{});
+    const owner=tradeCommands(maker,"01".repeat(32),{access,journal});
+    await assert.rejects(owner.post(draft,"publish",{locks:d.locks}),/offer receipt differs/);
+    assert.equal(observed.mock.callCount(),0);
+    assert.deepEqual(calls,["command","receipt"]);
+  }
 });
 
 for(const path of ["dispatch","receipt","newer trade","sync"] as const)

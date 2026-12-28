@@ -13,6 +13,7 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
   const f=await boardingFixture({verifyArkScripts:true,indexedFees});
   const open=()=>browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});
   let context=await open();
+  let releaseClaim:(()=>void)|undefined;
   try{
     let page=await context.newPage();
     await page.goto(f.url);
@@ -90,15 +91,18 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
     await openSavedTrade(page,id);
     const claims:string[]=[];
     if(recovery==="withdrawal"){
+      const renewing=new Promise<void>(resolve=>{releaseClaim=resolve;});
       f.serviceHook(async(request,phase)=>{
         if(phase!=="request"||request.operation!=="command")return;
         const signed=JSON.parse(request.payload);
         if(signed.command.action!=="standing")return;
         claims.push(signed.recovery.generation);
-        // Keep the background receipt in flight as the maker renews.
-        if(claims.length===1)await new Promise(resolve=>setTimeout(resolve,1800));
+        // Keep the first claim in flight until the maker confirms renewal.
+        if(claims.length===1)await renewing;
       });
       await page.getByRole("button",{name:"Withdraw now",exact:true}).click();
+      // The coordinator must finish the return before the UI can reflect it.
+      await expect.poll(async()=>(await f.trade(id)).state,{timeout:20000}).toBe("withdrawn");
       await expect(room).toHaveAttribute("data-trade-state","withdrawn");
       await expect.poll(()=>claims).toEqual([original.generation]);
     }
@@ -116,7 +120,10 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
       }
     });
     await page.getByRole("button",{name:"Renew offer",exact:true}).click();
-    if(recovery==="withdrawal")await page.getByRole("button",{name:"Lock 5,000 sats and renew",exact:true}).click();
+    if(recovery==="withdrawal"){
+      await page.getByRole("button",{name:"Lock 5,000 sats and renew",exact:true}).click();
+      releaseClaim?.();
+    }
     if(recovery==="lost registration"||recovery==="lost finalization"){
       await expect(page.getByRole("heading",{name:"Renewing offer…"})).toBeVisible();
       expect(details(await f.trade(id)).rollover?.operation).toBeTruthy();
@@ -185,5 +192,5 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
     expect(f.calls.finalizeArk).toBe(finalized+2);
     await navigate(page,"Home");
     await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
-  }finally{await context.close();await f.close();}
+  }finally{releaseClaim?.();await context.close();await f.close();}
 });

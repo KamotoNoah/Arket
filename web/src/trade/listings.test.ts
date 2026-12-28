@@ -45,6 +45,20 @@ function fixture(){
   return {open,storage};
 }
 
+test("a public offer arriving before its maker receipt never replaces the open draft",()=>{
+  const view=fixture().open(),book=view.connect(),listed=offer("3");
+  const draft:Trade={...offer("2"),state:"draft",details:"private terms",listing_display:undefined};
+  view.select(draft);
+  book.snapshot([listed]);
+  assert.equal(view.available(listed.id),true);
+  assert.equal(view.selected,draft);
+  book.page([offer("4")]);
+  assert.equal(view.selected,draft);
+  view.select(listed);
+  book.page([offer("5")]);
+  assert.equal(view.selected?.revision,"5");
+});
+
 test("a pause beats a held snapshot, delayed pages and equal revisions, including on offline reopen",()=>{
   const {open}=fixture(),view=open(),listed=offer("2");
   view.connect().snapshot([listed]);

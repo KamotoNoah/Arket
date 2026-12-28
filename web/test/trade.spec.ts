@@ -798,14 +798,13 @@ test(`fresh phrase profile restores a ${interruption} current deposit${backups?"
     await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
     await prepareOfferReview(page);await confirmOffer(page);
     const id=(await page.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
+    // Exercise a real saved reservation with Ark unavailable at preflight.
+    // Blocking the bundled request itself would also block the reservation.
+    if(interruption==="unsent")await f.arkPreflightOutage(true);
     const stopExecution=f.serviceHook(async(request,phase)=>{
-      if(request.operation!=="execute"||JSON.parse(request.payload).authorization.command.action!=="dispatch"||phase!==(interruption==="unsent"?"request":"reply"))return;
+      if(request.operation!=="execute"||JSON.parse(request.payload).authorization.command.action!=="dispatch"||phase!=="reply")return;
       scope=JSON.parse(request.payload).authorization.command.scope;submitted();await reply;
-      // The unsent case refuses dispatch before any provider call. A lost
-      // accepted reply is the separate interruption case below. This also lets
-      // explicit replication finish without repeatedly blackholing exact resume.
-      if(interruption==="unsent")await f.fulfillService(request,503,{code:"unavailable",message:"Fixture dispatch unavailable before submission"});
-      return false;
+      if(interruption==="lost reply")return false;
     });
     await confirmTradeAction(page,"Lock 5,000 sats and publish offer");await attempt;
     const priorSubmits=interruption==="unsent"?0:1;
@@ -818,7 +817,7 @@ test(`fresh phrase profile restores a ${interruption} current deposit${backups?"
       await expect(page.getByRole("progressbar",{name:"Trade action in progress",exact:true})).toHaveCount(0,{timeout:45000});
       await configureRecovery(page,[a.url,b.url]);
     }
-    await original.close();releaseReply();stopExecution();
+    await original.close();releaseReply();stopExecution();await f.arkPreflightOutage(false);
     // No original IndexedDB, storage repository, worker, signer or tab survives.
     let unavailable=interruption==="unsent";
     f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="writer"&&unavailable&&JSON.parse(request.payload).command.action==="archive"){await f.fulfillService(request,503,{code:"unavailable",message:"Fixture archive unavailable"});return false;}});

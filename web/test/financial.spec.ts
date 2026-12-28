@@ -7,7 +7,7 @@ import {connectWallet,configureRecovery,createWallet,interruptPublication,receiv
 import {navigate} from "../../scripts/live-browser";
 
 for(const audit of [false,true])test(audit
-  ? "worker audits retain local unsent evidence independently of replica acknowledgement"
+  ? "worker audits retain an interrupted dispatch independently of replica acknowledgement"
   : "phrase restore retains an uncertain trade and exit targets without enabling spending", async ({browser})=>{
   test.setTimeout(60_000);
   const f=await boardingFixture(),a=await relayFixture(),b=await relayFixture();
@@ -38,10 +38,12 @@ for(const audit of [false,true])test(audit
     }, { database, entity });
     if(audit){
       expect(b.records.has(event.id)).toBe(false);
-      expect(await read(page)).toMatchObject({pending:1,dispatch:{state:"prepared"}});
+      // The reservation and submission left the wallet together. A missing
+      // coordinator receipt cannot be read as proof that no bytes were sent.
+      expect(await read(page)).toMatchObject({pending:1,dispatch:{state:"attempted"}});
       b.rejectWrites=false;
       await configureRecovery(page,[a.url,b.url]);
-      expect(await read(page)).toMatchObject({pending:0,dispatch:{state:"prepared"}});
+      expect(await read(page)).toMatchObject({pending:0,dispatch:{state:"attempted"}});
     }
     await expect.poll(()=>b.records.has(event.id)).toBe(true);
     await page.getByRole("button",{name:"Lock wallet",exact:true}).click();

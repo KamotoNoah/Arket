@@ -109,22 +109,22 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
       const winner=tradeIdentity(first.keys,id).actor,loser=tradeIdentity(second.keys,id).actor;
       type Take={operation:string;locks:{vout:number;value:number;script:string}[];payout:{signedArkTx:string;checkpointTxs:string[]}};
       const attempts=new Map<string,Take>(),winningReplies=new Set<string>();
-      let holdLoser=true,dropWinner=true,restoredChecks=0,winnerCommand="";
+      let holdLoser=true,dropWinner=true,restoredChecks=0,winnerCommand="",winnerReply="";
       const original=JSON.parse((await f.trade(id)).details!).locks[0];
       const makerCoin=f.coins.find(c=>c.outpoint.txid===original.txid&&c.outpoint.vout===original.vout)!;
       const remove=f.serviceHook(async(request,phase)=>{
         const value=JSON.parse(request.payload),command=value.signed?.command;
-        // A private detail reply can now deliver the winning receipt before
-        // a status probe is needed. Lose either copy of that exact command.
-        if(dropWinner&&winnerCommand&&phase==="reply"&&request.operation==="trade"&&
-           value.id===id&&value.match_receipts?.includes(winnerCommand)&&(await f.trade(id)).taker===winner){
+        // Suppress all three delivery paths for the winner's exact attempt.
+        if(dropWinner&&winnerCommand&&request.reply===winnerReply&&phase==="reply"&&
+           (request.operation==="changes"||request.operation==="trade"&&value.id===id&&value.match_receipts?.includes(winnerCommand))&&
+           (await f.trade(id)).taker===winner){
           winningReplies.add(winnerCommand);
           return false;
         }
         if(request.operation!=="take"||command?.trade_id!==id)return;
         if(value.phase==="prepare"&&phase==="request"){
           attempts.set(command.actor,JSON.parse(command.payload));
-          if(command.actor===winner)winnerCommand=command.command_id;
+          if(command.actor===winner){winnerCommand=command.command_id;winnerReply=request.reply;}
           if(command.actor===loser)makerCoin.isSpent=true;
         }
         if(command.actor===loser&&holdLoser&&(value.phase==="status"||value.phase==="return"))return false;

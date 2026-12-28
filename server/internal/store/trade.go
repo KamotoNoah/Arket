@@ -38,11 +38,15 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 	return s.applyTrade(ctx, c, next, chat, observedExpiry, window, nil, nil, nil, release...)
 }
 
-// The exact checkpoints become visible to the recipient only while this
-// device still owns the submitted operation. ExecuteWriter fences the later
-// SDK effect independently, including if ownership changes between commits.
-func (s *Store) ApplyPreparation(ctx context.Context, c wire.TradeCommand, next wire.Trade, writer wire.WriterCommand) (Result, error) {
-	return s.applyTrade(ctx, c, next, nil, time.Time{}, nil, nil, nil, &writer)
+// The device must own the writer at reservation and again at dispatch.
+// A maker sends the encrypted submission once, alongside its reservation.
+type WriterPreparation struct {
+	Command    wire.WriterCommand
+	Submission *wire.StoredCoordinatorRecovery
+}
+
+func (s *Store) ApplyPreparation(ctx context.Context, c wire.TradeCommand, next wire.Trade, window *market.StandingWindowProof, preparation *WriterPreparation) (Result, error) {
+	return s.applyTrade(ctx, c, next, nil, time.Time{}, window, nil, nil, preparation)
 }
 
 func (s *Store) ApplyFundedTake(ctx context.Context, take market.FundedTake, window *market.StandingWindowProof) (Result, error) {
@@ -103,7 +107,7 @@ func (s *Store) ApplyReviewedRuling(ctx context.Context, c wire.TradeCommand, ne
 	return s.applyTrade(ctx, c, next, nil, observedExpiry, nil, reviewed, nil, nil)
 }
 
-func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.Trade, chat *wire.SignedTradeCommand, observedExpiry time.Time, window *market.StandingWindowProof, reviewed map[string]string, take *market.FundedTake, writer *wire.WriterCommand, release ...func(*market.TradeDetails) error) (Result, error) {
+func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.Trade, chat *wire.SignedTradeCommand, observedExpiry time.Time, window *market.StandingWindowProof, reviewed map[string]string, take *market.FundedTake, preparation *WriterPreparation, release ...func(*market.TradeDetails) error) (Result, error) {
 	tx, e := s.Pool.Begin(ctx)
 	if e != nil {
 		return Result{}, e
@@ -124,26 +128,35 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 	if !errors.Is(e, pgx.ErrNoRows) {
 		return Result{}, e
 	}
-	if c.Action == "prepared" {
-		if writer == nil {
-			return Result{}, errors.New("payout preparation requires a writer")
+	if preparation != nil || c.Action == "prepared" {
+		if preparation == nil || c.Action != "prepared" && c.Action != "funding" ||
+			(c.Action == "funding") != (preparation.Submission != nil) {
+			return Result{}, errors.New("invalid writer preparation")
 		}
 		// Take a fresh snapshot after waiting for any reconciliation or
 		// conflicting finalize on this writer to commit.
-		key := market.WriterKey(*writer)
+		writer := preparation.Command
+		key := market.WriterKey(writer)
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,1))`, key); err != nil {
 			return Result{}, err
 		}
 		var owner bool
-		e = tx.QueryRow(ctx, `SELECT true FROM arket_v1.wallet_writers w
+		if c.Action == "funding" {
+			e = tx.QueryRow(ctx, `SELECT true FROM arket_v1.wallet_writers w
+    WHERE w.key=$1 AND w.device=$2 AND w.fence=$3 AND w.expires_at>clock_timestamp()
+    AND NOT EXISTS (SELECT 1 FROM arket_v1.writer_operations o WHERE o.key=w.key AND NOT o.completed)`,
+				key, writer.Device, writer.ExpectedFence).Scan(&owner)
+		} else {
+			e = tx.QueryRow(ctx, `SELECT true FROM arket_v1.wallet_writers w
     JOIN arket_v1.writer_operations o ON o.key=w.key
     WHERE w.key=$1 AND w.device=$2 AND w.fence=$3 AND o.operation_id=$4
     AND o.phase='submit' AND o.effect_started AND NOT o.completed
     AND NOT EXISTS (SELECT 1 FROM arket_v1.writer_operations f WHERE f.key=w.key
         AND f.operation_id=o.operation_id AND f.phase='finalize' AND f.digest<>$5)
     `, key, writer.Device, writer.ExpectedFence, writer.OperationId, writer.Digest).Scan(&owner)
+		}
 		if errors.Is(e, pgx.ErrNoRows) {
-			return result(409, wire.Failure{Code: "writer_stale", Message: "Continue this exact payout on its active device."}), nil
+			return result(409, wire.Failure{Code: "writer_stale", Message: "Continue this exact operation on its active device."}), nil
 		}
 		if e != nil {
 			return Result{}, e
@@ -287,6 +300,13 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return result(409, wire.Failure{Code: "refresh_pending", Message: "Escrow renewal is awaiting confirmation."}), nil
 				}
 			}
+			// Never commit a compact reservation without the exact phase that
+			// restores it. A refused admission rolls back both writes.
+			if preparation != nil && preparation.Submission != nil {
+				if _, err := saveCoordinatorRecovery(ctx, tx, *preparation.Submission); err != nil {
+					return Result{}, err
+				}
+			}
 			// Maker contributions reserve standing before spending. Matching
 			// reuses the taker's preparation under the operation lock below.
 			if window != nil && c.Action != "match" {
@@ -421,32 +441,6 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 		return out, nil
 	}
 	return commitTradeResult(ctx, tx, c, out, publicationKey)
-}
-
-func commitTradeResult(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, out Result, publicationKey string) (Result, error) {
-	insert := `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result,publication_key)
- VALUES ($1,$2,$3,$4,$5,lower(nullif($6,''))) ON CONFLICT (publication_key) WHERE publication_key IS NOT NULL DO NOTHING`
-	args := []any{c.Actor, c.CommandId, market.TradeDigest(c), out.Status, out.Body, publicationKey}
-	if out.Status == 200 {
-		switch {
-		case c.Action == "match":
-			insert = `WITH observed AS (DELETE FROM arket_v1.pending_observations WHERE actor=$1 AND command_id=$2) ` + insert
-		case c.Action == "complete" && c.Payload != "":
-			// Either participant can record a pairing. An independent return
-			// clears only its exact leg, even if a peer has another one pending.
-			insert = `WITH observed AS (DELETE FROM arket_v1.pending_observations WHERE operation=($7::jsonb->>'operation') AND trade_id=$8) ` + insert
-			args = append(args, c.Payload, c.TradeId)
-		}
-	}
-	tag, err := tx.Exec(ctx, insert, args...)
-	if err != nil {
-		return Result{}, err
-	}
-	if tag.RowsAffected() == 0 {
-		// Roll back the entire draft, including any rollover and event.
-		return result(409, wire.Failure{Code: "trade_exists", Message: "This deposit key already belongs to an offer."}), nil
-	}
-	return out, tx.Commit(ctx)
 }
 
 // A return receipt fences its exact contribution against every subsequent match

@@ -556,6 +556,14 @@
     padding: var(--s6) var(--s4);
   }
 }
+.publication-progress {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--s1);
+  height: 3px;
+}
+.publication-progress > span { border-radius: var(--r1); background: var(--raised); }
+.publication-progress > .is-done { background: var(--text); }
 .trade-working {
   height: 3px;
   width: 100%;

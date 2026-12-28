@@ -9,6 +9,7 @@ import {
   isWalletContract,
   type ExtendedVirtualCoin,
   contractSigner,
+  identityDescriptor,
   parseHDDescriptor,
   type Contract,
   type Identity,
@@ -58,14 +59,16 @@ import {rotationTarget,hasPayoutPreparation,sameEscrowLocks} from "../trade/life
 import {finalRecord,type FinancialJournal} from "./financial";
 import {timings} from "./timings";
 
-const installedContracts = new WeakMap<Wallet, Set<string>>();
-function rememberInstalledContract(wallet: Wallet, key: string) {
-  let set = installedContracts.get(wallet);
-  if (!set) {
-    set = new Set();
-    installedContracts.set(wallet, set);
+// SDK allocation alone doesn't prove ownership. Remember only the public
+// leaf after checking the descriptor against this wallet's fixed identity.
+const installedContracts = new WeakMap<Wallet, Map<string, {owner?:string}>>();
+function rememberInstalledContract(wallet: Wallet, key: string, owner?:string) {
+  let contracts = installedContracts.get(wallet);
+  if (!contracts) {
+    contracts = new Map();
+    installedContracts.set(wallet, contracts);
   }
-  set.add(key);
+  contracts.set(key,{owner});
 }
 export async function newTradeMember(wallet:Wallet,keys:WalletKeys,id:string,generation:string,authority:string):Promise<TradeMember>{
   if(!/^[0-9a-f]{64}$/.test(authority))throw new TradeValidationError("The original trade platform is unavailable.");
@@ -90,38 +93,40 @@ export async function installTradeMember(wallet:Wallet,keys:WalletKeys,member:Tr
   }
   await installOwnedContract(wallet,{...member,type:"default"});
 }
-// Update only the verified signing metadata through the wallet's manager. The
-// pinned SDK replaces the metadata object, so start from the current row.
-async function restoreSigningDescriptor(wallet:Wallet,script:string,descriptor:string,
-  matches:(contract:Contract)=>boolean,guard:()=>void=()=>{}){
-  const manager=await wallet.getContractManager();
-  const [current]=await collectContracts(wallet.contractRepository,{script});
-  guard();
-  if(!current||!matches(current))throw new Error("Financial recovered contract differs from the wallet's exact output.");
-  if(current.metadata?.signingDescriptor!==descriptor)
-    await manager.updateContract(script,{metadata:{...current.metadata,signingDescriptor:descriptor}});
-}
 export async function installOwnedContract(wallet:Wallet,contract:Pick<TradeMember,"descriptor"|"params"|"address">&{type:WalletContractType},force=false){
   const {type}=contract;
   const script=walletContractScript(contract);
   if(!script)throw new Error("Financial saved output contract is unsupported.");
-  const signer=await contractSigner(wallet,contract.descriptor);
   const scriptHex=hex(script.pkScript),cacheKey=`${type}:${scriptHex}:${contract.address}:${contract.descriptor}`;
-  if(hex(await signer.xOnlyPublicKey())!==walletContractKey(contract)||contract.params.serverPubKey?.slice(-64)!==hex(wallet.operatorPubkey)||
+  const cached=force?undefined:installedContracts.get(wallet)?.get(cacheKey);
+  const owner=cached?.owner??hex(await (await contractSigner(wallet,contract.descriptor)).xOnlyPublicKey());
+  if(owner!==walletContractKey(contract)||contract.params.serverPubKey?.slice(-64)!==hex(wallet.operatorPubkey)||
     scriptHex!==hex(ArkAddress.decode(contract.address).pkScript))throw new Error("Financial saved HD output is not owned by this wallet.");
-  if(!force&&installedContracts.get(wallet)?.has(cacheKey)){
+  // The SDK intentionally leaves its own receive key implicit. Writing that
+  // same key back as metadata resubscribes every watched script. A child
+  // descriptor, on the other hand, must be installed for exact recovery.
+  const matches=(row:Contract)=>row.type===type&&row.address===contract.address;
+  const ready=async (row:Contract)=>matches(row)&&
+    (row.metadata?.signingDescriptor??await identityDescriptor(wallet.identity))===contract.descriptor;
+  if(cached){
     const [existing]=await collectContracts(wallet.contractRepository,{script:scriptHex});
-    if(existing?.type===type&&existing.address===contract.address&&existing.metadata?.signingDescriptor===contract.descriptor)return;
+    if(existing&&await ready(existing)){
+      cached.owner=owner;
+      return;
+    }
   }
   if(parseHDDescriptor(contract.descriptor))await wallet.advanceSigningDescriptorWatermark(contract.descriptor);
-  const installed=await (await wallet.getContractManager()).createContract({type,params:contract.params,script:scriptHex,address:contract.address,metadata:{signingDescriptor:contract.descriptor}});
+  const manager=await wallet.getContractManager();
+  const installed=await manager.createContract({type,params:contract.params,script:scriptHex,address:contract.address,metadata:{signingDescriptor:contract.descriptor}});
   // SDK upsert keeps the existing row for the same script. A recovered
   // locator must also reach the signer when discovery already created that row.
-  if(installed.metadata?.signingDescriptor!==contract.descriptor){
-    await restoreSigningDescriptor(wallet,scriptHex,contract.descriptor,current=>
-      current.type===type&&current.address===contract.address);
+  if(!await ready(installed)){
+    const [current]=await collectContracts(wallet.contractRepository,{script:scriptHex});
+    if(!current||!matches(current))throw new Error("Financial recovered contract differs from the wallet's exact output.");
+    if(!await ready(current))
+      await manager.updateContract(scriptHex,{metadata:{...current.metadata,signingDescriptor:contract.descriptor}});
   }
-  rememberInstalledContract(wallet,cacheKey);
+  rememberInstalledContract(wallet,cacheKey,owner);
 }
 export function escrowSigner(keys:WalletKeys,member:TradeMember){const raw=escrowKey(keys,member.id,member.generation);return {raw,signer:SingleKey.fromPrivateKey(raw)};}
 export function tradeConversationKey(keys:WalletKeys,trade:Trade){

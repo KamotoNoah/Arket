@@ -101,6 +101,7 @@
 }
 .trade-personas.is-single { grid-template-columns: minmax(0,1fr); }
 .trade-personas.is-waiting { align-items: center; }
+.trade-personas .trade-status-milestone { justify-self: center; font-size: var(--type-size-label); }
 .trade-persona {
   display: flex;
   flex-direction: column;

@@ -13,7 +13,7 @@ import { read, retainMatchReceipts, writeCommand, writeMember } from "../trade/s
 import { walletNetwork } from "./ark";
 import { coordinatorRecovery, coordinatorRecoveryBytes, readTradeWithMatchReceipt } from "./coordinator-recovery";
 import { FinancialJournal } from "./financial";
-import { takeDecisions, verifyMatchReceipt } from "./match-receipts";
+import { retainLiveMatchReceipt, takeDecisions, verifyMatchReceipt } from "./match-receipts";
 import { recoveryBundle } from "./recovery";
 import { tradeCommands, tradeSession, type SavedCommand } from "./trade-runtime";
 import { RecoveryFailure } from "./types";
@@ -41,7 +41,31 @@ async function pendingMatch(t: TestContext, persist=true) {
   return { f, saved, keys, member, receipt, response, load:()=>read<SavedCommand>("commands",saved.id) };
 }
 
-for(const phase of ["before","reading","waiting","rechecking","recovery"])
+test("an exact live win is durable before the wallet skips the first status read",async t=>{
+  const {member,saved,receipt,load}=await pendingMatch(t);
+  const decisions=takeDecisions(()=>{});
+  t.after(decisions.close);
+  const retain=(value:Receipt,actor=member.actor,current=()=>{})=>
+    retainLiveMatchReceipt(value,actor,current,decisions.observeMatchReceipt);
+  assert.equal(await retain(receipt,"another persona"),false);
+  assert.equal(await retain({...receipt,command_id:"another command"}),false);
+  await assert.rejects(retain(receipt,member.actor,()=>{throw new Error("locked");}),/locked/);
+  assert.equal((await load())?.status,"pending");
+  assert.equal(await retain(receipt),true);
+  assert.deepEqual((await load())?.receipt,receipt);
+  assert.equal(await retain(receipt),false);
+  const result=await decisions.status(saved,async()=>assert.fail("unexpected redundant status read"));
+  assert.equal(result.state,"matched");
+  assert.deepEqual(result.receipt,receipt);
+});
+
+test("live consent cannot create a missing journal command",async t=>{
+  const {member,receipt,load}=await pendingMatch(t,false);
+  assert.equal(await retainLiveMatchReceipt(receipt,member.actor,()=>{}),false);
+  assert.equal(await load(),undefined);
+});
+
+for(const phase of ["before","reading","prepared","waiting","rechecking","recovery"])
 test(`a retained Match cuts short only redundant status work (${phase})`,{timeout:10_000},async t=>{
   const {member,saved,receipt,load}=await pendingMatch(t);
   const decisions=takeDecisions(()=>{});
@@ -55,23 +79,47 @@ test(`a retained Match cuts short only redundant status work (${phase})`,{timeou
   let release!:()=>void,done=false;
   const writer=new Promise<void>(resolve=>{release=resolve;});
   const probes:AbortSignal[]=[];
+  const shown:Receipt["trade"][]=[];
   const result=decisions.status(saved,async signal=>{
     probes.push(signal!);
-    if(probes.length===1&&(phase==="waiting"||phase==="rechecking"))
+    if(probes.length===1&&(phase==="prepared"||phase==="waiting"||phase==="rechecking"))
       return {state:"prepared",otherWinner:false,awaitingMatch:phase==="waiting"};
     return new Promise<never>((_,reject)=>signal!.addEventListener("abort",()=>reject(signal!.reason),{once:true}));
-  },phase==="recovery"?undefined:writer).then(status=>{done=true;return status;});
+  },phase==="recovery"?undefined:writer,trade=>shown.push(trade)).then(status=>{done=true;return status;});
   if(phase==="waiting"||phase==="rechecking"){release();await setImmediate();}
+  if(phase==="prepared"){await setImmediate();assert.equal(shown.length,0);}
   if(phase!=="before")await details();
-  if(phase==="before"||phase==="reading"){
+  if(phase==="before"||phase==="reading"||phase==="prepared"){
     await setImmediate();
+    assert.deepEqual(shown,[receipt.trade]);
+    assert.deepEqual(await load(),{...saved,status:"done",receipt});
     assert.equal(done,false);
     release();
   }
   assert.deepEqual(await result,{state:"matched",otherWinner:false,receipt});
+  assert.deepEqual(shown,[receipt.trade]);
   assert.equal(probes.length,phase==="before"?0:phase==="rechecking"?2:1);
   assert.ok(probes.every(signal=>signal.aborted));
   assert.deepEqual(await load(),{...saved,status:"done",receipt});
+});
+
+test("a committed status shows the match once before the writer finishes, even when reconciliation fails",{timeout:10_000},async t=>{
+  const {saved,receipt,load}=await pendingMatch(t);
+  const decisions=takeDecisions(()=>{});
+  t.after(decisions.close);
+  let fail!:(error:Error)=>void,display!:()=>void,done=false;
+  const writer=new Promise<never>((_,reject)=>{fail=reject;});
+  const displayed=new Promise<void>(resolve=>{display=resolve;});
+  const shown:Receipt["trade"][]=[];
+  const result=decisions.status(saved,async()=>({state:"matched",otherWinner:false,receipt}),writer,
+    trade=>{shown.push(trade);display();}).finally(()=>{done=true;});
+  await displayed;
+  assert.deepEqual(await load(),{...saved,status:"done",receipt});
+  decisions.observeMatchReceipt(verifyMatchReceipt(saved,receipt));
+  assert.equal(done,false);
+  fail(new Error("writer refused"));
+  await assert.rejects(result,/writer refused/);
+  assert.deepEqual(shown,[receipt.trade]);
 });
 
 test("one retained Match is scoped to the exact operation and session and cannot mask a writer failure",async t=>{
@@ -105,13 +153,13 @@ test("a trade update can wake a Take but cannot replace a verified receipt or a 
   const status=decisions.status(saved,async()=>{
     if(++reads===1)return {state:"prepared",awaitingMatch:true,otherWinner:false};
     return {state:"return_authorized",otherWinner:true};
-  },Promise.resolve());
+  },Promise.resolve(),()=>assert.fail("unverified trade update"));
   decisions.observeMatch(receipt.trade);
   assert.deepEqual(await status,{state:"return_authorized",otherWinner:true});
   assert.equal(reads,2);
   assert.deepEqual(await load(),saved);
   await assert.rejects(decisions.status(saved,async()=>({state:"matched",otherWinner:false,
-    receipt:{...receipt,command_id:crypto.randomUUID()}})),RecoveryFailure);
+    receipt:{...receipt,command_id:crypto.randomUUID()}}),undefined,()=>assert.fail("invalid receipt")),RecoveryFailure);
   assert.deepEqual(await load(),saved);
   await decisions.status(saved,async()=>({state:"matched",otherWinner:false,receipt}));
   assert.deepEqual(await load(),{...saved,status:"done",receipt});

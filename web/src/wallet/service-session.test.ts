@@ -8,14 +8,59 @@ import {sessionActorBytes} from '../protocol';
 const observer='01'.repeat(32),nonce='02'.repeat(32);
 test('observer authentication and concurrent display/financial grants share one channel owner',async()=>{
  const calls:string[]=[],keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),actor=tradeIdentity(keys,id).actor;
- const channel=serviceUnit(async op=>{calls.push(op);return op==='challenge'?Response.json({nonce,network:'mutinynet',coordinator:'arket-local-v1'}):op==='authenticate'?Response.json({token:'first',session:{public_key:observer}}):new Response(null,{status:204});}) as CoordinatorChannel;
+ const channel=serviceUnit(async (op,init)=>{
+  calls.push(op);
+  if(op==='challenge'){
+   assert.deepEqual(JSON.parse(String(init.body)),{});
+   return Response.json({nonce,network:'mutinynet',coordinator:'arket-local-v1'});
+  }
+  return op==='authenticate'?Response.json({token:'first',session:{public_key:observer}}):new Response(null,{status:204});
+ }) as CoordinatorChannel;
  channel.bindSession(observer,()=> 'fixture proof',()=>{});
  await Promise.all([channel.authenticateSession(),channel.authenticateSession()]);
  const commands=tradeCommands(keys,observer,{access:async()=>channel});
+ const discard=channel.prepareGrant(actor);
+ assert.ok(discard);
+ assert.equal(channel.prepareGrant(actor),undefined);
+ assert.deepEqual(calls,['challenge','authenticate','challenge'],'no persona before admission');
  await Promise.all([commands.grant(id),commands.grant(id),channel.grant(actor,n=>signTrade(sessionActorBytes(n,observer,actor),keys,id))]);
+ discard();
+ assert.equal(channel.prepareGrant(actor),undefined,'already granted');
  assert.deepEqual(calls,['challenge','authenticate','challenge','authorize']);
  console.info(JSON.stringify({fixture:'overlapping UI and financial authorization',before:{challenge:2,authorize:2},after:{challenge:1,authorize:1},financialEffects:0}));
 });
+for(const state of ['refused','session changed','expired','challenge failed','prefetch failed']){
+ test('early challenge never signs or survives a stale approval: '+state,async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const fresh='03'.repeat(32),signed:string[]=[],calls:string[]=[];
+  const channel=serviceUnit(async op=>{
+   calls.push(op);
+   if(op==='challenge'){
+    if(calls.length===1&&state.endsWith('failed'))throw Error('challenge failed');
+    return Response.json({nonce:calls.length===1?nonce:fresh});
+   }
+   return new Response(null,{status:204});
+  }) as CoordinatorChannel;
+  channel.session='first';
+  const discard=channel.prepareGrant('persona')!;
+  if(state==='refused')discard();
+  if(state==='session changed')channel.session='second';
+  if(state==='expired')t.mock.timers.tick(120_000);
+  if(state==='prefetch failed')await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,['challenge']);
+  const grant=channel.grant('persona',n=>{signed.push(n);return 'proof';});
+  if(state==='challenge failed'){
+   await assert.rejects(grant,/challenge failed/);
+   assert.deepEqual(signed,[]);
+   assert.deepEqual(calls,['challenge']);
+  }else{
+   await grant;
+   assert.deepEqual(signed,[fresh]);
+   assert.deepEqual(calls,['challenge','challenge','authorize']);
+  }
+  discard();
+ });
+}
 test('held private read reauthorizes once after token replacement, without replaying effects or hiding genuine 404',async()=>{
  let token='first',release!:()=>void,entered!:()=>void,held=true;const waiting=new Promise<void>(r=>entered=r),blocked=new Promise<void>(r=>release=r),calls:string[]=[],granted=new Set<string>();
  const keys=deriveKeys(newPhrase()),id=crypto.randomUUID();

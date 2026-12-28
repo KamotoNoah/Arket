@@ -294,7 +294,8 @@ func (d *TradeDispatch) check(ctx context.Context, q rowQuerier, c wire.WriterCo
 // acknowledgement leaves durable attempted evidence; it never permits resending.
 func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatch TradeDispatch, ready func(context.Context) error, effect func(context.Context) ([]byte, error), inputs ...string) (returned Result, returnedErr error) {
 	if c.Action != "dispatch" || c.Scope == nil || dispatch.CheckTrade == nil || dispatch.Signature == "" ||
-		dispatch.Completion != nil && (c.Phase != "finalize" || dispatch.Completion.Command.Action != "complete") {
+		dispatch.Completion != nil && (c.Phase != "finalize" ||
+			dispatch.Completion.Command.Action != "complete" && dispatch.Completion.Command.Action != "publish") {
 		return Result{}, errors.New("execution requires a trade dispatch, its recovery receipt and a payout check")
 	}
 	key := market.WriterKey(c)
@@ -382,25 +383,8 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatc
 		return result(503, wire.Failure{Code: "financial_not_started", Message: "Ark preflight is unavailable. The exact operation remains saved and has not been sent."}), nil
 	}
 	preflightTime := time.Since(sdkStart)
-	// Autocommit before transport. The operation remains fenced even if this
-	// process disappears immediately after the write or during the SDK call.
-	start := `UPDATE arket_v1.writer_operations SET effect_started=true WHERE key=$1 AND operation_id=$2 AND phase=$3 AND NOT effect_started`
-	args := []any{key, c.OperationId, c.Phase}
-	if signed := dispatch.Completion; signed != nil {
-		// Arm observation and finalization together. Never retry the financial
-		// effect, even when the provider reply or this process is lost.
-		start = `WITH armed AS (` + start + ` RETURNING operation_id)
- INSERT INTO arket_v1.pending_observations(actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at,due)
- SELECT $4,$5,$6,$7,operation_id,$8,$9,$10,now()+interval '10 minutes',now()+interval '8 seconds' FROM armed`
-		cmd := signed.Command
-		args = append(args, cmd.Actor, cmd.CommandId, cmd.TradeId, cmd.ExpectedRevision, signed, dispatch.Recovery.Account, market.RecoveryID(dispatch.Recovery))
-	}
-	tag, err := conn.Exec(ctx, start, args...)
-	if err != nil {
+	if err := armWriter(ctx, conn, key, c, dispatch); err != nil {
 		return Result{}, err
-	}
-	if tag.RowsAffected() != 1 {
-		return Result{}, errors.New("writer operation could not be armed")
 	}
 	sdkStart = time.Now()
 	body, effectErr := effect(ctx)

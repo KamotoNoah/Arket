@@ -16,9 +16,9 @@ import {participantRole,readTradeDetails,sameReviewTerms} from "./lifecycle";
 import {MethodAsset,PaymentMethodFilter,premiumExplanation} from "./PaymentMethod";
 import {matchesPaymentFilter} from "./payment-id";
 import {useNow} from "../ui/time";
-import {activityAction,closedTrade,estimatedTrade,historyOrder,statusTone,tradeEventTime,tradePeople,tradeStatus,tradeTitle} from "./view";
+import {activityAction,closedTrade,currentFeedback,estimatedTrade,historyOrder,statusTone,tradeEventTime,tradePeople,tradeStatus,tradeTitle} from "./view";
 import type {Attention} from "./attention";
-import type {WalletReply} from "../wallet/types";
+import type {WalletReply,WalletState} from "../wallet/types";
 
 export type OfferAction=AvailabilityState["action"];
 type AvailabilityActions={tradeAction:(request:{trade:Trade;action:OfferAction;retryRevision?:string})=>Promise<WalletReply>};
@@ -386,6 +386,7 @@ export function MarketOffers({
 
 export function OwnedOffers({
   trades,
+  tradeFeedback,
   actorFor,
   onOpen,
   onClose,
@@ -396,6 +397,7 @@ export function OwnedOffers({
   at,
 }: {
   trades: Trade[];
+  tradeFeedback?:WalletState["tradeFeedback"];
   actorFor: (trade: Trade) => string | undefined;
   onOpen: (trade: Trade) => void;
   onClose: (trade: Trade, action?:"renew") => void;
@@ -412,14 +414,17 @@ export function OwnedOffers({
     const actor=actorFor(trade);
     if(!ownOffer(trade,actor))return [];
     const state=availability.state(trade.id),view=offerDisplay(trade);
-    const offer=offerActions(trade,actor,{terms:view.terms,now,availability:state});
-    return offer.draftInactive?[]:[{trade,view,state,offer}];
+    const feedback=trade.state==="draft"?currentFeedback(trade,{tradeFeedback},true):undefined;
+    const publication=feedback?.pending&&feedback.intent==="publish"?feedback:undefined;
+    const offer=offerActions(trade,actor,{terms:view.terms,now,availability:state,pending:!!publication});
+    return offer.draftInactive&&!publication?[]:[{trade,view,state,offer,publication}];
   });
   const currentDraft=deleting&&own.find(row=>row.offer.discard&&sameReviewTerms(row.trade,deleting))?.trade;
   useEffect(()=>{if(deleting&&!currentDraft)setDeleting(undefined);},[deleting,currentDraft]);
   const groups = [
-    { title: "Your public offers", rows: own.filter(({trade})=>wasPublished(trade)) },
-    { title: "Unpublished offers", rows: own.filter(({trade})=>!wasPublished(trade)) },
+    { title: "Publishing", rows: own.filter(row=>row.publication) },
+    { title: "Your public offers", rows: own.filter(({trade,publication})=>!publication&&wasPublished(trade)) },
+    { title: "Unpublished offers", rows: own.filter(({trade,publication})=>!publication&&!wasPublished(trade)) },
   ];
   const section = useRef<HTMLElement>(null);
   const order = useRef<string[]>([]);
@@ -491,10 +496,10 @@ export function OwnedOffers({
       {groups.map(group => group.rows.length > 0 && (
         <section key={group.title} className="managed-offers" aria-label={group.title}>
           <h2>{group.title}</h2>
-          {group.rows.map(({trade,view,state,offer}) => {
+          {group.rows.map(({trade,view,state,offer,publication}) => {
             const draft=trade.state==="draft";
             const open=<Button variant="quiet" disabled={state?.pending} onClick={()=>onOpen(trade)}>
-              {draft?"Continue":"Open offer"}
+              {publication?"View progress":draft?"Continue":"Open offer"}
             </Button>;
             return (
               <article className="managed-offer" data-owned-offer={trade.id} key={trade.id}>
@@ -503,14 +508,14 @@ export function OwnedOffers({
                   <Persona publicKey={trade.maker} appearance={view.appearance} name="short" tint />
                 </div>
                 <OfferAmount trade={trade} />
-                <div className="offer-state">
+                {publication?<div className="offer-state" role="status">{publication.stage}</div>:<div className="offer-state">
                   {trade.state==="listed" && view.publicUntil ? <ListingClock end={view.publicUntil} now={now}/> : <span>{offerStatus(trade, now)}</span>}
                   <strong>
                     {trade.state === "draft"
                       ? view.terms?.rollover?"Renewing offer…":"Deposit not locked"
                       : `${sats(trade.maker_bond_sats)} sats locked`}
                   </strong>
-                </div>
+                </div>}
                 <div className="offer-actions">
                   {draft&&open}
                   <OfferAvailabilityControls trade={trade} availability={availability} offer={offer} onDiscard={()=>setDeleting(trade)}/>

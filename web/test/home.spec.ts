@@ -155,32 +155,55 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await draft.getByRole("button",{name:"Continue",exact:true}).click();
     if(width===390){
       const submit=f.holdArkSubmit();
-      let finishPublish!:()=>void,finishDeposit!:()=>void,atDeposit=false,atPublish=false;
+      let finishPublish!:()=>void,finishDeposit!:()=>void,finishCheck!:()=>void,atCheck=false,atDeposit=false,atPublish=false;
+      const checking=new Promise<void>(resolve=>{finishCheck=resolve;});
       const held=new Promise<void>(resolve=>{finishPublish=resolve;});
       const finalizing=new Promise<void>(resolve=>{finishDeposit=resolve;});
       const stop=f.serviceHook(async(request,phase)=>{
-        if(phase==="request"&&request.operation==="execute"&&JSON.parse(request.payload).authorization.command.phase==="finalize")
-          {atDeposit=true;await finalizing;}
-        if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="publish")
-          {atPublish=true;await held;}
+        if(phase!=="request")return;
+        const data=JSON.parse(request.payload);
+        if(request.operation==="writer"&&data.command.action==="claim"){atCheck=true;await checking;}
+        if(request.operation==="execute"&&data.completion?.command.action==="publish"){
+          // Keep the coordinator's first observation behind the wallet's.
+          // The same signed publication must still work once it catches up.
+          atDeposit=true;await finalizing;f.coordinatorVtxoOutage(true);
+        }
+        if(request.operation==="command"&&data.command.action==="publish"){
+          atPublish=true;await held;f.coordinatorVtxoOutage(false);
+        }
       });
       const status=page.locator("#trade-next-action");
       const bar=page.getByRole("progressbar",{name:"Trade action in progress"});
       try {
         await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
-        await expect(page.getByText("You can leave this screen. Keep Arket open and unlocked.",{exact:true})).toBeVisible();
+        await expect(page.getByRole("complementary",{name:"Trade room"})).toBeVisible();
+        await expect(page.locator(".trade-personas")).toContainText("Approved by you");
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(page.locator('.progress-rail [aria-current="step"]')).toHaveText("Listing");
+        await expect(status).toHaveText("Checking your funds…");
+        await expect(bar).toHaveAttribute("aria-valuetext","Step 1 of 4");
+        await expect(page.locator(".trade-window .listing-clock")).toHaveCount(0);
+        await expect(page.getByText(/You can leave this screen/)).toHaveCount(0);
+        await expect.poll(()=>atCheck).toBe(true);
+        expect(f.calls.submitArk).toBe(0);
+        await uiCapture(page,"home/390","offer-approved",true);
+        finishCheck();
         await submit.entered;
-        await expect(status).toHaveText("Publishing your offer…");
+        await expect(status).toHaveText("Locking your deposit…");
+        await expect(bar).toHaveAttribute("aria-valuetext","Step 2 of 4");
         await expect(bar).toHaveCSS("height","3px");
         await bar.scrollIntoViewIfNeeded();
         await uiCapture(page,"home/390","locking-status",true);
         const original=await bar.elementHandle(),bounds=await bar.boundingBox();
         submit.release();
         await expect.poll(()=>atDeposit).toBe(true);
-        await expect(status).toHaveText("Publishing your offer…");
+        await expect(status).toHaveText("Confirming your deposit…");
+        await expect(bar).toHaveAttribute("aria-valuetext","Step 3 of 4");
         finishDeposit();
         await expect.poll(()=>atPublish).toBe(true);
-        await expect(status).toHaveText("Publishing your offer…");
+        await expect(status).toHaveText("Deposit locked. Publishing…");
+        await expect(bar).toHaveAttribute("aria-valuetext","Step 4 of 4");
+        await expect(page.locator('[data-trade-state]')).toHaveAttribute("data-trade-state","draft");
         expect(await original.evaluate(element=>element.isConnected)).toBe(true);
         expect(await bar.boundingBox()).toEqual(bounds);
         const current=status;
@@ -190,16 +213,29 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
         await uiCapture(page,"home/390","publishing-status",true);
         await navigate(page,"Home");
         const progress=page.getByRole("button",{name:"View progress",exact:true});
-        await expect(page.getByRole("status").filter({has:progress})).toContainText("Publishing your offer…");
+        await expect(page.getByRole("status").filter({has:progress})).toContainText("Deposit locked. Publishing…");
         await expect(tradesNav.locator(".nav-count")).toHaveCount(0);
         expect(await sendOffset()).toBeCloseTo(beforeOffer,0);
         await progress.click();
-        await expect(status).toHaveText("Publishing your offer…");
-      } finally {submit.release();finishDeposit();finishPublish();stop();}
+        await expect(status).toHaveText("Deposit locked. Publishing…");
+        await navigate(page,"Market");
+        await expect(page.getByRole("status").filter({has:progress})).toContainText("Deposit locked. Publishing…");
+        await page.getByRole("button",{name:"Your offers",exact:true}).click();
+        const pending=tradesPage.getByRole("region",{name:"Publishing",exact:true});
+        await expect(pending).toContainText("Deposit locked. Publishing…");
+        await expect(pending.getByRole("button")).toHaveCount(1);
+        await expect(draft).toHaveCount(0);
+        await expect(tradesPage.getByRole("region",{name:"Your public offers"})).toHaveCount(0);
+        await uiCapture(page,"home/390","pending-offer",true);
+        await pending.getByRole("button",{name:"View progress"}).click();
+        await expect(status).toHaveText("Deposit locked. Publishing…");
+      } finally {finishCheck();submit.release();finishDeposit();finishPublish();stop();f.coordinatorVtxoOutage(false);}
     } else {
       await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
     }
     expect(await expectPublished(page,f)).toBe(id);
+    await expect(page.getByText("Approved by you",{exact:true})).toHaveCount(0);
+    await expect(page.locator('.progress-rail [aria-current="step"]')).toHaveText("Public");
     await navigate(page,"Home");
     const offerPreview=tradesSummary.getByRole("region",{name:"Your public offers",exact:true});
     await expect(offerPreview.locator(`[data-activity-trade="${id}"]`)).toContainText("Open offer");

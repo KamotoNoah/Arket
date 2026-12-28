@@ -157,7 +157,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 type tradeAdmission struct {
 	arbiter          bool
 	reviewed         map[string]string
-	writer           *wire.WriterCommand
+	writer           *store.WriterPreparation
 	observeOperation string
 }
 
@@ -511,6 +511,16 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			return a.TradeAuthority.PairBond(ctx, approvedTrade, source, *p.Payout)
 		})
 	case "publish", "funding":
+		if p.Generation != "" {
+			// A bundled reservation omits the nested copy of the submission.
+			// It can only be created by the writer carrying that exact archive.
+			if p.Generation != d.Generation || len(p.Locks) != 1 || p.Operation != p.Locks[0].Txid ||
+				c.Action == "funding" && admission.writer == nil ||
+				c.Action == "publish" && d.Funding[c.Actor].Operation != p.Operation {
+				reject("the exact saved deposit and trade generation are required.")
+				return
+			}
+		}
 		next, proposed, err := market.ProposeContribution(t, d, c, p, time.Now().Unix())
 		if errors.Is(err, market.ErrDraftExpired) {
 			failure = &applicationError{409, "draft_expired", err.Error()}
@@ -1081,12 +1091,12 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		chat = &signed
 	}
 	var out store.Result
-	switch c.Action {
-	case "prepared":
-		out, e = a.Store.ApplyPreparation(ctx, c, t, *admission.writer)
-	case "ruling":
+	switch {
+	case admission.writer != nil:
+		out, e = a.Store.ApplyPreparation(ctx, c, t, window, admission.writer)
+	case c.Action == "ruling":
 		out, e = a.Store.ApplyReviewedRuling(ctx, c, t, observedExpiry, admission.reviewed)
-	case "match":
+	case c.Action == "match":
 		out, e = a.Store.ApplyFundedTake(ctx, fundedTake, window)
 	default:
 		out, e = a.Store.ApplyTrade(ctx, c, t, chat, observedExpiry, window, commit)
@@ -1215,7 +1225,8 @@ func (a *API) commandReceiptCall(ctx context.Context, session authSession, signe
 }
 
 func (a *API) tradeDetailMatchReceipt(ctx context.Context, session authSession, trade wire.Trade, ids []string) *wire.Receipt {
-	if len(ids) == 0 || len(ids) > 4 || trade.Taker == nil || !slices.Contains(session.Actors, *trade.Taker) {
+	// Only the exact live match event selects the consent without a caller's ID list.
+	if len(ids) > 4 || trade.Taker == nil || !slices.Contains(session.Actors, *trade.Taker) {
 		return nil
 	}
 	d, err := market.ReadDetails(trade)
@@ -1223,7 +1234,7 @@ func (a *API) tradeDetailMatchReceipt(ctx context.Context, session authSession, 
 		return nil
 	}
 	c := d.TakerConsent.Command
-	if c.Actor != *trade.Taker || c.TradeId != trade.Id || c.Action != "match" || !slices.Contains(ids, c.CommandId) {
+	if c.Actor != *trade.Taker || c.TradeId != trade.Id || c.Action != "match" || ids != nil && !slices.Contains(ids, c.CommandId) {
 		return nil
 	}
 	// Match admission already retained the payer's exact recovery record.
@@ -1233,7 +1244,7 @@ func (a *API) tradeDetailMatchReceipt(ctx context.Context, session authSession, 
 		return nil
 	}
 	var receipt wire.Receipt
-	if json.Unmarshal(saved.Body, &receipt) != nil {
+	if json.Unmarshal(saved.Body, &receipt) != nil || receipt.CommandId != c.CommandId {
 		return nil
 	}
 	return &receipt

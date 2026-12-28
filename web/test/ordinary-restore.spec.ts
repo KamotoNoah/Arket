@@ -39,8 +39,10 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
   await confirmOffer(page);const before={service:f.serviceCalls.length,submit:f.calls.submitArk,finalize:f.calls.finalizeArk,timings:(await view()).timings},started=performance.now();
   const id=(await page.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
   let lost=false;const publishIDs=new Set<string>();
-  const stop=f.serviceHook(async(request,phase)=>{if(request.operation!=="command")return;const c=JSON.parse(request.payload).command;
-   if(c.action!=="publish"||c.trade_id!==id)return;publishIDs.add(c.command_id);
+  const stop=f.serviceHook(async(request,phase)=>{
+   if(request.operation!=="command"&&request.operation!=="execute")return;
+   const payload=JSON.parse(request.payload),c=payload.completion?.command??payload.command;
+   if(c?.action!=="publish"||c.trade_id!==id)return;publishIDs.add(c.command_id);
    if(!ordinary&&phase==="reply"){lost=true;return false;}
   });
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
@@ -67,8 +69,10 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
   expect(f.calls.finalizeArk-before.finalize).toBe(1);
   if(ordinary){
    const claim=calls.findIndex(c=>c.operation==="writer"&&c.action==="claim");
-   const reserve=calls.findIndex(c=>c.operation==="command"&&c.action==="funding");
+   const reserve=calls.findIndex(c=>c.operation==="execute"&&c.action==="funding");
    expect(claim).toBeGreaterThanOrEqual(0);expect(reserve).toBeGreaterThan(claim);
+   expect(calls.filter(c=>c.operation==="execute").map(c=>c.action)).toEqual(["funding","publish"]);
+   expect(calls.filter(c=>c.operation==="command"&&(c.action==="funding"||c.action==="publish"))).toHaveLength(0);
    expect(calls.slice(claim+1,reserve).filter(c=>c.operation==="trade")).toHaveLength(0);
   }
   console.info(JSON.stringify({fixture:"restored first publication",ordinary,samples:1,elapsedMs:Math.round(performance.now()-started),feedbackDOMMs,calls:Object.fromEntries([...new Set(calls.map(c=>c.operation+(c.action?":"+c.action:"")))].map(op=>[op,calls.filter(c=>c.operation+(c.action?":"+c.action:"")===op).length])),submits:f.calls.submitArk-before.submit,finalizes:f.calls.finalizeArk-before.finalize,timingScope:ordinary?"click delta; overlapping waits":"worker replaced during interrupted publication",timingsDelta:ordinary?Object.fromEntries(Object.entries((await view()).timings??{}).map(([key,value])=>[key,value-(before.timings?.[key as keyof NonNullable<WalletState["timings"]>]??0)])):undefined,live:false}));
@@ -102,14 +106,18 @@ test('session replacement during the funding reservation recovers without anothe
   const logins=f.serviceCalls.filter(c=>c.operation==='authenticate').length;
   f.serviceHook(async(request,phase)=>{
    if(request.operation==='writer'&&JSON.parse(request.payload).command.action==='claim'&&phase==='reply')claimed=true;
-   if(request.operation==='command'&&JSON.parse(request.payload).command.action==='funding'&&phase==='request'&&claimed&&!held){held=true;entered();await blocked;}
+   if(request.operation==='execute'&&JSON.parse(request.payload).preparation?.command.action==='funding'&&phase==='request'&&claimed&&!held){held=true;entered();await blocked;}
   });
   await confirmTradeAction(page,'Lock 5,000 sats and publish offer');await waiting;
   expect(f.calls.submitArk).toBe(0);expect(await f.expireSessions()).toBeGreaterThan(0);f.disconnectServiceRelay();
-  await expect.poll(()=>f.serviceCalls.filter(c=>c.operation==='authenticate').length,{timeout:20000}).toBeGreaterThan(logins);release();
+  // Both phases carry their own writer authority. Losing a browsing session
+  // cannot hold up the deposit. A subsequent authenticated read must renew it.
+  release();
   await expect(page.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed',{timeout:30000});
   expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
-  expect(f.serviceCalls.filter(c=>c.operation==='command'&&c.action==='publish')).toHaveLength(1);
+  expect(f.serviceCalls.filter(c=>c.operation==='execute'&&c.action==='publish')).toHaveLength(1);
+  await navigate(page,'Trades');
+  await expect.poll(()=>f.serviceCalls.filter(c=>c.operation==='authenticate').length,{timeout:20000}).toBeGreaterThan(logins);
   await expect.poll(()=>page.getByRole('alert').allTextContents()).toEqual([]);
  }finally{release();await context.close();await f.close();}
 });

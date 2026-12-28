@@ -152,7 +152,12 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
 
 test("short funded listing stays private and returns its bond through lost publish and withdrawal replies",async({browser})=>{
  test.setTimeout(120000);
- const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
+ let lock:{txid:string;vout:number}|undefined;
+ const f=await boardingFixture({afterArkFinalize(txid){
+   if(txid!==lock?.txid)return;
+   const coin=f.coins.find(v=>v.outpoint.txid===txid&&v.outpoint.vout===lock!.vout)!;
+   coin.expiresAt=String(Math.floor(Date.now()/1000)+3600);
+ }}),context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   f.info.fees.intentFee.offchainInput="100.0";
@@ -220,15 +225,11 @@ test("short funded listing stays private and returns its bond through lost publi
   expect(revisedTerms.contractDescription).toBe("Bring the reference number.");
   expect(f.calls.submitArk).toBe(0);
   const stop=f.serviceHook(async(request,phase)=>{
-    if(request.operation!=="command")return;
-    const {command}=JSON.parse(request.payload);
-    if(command.action!=="publish")return;
+    if(request.operation!=="execute")return;
+    const command=JSON.parse(request.payload).completion?.command;
+    if(command?.action!=="publish")return;
     if(phase==="reply")return false;
-    if(phase==="request"){
-      const lock=JSON.parse(command.payload).locks[0];
-      const coin=f.coins.find(v=>v.outpoint.txid===lock.txid&&v.outpoint.vout===lock.vout)!;
-      coin.expiresAt=String(Math.floor(Date.now()/1000)+3600);
-    }
+    if(phase==="request")lock=JSON.parse(command.payload).locks[0];
   });
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
   await expect.poll(async()=>(await f.trade(id)).state).toBe("paused");

@@ -271,7 +271,7 @@ export async function expectPublished(page:Page,f:Awaited<ReturnType<typeof boar
 export async function interruptPublication(page:Page,f:Awaited<ReturnType<typeof boardingFixture>>,
   relay:Awaited<ReturnType<typeof relayFixture>>,phrase:string){
   f.serviceHook(async(request,phase)=>{
-    if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="funding"){
+    if(phase==="request"&&request.operation==="execute"&&JSON.parse(request.payload).preparation?.command.action==="funding"){
       await f.fulfillService(request,503,{code:"fixture_unavailable",message:"Fixture funding unavailable."});
       return false;
     }

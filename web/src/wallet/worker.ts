@@ -59,6 +59,7 @@ import {withdrawalSession} from "./withdrawal";
 import {receivingSession} from "./receiving";
 import { WriterSession } from "./writer";
 import {readTradeWithMatchReceipt,restoreCoordinatorHistory} from "./coordinator-recovery";
+import {retainLiveMatchReceipt} from "./match-receipts";
 import { validateExitRecords, readExitPackage, saveEscrowExit, savedExit, savedExitMaterials,type ExitMaterial } from "./exit";
 import {validateBitcoinRecords} from "./bitcoin-journal";
 import type {BoardingInput} from "./boarding-recovery";
@@ -972,6 +973,9 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
   const owner=keys;
   if(!owner)throw new TradeValidationError("Wallet session changed.");
   const initial=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
+  const resumeCopies=command.method==="tradeAction"&&
+    (command.action==="publish"||command.action==="match"||command.action==="lock")
+    ?recovery.active?.deferAutomaticCopies():undefined;
   try{
     if(command.method==="tradeStart")return {trade:await trades().start(command.terms)};
     if(command.method==="escrowRenewal")return trades().sponsoredRenewal(command.trade,command.reviewID);
@@ -986,7 +990,7 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
     const reply=command.action==="sync"&&trade===command.trade?{}:{trade};
     if(keys===owner){
       if(reply.trade)tradeFollowUpFor(owner,state.sessionActor).update(trade,command.action);
-      if(state.tradeFeedback?.[trade.id]?.error)
+      if(initial?.error&&state.tradeFeedback?.[trade.id]===initial)
         recordTradeProgress({id:trade.id,stage:"Checked your trade",pending:false,...reply});
     }
     return reply;
@@ -1007,6 +1011,7 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
     }
     throw error;
   }finally{
+    resumeCopies?.();
     if(keys===owner){
       const feedback=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
       if(feedback!==initial&&feedback?.pending&&!feedback.takeRecovery)recordTradeProgress({...feedback,pending:false});
@@ -1016,7 +1021,7 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
 }
 
 async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"marketIdle"|"resume"|"receiveView"|"retryTorRelay"|"destination"|"tradeObserved"|"offerPolicy"|"offerPresets"|"paymentInstructions"|"tradeUpdateRead"|"deviceVaultKey"}>, display?:(reply:WalletReply)=>void): Promise<WalletReply> {
-  if(command.method==="reviewTrade"){if(!admission.foreground)await trades().review(command.trade);return {};}
+  if(command.method==="reviewTrade"){if(!admission.foreground)await trades().review(command.trade,marketObservation?.channel);return {};}
   if(command.method==="serviceWatch")throw new Error("Market observations use the session owner.");
   if(command.method==="service")throw new Error("Service requests use the session owner.");
   if(command.method==="activity")return readActivity(command);
@@ -1915,9 +1920,17 @@ self.onmessage = (
    const owner=keys,session=state.sessionActor,entry:MarketObservation={id:command.watch};
    marketObservation?.stop?.();marketObservation=entry;
    void coordinator().then(channel=>{
-    if(marketObservation!==entry||keys!==owner||state.sessionActor!==session||!owner)throw new Error("Wallet session changed.");
+    if(!owner)throw new Error("Wallet session changed.");
+    const current=()=>{
+      if(marketObservation!==entry||keys!==owner||state.sessionActor!==session)throw new Error("Wallet session changed.");
+    };
+    current();
     entry.channel=channel;
-    entry.stop=channel.observe(command.after!,change=>{if(marketObservation===entry)self.postMessage({serviceEvent:{observer:entry.id,change}});},error=>{if(marketObservation===entry)self.postMessage({serviceEvent:{observer:entry.id,error:error?.message,code:(error as {code?:string})?.code}});},()=>marketIdle);
+    entry.stop=channel.observe(command.after!,
+      change=>{if(marketObservation===entry)self.postMessage({serviceEvent:{observer:entry.id,change}});},
+      error=>{if(marketObservation===entry)self.postMessage({serviceEvent:{observer:entry.id,error:error?.message,code:(error as {code?:string})?.code}});},
+      ()=>marketIdle,
+      receipt=>retainLiveMatchReceipt(receipt,tradeActor(owner,receipt.trade.id),current,trading?.observeMatchReceipt));
     self.postMessage({id,result:{}});
    }).catch(error=>self.postMessage({id,error:error.message}));return;
   }

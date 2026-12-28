@@ -42,11 +42,13 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 	}
 	var canonical []byte
 	var checkpoints []string
+	var submission *psbt.Packet
 	valid := hex.EncodeToString(hash[:]) == c.Digest
 	if c.Phase == "submit" {
 		valid = valid && json.Unmarshal([]byte(request.Payload), &submit) == nil
 		canonical, _ = json.Marshal(submit)
 		tx, err := psbt.NewFromRawBytes(strings.NewReader(submit.SignedArkTx), true)
+		submission = tx
 		valid = valid && err == nil && len(submit.SignedArkTx) <= ark.MaxFinancialPSBTChars
 		if valid {
 			valid = tx.UnsignedTx.TxHash().String() == c.OperationId && len(tx.UnsignedTx.TxIn) > 0 && len(tx.UnsignedTx.TxIn) <= 100
@@ -99,36 +101,62 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		failure = &applicationError{409, "spending_disabled", "Financial transport is disabled."}
 		return
 	}
-	var receipts wire.FinalizationReceipts
+	var receipts wire.WriterReceipts
 	if signed := request.Preparation; signed != nil {
 		cmd := signed.Command
-		if c.Phase != "finalize" || request.Completion == nil || cmd.Action != "prepared" || cmd.Actor != c.Scope.Actor || cmd.TradeId != c.Scope.TradeId ||
+		if cmd.Actor != c.Scope.Actor || cmd.TradeId != c.Scope.TradeId ||
 			signed.Recovery == nil || signed.Recovery.Account != c.Key || signed.TakeObservation != nil {
-			return applicationResult{}, &applicationError{400, "invalid_preparation", "Preparation must bind the exact writer and payout."}
+			return applicationResult{}, &applicationError{400, "invalid_preparation", "Preparation must bind the exact writer and trade."}
 		}
 		if _, ok := a.tradeAuthorization(authSession{Actors: []string{c.Scope.Actor}}, *signed); !ok {
-			return applicationResult{}, &applicationError{403, "trade_signature", "Invalid payout preparation signature."}
+			return applicationResult{}, &applicationError{403, "trade_signature", "Invalid trade preparation signature."}
 		}
-		p, err := market.DecodeTradePayload(cmd.Payload)
-		if err != nil || p.Operation != c.OperationId || p.Generation != c.Scope.Generation || p.Preparation == nil || !slices.Equal(p.Preparation.Checkpoints, checkpoints) {
-			return applicationResult{}, &applicationError{400, "invalid_preparation", "Preparation must match the exact operation and final checkpoints."}
+		preparation := store.WriterPreparation{Command: c}
+		if c.Phase == "submit" {
+			p, ok := depositCommand(c, signed)
+			if !ok || cmd.Action != "funding" || int64(p.Locks[0].Vout) >= int64(len(submission.UnsignedTx.TxOut)) {
+				return applicationResult{}, &applicationError{400, "invalid_preparation", "Reservation must identify the exact deposit."}
+			}
+			lock := p.Locks[0]
+			output := submission.UnsignedTx.TxOut[lock.Vout]
+			if output.Value != lock.Value || hex.EncodeToString(output.PkScript) != lock.Script {
+				return applicationResult{}, &applicationError{400, "invalid_preparation", "The submission differs from the reserved deposit."}
+			}
+			preparation.Submission = &recovery
+		} else {
+			p, err := market.DecodeTradePayload(cmd.Payload)
+			if cmd.Action != "prepared" || request.Completion == nil || request.Completion.Command.Action != "complete" ||
+				err != nil || p.Operation != c.OperationId || p.Generation != c.Scope.Generation || p.Preparation == nil || !slices.Equal(p.Preparation.Checkpoints, checkpoints) {
+				return applicationResult{}, &applicationError{400, "invalid_preparation", "Preparation must match the exact operation and final checkpoints."}
+			}
+			next := request.Completion.Command
+			revision, _ := market.Decimal(cmd.ExpectedRevision)
+			after, _ := market.Decimal(next.ExpectedRevision)
+			if after != revision+1 || next.CommandId == cmd.CommandId {
+				return applicationResult{}, &applicationError{400, "invalid_completion", "Completion must follow the signed preparation."}
+			}
 		}
-		next := request.Completion.Command
-		revision, _ := market.Decimal(cmd.ExpectedRevision)
-		after, _ := market.Decimal(next.ExpectedRevision)
-		if after != revision+1 || next.CommandId == cmd.CommandId {
-			return applicationResult{}, &applicationError{400, "invalid_completion", "Completion must follow the signed preparation."}
+		prepared, errResult := a.applyAuthenticatedTrade(ctx, *signed, tradeAdmission{writer: &preparation})
+		if preparation.Submission != nil && (errResult != nil || prepared.Status != 200) {
+			prepared, errResult = a.recordFundingRefusal(ctx, *signed, prepared, errResult)
 		}
-		prepared, errResult := a.applyAuthenticatedTrade(ctx, *signed, tradeAdmission{writer: &c})
 		if errResult != nil || prepared.Status != 200 {
 			return prepared, errResult
 		}
 		var receipt wire.Receipt
 		if json.Unmarshal(prepared.Body, &receipt) != nil || receipt.CommandId != cmd.CommandId || prepared.Recovery.Signature == "" {
-			return applicationResult{}, internalError(errors.New("invalid payout preparation receipt"))
+			return applicationResult{}, internalError(errors.New("invalid trade preparation receipt"))
 		}
 		receipts.Preparation = &receipt
 		receipts.Recovery = &prepared.Recovery.Signature
+	}
+	if signed := request.Completion; signed != nil && signed.Command.Action == "publish" {
+		cmd := signed.Command
+		archive, failure := a.saveRecovery(ctx, recoveryInput{signed.Recovery, cmd.Actor, cmd.TradeId, c.Scope.Generation, cmd.CommandId, "publish", market.TradeDigest(cmd)})
+		if failure != nil {
+			return applicationResult{}, failure
+		}
+		receipts.Recovery = &archive.Signature
 	}
 	// Admission may stop with its caller. Only a durably started effect needs
 	// to outlive that wait.
@@ -188,22 +216,29 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 	}
 	if out.Status == 200 {
 		result.Recovery.Signature = out.RecoverySignature
+		if request.Preparation != nil && c.Phase == "submit" {
+			if err := json.Unmarshal(out.Body, &receipts.Submission); err != nil {
+				return applicationResult{}, internalError(err)
+			}
+		}
 		if request.Completion != nil {
 			// The writer has persisted its result and released the dispatch locks.
 			// A delayed observation cannot change or erase an accepted Ark effect.
 			receipts.Completion = a.applyWriterCompletion(ctx, c, request.Completion)
-			out.Body, err = json.Marshal(receipts)
-			if err != nil {
-				return applicationResult{}, internalError(err)
-			}
 		} else if c.Phase == "finalize" && a.Service != nil {
-			// The durable retry survives a lost finalize reply or a missed wake.
-			tag, e := a.Store.Pool.Exec(ctx, `UPDATE arket_v1.pending_observations SET due=now() WHERE operation=$1`, c.OperationId)
-			if e == nil && tag.RowsAffected() > 0 {
+			if pending, err := a.Store.WakePendingObservation(ctx, c.OperationId); err != nil {
+				slog.Warn("could not advance pending trade observation", "error", err)
+			} else if pending {
 				select {
 				case a.Service.observationWake <- struct{}{}:
 				default:
 				}
+			}
+		}
+		if request.Preparation != nil || request.Completion != nil {
+			out.Body, err = json.Marshal(receipts)
+			if err != nil {
+				return applicationResult{}, internalError(err)
 			}
 		}
 	}
@@ -221,6 +256,27 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 	}
 	result.Status, result.Body = out.Status, out.Body
 	return
+}
+
+// A lost response can leave two copies of one signed request in flight.
+// Serialize a definitive pre-effect refusal against admission of that same
+// reservation. Only this durable decision can release the wallet's inputs.
+func (a *API) recordFundingRefusal(ctx context.Context, signed wire.SignedTradeCommand, result applicationResult, failure *applicationError) (applicationResult, *applicationError) {
+	var refusal wire.Failure
+	if failure != nil && failure.Status == 409 {
+		refusal = wire.Failure{Code: failure.Code, Message: failure.Message}
+	} else if failure != nil || result.Status != 409 || json.Unmarshal(result.Body, &refusal) != nil {
+		return result, failure
+	}
+	switch refusal.Code {
+	case "draft_expired", "standing_admission", "revision_changed":
+		saved, err := a.Store.RefuseTradeInputs(ctx, signed.Command, refusal)
+		if err != nil {
+			return applicationResult{}, internalError(err)
+		}
+		return a.savedTradeResult(ctx, signed, saved)
+	}
+	return result, failure
 }
 
 // Recheck the signed phase against the participant view read under the dispatch locks.

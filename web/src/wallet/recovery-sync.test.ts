@@ -6,7 +6,7 @@ import {randomBytes} from "node:crypto";
 import {setTimeout as latency} from "node:timers/promises";
 import { generateSecretKey } from "nostr-tools/pure";
 import { relayFixture } from "../../test/relay-fixture";
-import { recoveryDigest, RecoveryReplicas, recoveryBundle,decodeRecovery,recoveryHeads,MAX_RECOVERY_EVENT_BYTES,retryDelay, type RecoveryRecord } from "./recovery";
+import { noteServiceRelayActivity, recoveryDigest, RecoveryReplicas, recoveryBundle,decodeRecovery,recoveryHeads,MAX_RECOVERY_EVENT_BYTES,retryDelay, type RecoveryRecord } from "./recovery";
 import {observeRecoveryChecks,type RecoveryCheck} from "./timings";
 import { RecoveryOutbox } from "./recovery-outbox";
 import { queueRecovery, recoveryRecord,saveRecovery,pendingReplication } from "./recovery-store";
@@ -234,14 +234,67 @@ test("one stalled relay cannot occupy every slot while the other completes its e
   }finally{hold.resolve();await checkpoint?.catch(()=>{});client.close();key.fill(0);await a.close();await b.close();}
 });
 
+test("funding defers automatic copies, but an exact checkpoint can promote the same writes",async()=>{
+  const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey();
+  const client=new RecoveryReplicas([a.url,b.url],key);
+  try{
+    const resume=client.deferAutomaticCopies()!;
+    const {event}=recoveryBundle(key,base);
+    const pending=client.replicate(event,[]);
+    await Promise.resolve();
+    assert.equal(a.writes.length+b.writes.length,0);
+    await client.checkpoint(event);
+    for(const relay of [a,b])assert.deepEqual(relay.writes,[event.id]);
+    resume();
+    assert.deepEqual(new Set(await pending),new Set(client.relays));
+    for(const relay of [a,b])assert.deepEqual(relay.writes,[event.id]);
+  }finally{client.close();key.fill(0);await a.close();await b.close();}
+});
+
+test("copies yield through admission, resume during execution and cannot starve on a stalled approval",async t=>{
+  const client=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"],generateSecretKey());
+  t.mock.timers.enable({apis:["setTimeout","Date"],now:Date.now()});
+  const scheduler=client as unknown as {schedule(relay:string,action:()=>Promise<void>,work:"copy"):{result:Promise<void>}};
+  let started=0;
+  const copy=()=>scheduler.schedule(client.relays[0],async()=>{started++;},"copy").result;
+  try{
+    const first=client.deferAutomaticCopies()!,one=copy();
+    await Promise.resolve();
+    t.mock.timers.tick(9999);
+    assert.equal(started,0);
+    t.mock.timers.tick(1);
+    assert.equal(started,1);
+    await one;
+    const second=client.deferAutomaticCopies()!,two=copy();
+    first();
+    await Promise.resolve();
+    assert.equal(started,1);
+    second();
+    await two;
+    assert.equal(started,2);
+    const finish=client.deferAutomaticCopies()!,during=copy();
+    await Promise.resolve();
+    noteServiceRelayActivity(client.relays,"request");
+    noteServiceRelayActivity(client.relays,"idle");
+    assert.equal(started,2,"a preflight reply must not start competing uploads");
+    noteServiceRelayActivity(client.relays,"execute");
+    t.mock.timers.tick(299);
+    assert.equal(started,2);
+    t.mock.timers.tick(1);
+    assert.equal(started,3,"a held Ark reply must not hold up queued backups");
+    await during;
+    finish();
+  }finally{client.close();noteServiceRelayActivity(client.relays,"idle");}
+});
+
 test("a sustained financial queue admits bounded background work without sacrificing financial capacity",async()=>{
   const client=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"], generateSecretKey()),hold=deferred(),order:string[]=[];
-  const scheduler=client as unknown as {schedule<T>(relay:string,action:()=>Promise<T>,critical?:boolean):{result:Promise<T>}};
+  const scheduler=client as unknown as {schedule<T>(relay:string,action:()=>Promise<T>,work:"audit"|"checkpoint"):{result:Promise<T>}};
   const pending:Promise<unknown>[]=[];let active=0,maxActive=0;
   try{
-    for(let i=0;i<4;i++)pending.push(scheduler.schedule(client.relays[i%2],async()=>{active++;maxActive=Math.max(maxActive,active);await hold.promise;active--;},true).result);
-    pending.push(scheduler.schedule(client.relays[0],async()=>{order.push("recovery");},false).result);
-    for(let i=0;i<36;i++)pending.push(scheduler.schedule(client.relays[i%2],async()=>{active++;maxActive=Math.max(maxActive,active);order.push("financial");active--;},true).result);
+    for(let i=0;i<4;i++)pending.push(scheduler.schedule(client.relays[i%2],async()=>{active++;maxActive=Math.max(maxActive,active);await hold.promise;active--;},"checkpoint").result);
+    pending.push(scheduler.schedule(client.relays[0],async()=>{order.push("recovery");},"audit").result);
+    for(let i=0;i<36;i++)pending.push(scheduler.schedule(client.relays[i%2],async()=>{active++;maxActive=Math.max(maxActive,active);order.push("financial");active--;},"checkpoint").result);
     await Promise.resolve();hold.resolve();await Promise.all(pending);
     assert.ok(order.indexOf("recovery")<=8,"foreground work permanently starved recovery");
     assert.ok(maxActive<=4);assert.equal(order.filter(value=>value==="financial").length,36);

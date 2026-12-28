@@ -1,0 +1,80 @@
+import {TradeValidationError, type Receipt, type Trade} from "../protocol";
+import {details, type SignedTradeCommand, type TradeDetails, type TradeMember} from "../trade/model";
+import {pendingCommands} from "../trade/storage";
+import {observeArkFinalization} from "./ark";
+import {contributionLocks, type FinancialJournal, type SubmitRecord} from "./financial";
+import {sameRecoveryValue} from "./recovery-store";
+import type {SavedCommand} from "./trade-runtime";
+import {FinancialPending} from "./types";
+
+function belongsTo(member:TradeMember,submit:SubmitRecord){
+  const approval=submit.funding;
+  return approval?.snapshot.state==="draft"&&approval.member.id===member.id&&
+    approval.member.actor===member.actor&&approval.member.generation===member.generation;
+}
+
+export function savedMakerDeposit(journal:FinancialJournal,member:TradeMember){
+  for(const operation of journal.operations.values()){
+    const submit=operation.stages.get("submit");
+    if(operation.status!=="refused"&&submit?.stage==="submit"&&belongsTo(member,submit))return operation;
+  }
+}
+
+// Reservation, finalization and a restart after observation all use the same
+// approval. A new notification is only possible against its exact reservation.
+export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
+  const approval=submit.funding;
+  if(!approval?.standing||!belongsTo(member,submit)||approval.snapshot.id!==member.id||approval.snapshot.maker!==member.actor)
+    throw new TradeValidationError("The saved deposit belongs to another offer.");
+  const locks=contributionLocks(id,submit);
+  const {snapshot}=approval;
+  const payload={generation:member.generation,operation:id,locks,standing:approval.standing};
+  function state(trade:Trade,d=details(trade)){
+    if(trade.id!==member.id||d.generation!==member.generation||trade.maker!==member.actor||
+       d.makerConsent.signature!==details(snapshot).makerConsent.signature)
+      throw new TradeValidationError("The saved deposit no longer matches the approved offer.");
+    if(d.locks.some(lock=>sameRecoveryValue(lock,locks[0])))return "published";
+    const pending=d.funding?.[member.actor];
+    if(trade.state==="draft"){
+      if(pending?.operation===id&&sameRecoveryValue(pending.locks,locks))return "reserved";
+      if(!pending&&trade.revision===snapshot.revision)return "draft";
+    }
+  }
+  async function pendingListing(guard:()=>void){
+    for await(const saved of pendingCommands<SavedCommand>({trade:member.id,actor:member.actor,action:"publish"})){
+      guard();
+      const signed=saved.signed,approved=JSON.parse(signed.command.payload);
+      if(!sameRecoveryValue(approved.locks,locks))continue;
+      if((approved.generation??signed.recovery?.generation)!==member.generation||
+         approved.operation!==undefined&&approved.operation!==id)
+        throw new TradeValidationError("The saved publication differs from the approved deposit.");
+      return saved;
+    }
+  }
+  return {submit,payload,state,pendingListing};
+}
+
+// An archive receipt proves storage. Before retaining or using the command
+// result, verify the trade and (for publication) the independent Ark observation.
+export async function verifyDepositReceipt(signed:SignedTradeCommand,receipt:Receipt,
+  journal:FinancialJournal|undefined,verifyTerms:(trade:Trade,d:TradeDetails)=>unknown,guard:()=>void){
+  const {command,recovery}=signed,trade=receipt.trade;
+  const {generation,operation,locks}=JSON.parse(command.payload);
+  const reservation=command.action==="funding";
+  // Saved notifications signed after observation used the lock as the
+  // operation ID and bound the generation in their recovery envelope.
+  const id=operation??(!reservation&&generation===undefined?locks?.[0]?.txid:undefined);
+  const d=details(trade),pending=d.funding?.[command.actor];
+  if(receipt.command_id!==command.command_id||trade.id!==command.trade_id||trade.maker!==command.actor||
+     trade.revision!==String(BigInt(command.expected_revision)+1n)||d.generation!==(generation??recovery?.generation)||
+     recovery&&recovery.generation!==d.generation||!id||!Array.isArray(locks)||locks.length!==1||
+     locks[0]?.role!=="maker_bond"||locks[0].txid!==id||
+     !(reservation?trade.state==="draft"&&pending&&pending.operation===id&&sameRecoveryValue(pending.locks,locks)
+       :(trade.state==="listed"||trade.state==="paused")&&sameRecoveryValue(d.locks,locks)))
+    throw new TradeValidationError("The offer receipt differs from the approved deposit.");
+  verifyTerms(trade,d);
+  if(!reservation&&(!journal||journal.operations.get(id)?.status!=="observed"&&
+     !await journal.observe(id,observeArkFinalization,guard)))
+    throw new FinancialPending("Waiting to verify the saved deposit.");
+  guard();
+}

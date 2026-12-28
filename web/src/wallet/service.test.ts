@@ -79,9 +79,9 @@ async function fixture(extra:string[]=[]){
  const relay=await relayFixture(),key=generateSecretKey(),assembly=new RequestAssembly();
  const channel=new CoordinatorChannel({network:NETWORK,coordinator:COORDINATOR,service:getPublicKey(key),relays:[relay.url,...extra]});
  const requests:ServiceRequest[]=[];
- const reply=(request:ServiceRequest,payload:unknown,over:Partial<ServiceResponse>={})=>{
+ const reply=(request:ServiceRequest,payload:unknown,over:Partial<ServiceResponse>={},via=relay)=>{
   const response:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:getPublicKey(key),id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status:200,payload:JSON.stringify(payload),...over};
-  for(const event of wrapServiceReply(response,key,request.reply))relay.publish(event);
+  for(const event of wrapServiceReply(response,key,request.reply))via.publish(event);
  };
  relay.changes.on("event",event=>{const opened=openService(event,key);if(!opened)return;const request=assembly.add(opened.author,opened.part);if(request)requests.push(request);});
  return {relay,key,channel,requests,reply,async close(){channel.close();key.fill(0);await relay.close();}};
@@ -226,6 +226,101 @@ test("verified application reply releases a request while relay acknowledgement 
   const started=performance.now(),request=f.channel.prepare("configuration",{}),result=f.channel.send(request,AbortSignal.timeout(1500));
   await until(()=>f.requests.length===1);f.reply(f.requests[0]!,{fixture:true});
   assert.equal((await result).status,200);assert.ok(performance.now()-started<1500);
+ }finally{await f.close();}
+});
+
+async function readyRoutes(){
+ const alternate=await relayFixture(),f=await fixture([alternate.url]);
+ const requests:ServiceRequest[]=[],assembly=new RequestAssembly();
+ alternate.changes.on("event",event=>{
+  const opened=openService(event,f.key);if(!opened)return;
+  const request=assembly.add(opened.author,opened.part);if(request)requests.push(request);
+ });
+ const routes=(f.channel as unknown as {routes:Map<string,{ready?:boolean}>}).routes;
+ await until(()=>[...routes.values()].every(route=>route.ready));
+ const prepare=()=>f.channel.prepare("command",{text:"x".repeat(24000)});
+ return {...f,alternate,otherRequests:requests,prepare,async close(){await f.close();await alternate.close();}};
+}
+
+test("large actions use one ready uplink and accept the verified reply on another, while retries use both",async()=>{
+ const f=await readyRoutes();
+ try{
+  f.relay.loseAcks=true;
+  const attempt=f.prepare();
+  assert.ok(attempt.seals.length>1);
+  const pending=f.channel.send(attempt);
+  await until(()=>f.requests.length===1);
+  f.reply(f.requests[0]!,{accepted:true},{},f.alternate);
+  assert.equal((await pending).payload,'{"accepted":true}');
+  assert.equal(f.alternate.writes.length,0);
+  const retry=f.channel.send(attempt);
+  await until(()=>f.requests.length===2&&f.otherRequests.length===1);
+  assert.deepEqual(f.otherRequests[0],f.requests[0]);
+  f.reply(f.requests[1]!,{accepted:true});
+  await retry;
+ }finally{await f.close();}
+});
+
+for(const operation of ["writer","authorize"] as const)
+test(`a slow verified ${operation} reply gives the next multipart upload time before failover`,async t=>{
+ const f=await readyRoutes();
+ try{
+  // An authorization precedes a draft, a writer claim precedes funding.
+  // Neither small exchange should make the next upload race itself.
+  let now=performance.now(),copies=0;
+  t.mock.method(performance,"now",()=>now);
+  const first=f.channel.call(operation,operation==="writer"?{text:"x".repeat(3000)}:{});
+  const mirrored=operation==="authorize"?1:0;
+  await until(()=>f.requests.length===1&&f.otherRequests.length===mirrored);
+  now+=1650;
+  f.reply(f.requests[0]!,{accepted:true});
+  await first;
+  const alternate=await f.channel.pool.ensureRelay(f.alternate.url);
+  const send=alternate.send.bind(alternate);
+  alternate.send=async frame=>{if(JSON.parse(frame)[0]==="EVENT")copies++;return send(frame);};
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const attempt=f.prepare(),next=f.channel.send(attempt);
+  void next.catch(()=>{});
+  t.mock.timers.tick(5400);
+  assert.equal(copies,0);
+  t.mock.timers.tick(600);
+  assert.ok(copies>0,"still fail over if the reply never comes");
+  t.mock.timers.reset();
+  await until(()=>f.otherRequests.length===mirrored+1);
+  assert.equal(copies,attempt.seals.length);
+  f.reply(f.otherRequests[mirrored]!,{accepted:true},{},f.alternate);
+  assert.equal((await next).status,200);
+ }finally{await f.close();}
+});
+
+for(const failure of ["disconnect","silent","revoked"] as const)
+test(`large action on a ${failure} route preserves the exact request and checks authority before failover`,async()=>{
+ const f=await readyRoutes();
+ try{
+  const attempt=f.prepare();
+  let revoked=false;
+  const pending=f.channel.send(attempt,undefined,()=>{if(revoked)throw new Error("Device authority changed.");});
+  void pending.catch(()=>{});
+  await until(()=>f.requests.length===1);
+  revoked=failure==="revoked";
+  if(failure!=="silent")f.relay.disconnect();
+  if(revoked){
+   await assert.rejects(pending,/authority changed/);
+   assert.equal(f.alternate.writes.length,0);
+   return;
+  }
+  await until(()=>f.otherRequests.length===1,failure==="silent"?6000:1500);
+  assert.deepEqual(f.otherRequests[0],f.requests[0]);
+  f.reply(f.otherRequests[0]!,{accepted:true},{},f.alternate);
+  assert.equal((await pending).status,200);
+  assert.equal(f.alternate.writes.length,attempt.seals.length);
+  if(failure==="silent"){
+   const next=f.channel.send(f.prepare());
+   await until(()=>f.otherRequests.length===2);
+   f.reply(f.otherRequests[1]!,{accepted:true},{},f.alternate);
+   await next;
+   assert.equal(f.relay.writes.length,attempt.seals.length,"skip the silent uplink on the next action");
+  }
  }finally{await f.close();}
 });
 
@@ -863,6 +958,29 @@ test("only a matching peer update or coordinator-completed maker pairing can car
  try{
   await until(()=>accepted.length===events.length);
   assert.deepEqual(accepted,["valid","-","-","-","-","pairing","-","-","-"]);
+ }finally{stop();await f.close();}
+});
+
+test("a live match supplies the sender's private view only after exact journal acceptance",async()=>{
+ const f=await fixture(),checked:string[]=[],accepted:string[]=[];
+ const cases=["valid","different event","different owner","different revision","not retained","locked"];
+ serve(f,request=>{
+  const i=Number(JSON.parse(request.payload).after),id=cases[i]!,seq=String(i+1);
+  const trade={id,event_seq:id==="different event"?"0":seq,state:"matched",revision:id==="different revision"?"3":"4",details:"{}"};
+  const change={kind:"trade_changed",trade_id:id,revision:"4",
+   update:{seq,trade_id:id,source:id==="different owner"?"peer":"you",action:"match",state:"matched"}};
+  f.reply(request,{events:[{seq,change}],cursor:seq,more:i+1<cases.length},
+   {matchReceipt:{command_id:id,trade:trade as import("../protocol").Trade}});
+ });
+ const stop=f.channel.observe("0",change=>accepted.push(change.detail?.id??"-"),()=>{},()=>false,async receipt=>{
+  checked.push(receipt.command_id);
+  if(receipt.command_id==="locked")throw new Error("locked");
+  return receipt.command_id==="valid";
+ });
+ try{
+  await until(()=>accepted.length===cases.length);
+  assert.deepEqual(checked,["valid","not retained","locked"]);
+  assert.deepEqual(accepted,["valid","-","-","-","-","-"]);
  }finally{stop();await f.close();}
 });
 

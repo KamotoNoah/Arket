@@ -105,6 +105,7 @@ export type TradeProgressIntent=keyof typeof import("../trade/view").tradeProgre
 export type TradeProgress={
   id:string;stage:string;pending:boolean;funding?:boolean;trade?:Trade;error?:string;
   intent?:TradeProgressIntent;phase?:Trade["state"];revision?:Trade["revision"];
+  milestone?:"prepared"|"submitted"|"deposit"|"contribution";
   takeRecovery?:"checking"|"returning"|"returned"|"refused";blocked?:"funds"|"wallet-payment"|"wallet-read";
 };
 

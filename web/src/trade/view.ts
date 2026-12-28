@@ -109,7 +109,7 @@ export function currentFeedback(trade:Trade,wallet:Pick<WalletState,"tradeFeedba
 // The same user action can span several provider calls and trade revisions.
 export const tradeProgressText={
   offer:"Saving draft…",
-  publish:"Publishing your offer…",
+  publish:"Checking your funds…",
   match:"Securing your trade…",
   secure:"Securing your trade…",
   release:"Sending Bitcoin to the buyer…",

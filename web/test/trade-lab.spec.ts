@@ -175,7 +175,7 @@ for(const width of [1440,390])test(`compact trade confirmation, empty chat and p
   await expect(dialog.locator(".dialog-consequences")).toHaveCount(0);
   await uiCapture(page,`compact-trade/${width}`,"funding-review",true);
   await dialog.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true}).click();
-  await expect(page.locator("#trade-next-action")).toHaveText("Publishing your offer…");
+  await expect(page.locator("#trade-next-action")).toHaveText("Checking your funds…");
   await expect(page.getByText("Payment progress",{exact:true})).toHaveCount(0);
   await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
   await page.goto("/?frame=1&state=funded&maker=seller&viewer=buyer&scenario=empty");
@@ -548,7 +548,9 @@ test("an expired deposit waiting on Bitcoin time needs no open wallet",async({pa
 });
 
 test("agreed returns show progress and delayed guidance to the seller",async({page})=>{
-  await page.clock.install();
+  const start=Date.now();
+  await page.clock.install({time:start});
+  await page.clock.pauseAt(start+60000);
   await page.goto("/?frame=1&state=refunding&maker=buyer&viewer=seller");
   const status=page.locator("#trade-next-action");
   await expect(status).toHaveText("Returning your funds…");
@@ -557,10 +559,10 @@ test("agreed returns show progress and delayed guidance to the seller",async({pa
   await expect(bar).toHaveCount(1);
   const position=await bar.boundingBox();
   await page.clock.fastForward(7000);
-  const slow=page.getByText(/Still working\./);
+  const slow=page.getByText("Keep Arket open and unlocked.",{exact:true});
   await expect(slow).toHaveCount(0);
   await page.clock.fastForward(1000);
-  await expect(slow).toContainText("Keep Arket open and unlocked.");
+  await expect(slow).toBeVisible();
   await page.clock.fastForward(12000);
   await expect(slow).toHaveCount(1);
   expect(await bar.boundingBox()).toEqual(position);

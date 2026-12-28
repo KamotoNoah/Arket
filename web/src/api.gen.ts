@@ -96,7 +96,7 @@ export interface components {
             status: number;
             payload: string;
             recovery?: string;
-            /** @description A saved funded-match receipt requested by its taker on an authenticated full trade read. */
+            /** @description A saved funded-match receipt for the authenticated taker on a full trade read or its exact live match event. */
             matchReceipt?: components["schemas"]["Receipt"];
             timing?: components["schemas"]["ServiceTiming"];
             timingReceipt?: string;
@@ -301,6 +301,7 @@ export interface components {
             route: string;
             hours: number;
         };
+        /** @description A maker may accompany submit with a signed funding reservation and finalize with a signed publish command for that exact deposit. Payout finalization carries prepared and complete commands instead. Completion always requires independent observation. */
         WriterExecution: {
             authorization: components["schemas"]["SignedWriterCommand"];
             /** @description Exact saved JSON request bytes bound by the authorization digest */
@@ -309,9 +310,14 @@ export interface components {
             preparation?: components["schemas"]["SignedTradeCommand"];
             completion?: components["schemas"]["SignedTradeCommand"];
         };
-        FinalizationReceipts: {
+        WriterReceipts: {
+            submission?: {
+                arkTxid: string;
+                finalArkTx: string;
+                signedCheckpointTxs: string[];
+            };
             preparation?: components["schemas"]["Receipt"];
-            /** @description Recovery signature for the preparation command */
+            /** @description Recovery signature for the accompanying funding, publish or prepared command */
             recovery?: string;
             completion?: components["schemas"]["Receipt"];
         };

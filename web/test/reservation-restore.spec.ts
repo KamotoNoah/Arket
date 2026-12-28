@@ -26,10 +26,15 @@ for(const dispatched of [false,true])test(`stale authenticated backups cannot ad
   a.rejectWrites=b.rejectWrites=true;
   const counts=[a.records.size,b.records.size];
   await openSavedTrade(page,id);await page.locator(`[data-trade-id="${id}"]`).waitFor();
-  const stopExecution=f.serviceHook(async(request,phase)=>{if(request.operation!=="execute"||phase!==(dispatched?"reply":"request"))return;entered();await held;return false;});
+  // Interrupt after the durable reservation, either side of the Ark effect.
+  // A request that never reached the coordinator has no remote reservation.
+  if(!dispatched)await f.arkPreflightOutage(true);
+  const stopExecution=f.serviceHook(async(request,phase)=>{if(request.operation!=="execute"||phase!=="reply")return;entered();await held;return false;});
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");await waiting;
   expect(f.calls.submitArk).toBe(dispatched?1:0);expect(f.calls.finalizeArk).toBe(0);expect([a.records.size,b.records.size]).toEqual(counts);
-  await original.close();release();stopExecution();
+  const trade=await f.trade(id);
+  expect(JSON.parse(trade.details!).funding[trade.maker].operation).toBeTruthy();
+  await original.close();release();stopExecution();await f.arkPreflightOutage(false);
   a.rejectWrites=b.rejectWrites=false; // The stale replicas are available during restore.
   let outage=true;
   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="writer"&&outage&&JSON.parse(request.payload).command.action==="archive"){await f.fulfillService(request,503,{code:"unavailable",message:"review outage"});return false;}});

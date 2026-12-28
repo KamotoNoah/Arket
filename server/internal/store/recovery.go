@@ -156,19 +156,7 @@ ON CONFLICT(actor,command_id) DO UPDATE SET status=excluded.status WHERE arket_v
 	if tag.RowsAffected() != 2 {
 		return value, errors.New("the take writer has conflicting exact operation bytes")
 	}
-	// Store the payer's signed consent. The encrypted archive is joined by
-	// account and recovery ID when the coordinator observes funding.
-	consent, err := json.Marshal(wire.SignedTradeCommand{Command: c, Signature: signed.Signature})
-	if err != nil {
-		return value, err
-	}
-	asOf, err := time.Parse(time.RFC3339Nano, review.Terms.AcceptedRate.AsOf)
-	if err != nil {
-		return value, err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.pending_observations(actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, c.Actor, c.CommandId, c.TradeId, c.ExpectedRevision, funding, consent, r.Account, market.RecoveryID(r), asOf.Add(market.RateQuoteLifetime))
-	if err != nil {
+	if err := queueMatch(ctx, tx, signed, r, funding, review.Terms.AcceptedRate.AsOf); err != nil {
 		return value, err
 	}
 	value, err = saveCoordinatorRecovery(ctx, tx, value)

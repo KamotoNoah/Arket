@@ -14,7 +14,7 @@ import {
   type Wallet,
 } from "@arkade-os/sdk";
 import {escrowPath,offerPath,releasePolicy} from "../wallet/contracts.gen";
-import {escrowContract, type EscrowBinding} from "../wallet/contracts";
+import {clearEscrowTrees, escrowContract, escrowScript, escrowRecipient, type EscrowBinding} from "../wallet/contracts";
 import {
   financialPSBT,
   parseSubmit,
@@ -586,21 +586,10 @@ export function lockValue(trade:Trade,d:Pick<TradeDetails,"makerBondPaired">,rol
   const sale=contributionOwner(role,trade.maker_role)==="seller"&&(role==="taker_bond"||d.makerBondPaired);
   return Number(contributionAmount(trade,role)+(sale?contributionAmount(trade,"principal"):0n));
 }
-// Rebuilding a Taproot tree for every view of the same contribution is
-// expensive. Only reuse the exact binding-to-script comparison. Outpoints,
-// value, signer selection and observation must still be checked separately.
-const verifiedScripts=new Set<string>();
 function validLock(trade:Trade,d:TradeDetails,l:LockedOutput,pairedScript?:string){
   if(!completeLock(l)||!lockRoles.includes(l.role)||l.value!==lockValue(trade,d,l.role)||!/^[0-9a-f]{64}$/.test(l.txid)||
     !Number.isSafeInteger(l.vout)||l.vout<0||l.vout>0xffffffff||typeof l.script!=="string")return false;
-  if(pairedScript!==undefined)return l.script===pairedScript;
-  const contract=binding(trade,l.role,d);
-  const key=hex(sha256(new TextEncoder().encode(JSON.stringify([contract,l.script]))));
-  if(verifiedScripts.has(key))return true;
-  if(l.script!==hex(escrowContract(contract).pkScript))return false;
-  if(verifiedScripts.size===16)verifiedScripts.delete(verifiedScripts.values().next().value!);
-  verifiedScripts.add(key);
-  return true;
+  return l.script===(pairedScript??escrowScript(binding(trade,l.role,d)));
 }
 function validContributions(trade:Trade,d:TradeDetails,locks=d.locks){
   if(d.locks!==locks)d={...d,locks};
@@ -619,8 +608,8 @@ export function fundingTarget(value:TradeInput,actor:string,parsed?:TradeDetails
   return {binding:binding(value,role,d),value:lockValue(trade,d,role),vout:0};
 }
 export function fundingRecipient({binding,value}:ReturnType<typeof fundingTarget>){
-  const script=escrowContract(binding);
-  return {address:script.address(CHAIN.hrp,unhex(binding.keys.operator)).encode(),amount:value,tapTree:script.encode()};
+  const {address,tapTree}=escrowRecipient(binding,CHAIN.hrp);
+  return {address,amount:value,tapTree};
 }
 export function payoutAmounts(value:TradeInput,parsed?:TradeDetails){
   const trade=tradeOf(value),d=parsed??details(value);
@@ -658,12 +647,26 @@ function settlementValues(trade:Trade){
   return settlementOutputs(BigInt(trade.principal_sats),BigInt(trade.maker_bond_sats),BigInt(trade.taker_bond_sats),
     BigInt(trade.maker_fee_sats),BigInt(trade.taker_fee_sats),trade.maker_role==="seller");
 }
+
+// Consent rechecks the same receivers across revisions. Only the derived
+// public address is reusable. CHAIN fixes the HRP and exit delay for this module.
+const receivingAddresses=new Map<string,string>();
+export function clearTradeScripts(){
+  receivingAddresses.clear();
+  clearEscrowTrees();
+}
 export function receivingAddress(key:string,operator:string){
-  if(!/^[0-9a-f]{64}$/.test(key)||key===operator)
+  if(typeof key!=="string"||typeof operator!=="string"||
+    !/^[0-9a-f]{64}$/.test(key)||!/^[0-9a-f]{64}$/.test(operator)||key===operator)
     throw new TradeValidationError("Invalid Ark receiving key.");
+  const id=key+operator,cached=receivingAddresses.get(id);
+  if(cached)return cached;
   const params={pubKey:unhex(key),serverPubKey:unhex(operator),csvTimelock:{type:"seconds" as const,value:BigInt(CHAIN.exitDelay)}};
   const script=new DefaultVtxo.Script(params);
-  return script.address(CHAIN.hrp,params.serverPubKey).encode();
+  const address=script.address(CHAIN.hrp,params.serverPubKey).encode();
+  if(receivingAddresses.size===64)receivingAddresses.delete(receivingAddresses.keys().next().value!);
+  receivingAddresses.set(id,address);
+  return address;
 }
 
 // An Ark receiving contract commits to the provider too. Prove the original
@@ -693,10 +696,10 @@ export function payouts(value:TradeInput,parsed?:TradeDetails) {
   if(d.outcome==="pairing"){
     const lock=d.locks[0];
     if(d.makerBondPaired||trade.state!=="matched"||!d.taker||d.locks.length!==1||lock.role!=="maker_bond"||
-      lock.value!==Number(trade.maker_bond_sats)||lock.script!==hex(escrowContract(binding(trade,"maker_bond",d)).pkScript))
+      lock.value!==Number(trade.maker_bond_sats)||lock.script!==escrowScript(binding(trade,"maker_bond",d)))
       throw new Error("Financial bond pairing must preserve the original publication deposit.");
     const pairedDetails:TradeDetails={...d,makerBondPaired:true};
-    return [{script:escrowContract(binding(trade,"maker_bond",pairedDetails)).pkScript,amount:BigInt(lockValue(trade,pairedDetails,"maker_bond")),owner:undefined}];
+    return [{script:unhex(escrowScript(binding(trade,"maker_bond",pairedDetails))),amount:BigInt(lockValue(trade,pairedDetails,"maker_bond")),owner:undefined}];
   }
   if(d.outcome==="withdrawal"){
     if(!["listed","paused","withdrawing","withdrawn"].includes(trade.state)||trade.taker||d.taker||d.locks.length!==1||
@@ -900,7 +903,7 @@ export function renewalLocks(trade:Trade,d:TradeDetails,nextSigner?:string):Lock
     throw new Error("Financial renewal provider key is not a verified successor.");
   const locks=d.locks.map(lock=>({...lock,signer:nextSigner}));
   for(const owner of ["buyer","seller","coordinator"])settlementAddress(trade,{...d,locks},owner);
-  const script=hex(escrowContract(binding(trade,"maker_bond",{...d,locks})).pkScript);
+  const script=escrowScript(binding(trade,"maker_bond",{...d,locks}));
   return locks.map(lock=>({...lock,script}));
 }
 
@@ -1372,10 +1375,10 @@ export function payoutTemplate(wallet:Pick<Wallet,"serverUnrollScript">,value:Tr
 export function rolloverTemplate(wallet:Pick<Wallet,"serverUnrollScript">,trade:Trade,fresh:TradeDetails){
   const d=details(trade),bond=d.locks[0];
   if(d.locks.length!==1||bond.role!=="maker_bond"||bond.value!==Number(trade.maker_bond_sats)||
-    bond.script!==hex(escrowContract(binding(trade,"maker_bond",d)).pkScript))
+    bond.script!==escrowScript(binding(trade,"maker_bond",d)))
     throw new TradeValidationError("The original offer deposit differs from its signed terms.");
   return payoutTransactions(wallet,tradeInputs(trade,d),[{
-    script:escrowContract(binding(trade,"maker_bond",fresh)).pkScript,amount:BigInt(bond.value)
+    script:unhex(escrowScript(binding(trade,"maker_bond",fresh))),amount:BigInt(bond.value)
   }]);
 }
 
@@ -1384,7 +1387,7 @@ export function takeReturnTemplate(wallet:Pick<Wallet,"serverUnrollScript">,cand
   if(candidate.state!=="listed"||candidate.taker!==payer||!d.taker||!d.directFunding||!role)
     throw new TradeValidationError("A take return needs the exact prospective payer.");
   const {binding,value}=fundingTarget(candidate,payer,d),[lock]=locks;
-  if(locks.length!==1||lock.vout!==0||lock.role!==binding.role||lock.value!==value||lock.script!==hex(escrowContract(binding).pkScript))
+  if(locks.length!==1||lock.vout!==0||lock.role!==binding.role||lock.value!==value||lock.script!==escrowScript(binding))
     throw new TradeValidationError("The take return differs from the selected contribution.");
   // This projection selects the existing payer + arbiter leaf. The return
   // itself is separate from early cancellation and returns the entire take.
@@ -1525,7 +1528,7 @@ export function verifyTradePayment(request:Submit,payment:TradePayment){
       tx.outputsLength!==2||hex(tx.getOutput(1).script!)!==hex(P2A.script)||tx.getOutput(1).amount!==0n||
       hex(out.script!)!==hex(ArkAddress.decode(member.address).pkScript)||out.amount!==BigInt(target.value)||
       inputs[0].txid!==payment.takeFunding||inputs[0].vout!==0||inputs[0].value!==out.amount||
-      inputs[0].script!==hex(escrowContract(target.binding).pkScript))
+      inputs[0].script!==escrowScript(target.binding))
       throw new Error("Financial losing take return differs from its exact inputs or payer.");
     return {tx,bundle};
   }
@@ -1538,7 +1541,7 @@ export function verifyTradePayment(request:Submit,payment:TradePayment){
     if(member.actor!==snapshot.maker||member.address!==d.maker.address||member.id!==snapshot.id||member.generation!==d.generation||
       !payment.destination||tx.outputsLength!==2||inputs.length!==1||
       hex(out.script!)!==hex(expected[0].script)||out.amount!==BigInt(snapshot.maker_bond_sats)||input.txid!==locked.txid||input.vout!==locked.vout||
-      input.script!==locked.script||input.value!==BigInt(snapshot.maker_bond_sats)||hex(escrowContract(binding(plan,"maker_bond",d)).pkScript)!==locked.script||
+      input.script!==locked.script||input.value!==BigInt(snapshot.maker_bond_sats)||escrowScript(binding(plan,"maker_bond",d))!==locked.script||
       hex(tx.getOutput(1).script!)!==hex(P2A.script)||tx.getOutput(1).amount!==0n)
       throw new Error("Financial withdrawal must return the exact maker bond to its wallet.");
     return {tx,bundle};

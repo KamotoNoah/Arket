@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  ArkAddress, collectContracts, CSVMultisigTapscript, InMemoryContractRepository,
+  ArkAddress, collectContracts, CSVMultisigTapscript, identityDescriptor, InMemoryContractRepository,
   InMemoryBatchRegistrationRepository, InMemoryWalletRepository, MnemonicIdentity, RestOperatorProvider,
   RestIndexerProvider, SingleKey, Transaction, Wallet, type OperatorInfo, type VirtualCoin,
 } from "@arkade-os/sdk";
@@ -144,6 +144,23 @@ test("payment validation refuses other operators/networks, fractional or subdust
     for(const value of ["0","329","1.1","1e3","-1","9007199254740992"]) assert.throws(()=>paymentAmount(value));
     assert.equal(f.calls.submit,0);assert.equal(f.calls.finalize,0);
   } finally {await f.close();}
+});
+
+test("rechecking the SDK's own receive key needs no metadata write or script subscription",async t=>{
+  const f=await fixture();
+  try{
+    const script=hex(ArkAddress.decode(f.address).pkScript);
+    const [row]=await collectContracts(f.receiver.contractRepository,{script});
+    assert.equal(row.metadata?.signingDescriptor,undefined);
+    const saved={type:"default" as const,address:f.address,params:row.params,descriptor:await identityDescriptor(f.receiver.identity)};
+    const update=t.mock.method(await f.receiver.getContractManager(),"updateContract");
+    const subscribe=t.mock.method(f.indexer,"subscribeForScripts");
+    await installOwnedContract(f.receiver,saved);
+    await installOwnedContract(f.receiver,saved);
+    await assert.rejects(installOwnedContract(f.receiver,{...saved,descriptor:await identityDescriptor(f.sender.identity)}));
+    assert.equal(update.mock.callCount(),0);
+    assert.equal(subscribe.mock.callCount(),0);
+  }finally{await f.close();}
 });
 
 test("public SDK restores an unpaid HD output from its authenticated locator, rejects foreign bindings and advances allocation without scans",async()=>{

@@ -28,7 +28,7 @@ test("a funded offer does not block another offer, and each bond returns once",a
   expect(new Set(offers).size).toBe(2);
   expect(await Promise.all(offers.map(async id=>(await f.trade(id)).state))).toEqual(["listed","listed"]);
   expect(f.calls.submitArk).toBe(2);expect(f.calls.finalizeArk).toBe(2);
-  expect(f.serviceCalls.filter(c=>c.operation==="command"&&c.action==="funding")).toHaveLength(2);
+  expect(f.serviceCalls.filter(c=>c.operation==="execute"&&c.action==="funding")).toHaveLength(2);
   expect(f.serviceCalls.filter(c=>c.operation==="command"&&c.action==="standing")).toHaveLength(0);
   let lost=false;
   const stop=f.serviceHook(async(request,phase)=>{

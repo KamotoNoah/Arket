@@ -32,6 +32,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arkade-os/arkd/pkg/ark-lib/arkfee"
@@ -45,6 +46,7 @@ import (
 )
 
 var fixtureStore *store.Store
+var preflightUnavailable atomic.Bool
 var fixtureDatabaseURL string
 var fixtureCleanup func()
 var startEscrowMonitor func()
@@ -138,6 +140,8 @@ func main() {
 				break
 			}
 			out.Result, _ = json.Marshal(map[string]string{"text": d.Text})
+		case "pause-ark", "resume-ark":
+			preflightUnavailable.Store(req.Kind == "pause-ark")
 		case "expire-sessions":
 			db, err := store.Open(context.Background(), databaseURL())
 			if err != nil {
@@ -491,7 +495,12 @@ func signConnectorFixture(key *btcec.PrivateKey, amount int64, graph *tree.TxTre
 
 type fixtureTransport struct{ endpoint string }
 
-func (f fixtureTransport) Ready(context.Context) error { return nil }
+func (f fixtureTransport) Ready(context.Context) error {
+	if preflightUnavailable.Load() {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
 func (f fixtureTransport) GetVtxos(ctx context.Context, opts ...indexer.GetVtxosOption) (*indexer.VtxosResponse, error) {
 	options, err := indexer.ApplyGetVtxosOptions(opts...)
 	if err != nil {

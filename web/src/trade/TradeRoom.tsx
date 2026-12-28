@@ -102,19 +102,17 @@ function offerDuration(seconds:number,adjective=false){
 const statusText=(message?:string)=>message&&<span key={message} className="trade-status-transition progress-status-text">{message}</span>;
 const verifiedMilestone=(label?:string)=>label&&<span key={label} className="trade-status-milestone progress-status-text"><Check size={15} aria-hidden="true"/>{label}</span>;
 
-function TradeProgress({message,working,label,leaveScreen}:{
-  message:string;working:boolean;label?:string;leaveScreen:boolean;
+function TradeProgress({message,working,label,publicationStep}:{
+  message:string;working:boolean;label?:string;publicationStep?:number;
 }){
   const delay=useProgressDelay(working,"action");
   return (
     <div className="trade-action-feedback">
       <div className="trade-progress-copy">
-        <p id="trade-next-action" className="trade-next-action" role="status">{message}</p>
-        {delay>=250&&<TradeWorking label={label}/>}
+        <p id="trade-next-action" className="trade-next-action" role="status">{publicationStep?statusText(message):message}</p>
+        {publicationStep?<TradeWorking label={label} step={publicationStep}/>:delay>=250&&<TradeWorking label={label}/>}
       </div>
-      {working&&leaveScreen
-        ?<p className="caption">You can leave this screen. Keep Arket open and unlocked.</p>
-        :delay>=8000&&<p className="caption" role="status">Still working. Keep Arket open and unlocked.</p>}
+      {delay>=8000&&<p className="caption" role="status">Keep Arket open and unlocked.</p>}
     </div>
   );
 }
@@ -251,7 +249,10 @@ function ReadyTradeRoom({
   currentActor.current=actor;
   const [selectedAmount,setSelectedAmount]=useState<string>();
   useEffect(()=>setSelectedAmount(undefined),[trade.id,trade.revision,visible,state.sessionActor]);
-  useEffect(()=>{if(offerAvailable&&confirmation?.action==="match")void wallet.prepareTrade(trade).catch(()=>{});},[offerAvailable,confirmation?.action,trade.id,d.generation,state.sessionActor]);
+  useEffect(()=>{
+    if(offerAvailable&&confirmation?.action==="match"||trade.state==="draft"&&confirmation?.action==="publish")
+      void wallet.prepareTrade(trade).catch(()=>{});
+  },[offerAvailable,confirmation?.action,trade.id,trade.state,d.generation,state.sessionActor]);
   const [marketRate,setMarketRate]=useState<ExchangeRate>(),[rateError,setRateError]=useState(""),[rateLoading,setRateLoading]=useState(false),[rateTick,setRateTick]=useState(0);
   // Recheck the latest committed room after wallet preparation. In production
   // the review reads the clock at the point of use, even between timer ticks.
@@ -336,7 +337,7 @@ function ReadyTradeRoom({
   const chatReady=admission===scope.admission;
   const clickStart = useRef(0),
     [feedbackMs, setFeedbackMs] = useState(0);
-  const journey=useRef<{id:string;take?:number;chat?:number;ready?:number;release?:number;cancel?:number;refund?:number}>({id:trade.id});
+  const journey=useRef<{id:string;publish?:number;take?:number;chat?:number;ready?:number;release?:number;cancel?:number;refund?:number}>({id:trade.id});
   const actionArea = useRef<HTMLDivElement>(null);
   const observedAfterClick = useRef<Record<string, number>>({}),
     phaseAt = useRef<Record<string, number>>({});
@@ -440,7 +441,7 @@ function ReadyTradeRoom({
       journey.current.take=clickStart.current;
       diagnosticStage("trade.takeConfirm",clickStart.current);
     }
-    if(action==="release"||action==="cancel"||action==="refund")journey.current[action]=clickStart.current;
+    if(action==="publish"||action==="release"||action==="cancel"||action==="refund")journey.current[action]=clickStart.current;
     const finish=beginCommand(review?.earlyReturn?.kind==="closure"?"closure":action);
     setCheckError(undefined);
     setActionError(undefined);
@@ -470,6 +471,7 @@ function ReadyTradeRoom({
         : await wallet.tradeAction({trade:before,action,fundingClosure:review?.earlyReturn?.kind==="closure",...(paymentInstructions&&{paymentInstructions})});
       if (reply.trade&&recovery.current.sessionActor===session) onTrade(reply.trade);
     } catch (e) {
+      if(action==="publish")delete journey.current.publish;
       if (recovery.current.sessionActor!==session || current.current.id!==before.id ||
           current.current.state!==before.state && BigInt(current.current.revision)>BigInt(before.revision)) return;
       const failure =
@@ -808,6 +810,10 @@ function ReadyTradeRoom({
       if(actionArea.current)actionArea.current.dataset[name+"Ms"]=String(Math.round(performance.now()-start));
     };
     if(sample.id!==trade.id)return;
+    if(sample.publish!==undefined&&trade.state!=="draft"){
+      if(trade.state==="listed"&&actor===trade.maker)record("publishToListed",sample.publish);
+      delete sample.publish;
+    }
     if(sample.take!==undefined&&actor===trade.taker&&d.takerConsent){
       record("acceptToMatch",sample.take);
       delete sample.take;sample.chat=sample.ready=performance.now();
@@ -951,8 +957,8 @@ function ReadyTradeRoom({
     if(guide.next==="wait-maker"&&!actionStatus)return "Trade matched";
   };
   const paymentTitle=paymentHeading();
-  const timeLimit=!takePending&&<DeadlineChip state={trade.state} terms={d} now={now}/>;
-  const progressDisplay=actionStatus&&<TradeProgress {...actionStatus}/>;
+  const timeLimit=!takePending&&!room.publishing&&<DeadlineChip state={trade.state} terms={d} now={now}/>;
+  const progressDisplay=actionStatus&&<TradeProgress {...actionStatus} publicationStep={room.publicationStep}/>;
   const chat = conversation && (
         <section key="chat" className="trade-chat-area" aria-label="Chat">
           <header>
@@ -1089,7 +1095,7 @@ function ReadyTradeRoom({
       <header className={`trade-introduction ${conversation||settling ? "is-conversation" : ""}`}>
         {stage!==undefined && !taking && !draftInactive && !retiredDraft && !offer.expired && (
           <ol className="progress-rail" aria-label="Trade progress">
-            {["Offer", trade.state==="paused"?"Paused":"Public", "Match", "Pay", "Finish"].map((label, i) => (
+            {["Offer", room.publishing?"Listing":trade.state==="paused"?"Paused":"Public", "Match", "Pay", "Finish"].map((label, i) => (
               <li
                 key={label}
                 className={
@@ -1115,8 +1121,9 @@ function ReadyTradeRoom({
             </div>
           </TradeExchange>
         ) : (
-          <div className={`trade-personas ${waitingForMatch ? "is-waiting" : "is-single"}`} role="group" aria-label="You and your trading partner">
+          <div className={`trade-personas ${room.publishing||waitingForMatch ? "is-waiting" : "is-single"}`} role="group" aria-label="You and your trading partner">
             {selfPortrait}
+            {room.publishing && verifiedMilestone("Approved by you")}
             {waitingForMatch && <p className="trade-taker-waiting" role="status">Waiting for a taker</p>}
           </div>
         )}

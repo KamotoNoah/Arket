@@ -12,7 +12,7 @@ import {sendRelayFrame,WalletRelayPool} from "./relay-route";
 import {normalizeURL} from "nostr-tools/utils";
 import {sha256} from "@noble/hashes/sha2.js";
 import {gzipSync} from "fflate";
-import { hex, toBase64, fromBase64, NETWORK, COORDINATOR, TradeValidationError } from "./protocol";
+import { hex, toBase64, fromBase64, NETWORK, COORDINATOR, TradeValidationError, type Receipt } from "./protocol";
 import {diagnosticStage,diagnosticTap} from "./diagnostics/tap";
 import {decodeGzipText} from "./gzip";
 import {ServiceError} from "./service-error";
@@ -339,7 +339,7 @@ function validPage(page:ChangePage,after:string){
 }
 
 type ServiceRelay=Awaited<ReturnType<SimplePool["ensureRelay"]>>;
-type ServiceRoute={connection?:ServiceRelay;frames:number;gap:boolean;ready?:boolean};
+type ServiceRoute={connection?:ServiceRelay;frames:number;gap:boolean;ready?:boolean;slowUntil?:number};
 export type ServiceAttempt={request:ServiceRequest;seals:string[];route:ServiceConnection;sessionBinding?:string;retry?:true};
 type RequestProbe={t0:number;op:string;retry:boolean;firstWriteAt?:number;firstChunkAt?:number;lastChunkAt?:number;reqBytes:number;replyBytes:number;frames:number;chunks:number;deferred:number;verifyMs:number;routes:number;writeFailures:number};
 // One connection and request owner per unlocked worker (or memory-only operator).
@@ -363,6 +363,7 @@ export class CoordinatorChannel{
  }
  private writeBytes=0;
  private pendingBytes=0;
+ private routeHeadStart=4000;
  private assembly=new ServiceAssembly();private stop?:ReturnType<typeof relayHints>;private closed=false;session?:string;
  constructor(readonly connection:ServiceConnection,readonly pool:SimplePool=new WalletRelayPool(),private readonly ownsPool=true,torRoute?:(ready:boolean)=>void){
   if(releaseIdentity)requireReleaseIdentity(connection,releaseIdentity);
@@ -374,7 +375,12 @@ export class CoordinatorChannel{
   const wake=(url:string)=>{const route=this.routes.get(url)!;if(!route.ready)diagnosticStage("relay.ready",this.routeSince.get(url)??performance.now(),{route:this.connection.relays.indexOf(url)});route.ready=true;torRoute?.(true);for(const id of this.pending.keys())this.readReply(id);if(route.gap)for(const hint of this.hints.keys())hint();};
   // Each pending request owns indexed reply recovery. Replaying all wrappers
   // at connection startup can fill the socket before that read gets its turn.
-  this.stop=relayHints(pool,connection.relays,()=>this.closed,()=>({kinds:[1059],"#p":[this.publicKey],limit:0}),event=>this.receive(event),undefined,url=>{const route=this.routes.get(url)!;route.connection=undefined;if(route.ready)route.gap=true;route.ready=false;if(![...this.routes.values()].some(route=>route.ready))torRoute?.(false);this.routeSince.set(url,performance.now());diagnosticStage("relay.lost",performance.now(),{route:this.connection.relays.indexOf(url)});},wake,(url,relay)=>{
+  this.stop=relayHints(pool,connection.relays,()=>this.closed,()=>({kinds:[1059],"#p":[this.publicKey],limit:0}),event=>this.receive(event),undefined,url=>{
+   const route=this.routes.get(url)!;route.connection=undefined;if(route.ready)route.gap=true;route.ready=false;
+   if(![...this.routes.values()].some(route=>route.ready))torRoute?.(false);
+   this.routeSince.set(url,performance.now());diagnosticStage("relay.lost",performance.now(),{route:this.connection.relays.indexOf(url)});
+   for(const pending of this.pending.values())pending.publish();
+  },wake,(url,relay)=>{
    this.routes.get(url)!.connection=relay;
    for(const pending of this.pending.values())pending.publish();
   },undefined,torRoute?30000:undefined);
@@ -383,6 +389,7 @@ export class CoordinatorChannel{
  private authentication?:Promise<ServiceResponse>;
  private sessionReceipt?:ServiceResponse;
  private grants?:Map<string,{token:string|undefined;work:Promise<void>;sign:(nonce:string)=>string;guard:()=>void}>;
+ private grantChallenge?:{actor:string;token:string;started:number;work:Promise<{nonce:string}>};
  bindSession(actor:string,sign:(nonce:string)=>string,guard:()=>void){
   if(this.identity&&this.identity.actor!==actor)throw new Error("Service account changed.");
   guard();this.identity={actor,sign,guard};
@@ -405,13 +412,32 @@ export class CoordinatorChannel{
   })().finally(()=>{if(this.authentication===work)this.authentication=undefined;});
   this.authentication=work;return work;
  }
+ // Warm a single empty challenge on an existing session. The actor is a
+ // local cache key only. Granting access still requires a separate signature.
+ prepareGrant(actor:string){
+  const token=this.session;
+  if(!token||this.grantChallenge||this.grants?.get(actor)?.token===token)return;
+  this.identity?.guard();
+  const abort=new AbortController();
+  const ready=this.grantChallenge={actor,token,started:Date.now(),work:this.call<{nonce:string}>("challenge",{},abort.signal)};
+  // A failed prefetch must not poison a later grant. Once consumed, the
+  // signing path owns the original promise and still reports any failure.
+  void ready.work.catch(()=>{if(this.grantChallenge===ready)this.grantChallenge=undefined;});
+  return ()=>{if(this.grantChallenge===ready){this.grantChallenge=undefined;abort.abort();}};
+ }
  async grant(actor:string,sign:(nonce:string)=>string,guard:()=>void=()=>{}){
   for(let retry=0;retry<2;retry++){
    guard();this.identity?.guard();if(this.identity)await this.authenticateSession();guard();
    const token=this.session,map=this.grants??=new Map();let entry=map.get(actor);
    if(!entry||entry.token!==token){
     const work=(async()=>{
-     const challenge=await this.call<{nonce:string}>("challenge");guard();this.identity?.guard();
+     const ready=this.grantChallenge?.actor===actor?this.grantChallenge:undefined;
+     if(ready)this.grantChallenge=undefined;
+     // Single use. Leave room within the coordinator's two-minute expiry
+     // for a slow authorization, including after an app suspension.
+     const age=ready?Date.now()-ready.started:-1;
+     const challenge=await (ready&&ready.token===token&&age>=0&&age<90_000?ready.work:this.call<{nonce:string}>("challenge"));
+     guard();this.identity?.guard();
      if(this.session!==token)throw new ServiceError(409,"session_changed","Service session changed.");
      await this.call("authorize",{nonce:challenge.nonce,public_key:actor,signature:sign(challenge.nonce)});guard();this.identity?.guard();
      if(this.session!==token)throw new ServiceError(409,"session_changed","Service session changed.");
@@ -531,19 +557,37 @@ export class CoordinatorChannel{
   if(this.pending.has(attempt.request.id))throw new ServiceError(409,"channel_busy","This exact request is already awaiting its reply.");
   const pendingBytes=attempt.seals.reduce((sum,seal)=>sum+Math.ceil(seal.length*4/3)+1024,0);
   if(this.pending.size>=16||this.pendingBytes+pendingBytes>64*1024*1024)throw new TradeValidationError("Service is busy. Retry shortly.");
-  const probe:RequestProbe|undefined=diagnosticTap.stage?{t0:performance.now(),op:attempt.request.operation,retry:attempt.retry===true,reqBytes:0,replyBytes:0,frames:0,chunks:0,deferred:0,verifyMs:0,routes:0,writeFailures:0}:undefined;
+  const started=performance.now();
+  const probe:RequestProbe|undefined=diagnosticTap.stage?{t0:started,op:attempt.request.operation,retry:attempt.retry===true,reqBytes:0,replyBytes:0,frames:0,chunks:0,deferred:0,verifyMs:0,routes:0,writeFailures:0}:undefined;
   this.pendingBytes+=pendingBytes;
   const abortPublication=new AbortController(),published=new Map<string,ServiceRelay>();
   const publicationSignal=AbortSignal.any([signal,abortPublication.signal]);
   let resolve!:(reply:ServiceResponse)=>void,reject!:(error:Error)=>void;
   const response=new Promise<ServiceResponse>((yes,no)=>{resolve=yes;reject=no;});
   const owned=()=>!this.closed&&!publicationSignal.aborted&&this.pending.get(attempt.request.id)?.abort===abortPublication;
+  const {operation,id}=attempt.request;
+  const retry=attempt.retry;attempt.retry=true;
+  const freshAction=!retry&&(operation==="command"||operation==="take"||operation==="writer"||operation==="execute");
+  // Avoid queueing multiple copies of a large signed request on the same
+  // uplink. All routes still receive replies. A fresh wrapper on another
+  // route carries the identical sealed attempt, with the same send guard.
+  const largeAction=freshAction&&pendingBytes>=8*1024&&attempt.route.relays.length>1;
+  let lead=largeAction
+   ?attempt.route.relays.map(url=>this.routes.get(url)).find(r=>r?.ready&&r.connection?.connected&&!r.frames&&(r.slowUntil??0)<=started)
+   :undefined;
+  const releaseLead=()=>{
+   if(!lead||!owned())return;
+   lead.slowUntil=performance.now()+30000;
+   lead=undefined;
+   publish();
+  };
   const publish=()=>{
    if(!owned())return;
+   if(lead&&!lead.connection?.connected){releaseLead();return;}
    let connected=0;
    for(const url of attempt.route.relays){
     const route=this.routes.get(url),relay=route?.connection;
-    if(!route||!relay?.connected)continue;
+    if(!route||!relay?.connected||(lead&&route!==lead))continue;
     connected++;
     if(route.frames>=16||published.get(url)===relay)continue;
     published.set(url,relay);
@@ -557,25 +601,39 @@ export class CoordinatorChannel{
       await this.writeFrame(route,relay,frame,publicationSignal);
       if(++index%4===0)await new Promise<void>(resolve=>setTimeout(resolve,0));
      }
-    })().catch(error=>{if(probe&&!publicationSignal.aborted)probe.writeFailures++;if(error instanceof ServiceError){reject(error);abortPublication.abort();}});
+    })().catch(error=>{
+     if(probe&&!publicationSignal.aborted)probe.writeFailures++;
+     if(error instanceof ServiceError){reject(error);abortPublication.abort();}
+     else if(route===lead)releaseLead();
+    });
    }
    if(probe)probe.routes=connected;
   };
   this.pending.set(attempt.request.id,{request:attempt.request,binding:serviceRequestDigest(attempt.request,attempt.sessionBinding),resolve,reject,abort:abortPublication,publish,probe});
-  noteServiceRelayActivity(attempt.route.relays,Date.now()+(attempt.request.operation==="execute"?300:1200));
+  noteServiceRelayActivity(attempt.route.relays,operation==="execute"?"execute":"request");
   const abort=()=>{this.finish(probe,deadline.aborted?"deadline":"aborted");if(deadline.aborted)this.stop?.check();reject(signal.reason instanceof Error?signal.reason:new Error("Service request interrupted."));};
   signal.addEventListener("abort",abort,{once:true});if(signal.aborted)abort();
-  const retry=attempt.retry;attempt.retry=true;
   // A relay can store the coordinator's reply but miss its live delivery.
-  // Check its indexed wrapper once before the deadline. Never republish the
-  // action or start a second request. Ordinary reads use their own catch-up.
-  const {operation,id}=attempt.request;
-  const catchUp=!retry&&(operation==="command"||operation==="take"||operation==="writer"||operation==="execute")
-    ?setTimeout(()=>{if(owned()&&!this.pending.get(id)?.reading)this.readReply(id);},4000):undefined;
+  // Read its indexed wrapper independently of outbound route selection.
+  const catchUp=freshAction?setTimeout(()=>{
+   if(owned()&&!this.pending.get(id)?.reading)this.readReply(id);
+  },4000):undefined;
+  const fallback=lead?setTimeout(releaseLead,this.routeHeadStart):undefined;
   // Native relays acknowledge stored duplicate requests without broadcasting
   // them again. A resumed attempt needs its retained reply, not another effect.
-  try{if(retry)this.readReply(attempt.request.id);publish();const result=await response;this.finish(probe,result.status>=400?"refused":"ok",result.status);if(result.status===401&&attempt.request.session===this.session)this.invalidateSession();return result;}
-  finally{clearTimeout(catchUp);this.finish(probe,"ended");signal.removeEventListener("abort",abort);abortPublication.abort();this.pending.delete(id);this.pendingBytes-=pendingBytes;if(!this.pending.size)noteServiceRelayActivity(attempt.route.relays,0);}
+  try{
+   if(retry)this.readReply(id);
+   publish();
+   const result=await response;
+   // The last upload may have used a different link. The verified persona
+   // grant samples this one before the draft, as the claim does for funding.
+   if(largeAction||operation==="authorize"&&attempt.route.relays.length>1)
+    this.routeHeadStart=Math.min(6000,Math.max(2500,4*(performance.now()-started)));
+   this.finish(probe,result.status>=400?"refused":"ok",result.status);
+   if(result.status===401&&attempt.request.session===this.session)this.invalidateSession();
+   return result;
+  }
+  finally{clearTimeout(fallback);clearTimeout(catchUp);this.finish(probe,"ended");signal.removeEventListener("abort",abort);abortPublication.abort();this.pending.delete(id);this.pendingBytes-=pendingBytes;if(!this.pending.size)noteServiceRelayActivity(attempt.route.relays,"idle");}
  }
  // A request can outlive a single transmission. Keep its partial reply until
  // the last local retry finishes, including when a guard stops the next send.
@@ -593,13 +651,16 @@ export class CoordinatorChannel{
   return this.withAttempt(operation,payload,send=>send(signal,beforeSend));
  }
  async call<T>(operation:ServiceOperation,payload:unknown={},signal?:AbortSignal):Promise<T>{
-  const response=await this.once(operation,payload,signal);
+  return this.unpack<T>(await this.once(operation,payload,signal));
+ }
+ private unpack<T>(response:ServiceResponse):T{
   let result;try{result=JSON.parse(response.payload);}catch{throw new TradeValidationError("The authenticated service reply was unreadable. Saved work is retained.");}
   if(response.status>=400)throw new ServiceError(response.status,result.code??"unavailable",result.message??"The trade service could not complete this request.");
   return (response.status===204?undefined:result) as T;
  }
  observedThrough?:string;
- observe(after:string,onChange:(change:import("./protocol").Change)=>void,onState:(error?:Error)=>void,idle=()=>false){
+ observe(after:string,onChange:(change:import("./protocol").Change)=>void,onState:(error?:Error)=>void,idle=()=>false,
+   retainMatch?:(receipt:Receipt)=>Promise<boolean>){
   this.observedThrough=after;
   let stopped=false,cursor=after,running=false,again=false,attempt=0;
   let retry:ReturnType<typeof setTimeout>|undefined;
@@ -621,7 +682,8 @@ export class CoordinatorChannel{
      for(const route of this.routes.values())route.gap=false;
      timings.serviceCursorReads++;
      const callAt=performance.now();
-     const page=await this.call<ChangePage>("changes",{after:cursor},abort.signal);
+     const response=await this.once("changes",{after:cursor},abort.signal);
+     const page=this.unpack<ChangePage>(response);
      if(!owned())return;
      if(!validPage(page,cursor))throw new ServiceError(400,"invalid_cursor","Invalid market cursor.");
      diagnosticStage("service.cursor",callAt,{events:page.events.length,more:page.more?1:0});
@@ -633,6 +695,18 @@ export class CoordinatorChannel{
         if(event.change.kind!=="trade_changed"||!update||update.source!=="peer"&&!pairing||
           update.seq!==event.seq||detail.event_seq!==event.seq||detail.id!==event.change.trade_id||detail.revision!==event.change.revision)
           delete event.change.detail;
+      }
+      // A sender's detail alone is never a receipt. Only substitute the
+      // exact live result after the wallet has verified and saved it.
+      const receipt=response.matchReceipt,trade=receipt?.trade;
+      if(retainMatch&&receipt&&trade?.state==="matched"&&event.change.kind==="trade_changed"&&
+        update?.source==="you"&&update.action==="match"&&update.state==="matched"&&
+        update.seq===event.seq&&update.trade_id===event.change.trade_id&&trade.event_seq===event.seq&&
+        trade.id===event.change.trade_id&&trade.revision===event.change.revision&&typeof trade.details==="string"){
+        try{
+          if(await retainMatch(receipt))event.change.detail=trade;
+        }catch{/* The ordinary participant read and status probe still own recovery. */}
+        if(!owned())return;
       }
       onChange(event.change);
       cursor=event.seq;
@@ -682,7 +756,7 @@ export class CoordinatorChannel{
   return this.send(attempt,undefined,guard);
  }
 
- close(){this.closed=true;noteServiceRelayActivity(this.connection.relays,0);for(const stop of this.hints.values())stop();this.hints.clear();this.stop?.();this.secret.fill(0);for(const p of this.pending.values()){this.finish(p.probe,"closed");p.abort.abort();p.reject(new Error("Service session closed."));}this.pending.clear();this.assembly.clear();if(this.ownsPool)this.pool.destroy();}
+ close(){this.closed=true;noteServiceRelayActivity(this.connection.relays,"idle");for(const stop of this.hints.values())stop();this.hints.clear();this.stop?.();this.secret.fill(0);for(const p of this.pending.values()){this.finish(p.probe,"closed");p.abort.abort();p.reject(new Error("Service session closed."));}this.pending.clear();this.assembly.clear();if(this.ownsPool)this.pool.destroy();}
 }
 export async function fetchServiceConnection(base:string,proxiedTor=false,signal?:AbortSignal):Promise<ServiceConnection>{
  const descriptor=new URL("/service.json",base);
@@ -769,7 +843,7 @@ export function closeCoordinator(){
  else session?.abort.abort(new Error("Service session closed."));
 }
 
-export type ServiceAccess=Pick<CoordinatorChannel,"publicKey"|"grant"|"read"|"once"|"withAttempt"|"sendSaved">;
+export type ServiceAccess=Pick<CoordinatorChannel,"publicKey"|"prepareGrant"|"grant"|"read"|"once"|"withAttempt"|"sendSaved">;
 
 // Persist ciphertext and routing only. The existing owner already retains the
 // inner command; session tokens and a second plaintext copy do not belong here.

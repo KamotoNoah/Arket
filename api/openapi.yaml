@@ -89,7 +89,7 @@ components:
         payload: { type: string }
         recovery: { type: string }
         matchReceipt:
-          description: A saved funded-match receipt requested by its taker on an authenticated full trade read.
+          description: A saved funded-match receipt for the authenticated taker on a full trade read or its exact live match event.
           allOf:
             - $ref: "#/components/schemas/Receipt"
         timing: { $ref: "#/components/schemas/ServiceTiming" }
@@ -342,6 +342,11 @@ components:
         route: { type: string }
         hours: { type: integer, minimum: 24, maximum: 168 }
     WriterExecution:
+      description: >
+        A maker may accompany submit with a signed funding reservation and
+        finalize with a signed publish command for that exact deposit.
+        Payout finalization carries prepared and complete commands instead.
+        Completion always requires independent observation.
       type: object
       additionalProperties: false
       required: [authorization, payload, recovery]
@@ -351,12 +356,20 @@ components:
         recovery: { $ref: "#/components/schemas/CoordinatorRecovery" }
         preparation: { $ref: "#/components/schemas/SignedTradeCommand" }
         completion: { $ref: "#/components/schemas/SignedTradeCommand" }
-    FinalizationReceipts:
+    WriterReceipts:
       type: object
       additionalProperties: false
       properties:
+        submission:
+          type: object
+          additionalProperties: false
+          required: [arkTxid, finalArkTx, signedCheckpointTxs]
+          properties:
+            arkTxid: { type: string }
+            finalArkTx: { type: string }
+            signedCheckpointTxs: { type: array, items: { type: string } }
         preparation: { $ref: "#/components/schemas/Receipt" }
-        recovery: { type: string, description: Recovery signature for the preparation command }
+        recovery: { type: string, description: "Recovery signature for the accompanying funding, publish or prepared command" }
         completion: { $ref: "#/components/schemas/Receipt" }
     CoordinatorRecovery:
       type: object

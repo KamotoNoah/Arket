@@ -8,7 +8,7 @@ import {details} from '../src/trade/model';
 import {uiCapture} from './ui-review';
 import {observeWallet,walletState} from '../../scripts/live-lightning';
 import {deriveKeys} from '../src/wallet/keys';
-import {decodeRecovery} from '../src/wallet/recovery';
+import {decodeRecovery,type RecoveryBundle} from '../src/wallet/recovery';
 
 test('a publish keeps the backup cloud between batches until its deposit finishes',async({browser})=>{
  test.setTimeout(90000);
@@ -32,10 +32,11 @@ test('a publish keeps the backup cloud between batches until its deposit finishe
   await expect.poll(async()=>(await walletState(page)).backupSync?.phase).toBe('complete');
   const start=relays[0].writes.length;
   for(const relay of relays.slice(1))expect([...relay.writes].sort()).toEqual([...relays[0].writes].sort());
-  const publish=f.waitCommand('publish'),registered=new Map<string,string>();
+  const commands=new Map<string,RecoveryBundle>(),registered=new Map<string,string>();
   f.serviceHook(async(request,phase)=>{
    if(phase==='reply'&&request.operation==='execute'){
-    const {recovery}=JSON.parse(request.payload);
+    const {recovery,preparation,completion}=JSON.parse(request.payload),signed=preparation??completion;
+    if(signed)commands.set(signed.command.action,JSON.parse(signed.recovery.payload));
     registered.set(`financial:${recovery.operation_id}:${recovery.phase}`,JSON.parse(recovery.payload).event.id);
    }
   });
@@ -69,11 +70,12 @@ test('a publish keeps the backup cloud between batches until its deposit finishe
   expect(serialized).not.toContain(phrase);
   for(const relay of relays)expect(serialized).not.toContain(relay.url);
   expect(serialized).not.toContain(writes[0][0]);
-  const {recovery}=JSON.parse((await publish).payload),bundle=JSON.parse(recovery.payload),keys=deriveKeys(phrase);
-  try{expect(decodeRecovery(keys.recovery,bundle.event,bundle.parts).payload.phases).toEqual([]);}
+  expect([...commands.keys()]).toEqual(["funding","publish"]);
+  const keys=deriveKeys(phrase);
+  try{for(const bundle of commands.values())expect(decodeRecovery(keys.recovery,bundle.event,bundle.parts).payload.phases).toEqual([]);}
   finally{keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}
   const bytes=writes[0].reduce((sum,id)=>sum+Buffer.byteLength(JSON.stringify(relays[0].records.get(id))),0);
-  console.info(JSON.stringify({fixture:'single publish',distinctBackupEventsPerRelay:distinct,backupEventBytesPerRelay:bytes,publishBackupBytes:Buffer.byteLength(JSON.stringify(bundle.event)),submits:f.calls.submitArk,finalizes:f.calls.finalizeArk}));
+  console.info(JSON.stringify({fixture:'single publish',distinctBackupEventsPerRelay:distinct,backupEventBytesPerRelay:bytes,publishBackupBytes:Buffer.byteLength(JSON.stringify(commands.get("publish")!.event)),submits:f.calls.submitArk,finalizes:f.calls.finalizeArk}));
 
   // Restore from the platform alone, after the final offer notification.
   const id=(await page.locator('[data-trade-id]').getAttribute('data-trade-id'))!;

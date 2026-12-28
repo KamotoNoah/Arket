@@ -18,6 +18,7 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
   const makerContext=await browser.newContext({viewport:{width:390,height:844}});
   const takerContext=await browser.newContext({viewport:{width:390,height:844},reducedMotion:makerRole==="buyer"?"reduce":"no-preference"});
   let resumeMatch:()=>void=()=>{};
+  let funding:ReturnType<typeof f.holdArkSubmit>|undefined;
   try{
     const maker=await makerContext.newPage(),taker=await takerContext.newPage();
     let takerPhrase="", makerAddress="";
@@ -88,6 +89,7 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     });
     const note="Use reference Willow on the transfer.";
     const queueNote=makerRole==="buyer"&&mode==="pair";
+    if(!timeout)funding=f.holdArkSubmit();
     if(queueNote){
       await reviewFundedTake(taker);
       const review=taker.getByRole("dialog");
@@ -95,15 +97,20 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       await review.getByRole("textbox",{name:"Private payment instructions"}).fill(note);
       await confirmFundedTake(taker);
     }else await confirmTradeAction(taker,`Lock ${amount} sats and accept offer`);
-    if(!timeout){
+    if(funding){
       const status=taker.locator("#trade-next-action");
-      // Funding precedes this read. Inspect the UI while the fixture holds
-      // the actual status request, then release it explicitly (also in finally).
-      await test.step("Wait for the funded take status request",()=>matchRequested,{timeout:15000});
+      // Only the wallet's own submission should animate. Keep the match
+      // pending independently so the handoff can be checked without a race.
+      await test.step("Wait for the taker's funding submission",()=>funding!.entered,{timeout:15000});
       await expect(status).toHaveText("Securing your trade…");
       await expect(status).toHaveCSS("animation-name","none");
       const animation=await taker.locator(".trade-working").evaluate(bar=>getComputedStyle(bar,"::after").animationName);
       expect(animation).toBe(makerRole==="buyer"?"none":"trade-working");
+      funding.release();
+      await test.step("Wait for the funded take status request",()=>matchRequested,{timeout:15000});
+      await expect(status).toHaveText("Funds locked. Confirming the match…");
+      await expect(taker.locator(".trade-working")).toHaveCount(0);
+      await expect(taker.getByRole("region",{name:"Chat",exact:true})).toHaveCount(0);
       expect(writerActions[0]).toBe("prepare:claim:0");
       expect(writerActions).not.toContain("claim");
       resumeMatch();unhook?.();
@@ -191,9 +198,21 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       if(interrupted){
         // Interrupt the coordinator at the provider boundary. No wallet
         // dispatch should be needed after the signed command commits.
-        const blocked=f.interruptNextArkRequest(mode==="offline-before-submit"?"submit":"finalize");
+        const phase=mode==="offline-before-submit"?"submit":"finalize";
+        const blocked=f.interruptNextArkRequest(phase);
         await secure.getByRole("button",{name:"Confirm and secure trade",exact:true}).click();
-        await test.step("Reach the approved Ark operation",()=>blocked,{timeout:15000});
+        try{
+          await test.step(`Reach the approved Ark ${phase}`,()=>blocked,{timeout:15000});
+        }catch(cause){
+          // Inspect only after failure. Polling the trade during admission
+          // changes the race this interruption is meant to exercise.
+          const sent=f.serviceCalls.some(c=>c.operation==="command"&&c.trade===id&&c.action==="pair_bond");
+          const admitted=sent&&await test.step("Check pairing admission",async()=>!!details(await f.trade(id)).pairingConsent,
+            {timeout:2000}).catch(()=>undefined);
+          const last=!sent?"no signed pairing received":admitted===undefined?"admission unavailable":
+            !admitted?"pairing received but not committed":f.calls.submitArk===submits?"committed before Ark submit":"Ark submit received";
+          throw new Error(`Ark ${phase} did not arrive. Last observation — ${last}.`,{cause});
+        }
         await makerContext.close();
         const admitted=details(await f.trade(id));
         expect(admitted.outcome).toBe("pairing");
@@ -285,6 +304,7 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     }
     expect(f.calls.submitArk).toBe(submits+1);
   }finally{
+    funding?.release();
     resumeMatch();
     await makerContext.close();
     await takerContext.close();

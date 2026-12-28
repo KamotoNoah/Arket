@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR, NETWORK, POLICY, hex} from "../protocol";
 import {signTrade} from "./keys";
-import {SingleKey} from "@arkade-os/sdk";
+import {DefaultVtxo,SingleKey} from "@arkade-os/sdk";
 import {checkpointTrade, details, receivingAddress, settlementPlan, tradeCommandBytes, timingProofBytes, verifyReleaseConsent, verifyTradeConsent} from "../trade/model";
 import {paidTradeFixture,renewalConsent,tradeCryptoFixture,signDirectFixture,ruleFixture} from "../../test/trade-fixture";
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
@@ -12,6 +12,20 @@ import {signDisputeRefresh,signPayout} from "./trade";
 import {returnContributions} from "../trade/terms";
 import {verifyRate} from "../trade/rates";
 import {financialPSBT} from "./psbt";
+
+test("a repeated receiver reuses its address only for the same owner and operator",async t=>{
+  const newKey=async()=>hex(await SingleKey.fromRandomBytes().xOnlyPublicKey());
+  const owner=await newKey(),operator=await newKey(),other=await newKey();
+  const derive=t.mock.method(DefaultVtxo.Script.prototype,"address");
+  const original=receivingAddress(owner,operator);
+  assert.equal(receivingAddress(owner,operator),original);
+  assert.equal(derive.mock.callCount(),1);
+  assert.notEqual(receivingAddress(owner,other),original);
+  assert.notEqual(receivingAddress(other,operator),original);
+  assert.equal(derive.mock.callCount(),3);
+  assert.throws(()=>receivingAddress(owner,owner),/Invalid Ark receiving key/);
+  assert.throws(()=>receivingAddress(owner.slice(0,-1),owner.slice(-1)+operator),/Invalid Ark receiving key/);
+});
 
 test("indexed fees validate the exact receiver and index without a treasury account in the app",async()=>{
   const f=await tradeCryptoFixture();

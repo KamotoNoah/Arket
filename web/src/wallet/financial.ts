@@ -66,6 +66,14 @@ export type SubmitRecord = { stage:"submit"; protocol:"arket.market.v1"; request
   | { funding:EscrowFunding; payment?:never }
   | { payment:TradePayment; funding?:never }
 );
+export function contributionLocks(id:string,submit:SubmitRecord){
+  const {funding}=submit;
+  if(!funding)throw new TradeValidationError("The saved transaction is missing its trade contribution.");
+  const tx=financialPSBT(submit.request.signedArkTx);
+  if(tx.id!==id)throw new TradeValidationError("The saved transaction differs from the approved contribution.");
+  const {binding,value,vout}=fundingTarget(funding.snapshot,funding.member.actor);
+  return [{role:binding.role,txid:id,vout,value,script:hex(tx.getOutput(vout).script!)}];
+}
 export type FinancialRecord =
   | SubmitRecord
   | ReturnType<typeof finalRecord>
@@ -665,10 +673,15 @@ export class FinancialJournal {
       { state: "attempted" }, "prepared");
     this.changed();
   }
-  async refuseAdmission(id:string,submit:SubmitRecord,record:SavedRecord,current:()=>void){
+  async refuseAdmission(id:string,submit:SubmitRecord,record:SavedRecord,current:()=>void,attempt?:{id:string;digest:string}){
     current();
-    if(!submit.funding||record.entity!==entityFor(id,"submit")||record.dispatch?.state!=="prepared"||record.dispatch.response)
-      throw new TradeValidationError("Funding refusal needs the current locally prepared submission.");
+    const request=record.service?.request;
+    const eligible=attempt
+      ?submit.funding?.snapshot.state==="draft"&&record.dispatch?.state==="attempted"&&
+        request?.operation==="execute"&&request.id===attempt.id&&request.digest===attempt.digest
+      :record.dispatch?.state==="prepared";
+    if(!eligible||!submit.funding||record.entity!==entityFor(id,"submit")||record.dispatch?.response)
+      throw new TradeValidationError("Funding refusal needs the exact current submission.");
     await this.saveRefusal(id,submit,current,record);
   }
   // Only the receipt owner calls this after a definitive conflict. A restored

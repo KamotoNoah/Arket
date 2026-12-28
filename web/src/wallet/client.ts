@@ -548,6 +548,10 @@ export const wallet = {
     if(state.marketRecoveryRequired)throw new RecoveryFailure(state.preparation?.issue??"incomplete");
   },
   async prepareTrade(trade?:import("../protocol").Trade){
+    if(trade?.state==="draft"){
+      if(worker&&state.status==="unlocked"&&state.connected)await rpc({method:"reviewTrade",trade});
+      return;
+    }
     const instance=worker,session=state.sessionActor;await wallet.prepareMarketplace();
     if(worker!==instance||state.sessionActor!==session||state.status!=="unlocked")throw new Error("Wallet session changed.");
     await rpc({method:"reviewTrade",trade});

@@ -42,16 +42,22 @@ func startNative(t *testing.T, path string, options ...string) (string, func()) 
 	command.Env = os.Environ()
 	command.Stdout, command.Stderr = log, log
 	if err := command.Start(); err != nil {
+		_ = log.Close()
 		t.Fatal(err)
 	}
+	_ = log.Close()
+	exited := make(chan struct{})
+	go func() {
+		_ = command.Wait()
+		close(exited)
+	}()
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
 			_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-			_ = command.Wait()
-			_ = log.Close()
-			data, _ := os.ReadFile(logPath)
+			<-exited
 			if t.Failed() {
+				data, _ := os.ReadFile(logPath)
 				path := filepath.Join(os.TempDir(), fmt.Sprintf("native-relay-failure-%d.log", command.Process.Pid))
 				_ = os.WriteFile(path, data, 0600)
 				t.Logf("native process diagnostics: %s", path)
@@ -59,16 +65,29 @@ func startNative(t *testing.T, path string, options ...string) (string, func()) 
 		})
 	}
 	t.Cleanup(stop)
-	// Allow the launcher's ten-second EOSE deadline plus process startup.
-	limit := time.Now().Add(15 * time.Second)
-	for time.Now().Before(limit) {
-		if raw, err := os.ReadFile(ready); err == nil && len(raw) > 0 {
-			return string(raw), stop
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Startup precedes any client traffic. Include its bounded diagnostic here
+	// because CI discards the runner's temporary files when the job ends.
+	fail := func(reason string) {
+		t.Helper()
+		data, _ := os.ReadFile(logPath)
+		t.Fatalf("native relay %s before readiness: %s", reason, data[max(0, len(data)-4096):])
 	}
-	t.Fatal("native relay did not start")
-	return "", stop
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-exited:
+			fail("exited (" + command.ProcessState.String() + ")")
+		case <-deadline.C:
+			fail("timed out")
+		case <-poll.C:
+			if raw, err := os.ReadFile(ready); err == nil && len(raw) > 0 {
+				return string(raw), stop
+			}
+		}
+	}
 }
 
 func TestNativeEventFrameHistoryAndSlowClientBounds(t *testing.T) {

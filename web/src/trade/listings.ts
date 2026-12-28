@@ -149,8 +149,11 @@ export function marketListings(options:{
       save([...summaries.values()].slice(0,cacheSize));
       publish();
       options.select(old=>{
-        const update=old&&accepted.get(old.id);
-        if(!old||!update)return old;
+        // A public listing hint can beat the maker's private receipt. Only
+        // update an open listing here. A draft needs its signed trade details.
+        if(old?.state!=="listed")return old;
+        const update=accepted.get(old.id);
+        if(!update)return old;
         if(offline.has(old))return update;
         if(old.revision===update.revision&&(old.details||!update.details))return old;
         return mergeListings([old],[update])[0];

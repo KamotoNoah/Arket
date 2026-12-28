@@ -88,7 +88,9 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     true,
     !torStarting,
   );
-  useEffect(()=>{
+  // Apply a verified receipt before painting the end of its progress. The
+  // open room must not briefly revert to the first step of the old draft.
+  useLayoutEffect(()=>{
     const result=identity.tradeProgress?.trade;
     if(result)market.upsert(result);
   },[identity.sessionActor,identity.tradeProgress?.trade]);
@@ -342,7 +344,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
   const progress = trade && !tradeVisible && (route === "Home" || route === "Market" || tradesRoute)
     ? currentFeedback(trade, identity, !!participant) : undefined;
   const pendingOffer = trade && progress?.pending && !progress.takeRecovery &&
-    (progress.intent === "match" || progress.intent === "publish" && trade.state === "draft" && route === "Home") && (
+    (progress.intent === "match" || progress.intent === "publish" && trade.state === "draft" && !tradesRoute) && (
       <div className="wallet-security-line" role="status">
         <span>{progress.stage}</span>
         <Button variant="quiet" onClick={()=>openTrade(trade,preferredMethod,progress.intent==="match")}>View progress</Button>
@@ -529,7 +531,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
                   {!restoringTrades && tradesInProgress.length > 0 &&
                     <TradeList trades={tradesInProgress} priorities={priorities} actorFor={market.ownActor} onOpen={openTrade}
                       page={activePage} onMore={()=>void market.more("active")} showContinuation={false}/>}
-                  <OwnedOffers trades={restoringTrades?[]:market.trades} actorFor={market.ownActor} onOpen={openTrade}
+                  <OwnedOffers trades={restoringTrades?[]:market.trades} tradeFeedback={identity.tradeFeedback} actorFor={market.ownActor} onOpen={openTrade}
                     onClose={(trade,action)=>{openTrade(trade);setOfferReview({trade,action:action??"withdraw"});}} availability={availability}
                     page={activePage} onMore={()=>void market.more("active")} showEmpty={!tradesInProgress.length}/>
                 </div>:

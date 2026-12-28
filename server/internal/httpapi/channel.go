@@ -279,7 +279,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 				}
 				if failure == nil {
 					respond(v)
-					if out.Status == 200 && v.Details != nil && p.MatchReceipts != nil {
+					if out.Status == 200 && v.Details != nil && p.MatchReceipts != nil && len(*p.MatchReceipts) > 0 {
 						out.MatchReceipt = a.tradeDetailMatchReceipt(ctx, session, v, *p.MatchReceipts)
 					}
 				}
@@ -441,7 +441,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 				failure = internalError(e)
 				break
 			}
-			a.includeTradeDetail(ctx, session, page.Events)
+			out.MatchReceipt = a.includeTradeDetail(ctx, session, page.Events)
 			respond(page)
 		default:
 			failure = &applicationError{400, "operation", "Unsupported service operation."}
@@ -457,24 +457,38 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 
 // The common live page is one private change, sometimes followed by the
 // removal of its public listing. Command authors normally have their
-// own receipt. A coordinator-completed pairing has no maker command reply.
+// own receipt, except when the coordinator commits a funded match or
+// completes a pairing. Send the taker's exact saved result only once.
 // Use the same participant projection as a detail read. An intervening commit
 // must never move the event past its captured cursor.
-func (a *API) includeTradeDetail(ctx context.Context, session authSession, events []store.Event) {
+func (a *API) includeTradeDetail(ctx context.Context, session authSession, events []store.Event) *wire.Receipt {
 	if len(events) != 1 && !(len(events) == 2 && events[1].Change.Kind == wire.ListingRemoved && events[1].Change.TradeId == events[0].Change.TradeId) {
-		return
+		return nil
 	}
 	change := &events[0].Change
 	update := change.Update
-	if change.Kind != wire.TradeChanged || update == nil ||
-		update.Source != "peer" && !(update.Action == "complete" && update.State == "matched") {
-		return
+	if change.Kind != wire.TradeChanged || update == nil {
+		return nil
+	}
+	win := update.Source == "you" && update.Action == "match" && update.State == "matched"
+	if !win && update.Source != "peer" && !(update.Action == "complete" && update.State == "matched") {
+		return nil
 	}
 	trade, failure := a.tradeCall(ctx, session, change.TradeId, false)
-	if failure == nil && trade.Revision == change.Revision && trade.EventSeq != nil && *trade.EventSeq == events[0].Seq &&
-		trade.Details != nil && len(*trade.Details) <= 256<<10 {
-		change.Detail = &trade
+	if failure != nil || trade.Revision != change.Revision || trade.EventSeq == nil || *trade.EventSeq != events[0].Seq ||
+		trade.Details == nil || len(*trade.Details) > 256<<10 {
+		return nil
 	}
+	if !win {
+		change.Detail = &trade
+		return nil
+	}
+	receipt := a.tradeDetailMatchReceipt(ctx, session, trade, nil)
+	if receipt == nil || receipt.Trade.Id != trade.Id || receipt.Trade.State != "matched" ||
+		receipt.Trade.Revision != trade.Revision || receipt.Trade.EventSeq == nil || *receipt.Trade.EventSeq != events[0].Seq {
+		return nil
+	}
+	return receipt
 }
 
 // The service channel shares the session table. Its token hash also binds the

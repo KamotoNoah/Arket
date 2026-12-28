@@ -18,13 +18,20 @@ type WriterCommand = components["schemas"]["WriterCommand"];
 type WriterState = components["schemas"]["WriterState"];
 export type TradeWriterMode="fresh"|"take";
 const leaseMarginMs=90_000;
-export type PayoutAuthorization={
-  commands:{preparation?:components["schemas"]["SignedTradeCommand"];completion:components["schemas"]["SignedTradeCommand"]};
-  receive:(receipts:components["schemas"]["FinalizationReceipts"])=>Promise<void>;
+type SignedTradeCommand=components["schemas"]["SignedTradeCommand"];
+type WriterReceipts=components["schemas"]["WriterReceipts"];
+export type ReservationAuthorization={
+  commands:{preparation:SignedTradeCommand};
+  receive:(receipts:WriterReceipts)=>Promise<PendingTx>;
+  refused:(error:ServiceError,attempt:{id:string;digest:string})=>Promise<never>;
+};
+export type FinalizationAuthorization={
+  commands:{preparation?:SignedTradeCommand;completion:SignedTradeCommand};
+  receive:(receipts:WriterReceipts)=>Promise<void>;
 };
 type WriterRequest =
   | {operation:"writer"; body:components["schemas"]["SignedWriterCommand"]}
-  | {operation:"execute"; body:components["schemas"]["WriterExecution"]; event:string};
+  | {operation:"execute"; body:components["schemas"]["WriterExecution"]; event:string; refused?:ReservationAuthorization["refused"]};
 export const writerBytes = (c: WriterCommand) =>
   new TextEncoder().encode(
     JSON.stringify([
@@ -140,6 +147,11 @@ export class WriterSession {
     catch { throw missingReply(); }
     if (!result || typeof result!=="object" || Array.isArray(result)) throw missingReply();
     if (response.status>=400) {
+      // Only a coordinator reply bound to this exact execute request may
+      // retire the maker's attempted submission. A lost reply stays fenced.
+      if(request.operation==="execute"&&request.refused&&response.status===409&&
+        ["standing_admission","draft_expired","revision_changed"].includes(result.code))
+        return request.refused(new ServiceError(response.status,result.code,result.message),{id:response.id,digest:digest(JSON.stringify(body))});
       const error=result.code==="financial_uncertain"
         ? new ProviderConfirmationRequired()
         : result.code==="financial_not_started"
@@ -295,9 +307,9 @@ export class WriterSession {
     const state = await this.status();
     return this.command("release", state.fence);
   }
-  execute(expectedFence:string,operationID:string,phase:"submit",request:Submit,bundle:RecoveryBundle|undefined,beforeSend?:()=>void):Promise<PendingTx>;
-  execute(expectedFence:string,operationID:string,phase:"finalize",request:{arkTxid:string;finalCheckpointTxs:string[]},bundle:RecoveryBundle|undefined,beforeSend?:()=>void,payout?:PayoutAuthorization):Promise<void>;
-  execute(expectedFence:string,operationID:string,phase:"submit"|"finalize",request:Submit|{arkTxid:string;finalCheckpointTxs:string[]},bundle:RecoveryBundle|undefined,beforeSend?:()=>void,payout?:PayoutAuthorization) {
+  execute(expectedFence:string,operationID:string,phase:"submit",request:Submit,bundle:RecoveryBundle|undefined,beforeSend?:()=>void,reservation?:ReservationAuthorization):Promise<PendingTx>;
+  execute(expectedFence:string,operationID:string,phase:"finalize",request:{arkTxid:string;finalCheckpointTxs:string[]},bundle:RecoveryBundle|undefined,beforeSend?:()=>void,completion?:FinalizationAuthorization):Promise<void>;
+  execute(expectedFence:string,operationID:string,phase:"submit"|"finalize",request:Submit|{arkTxid:string;finalCheckpointTxs:string[]},bundle:RecoveryBundle|undefined,beforeSend?:()=>void,handoff?:ReservationAuthorization|FinalizationAuthorization) {
     // One request performs the current-fence check and SDK call under the same
     // coordinator lock. A delayed reply or metadata receipt grants no authority.
     const {scope}=this.options;
@@ -306,8 +318,9 @@ export class WriterSession {
     const recovery=coordinatorRecovery(this.keys,scope.authority,{trade_id:scope.trade_id,generation:scope.generation,
       operation_id:operationID,phase,request_digest:requestDigest},bundle);
     const authorization=this.signed("dispatch",expectedFence,operationID,phase,requestDigest);
-    const response=this.post({operation:"execute",body:{authorization,payload,recovery,...payout?.commands},event:bundle.event.id},beforeSend);
-    return payout?response.then(payout.receive):response;
+    const response=this.post({operation:"execute",body:{authorization,payload,recovery,...handoff?.commands},event:bundle.event.id,
+      refused:handoff&&"refused" in handoff?handoff.refused:undefined},beforeSend);
+    return handoff?response.then<PendingTx|void>(result=>handoff.receive(result)):response;
   }
   archiveAuthorization(){return this.signed("archive","0");}
   archive(after=""){

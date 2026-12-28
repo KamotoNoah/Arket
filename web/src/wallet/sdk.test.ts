@@ -21,7 +21,7 @@ import {
   collectContracts,
   contractSigner,
 } from "@arkade-os/sdk";
-import { escrowContract } from "./contracts";
+import { escrowContract,escrowOutput,escrowRecipient,escrowScript } from "./contracts";
 import {pushRefundWithoutReceiver} from "@arkade-os/swap/protocol";
 import {fixtureHtlc,fixtureInvoice} from "../../test/lightning-fixture";
 import {fixtureHtlcVersion} from "../../test/swap-record";
@@ -141,6 +141,28 @@ test("public SDK reproduces the shared six-leaf escrow and distinct maker bond",
   const bond = escrowContract({...binding,penaltyAt:vector.contract.penalty_at});
   assert.equal(hex(bond.pkScript), vector.contract.maker_bond_pk_script);
   assert.equal(bond.scripts.length, 3);
+});
+
+test("reviewed trees never share mutable SDK bytes or cache approval of a contribution",()=>{
+  const binding=escrowBinding(vector.contract.keys),paired={...binding,paired:true} as const;
+  const offered={...binding,penaltyAt:vector.contract.penalty_at};
+  for(const [contract,expected] of [[offered,vector.contract.maker_bond_pk_script],[paired,vector.contract.pk_script]] as const){
+    assert.equal(escrowScript(contract),expected);
+    const reference=escrowContract(contract);
+    const recipient=escrowRecipient(contract,"tark");
+    assert.equal(hex(ArkAddress.decode(recipient.address).pkScript),expected);
+    recipient.tapTree.fill(0);
+    escrowContract(contract).scripts[0].fill(0);
+    assert.deepEqual(escrowRecipient(contract,"tark").tapTree,reference.encode());
+    const request={binding:contract,txid:"ab".repeat(32),vout:0,value:5000};
+    assert.equal(escrowOutput(request),expected);
+    assert.throws(()=>escrowOutput({...request,value:0}),/outside the trade policy/);
+    assert.throws(()=>escrowScript({...contract,keys:{...contract.keys,buyer:contract.keys.operator}}),/Independent/);
+    assert.throws(()=>escrowScript({...contract,owner:"seller"}),/binding/);
+    assert.notEqual(escrowScript({...contract,delaySeconds:contract.delaySeconds+512}),expected);
+  }
+  assert.notEqual(escrowScript({...offered,penaltyAt:offered.penaltyAt+1}),vector.contract.maker_bond_pk_script);
+  assert.throws(()=>escrowScript({...paired,penaltyAt:null as unknown as number}),/timelock/);
 });
 
 test("escrow rejects non-points, repeated keys, ambiguous paths and inexact exit delays",()=>{

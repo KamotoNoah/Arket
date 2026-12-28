@@ -4,7 +4,7 @@ import {ProviderConfirmationRequired} from "./types";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generateSecretKey } from "nostr-tools/pure";
+import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { Transaction,serializeExitPackage,buildOffchainTx,P2A,SingleKey,DelegateVtxo,DelegateContractHandler } from "@arkade-os/sdk";
 import { escrowExitFixture } from "../../test/escrow-exit-fixture";
 import { relayFixture } from "../../test/relay-fixture";
@@ -18,8 +18,9 @@ import {onchainAddress} from "./ark";
 import {prepareEscrowExit} from "./escrow-exit";
 import { RecoveryOutbox } from "./recovery-outbox";
 import { recoveryDigest, RecoveryReplicas, decodeRecovery, recoveryHeads } from "./recovery";
-import { localRecovery, queueRecovery, recoveryRecord, saveRecovery } from "./recovery-store";
-import { hex, unhex } from "../protocol";
+import { localRecovery, queueRecovery, recoveryRecord, retainServiceAttempt, saveRecovery } from "./recovery-store";
+import { COORDINATOR, NETWORK, hex, unhex } from "../protocol";
+import { CoordinatorChannel, savedServiceAttempt } from "../service";
 
 // Exercise the production btcd verifier, not a mock cryptographic verdict.
 const runtimeURL=new URL("../../public/wasm_exec.js",import.meta.url).href;
@@ -118,6 +119,38 @@ test("definitive admission refusal releases only its current inputs after a dura
     assert.equal(rejected.calls.submit.length,0);
     assert.equal(lost.calls.submit.length,1);
   }finally{key.fill(0);}
+});
+
+test("a maker refusal cannot release a different or superseded dispatch attempt",async()=>{
+  const sdk=await takeFundingFixture(),key=generateSecretKey(),account=crypto.randomUUID();
+  const channel=new CoordinatorChannel({network:NETWORK,coordinator:COORDINATOR,service:getPublicKey(key),relays:["ws://127.0.0.1:1"]});
+  try{
+    const {member,snapshot}=sdk.funding,d=details(snapshot);
+    const draft={...snapshot,state:"draft" as const,maker_role:"buyer" as const,maker:member.actor,taker:undefined,
+      details:JSON.stringify({...d,maker:d.taker,taker:undefined})};
+    const target=fundingTarget(draft,member.actor);
+    const built=buildOffchainTx(sdk.inputs,[{script:escrowContract(target.binding).pkScript,amount:BigInt(target.value)}],sdk.serverUnrollScript);
+    const request={signedArkTx:psbtString(await sdk.identity.sign(built.arkTx)),checkpointTxs:built.checkpoints.map(psbtString)};
+    const journal=new FinancialJournal(account,key),id=built.arkTx.id;
+    const record=await journal.prepareFunding(request,{...sdk.funding,snapshot:draft});
+    await journal.attempt(record);
+    const retain=async()=>{
+      const attempt=savedServiceAttempt(channel.prepare("execute",request));
+      await retainServiceAttempt(account,record.entity,record.event.id,attempt);
+      return (await recoveryRecord(account,record.entity))!;
+    };
+    const first=await retain(),submit=await journal.saved(id,"submit");
+    assert.ok(submit?.stage==="submit");
+    const refuse=(row:typeof first,attempt:{id:string;digest:string})=>journal.refuseAdmission(id,submit,row,()=>{},attempt);
+    const attempt=first.service!.request;
+    await assert.rejects(refuse(first,{...attempt,digest:"00".repeat(32)}),/exact current submission/);
+    const second=await retain();
+    await assert.rejects(refuse(second,attempt),/exact current submission/);
+    await assert.rejects(refuse(first,attempt),/dispatch changed/);
+    assert.equal(reservedInputs(await localFinancialReservations(account,key)).length,1);
+    await refuse(second,second.service!.request);
+    assert.equal(reservedInputs(await localFinancialReservations(account,key)).length,0);
+  }finally{channel.close();key.fill(0);}
 });
 
 test("trade finalization saves exact bytes locally before transport without waiting for exit capture or relay copies",async t=>{

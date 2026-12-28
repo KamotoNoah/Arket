@@ -206,7 +206,7 @@ func TestPayoutPreparationIsImmutableAndReceiptSurvivesRestart(t *testing.T) {
 			if _, err = db.Pool.Exec(t.Context(), `ALTER TABLE arket_v1.pending_observations DROP CONSTRAINT fail_observation`); err != nil {
 				t.Fatal(err)
 			}
-			var receipts wire.FinalizationReceipts
+			var receipts wire.WriterReceipts
 			if err := json.Unmarshal(executeCall(t, server, finalCommand, 200), &receipts); err != nil {
 				t.Fatal(err)
 			}
@@ -292,7 +292,7 @@ func TestPayoutPreparationIsImmutableAndReceiptSurvivesRestart(t *testing.T) {
 				t.Fatal("completion receipt left queued work", err)
 			}
 			accepted := executeCall(t, next, finalCommand, 200)
-			var completed wire.FinalizationReceipts
+			var completed wire.WriterReceipts
 			if err := json.Unmarshal(accepted, &completed); err != nil {
 				t.Fatal(err)
 			}
