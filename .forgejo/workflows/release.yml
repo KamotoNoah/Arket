@@ -64,7 +64,7 @@ jobs:
                   --data-binary @- "$api/releases" -o /tmp/rel.json
           fi
           id=$(jq -r .id /tmp/rel.json)
-          for file in dist/*; do
+          for file in "dist/${NETWORK}-web.tar.gz" "dist/arket-${NETWORK}-linux-amd64" "dist/SHA256SUMS-${NETWORK}.txt"; do
             name=$(basename "$file")
             curl -fsS -X POST -H "Authorization: token $TOKEN" \
               -F "attachment=@${file}" "$api/releases/${id}/assets?name=${name}" > /dev/null
