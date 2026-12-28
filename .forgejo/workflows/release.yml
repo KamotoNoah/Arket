@@ -49,24 +49,37 @@ jobs:
           ./dist/arket-${NETWORK}-linux-amd64 -h 2>&1 | grep -q -- -onion-relays
           ./dist/arket-${NETWORK}-linux-amd64 -h 2>&1 | grep -q -- "default \"$SITE,$ONION\""
           tar -czf "dist/${NETWORK}-web.tar.gz" -C "$PWD/dist/web" .
-          sha256sum dist/*.tar.gz dist/arket-*-linux-amd64 > "dist/SHA256SUMS-${NETWORK}.txt"
       - name: Publish to the release
+        shell: bash
         env:
           NETWORK: ${{ matrix.network }}
           TAG: ${{ inputs.tag || github.ref_name }}
           TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          cd dist
+          files=("${NETWORK}-web.tar.gz" "arket-${NETWORK}-linux-amd64")
+          manifest="SHA256SUMS-${NETWORK}.txt"
+          sha256sum "${files[@]}" > "$manifest"
+
           api="https://codeberg.org/api/v1/repos/KamotoNoah/arket"
-          if ! curl -fsS -H "Authorization: token $TOKEN" "$api/releases/tags/$TAG" -o /tmp/rel.json; then
-            jq -cn --arg t "$TAG" --arg n "Arket ${TAG#v}" '{tag_name:$t,name:$n,prerelease:true,draft:false}' \
-              | curl -fsS -X POST -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' \
-                  --data-binary @- "$api/releases" -o /tmp/rel.json
+          release=$(mktemp)
+          trap 'rm -f -- "$release"' EXIT
+          by_tag="$api/releases/tags/$(jq -rn --arg tag "$TAG" '$tag|@uri')"
+          request=(curl -sS -H "Authorization: token $TOKEN" -o "$release" -w '%{http_code}')
+          status=$("${request[@]}" "$by_tag")
+          if [[ $status == 404 ]]; then
+            body=$(jq -cn --arg t "$TAG" --arg n "Arket ${TAG#v}" '{tag_name:$t,name:$n,prerelease:true,draft:false}')
+            status=$("${request[@]}" -H 'Content-Type: application/json' --data-binary "$body" "$api/releases")
+            # The other network can create the same tag between lookup and creation.
+            if [[ $status == 409 || $status == 422 ]]; then
+              status=$("${request[@]}" "$by_tag")
+            fi
           fi
-          id=$(jq -r .id /tmp/rel.json)
-          for file in "dist/${NETWORK}-web.tar.gz" "dist/arket-${NETWORK}-linux-amd64" "dist/SHA256SUMS-${NETWORK}.txt"; do
-            name=$(basename "$file")
-            curl -fsS -X POST -H "Authorization: token $TOKEN" \
-              -F "attachment=@${file}" "$api/releases/${id}/assets?name=${name}" > /dev/null
+          [[ $status == 200 || $status == 201 ]] || { echo "Release lookup or creation failed (HTTP $status)" >&2; exit 1; }
+          id=$(jq -er --arg tag "$TAG" 'select(.tag_name == $tag) | .id | select(type == "number" and . > 0)' "$release")
+          for name in "${files[@]}" "$manifest"; do
+            curl -fsS -H "Authorization: token $TOKEN" \
+              -F "attachment=@${name}" "$api/releases/${id}/assets?name=${name}" > /dev/null
             echo "uploaded $name"
           done
