@@ -50,6 +50,20 @@ const recordFollowUpsSQL = `
 // change, even when the listing row receives a later sequence.
 func recordTradeChange(ctx context.Context, tx pgx.Tx, previous wire.TradeState, trade *wire.Trade, origin changeOrigin) error {
 	chat := origin.action == "chat"
+	// An unmatched offer can never exercise its grant after withdrawal.
+	// Use the original outpoint even if the next cycle reuses this trade ID.
+	if !chat && trade.State == "withdrawn" && previous != "withdrawn" && trade.Details != nil {
+		d, err := market.ReadDetails(*trade)
+		if err != nil {
+			return err
+		}
+		if d.OfflineSale != nil && len(d.Locks) == 1 {
+			if _, err := tx.Exec(ctx, `DELETE FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND digest=$3`,
+				escrowReservationOwner, "offline-sale:"+d.Locks[0].Txid, trade.Id); err != nil {
+				return err
+			}
+		}
+	}
 	var listing *wire.Trade
 	if !chat && trade.State == "listed" {
 		summary, err := listingSummary(*trade)

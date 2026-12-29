@@ -678,6 +678,13 @@ IDBObjectStore.prototype.put=function(value,...args){
           const sellerAt=(revision:string)=>expect.poll(async()=>BigInt(await active.getAttribute("data-trade-revision")??0),
             {timeout:30000,message:"Seller has received the renewed escrow"}).toBeGreaterThanOrEqual(BigInt(revision));
           await sellerAt(latest.revision);
+          if(quietRenewal){
+            await seller.getByRole("button",{name:"View escrow details"}).click();
+            const escrow=seller.getByRole("dialog",{name:"Trade escrow"});
+            await escrow.getByText("Ark outputs",{exact:true}).click();
+            await expect(escrow.getByText("Escrow renewed",{exact:true})).toHaveCount(1+(renewed.renewalHistory?.length??0));
+            await seller.keyboard.press("Escape");
+          }
           await seller.getByRole("button",{name:"Release Bitcoin",exact:true}).click();
           const review=seller.getByRole("dialog",{name:"Release Bitcoin?"});
           for(const lock of renewed.locks)
@@ -801,9 +808,14 @@ test(`fresh phrase profile restores a ${interruption} current deposit${backups?"
     // Exercise a real saved reservation with Ark unavailable at preflight.
     // Blocking the bundled request itself would also block the reservation.
     if(interruption==="unsent")await f.arkPreflightOutage(true);
+    const writers=new Set<string>();
     const stopExecution=f.serviceHook(async(request,phase)=>{
-      if(request.operation!=="execute"||JSON.parse(request.payload).authorization.command.action!=="dispatch"||phase!=="reply")return;
-      scope=JSON.parse(request.payload).authorization.command.scope;submitted();await reply;
+      if(request.operation!=="execute")return;
+      const {command}=JSON.parse(request.payload).authorization;
+      if(command.action!=="dispatch")return;
+      if(phase==="request")writers.add(command.device);
+      if(phase!=="reply")return;
+      scope=command.scope;submitted();await reply;
       if(interruption==="lost reply")return false;
     });
     await confirmTradeAction(page,"Lock 5,000 sats and publish offer");await attempt;
@@ -817,7 +829,9 @@ test(`fresh phrase profile restores a ${interruption} current deposit${backups?"
       await expect(page.getByRole("progressbar",{name:"Trade action in progress",exact:true})).toHaveCount(0,{timeout:45000});
       await configureRecovery(page,[a.url,b.url]);
     }
-    await original.close();releaseReply();stopExecution();await f.arkPreflightOutage(false);
+    // A relay can still deliver an authorized retry after the tab closes.
+    // Keep coordinator preflight down while the ordinary payment goes directly to Ark.
+    await original.close();releaseReply();
     // No original IndexedDB, storage repository, worker, signer or tab survives.
     let unavailable=interruption==="unsent";
     f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="writer"&&unavailable&&JSON.parse(request.payload).command.action==="archive"){await f.fulfillService(request,503,{code:"unavailable",message:"Fixture archive unavailable"});return false;}});
@@ -855,7 +869,10 @@ test(`fresh phrase profile restores a ${interruption} current deposit${backups?"
     await expect(restored.getByRole("heading",{name:"Bitcoin sent",exact:true})).toBeVisible();
     expect(f.calls.submitArk).toBe(priorSubmits+1);expect(f.calls.finalizeArk).toBe(1);
     expect(f.coins.find(coin=>coin.outpoint.txid===reserved)?.isSpent).toBe(false);
+    expect(writers.size,"Only the original device may dispatch before writer expiry").toBe(1);
+    stopExecution();
     await restored.keyboard.press("Escape");
+    if(interruption==="unsent")await f.arkPreflightOutage(false);
     const keys=deriveKeys(phrase);
     try{await f.expireWriter(keys.coordinationPublicKey,scope);}finally{keys.coordination.fill(0);keys.recovery.fill(0);keys.lifecycles.fill(0);}
     await openSavedTrade(restored,id);

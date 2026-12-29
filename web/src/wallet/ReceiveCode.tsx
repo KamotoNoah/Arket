@@ -9,7 +9,9 @@ import { PaymentMark } from "../ui/SuccessSplash";
 import { ActivityReceipt } from "./ActivityView";
 
 import { useNow } from "../ui/time";
-import type { WalletState } from "./types";
+import { receivingFee, type WalletState } from "./types";
+
+export const missingLightningQuote="Lightning fee unknown. You may receive less.";
 
 export function DefaultReceiveCode({ark,bitcoin,lnurl,waitingForLightning,receipt,amount="",onAmount,onInvoice}:{
   ark:string;
@@ -34,8 +36,12 @@ export function DefaultReceiveCode({ark,bitcoin,lnurl,waitingForLightning,receip
   const methods=bitcoin
     ? lightning ? "onchain, via Lightning or via Arkade" : "onchain or via Arkade"
     : lightning ? "via Lightning or via Arkade" : "via Arkade";
+  const fee=active && receivingFee(active);
   const caption=requested
-    ? <span><small>Requested amount</small><strong>{requested.toLocaleString()} <span>sats</span></strong></span>
+    ? <span><small>Requested amount</small><strong>{requested.toLocaleString()} <span>sats</span></strong>
+        {active && <span>{fee===undefined ? missingLightningQuote :
+          `Via Lightning you receive ${(requested-fee).toLocaleString()} sats ${fee===0?"with no receiving fee":`after a ${fee.toLocaleString()}-sat fee`}.`}</span>}
+      </span>
     : `Scan or share to receive bitcoin ${methods}.`;
   return <>
     {waitingForLightning ? <p className="loading-status" role="status"><RefreshCw className="pending-icon" aria-hidden="true"/>Getting your Lightning QR code…</p>

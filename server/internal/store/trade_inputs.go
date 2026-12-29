@@ -158,6 +158,61 @@ func reserveTradeInputs(ctx context.Context, tx pgx.Tx, trade, generation, opera
 	return true, nil
 }
 
+// An offline approval was admitted by the winning match. There is no
+// pair_bond command to refuse. Keep the match, original outpoints and cap.
+func retireOfflineSale(ctx context.Context, conn *pgxpool.Conn, t wire.Trade, operation, timeoutSpend string) error {
+	d, err := market.ReadDetails(t)
+	if err != nil || t.MakerRole != "seller" || t.State != "matched" || !d.OfflinePaired() ||
+		d.OfflineSale.Operation != operation || d.Outcome != "pairing" || d.MakerBondPaired ||
+		d.Released == nil || len(d.Released.CheckpointTxs) != 2 || d.PairingConsent == nil ||
+		len(d.Locks) != market.EscrowLockCount || d.Locks[0].Role != "maker_bond" || d.Locks[0].Vout != 0 {
+		return errors.New("invalid offline sale retirement")
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// withApprovedSpend still holds the operation and bond. Back off if
+	// there is a writer using the seller's other publication output.
+	points := []string{d.Locks[0].Txid + ":0", d.Locks[0].Txid + ":1"}
+	if ok, err := tryLockInputs(ctx, tx, points); err != nil || !ok {
+		return err
+	}
+	action, message := "fund_manually", "The approved sale funds were spent. Fund the sale manually."
+	if timeoutSpend != "" {
+		if !market.ValidKey(timeoutSpend) || timeoutSpend == operation ||
+			time.Now().Unix() < max(d.FundingDeadline, d.LatestMatchAt+d.DirectFunding.FundingWindow) {
+			return errors.New("invalid automatic sale timeout")
+		}
+		action, message = "review", "The maker deposit has settled under the funding deadline."
+	}
+	refusal := result(409, wire.Failure{Code: "pairing_inputs", Message: message})
+	ok, err := retirePairingWriter(ctx, tx, t.Id, d.Generation, operation, refusal, market.TradeDigest(d.PairingConsent.Command))
+	if err != nil || !ok {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM arket_v1.trade_bitcoin_inputs
+		WHERE trade_id=$1 AND generation=$2 AND operation_id=$3 AND point=ANY($4::text[])`,
+		t.Id, d.Generation, operation, points)
+	if err != nil || tag.RowsAffected() != 2 {
+		return errors.New("offline sale reservations differ")
+	}
+	before := t.Details
+	d.Outcome, d.Released, d.PairingConsent, d.OfflineSale.Operation = "", nil, nil, ""
+	market.PutDetails(&t, d)
+	err = tx.QueryRow(ctx, `UPDATE arket_v1.trades SET details=$4,revision=revision+1
+		WHERE id=$1 AND revision=$2 AND details=$3 AND state='matched'
+		RETURNING revision::text`, t.Id, t.Revision, before, t.Details).Scan(&t.Revision)
+	if err != nil {
+		return err
+	}
+	if err := recordTradeChange(ctx, tx, t.State, &t, changeOrigin{actor: d.Arbiter, action: action}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // The failed operation was signed and has an existing maker receipt. Retire
 // just that receipt and its own reservations in the same trade revision.
 func retireSellerPairing(ctx context.Context, tx pgx.Tx, t wire.Trade, before, after market.TradeDetails, c wire.TradeCommand, now int64) (bool, error) {

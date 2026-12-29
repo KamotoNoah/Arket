@@ -24,12 +24,40 @@ async function publishDraft(page:Page){
  return {id,room};
 }
 
+function raceStandingClosure(f:Awaited<ReturnType<typeof boardingFixture>>,id:string,actor:string){
+ // Keep the previous window open across reloads until the wallet has signed
+ // the next deposit. Let the coordinator close it before admitting that deposit.
+ let releaseStatus!:(allow:boolean)=>void,releaseFunding!:(allow:boolean)=>void;
+ const fundingRequested=new Promise<boolean>(resolve=>{releaseStatus=resolve;});
+ const closureReceived=new Promise<boolean>(resolve=>{releaseFunding=resolve;});
+ const stop=f.serviceHook(async(request,phase)=>{
+  if(phase==="request"&&request.operation==="trade"){
+   const read=JSON.parse(request.payload);
+   if(read.id===id&&read.standing_actor===actor&&read.standing_window)return fundingRequested;
+  }
+  if(phase==="request"&&request.operation==="execute"){
+   const command=JSON.parse(request.payload).preparation?.command;
+   if(command?.action==="funding"&&command.trade_id!==id){
+    releaseStatus(true);
+    return closureReceived;
+   }
+  }
+  if(phase==="delivered"&&request.operation==="command"){
+   const command=JSON.parse(request.payload).command;
+   if(command?.action==="standing"&&command.trade_id===id&&command.actor===actor)releaseFunding(true);
+  }
+ });
+ // The publication assertion bounds the wait. Drop any blocked traffic on failure.
+ return ()=>{stop();releaseStatus(false);releaseFunding(false);};
+}
+
 for(const [makerRole,canceller,width,approvalRace,swept]of [["seller","taker",390,false],["seller","maker",1440,false],["buyer","taker",390,false],["seller","maker",1440,true],["buyer","taker",390,false,true]] as const)
 test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent returns and reload${swept?", swept peer":""}${approvalRace?", buyer approval race":""}`,async({browser})=>{
  test.setTimeout(180000);
  const f=await boardingFixture(),makerContext=await browser.newContext({viewport:{width,height:900},reducedMotion:"reduce"}),takerContext=await browser.newContext({viewport:{width,height:900},reducedMotion:"reduce"});
  const maker=await makerContext.newPage(),taker=await takerContext.newPage(),errors:string[]=[];
  const phrases=new Map<typeof maker,string>();let restoredContext:Awaited<ReturnType<typeof browser.newContext>>|undefined;
+ let stopStandingRace:(()=>void)|undefined;
  for(const page of [maker,taker])page.on("pageerror",error=>errors.push(error.message));
  const unlock=async(page:typeof maker)=>{const field=page.getByLabel("Wallet password",{exact:true}),open=page.locator("[data-application].is-unlocked");await field.or(open).first().waitFor();if(!await open.isVisible()){await field.fill("fixture-only-password");await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();}await navigate(page,"Trades");};
  try{
@@ -58,10 +86,11 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
     if(command?.action==="payout"){reached=true;return false;}
    });
    await confirmTradeAction(maker,"Lock 100,000 sats");
-   // Payout can only start after the seller's principal reaches the coordinator.
-   await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
-   await expect.poll(()=>reached).toBe(true);
-   expect(details(await f.trade(id)).payout).toBeUndefined();
+   // The buyer still has to observe the paired deposit and prepare its approval.
+   await expect.poll(()=>reached,{timeout:30000,message:"Buyer attempted the payout before cancellation"}).toBe(true);
+   const paired=details(await f.trade(id));
+   expect(paired.makerBondPaired).toBe(true);
+   expect(paired.payout).toBeUndefined();
    const chat=maker.getByRole("region",{name:"Chat",exact:true});
    await expect(chat.getByRole("status")).toHaveText(["Chat opens when the payment window starts."]);
    await expect(chat.getByLabel("Message",{exact:true})).toHaveCount(0);
@@ -71,8 +100,15 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   }
   const before=await f.trade(id),actor=canceller==="maker"?before.maker:before.taker!;
   const peerActor=canceller==="maker"?before.taker!:before.maker;
+  const automatic=canceller==="maker";
+  if(automatic){
+   expect(JSON.parse(details(before).takerConsent!.command.payload).returnIfCancelled).toBe(true);
+   await peerPage.getByRole("button",{name:"Lock wallet",exact:true}).click();
+   await expect(peerPage.getByLabel("Wallet password",{exact:true})).toBeVisible();
+  }
   expect(details(before).paymentReadyAt).toBeUndefined();
   const adversity=makerRole==="seller"&&canceller==="taker";
+  if(adversity)stopStandingRace=raceStandingClosure(f,id,actor);
   let drop=false,refuse=adversity;
   const commands:string[]=[];
   const finalizations=new Map<string,components["schemas"]["WriterExecution"]>();
@@ -100,13 +136,26 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
    drop=true;await cancelPage.getByRole("button",{name:"Review cancellation again",exact:true}).click();
    await review.getByRole("button",{name:"Cancel and pay 5,000 sats",exact:true}).click();
   }
-  await expect.poll(async()=>(await f.trade(id)).state).toBe("refunding");
+  await expect.poll(async()=>details(await f.trade(id)).earlyCancellation?.consent.command.actor,{timeout:30000}).toBe(actor);
   restorePayoutDelivery?.();
   if(drop){await cancelPage.reload();drop=false;await unlock(cancelPage);await openSavedTrade(cancelPage,id);}
   await expect.poll(async()=>details(await f.trade(id)).earlyCancellation?.returns[actor]?.observed,{timeout:45000}).toBeTruthy();
   const afterPenalty=await f.trade(id);let submitted=f.calls.submitArk;
   verifyTradeConsent(checkpointTrade(afterPenalty));expect(details(afterPenalty).locks).toEqual(details(before).locks);
-  expect(details(afterPenalty).earlyCancellation?.returns[peerActor]).toBeUndefined();
+  if(automatic){
+   const receipt=details(afterPenalty).earlyCancellation!.returns[peerActor];
+   expect(receipt.automatic).toBe(true);
+   expect(receipt.consent.signature).toBe(details(before).takerConsent!.signature);
+   const changed=structuredClone(details(afterPenalty));
+   delete changed.earlyCancellation!.returns[peerActor].automatic;
+   expect(()=>verifyTradeConsent({...afterPenalty,details:JSON.stringify(changed)})).toThrow(/early return consent/);
+   changed.earlyCancellation!.returns[peerActor].automatic=true;
+   changed.earlyCancellation!.returns[peerActor].payout=changed.earlyCancellation!.returns[actor].payout;
+   expect(()=>verifyTradeConsent({...afterPenalty,details:JSON.stringify(changed)})).toThrow(/early return differs/);
+   await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe("refunded");
+   await expect(peerPage.getByLabel("Wallet password",{exact:true})).toBeVisible();
+   submitted=f.calls.submitArk;
+  }else expect(details(afterPenalty).earlyCancellation?.returns[peerActor]).toBeUndefined();
   await uiCapture(cancelPage,`early-cancel/${makerRole}-${canceller}`,"penalty-confirmed",true);
   await cancelPage.reload();await unlock(cancelPage);
 
@@ -115,7 +164,10 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   await cancelPage.getByRole("tab",{name:"Trade history",exact:true}).click();
   await expect(cancelPage.locator(`[data-activity-trade="${id}"]`)).toContainText("Cancelled");
   await cancelPage.locator(`[data-activity-trade="${id}"]`).click();
-  await expect(cancelPage.getByText("Your cancellation payment is confirmed.",{exact:false})).toBeVisible();
+  if(automatic){
+   await expect(cancelPage.getByText("Both returns are confirmed. Only the cancelling trader paid a penalty.")).toBeVisible();
+   await expect(cancelPage.getByText("You paid a 5,000-sat penalty.")).toBeVisible();
+  }else await expect(cancelPage.getByText("Your cancellation payment is confirmed.",{exact:false})).toBeVisible();
   await expect(cancelPage.getByRole("progressbar",{name:"Trade action in progress"})).toHaveCount(0);
   await expect(cancelPage.getByText("Returning locked funds",{exact:true})).toHaveCount(0);
   if(adversity){
@@ -126,7 +178,13 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
    await cancelPage.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
    await prepareOfferReview(cancelPage,{role:"buyer"});await confirmOffer(cancelPage);
    const next=await publishDraft(cancelPage);
+   stopStandingRace?.();
    expect(next.id).not.toBe(id);
+   // The stale reservation was refused before Ark submission. Only the fresh
+   // admission for the same reviewed draft may submit a deposit.
+   const attempts=f.serviceCalls.filter(c=>c.trade===next.id&&c.operation==="execute"&&c.action==="funding");
+   expect(new Set(attempts.map(c=>c.command)).size).toBe(2);
+   expect(f.calls.submitArk).toBe(submitted+1);
    await confirmTradeAction(cancelPage,"Close offer");
    // Closing the review only authorizes the return. Wait for the coordinator
    // to observe this offer's own settlement before checking the rendered state.
@@ -145,37 +203,47 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
    // Phrase restore unlocks the shell before its private index is ready.
    // A hidden selected room can already exist while the list is withheld.
    await waitForTradeAccess(peerPage);
-  }else if(canceller==="taker")await unlock(peerPage);
-  else{await navigate(peerPage,"Trades");}
+  }else await unlock(peerPage);
   const collect=peerPage.getByRole("button",{name:/^Return my [\d,]+ sats$/});
-  await openSavedTrade(peerPage,id);
-  await expect(collect).toBeEnabled({timeout:approvalRace?45000:5000});expect(f.calls.submitArk).toBe(submitted);
+  await waitForTradeAccess(peerPage);
+  await openSavedTrade(peerPage,id,automatic);
+  if(automatic)await expect(collect).toHaveCount(0);
+  else await expect(collect).toBeEnabled();
+  expect(f.calls.submitArk).toBe(submitted);
   const registrations=f.calls.register;
   if(swept){
    const lock=details(before).locks.find(l=>l.role==="maker_bond")!;
    const coin=f.coins.find(v=>v.outpoint.txid===lock.txid&&v.outpoint.vout===lock.vout)!;
    coin.isSwept=true;coin.expiresAt=String(Math.floor(Date.now()/1000)-1);
   }
-  await collect.click();await peerPage.getByRole("dialog").getByRole("button",{name:"Return my funds",exact:true}).click();
+  if(!automatic){
+   await collect.click();await peerPage.getByRole("dialog").getByRole("button",{name:"Return my funds",exact:true}).click();
+  }
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe("refunded");
   const final=await f.trade(id);verifyTradeConsent(checkpointTrade(final));expect(Object.values(details(final).earlyCancellation!.returns).every(leg=>!!leg.observed)).toBe(true);
   const finalTerms=details(final),peer=peerActor===final.maker?finalTerms.maker:finalTerms.taker!;
   for(const [owner,leg]of Object.entries(finalTerms.earlyCancellation!.returns)){
    const execution=finalizations.get(leg.observed!);
    if(leg.batch){expect(execution).toBeUndefined();continue;}
+   if(automatic&&owner===peerActor){
+    expect(execution).toBeUndefined();
+    expect(leg.preparation?.checkpoints).toHaveLength(1);
+    expect(leg.observed).toBe(leg.preparation?.response.arkTxid);
+    continue;
+   }
    expect(execution?.preparation?.command).toMatchObject({actor:owner,trade_id:id,action:"prepared"});
    expect(execution?.completion?.command).toMatchObject({actor:owner,trade_id:id,action:"complete"});
    expect(JSON.parse(execution!.completion!.command.payload)).toEqual({generation:finalTerms.generation,operation:leg.observed});
    expect(JSON.parse(execution!.payload).finalCheckpointTxs).toEqual(leg.preparation!.checkpoints);
   }
-  expect(finalizations.size).toBe(swept?1:2);
+  expect(finalizations.size).toBe(swept||automatic?1:2);
   const returns=new Set(Object.values(finalTerms.earlyCancellation!.returns).map(leg=>leg.observed));
   const received=f.coins.filter(coin=>returns.has(coin.outpoint.txid)&&coin.script===hex(ArkAddress.decode(peer.address).pkScript))
     .reduce((total,coin)=>total+BigInt(coin.amount),0n);
   expect(received).toBeGreaterThan(0n);
   await expect(peerPage.getByText("Returned to you",{exact:true}).locator("..")).toContainText(`${received.toLocaleString("en-US")} sats`);
   await uiCapture(peerPage,`early-cancel/${makerRole}-${canceller}`,"receipt",true);await uiReflow(peerPage,`early-cancel/${makerRole}-${canceller}`,"receipt");
-  expect(f.calls.submitArk).toBe(submitted+(swept?0:1));
+  expect(f.calls.submitArk).toBe(submitted+(swept||automatic?0:1));
   if(swept){
    expect(details(final).earlyCancellation!.returns[peerActor].batch).toBe(true);
    expect(f.calls.register).toBe(registrations+1);
@@ -195,7 +263,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
    await uiCapture(page,`early-cancel/${makerRole}-${canceller}`,`failed-${name}`,true);
   }
   throw error;
- }finally{await restoredContext?.close();await makerContext.close();await takerContext.close();await f.close();}
+ }finally{stopStandingRace?.();await restoredContext?.close();await makerContext.close();await takerContext.close();await f.close();}
 });
 
 test("the buyer can observe a complete seller pairing with the seller offline",async({browser})=>{

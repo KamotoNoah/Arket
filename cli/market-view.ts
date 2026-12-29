@@ -1,12 +1,14 @@
 import type {Trade} from "../web/src/protocol";
+import type {WalletState} from "../web/src/wallet/types";
 import {details,roleOf,earlyReturnSummary,escrowRenewalPolicy,rulingSigner,rulingUsesBitcoin,type TradeDetails} from "../web/src/trade/model";
 import {estimatedTrade} from "../web/src/trade/view";
 import {currencyInfo,minorText,type ExchangeRate,type OfferTerms} from "../web/src/trade/catalog";
 import {availableOfferMethods,offerDraft} from "../web/src/trade/offer-draft";
 import type {AvailabilityState} from "../web/src/trade/offer-actions";
 import {tradeGuidance} from "../web/src/trade/trade-guidance";
+import {paymentConflict} from "../web/src/trade/lifecycle";
 import {allowed,type OfferTimingPolicy} from "../web/src/trade/offer-limits";
-import {allocateContributions} from "../web/src/trade/terms";
+import {allocateContributions,automaticSaleLimit} from "../web/src/trade/terms";
 import {fundingReviewState,tradeSigningDiagram,type TradeReview} from "../web/src/trade/signing";
 
 export function policyView(policy:OfferTimingPolicy,currency?:string){
@@ -31,6 +33,12 @@ export function draftTerms(args:Record<string,string>, policy:OfferTimingPolicy,
 
 // Only these display fields leave the browser. A full trade includes signed
 // commands, payment material and recovery records that never go into the CLI.
+export function takeRecoveries(state:WalletState){
+  if(state.status!=="unlocked"||!state.sessionActor)return;
+  const takes=Object.values(state.tradeFeedback??{}).flatMap(({id,takeRecovery})=>takeRecovery?[{id,takeRecovery}]:[]);
+  return takes.length?takes:undefined;
+}
+
 export function summary(t:Trade,actor?:string,d=t.details?details(t):undefined) {
   const minimum=d?.minimumFiat??t.listing_display?.minimumFiat;
   return {
@@ -47,7 +55,7 @@ export function summary(t:Trade,actor?:string,d=t.details?details(t):undefined) 
 
 // Hints for a human or agent. The worker still checks current state, exact
 // approvals, membership and all financial admission rules before it signs.
-function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:AvailabilityState) {
+function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:AvailabilityState,conflicts?:Record<string,string>) {
   const actions:string[]=[];
   const funding=fundingReviewState(t,actor,{terms:d,now,availability});
   const {action,offer,offerAvailable}=funding;
@@ -69,7 +77,10 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
   switch(guide.next){
     case "lock":
       actions.push("trade.lock");
-      next="Fund the sale before the maker deadline. Then run trade sync to check escrow.";
+      next=d.offlineSale
+        ?(BigInt(t.principal_sats)>BigInt(d.offlineSale.limitSats)?"The amount exceeds your automatic limit. ":"")+
+          "The sale is still unfunded. Review trade lock before the funding deadline."
+        :"Fund the sale before the maker deadline. Then run trade sync to check escrow.";
       break;
     case "recover":
       actions.push("trade.close-funding");
@@ -88,7 +99,7 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
       break;
     case "share-instructions":next="Share payment instructions in chat and wait for the buyer to report payment.";break;
     case "wait-report":next="Chat is read-only. Wait for the buyer to report payment.";break;
-    case "review-payment":next="Check the payment details in chat. Only report a payment after sending it.";break;
+    case "review-payment":next=paymentConflict(t,d,conflicts)??"Check the payment details in chat. Only report a payment after sending it.";break;
     case "payment-ended":
       next=role==="buyer"?"Payment window ended. Report only an already sent payment.":
         "Payment window ended. The buyer can still report a payment already sent.";
@@ -126,12 +137,18 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
   const early=d.earlyCancellation;
   if(t.state==="refunding"&&early){
     if(early.makerTimeout&&actor===t.maker)next="The funding deadline passed. Check trade show for deposit settlement.";
+    else if(early.returns[actor]?.swept){
+      actions.push("trade.return-cancelled");
+      next="Run trade return-cancelled to sign a batch return for your expired deposit.";
+    }
+    else if(early.returns[actor]?.automatic&&!early.returns[actor].observed)next="Arket is returning your contribution automatically.";
     else if(!early.makerTimeout&&early.consent.command.actor!==actor&&!early.returns[actor]&&earlyReturnSummary(t,actor,d)?.ownReturn){
       actions.push("trade.return-cancelled");
       next="Run trade return-cancelled to recover your locked funds.";
     }
   }
   if(chat)actions.push("trade.chat");
+  if(t.state==="matched"||t.state==="funded"||t.state==="payment_sent")actions.push("trade.escrow");
   if(chat==="write")actions.push("trade.message");
   if(guide.dispute==="open")actions.push("trade.dispute");
   if(d.dispute){
@@ -147,11 +164,18 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
   return {next,actions,chatDeadline:chatClosesAt};
 }
 
-export function room(t:Trade,actor="",now=Date.now(),availability?:AvailabilityState) {
+export function room(t:Trade,actor="",now=Date.now(),availability?:AvailabilityState,conflicts?:Record<string,string>) {
   const d=details(t),award=d.allocation&&allocateContributions(t,d.allocation);
-  return {...summary(t,actor,d),...guidance(t,d,actor,now,availability),description:d.contractDescription,
+  const automatic=actor===t.maker?d.offlineSale:undefined;
+  return {...summary(t,actor,d),...guidance(t,d,actor,now,availability,conflicts),description:d.contractDescription,
     paymentOptions:d.paymentOptions.map(({method,seconds,chatSeconds})=>({method,seconds,chatSeconds})),
-    swiftRoute:d.swift?.route,fundingWindow:d.directFunding.fundingWindow,autoSaleLimitSats:d.directFunding.autoPairSellerMaxSats,
+    swiftRoute:d.swift?.route,fundingWindow:d.directFunding.fundingWindow,
+    automaticFundingAvailable:actor===t.maker&&!!automaticSaleLimit(t,d)||undefined,
+    autoSaleLimitSats:automatic?.limitSats??d.directFunding.autoPairSellerMaxSats,
+    automaticFunding:automatic&&(
+      automatic.operation?(d.makerBondPaired?"funded":"securing"):
+      d.makerBondPaired?"funded manually":t.state==="listed"?"enabled":t.state==="paused"?"paused":
+      t.state==="matched"?"not funded":"inactive"),
     duration:d.publicDuration,draftExpiresAt:d.draftExpiresAt,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,
     deadline:d.deadline,escrowExpiresAt:d.escrowExpiresAt,statementDeadline:d.statementDeadline,
     statementSubmitted:d.dispute?!!d.evidence?.[actor]:undefined,
@@ -159,10 +183,11 @@ export function room(t:Trade,actor="",now=Date.now(),availability?:AvailabilityS
   };
 }
 
-export function signing(review:TradeReview){
+export function signing(review:TradeReview,autoSaleLimitSats?:string){
   if(review.paymentReport)return review.paymentReport;
   const plan=tradeSigningDiagram(review);
   const early=review.earlyReturn;
+  const spendable=autoSaleLimitSats?BigInt(autoSaleLimitSats)+330n:undefined;
   return {
     effect:plan?.effect,note:plan?.note,authorization:plan?.signers.find(s=>s.when==="now")?.signs,
     depositTerms:review.depositTerms,
@@ -171,7 +196,11 @@ export function signing(review:TradeReview){
     compensationSats:early?.kind==="closure"?String(early.compensation):undefined,
     compensationUnlockAt:early?.kind==="closure"?early.unlockAt:undefined,
     returnSats:early?.ownReturn.toString(),
-    inputs:plan?.inputs.map(({label,amount})=>({label,sats:amount})),
-    outputs:plan?.outputs.map(({label,amount,detail})=>({label,sats:amount,detail})),
+    inputs:plan?.inputs.map(({label,amount})=>({label,sats:spendable?String(review.amount+spendable):amount})),
+    outputs:plan?.outputs.map(({label,amount,detail})=>({label,sats:amount,detail})).concat(
+      spendable?[{label:"Spendable in your wallet",sats:String(spendable),detail:"Spending this output disables automatic funding."}]:[]),
+    ...(spendable&&{autoSaleLimitSats,
+      authorization:"Lock the deposit and let Arket and the Ark provider fund this sale on match, even offline, up to the limit. Release stays manual.",
+      fallback:"If the amount exceeds the limit or you spend these funds, use trade lock before the funding deadline. The usual deadline penalty also applies during outages."}),
   };
 }

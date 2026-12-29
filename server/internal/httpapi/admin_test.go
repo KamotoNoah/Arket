@@ -406,7 +406,7 @@ func TestAdminFiltersCoverTradeAndWriterActions(t *testing.T) {
 		view    string
 		actions []string
 	}{
-		{"activity", []string{"pause", "resume", "discard", "bitcoin", "handoff_bitcoin", "case_reply", "escrow_follow_up", "maker_penalty", "admin", "open_bitcoin"}},
+		{"activity", []string{"pause", "resume", "discard", "bitcoin", "handoff_bitcoin", "case_reply", "escrow_follow_up", "contribution_returned", "return_follow_up", "maker_penalty", "admin", "open_bitcoin"}},
 		{"logs", []string{"bitcoin", "handoff_bitcoin", "standing", "status", "claim", "dispatch", "archive", "reconcile", "admin"}},
 	} {
 		for _, action := range tc.actions {

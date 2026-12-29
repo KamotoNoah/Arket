@@ -33,7 +33,7 @@ Once the trade matches, Owl has a deadline to secure the Bitcoin.
 1. Owl opens **Your trades → In progress** and selects the trade with Rabbit.
 2. Owl chooses **Lock 100,000 sats**, then **Confirm and secure trade**. Arket moves Owl’s original deposit into escrow with the Bitcoin for sale.
 
-If Owl [turned on automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically) before creating this fixed-amount offer, the unlocked wallet can handle both steps. Check that funding completes in time. [Missing the deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you your deposit.
+If Owl [turned on automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically) when locking the deposit for this fixed-amount offer, the sale can fund even while Owl is offline. Check that funding completes in time. [Missing the deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you your deposit.
 
 **What if the buyer posted the offer?** The seller locks the deposit and the Bitcoin for sale together when accepting. The buyer needs to open Arket before the deadline and leave it unlocked until the wallet secures the deposit automatically.
 

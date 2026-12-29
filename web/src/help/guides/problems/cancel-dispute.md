@@ -14,7 +14,7 @@ If the other trader [missed the funding deadline](trade-payment.md#how-do-i-reco
 
 Cancelling alone can cost your entire deposit. With an equal split, a 5,000-sat penalty pays 2,500 sats to the other trader and 2,500 to Arket. The seller keeps the Bitcoin for sale.
 
-If the other trader cancels early, collect your own funds separately. Choose **Return my … sats** when offered, then **Return my funds**.
+If you took the offer and the maker cancels early, Arket can [return your funds automatically](trade-payment.md#how-do-i-recover-locked-funds). If your signature is needed, choose **Return my … sats**, then **Return my funds**.
 
 ## How do we cancel together?
 

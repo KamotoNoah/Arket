@@ -23,7 +23,7 @@ func PairingLock(t wire.Trade, d TradeDetails) (Lock, error) {
 	d.MakerBondPaired = true
 	pk, err := ContractScript(t, d, "maker_bond")
 	outputs := tx.UnsignedTx.TxOut
-	if err != nil || (len(outputs) != 2 && (t.MakerRole != "seller" || len(outputs) != 3)) ||
+	if err != nil || (d.OfflinePaired() && len(outputs) != 4 || !d.OfflinePaired() && len(outputs) != 2 && (t.MakerRole != "seller" || len(outputs) != 3)) ||
 		!bytes.Equal(outputs[0].PkScript, pk) || outputs[0].Value != LockValue(t, d, "maker_bond") {
 		return Lock{}, errors.New("paired deposit differs")
 	}
@@ -46,6 +46,9 @@ func (a *Authority) VerifySavedPairing(t wire.Trade, d TradeDetails, lock Lock) 
 		d.Maker.Actor != t.Maker || d.Taker.Actor != *t.Taker || d.Bitcoin != nil || len(d.Funding) != 0 ||
 		!d.ValidFundingTerms() || VerifyMatch(t.Id, d, a.PublicKey) != nil || d.FundingDeadline != d.MatchedAt+d.DirectFunding.FundingWindow {
 		return errors.New("missing paired funding authorization")
+	}
+	if d.OfflinePaired() {
+		return a.verifySavedOfflinePairing(t, d, lock)
 	}
 	c := d.PairingConsent.Command
 	before, err := Decimal(c.ExpectedRevision)

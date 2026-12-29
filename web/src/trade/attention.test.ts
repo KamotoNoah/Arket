@@ -84,6 +84,24 @@ test("an observed no-show return moves only the taker to Activity while the bond
  assert.equal(closedTrade(trade,"maker"),false);
  assert.equal(prioritizeTrades([trade],own,2000).reminders.length,0);
 });
+test("only a swept automatic return needs the taker to approve a batch",()=>{
+ for(const makerTimeout of [true,false]){
+  const trade=(leg:object)=>row("id","refunding",{...funding(),outcome:"early_refund",earlyCancellation:{
+   makerTimeout,consent:{command:{actor:makerTimeout?"taker":"maker"}},returns:{
+    ...(!makerTimeout&&{maker:{}}),taker:{automatic:true,...leg},
+   },
+  }});
+  const taker=()=>"taker";
+  assert.equal(prioritizeTrades([trade({})],taker,2000).reminders.length,0);
+  const swept=trade({swept:true});
+  assert.equal(tradeStatus(swept,"taker"),"Approve a batch return");
+  assert.equal(prioritizeTrades([swept],own,2000).reminders.length,0);
+  assert.equal(prioritizeTrades([swept],taker,2000).reminders[0].kind,"recover");
+  const returned=trade({observed:"yes"});
+  assert.equal(prioritizeTrades([returned],taker,2000).reminders.length,0);
+  assert.equal(tradeStatus(returned,"taker"),"Funds returned · compensation pending");
+ }
+});
 test("notice tags are unique, scoped to a known trade and contain no IDs",()=>{
  const id="trade-one",first=noticeTag(id);
  assert.match(first,/^[a-f0-9]{64}$/);

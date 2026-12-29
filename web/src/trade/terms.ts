@@ -1,5 +1,6 @@
 // Integer-only market terms, shared by review and execution verification.
 import type {Trade} from "../protocol";
+import type {TradeDetails} from "./model";
 import type {OfferLimits} from "./offer-limits";
 const MIN_FUNDING_WINDOW=7200;
 const MAX_FUNDING_WINDOW=24*3600;
@@ -77,6 +78,22 @@ export function saleReserveIssue(reserved:bigint,principal:bigint){
   const change=reserved-principal;
   if(change<0n)return "overLimit";
   if(change>0n&&change<330n)return "smallChange";
+}
+// A fixed fiat price can buy a different number of sats by the time it
+// matches. Round the seller's optional 10% allowance down, never up.
+export function automaticSaleLimit(trade:Trade,d:TradeDetails){
+  if(trade.state!=="draft"||trade.maker_role!=="seller"||trade.taker||d.taker||d.locks.length||
+    d.rollover||Object.keys(d.funding??{}).length||!d.directFunding||d.directFunding.autoPairSellerMaxSats||
+    d.directFunding.autoPairBuyer||trade.minimum_sats!==trade.principal_sats||trade.maximum_sats!==trade.principal_sats||
+    d.minimumFiat!==trade.fiat_minor||trade.maximum_fiat_minor!==trade.fiat_minor)return;
+  return publishedSaleLimit(trade);
+}
+
+// Maximum sats stays fixed even when the buyer accepts at a new rate.
+export function publishedSaleLimit(trade:Trade){
+  const amount=BigInt(trade.maximum_sats!),cap=amount+amount/10n;
+  const max=BigInt((trade.economics??DEFAULT_ECONOMICS).maxSats);
+  return String(cap<max?cap:max);
 }
 export type Shares = { buyerBps: number; sellerBps: number; arbiterBps: number };
 export const lockRoles=["maker_bond","taker_bond"] as const;

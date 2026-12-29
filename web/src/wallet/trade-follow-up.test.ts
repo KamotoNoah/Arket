@@ -297,6 +297,17 @@ test("other trades cannot replace a pending trade's feedback or retain its signe
   assert.equal(feedback.first.pending,false);
 });
 
+test("an admission retry keeps locking until the new deposit replaces it, while a fresh approval starts over",()=>{
+  const start={id:"draft",stage:"Checking your funds…",intent:"publish",phase:"draft",revision:"1",pending:true,funding:true} as const;
+  const prepared={...start,stage:"Locking your deposit…",milestone:"prepared",depositID:"first"} as const;
+  const locking=retainTradeFeedback(retainTradeFeedback(undefined,start),prepared);
+  assert.equal(retainTradeFeedback(locking,start),locking);
+  const replacement=retainTradeFeedback(locking,{...prepared,depositID:"second"});
+  assert.equal(replacement.draft.depositID,"second");
+  const stopped=retainTradeFeedback(replacement,{...start,pending:false,error:"Refused"});
+  assert.equal(retainTradeFeedback(stopped,start).draft.stage,start.stage);
+});
+
 test("one action stays visible through funding and receipt changes without stale or duplicate updates",()=>{
   const step={id:"sale",stage:"Securing your trade…",intent:"secure" as const,pending:true};
   const first=retainTradeFeedback(undefined,{...step,trade:trade(step.id,"9"),funding:true});

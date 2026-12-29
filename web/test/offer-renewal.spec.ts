@@ -3,7 +3,7 @@ import {ArkAddress} from "@arkade-os/sdk";
 import {deriveKeys} from "../src/wallet/keys";
 import {details} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
-import {createConnectedWallet,receiveArkAddress,restoreWallet,unlockWallet,setAutomaticSaleFunding} from "./helpers";
+import {createConnectedWallet,expectPublished,receiveArkAddress,restoreWallet,unlockWallet} from "./helpers";
 import {confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview} from "../../scripts/live-browser";
 
 for(const recovery of ["restart","lost reply","fresh restore","lost registration","lost finalization","withdrawal"] as const)
@@ -23,18 +23,17 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
     await page.keyboard.press("Escape");
     await f.fundVirtual(ArkAddress.decode(address).pkScript,250000,1200);
     await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
-    await setAutomaticSaleFunding(page,true);
     await navigate(page,"Market");
     await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
     const buyer=recovery==="lost registration";
     await prepareOfferReview(page,{role:buyer?"buyer":"seller"});
-    await expect(page.getByText("Reserved for automatic funding")).toHaveCount(buyer?0:1);
+    await expect(page.getByRole("checkbox",{name:/Automatic funding/i})).toHaveCount(0);
     await confirmOffer(page);
     let room=page.locator("[data-trade-state]");
+    const before=f.calls.submitArk;
     if(recovery==="withdrawal"){
       await expect(room).toHaveAttribute("data-trade-state","draft");
       const id=await room.getAttribute("data-trade-id");
-      const before=f.calls.submitArk;
       // First the wallet observes a live lease on a different device. Then
       // the coordinator refuses a new claim. Neither may reach Ark.
       let busy=false;
@@ -75,15 +74,13 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
       await expect(room.getByRole("alert")).toContainText("The signed escrow reserve differs.");
       expect(f.calls.submitArk).toBe(before);
       await confirmTradeAction(page,"Review publishing again");
-      await expect(room).toHaveAttribute("data-trade-state","listed");
-      expect(f.calls.submitArk).toBe(before+1);
     }else await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
-    await expect(room).toHaveAttribute("data-trade-state","listed");
-    const id=(await room.getAttribute("data-trade-id"))!,original=details(await f.trade(id));
-    if(!buyer)expect(original.directFunding?.autoPairSellerMaxSats).toBe("100000");
+    const id=await expectPublished(page,f),original=details(await f.trade(id));
+    expect(f.calls.submitArk).toBe(before+1);
+    expect(original.directFunding?.autoPairSellerMaxSats).toBeUndefined();
     if(recovery==="fresh restore"){
       await navigate(page,"Home");
-      await expect(page.locator("[data-wallet-balance]")).toContainText("145,000",{timeout:15000});
+      await expect(page.locator("[data-wallet-balance]")).toContainText("245,000",{timeout:15000});
     }
     await f.expireOffer(id);
     await page.reload();
@@ -167,7 +164,10 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
       await page.goto(f.url);
       await restoreWallet(page,phrase);
       await navigate(page,"Trades");
+      // Unlock can finish before the restored account has loaded its offers.
+      await expect(page.locator("[data-application]")).toHaveAttribute("data-owned-trades-ready","true",{timeout:30000});
       const saved=page.locator(`[data-owned-offer="${id}"]`);
+      await expect(saved).toContainText("5,000 sats locked");
       await saved.getByRole("button",{name:"Pause offer",exact:true}).click();
       await saved.getByRole("button",{name:"Resume offer",exact:true}).click();
       await expect(saved.getByRole("button",{name:"Pause offer",exact:true})).toBeVisible();

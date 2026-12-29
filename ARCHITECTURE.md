@@ -484,10 +484,21 @@ trade, generation, operation and overlapping inputs (`web/src/wallet/writer.ts`,
 2. Include essential client-encrypted recovery in the coordinator command. Commit
    ciphertext, digest, phase identity and conflict reservation atomically before forwarding
    a provider mutation or releasing signing shares.
-3. Advance from independent Ark observation. Exact saved replies/receipts resume
-   interruptions; an attempted effect without authoritative outcome remains uncertain.
+3. Advance from independent Ark observation. When an interrupted submit has no
+   saved reply, pending transaction or recoverable writer receipt, the wallet can
+   recover Ark's signatures by transaction ID. It verifies them on the original
+   transaction and every saved checkpoint. Missing or invalid signatures leave
+   the inputs reserved. Finalization still requires fresh writer authority.
    Writer reconciliation binds SDK-parked sub-dust change to the exact transaction ID while
    requiring the indexer to match every spendable Taproot output.
+
+While the buyer waits for payment readiness, the wallet independently checks the
+seller's signed ancestry against Bitcoin using the existing exit verifier. It asks
+the configured Bitcoin reader about declared commitments and follows published
+spends only. A confirmed conflicting transaction spending the exact output replaces
+payment advice with a warning. An earlier payment remains reportable. This check
+runs in the background and can finish after the payment window opens. Missing
+evidence does not establish a conflict or guarantee Bitcoin backing.
 
 Each publication or take funds one escrow output at index zero. The wallet derives
 its role, amount and script from the saved trade and member with `fundingTarget`.
@@ -543,7 +554,7 @@ remains usable when they leave:
 | Stage | Required participation |
 | --- | --- |
 | Publish and accept | Maker publishes their bond, then can leave. Takers can fund competing takes while the listing remains visible. Only one wins. Each losing taker can recover their contribution. |
-| Finish funding | The maker's unlocked wallet pairs the publication bond. A seller-maker adds principal under a prior limit or after review. A seller-taker already funded the combined output. The traders can connect separately. |
+| Finish funding | An approved offline sale pairs at match. Otherwise the maker’s wallet pairs the deposit and a seller adds principal after review. A seller-taker already funded the combined output. The traders can connect separately. |
 | Authorize payout | After verified funding/pairing, buyer saves the exact payout authorization through the existing journal and command owner; seller need not be online. |
 | Chat and payment report | After sending fiat, the buyer signs a payment report. Both release paths require this report. It also authorizes the same distribution after verified renewal. |
 | Release | The seller checks their account and approves the exact payout. The buyer can be offline. The wallet saves the signed transaction and checkpoints before finalization. Full Bitcoin ancestry is collected separately. |
@@ -1176,6 +1187,9 @@ wakes a coordinator worker. The worker also retries on a timer and resumes after
 so the taker can disconnect once funding completes. The coordinator observes the exact
 contribution and commits one winner under the offer lock (`arket.take-observation.v1`),
 while losing takes recover their full contribution independently (`takeReturnTemplate`).
+For takes signed with `returnIfOutbid`, the existing pending observation job
+can dispatch the exact return while the wallet is closed. It retains the
+authorization and preparation across restarts and waits for Ark observation.
 The losing taker's signed return always spends that taker's single output, even
 after the winner has funded the trade. A restored wallet checks the original
 funding before requesting a return. The wallet uses the latest decision for the
@@ -1206,28 +1220,33 @@ the outputs. Saving or sending approval requires verified locks and a current
 wallet session. Fiat instructions require verified pairing, all three
 contributions and the buyer's payout authorization.
 
-**Fund sales automatically** defaults to off. Each wallet stores its
-[preference](web/src/wallet/storage.ts) encrypted on that device. It applies
-to new fixed-amount sell offers. Existing authorizations keep their terms.
-When enabled, the seller sees the [reserve](web/src/wallet/sale-reserve.ts)
-before publishing. Output 0 of that transaction is the deposit. Output 1
-belongs to the seller's wallet and shares its trade payout address, so anyone
-who sees the transaction can link the two amounts. The encrypted journal
-excludes the reserve from ordinary spending across restarts until the wallet
-records its use or retirement, or `latestMatchAt + fundingWindow` passes.
+**Automatic funding** is off by default. A seller can authorize a fixed
+sale at publication. The wallet creates an owner-spendable sale output
+and adds the same constrained spend to the deposit. A signed permit
+binds both original checkpoints. The coordinator checks the sale output
+with the deposits in one read and reserves the two seller inputs only
+for the winning match. A spent output or out-of-range price leaves
+manual funding available. The seller does not need an online device
+for an eligible match.
 
-Automatic pairing requires the unlocked maker wallet, the verified publication
-and a live match within the signed `autoPairSellerMaxSats` limit. Only that
-reserve may supplement the deposit. A higher sat quote, an unavailable or
-short-lived reserve, or change below the spendable minimum requires review.
-The coordinator cannot use the reserve to complete a match by itself.
+The [program](contracts/OfflineSale.ark) constrains the provider's
+signature. The arbiter and Ark operator acting together could bypass
+its checks on both publication outputs. The ordinary escrow, payment,
+release and dispute rules remain unchanged. See the [signed fields
+and recovery proof](api/signing.md#automatic-seller-funding).
 
 #### Funding deadline and returns
 
 The coordinator includes maker funding-window choices and defaults in the existing wallet-network configuration. The offer wizard and worker use that policy for new drafts, and draft admission checks the selected duration. The fastest category in a mixed offer sets the funding choices. By default instant methods allow 2, 2.5 or 3 hours (default 2.5). Regular and slow methods each allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both traders can read chat at match. The buyer can write immediately. The seller can write once the coordinator verifies the buyer’s payout and opens the payment window.
 
-The taker can claim a missed pairing at `matchedAt + fundingWindow`. The
-[publication script](contracts/Offer.ark) uses a separate, potentially later
+A new take includes a [detached approval](api/signing.md#early-cancellation-and-independent-returns)
+for the exact full return if the maker misses pairing. The escrow monitor
+can submit it at `matchedAt + fundingWindow` even while both wallets are
+offline. A stale revision or pending pairing prevents this timeout claim.
+A maker's signed early cancellation can also commit the taker's exact
+return when their signed match includes `returnIfCancelled`. This uses
+only the unchanged taker output, even after the maker has paired.
+The [publication script](contracts/Offer.ark) uses a separate, potentially later
 timeout at `latestMatchAt + fundingWindow`, fixed before the maker funds.
 Once that time lock matures, the arbitrator and Ark provider can jointly spend
 the unpaired deposit without another maker signature. The coordinator checks

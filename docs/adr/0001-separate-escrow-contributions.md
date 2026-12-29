@@ -2,7 +2,7 @@
 
 The buyer locks their deposit. The seller locks their deposit and the sale amount together. The signed terms track all three amounts independently for fees, refunds and rulings.
 
-A seller taking an offer funds one output. A seller who posted the offer combines the publication deposit and wallet inputs in one pairing transaction. The optional sale reserve stays under the seller’s key until then. Even with advance consent the maker’s wallet must unlock and verify the winner before signing. The coordinator and provider see the inputs and change. The buyer receives a signed transaction reference and can verify the escrow output.
+A seller taking an offer funds one output. A seller who posted the offer combines the publication deposit and wallet inputs in one pairing transaction. New automatic funding approvals leave the sale amount spendable until a match. Even with advance consent the maker’s wallet must unlock and verify the winner before signing. The coordinator and provider see the inputs and change. The buyer receives a signed transaction reference and can verify the escrow output.
 
 Either participant may need a separate return if the other disappears before payment readiness. A pooled return would spend both parties’ money. Two outputs preserve separate returns at the cost of two checkpoints for normal settlement. Each independent Ark return needs its owner, the arbitrator and the provider. The allocation depends on the reason for cancellation.
 

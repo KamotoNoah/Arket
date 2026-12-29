@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,49 @@ func earlyProposal(t *testing.T, f cancellationFixture, trade wire.Trade, actor 
 		t.Fatal(err)
 	}
 	return payout
+}
+
+func TestAutomaticReturnIncludesSellerPrincipalAfterBuyerMakerCancels(t *testing.T) {
+	api, maker, seller, _, listed, reader := fundedBuyerListing(t, nil)
+	p := seller.fundFixtureTake(t, listed, reader, "12346", nil)
+	p.ReturnIfCancelled = true
+	take := seller.prepareFixtureTake(t, listed, p)
+	var match, cancellation wire.Receipt
+	seller.call(t, "command", take, 200, &match)
+	d, err := market.ReadDetails(match.Trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.filterPoints = true
+	api.Offchain = &pendingExecutionTransport{}
+	payout := earlyProposal(t, cancellationFixture{authority: api.TradeAuthority}, match.Trade, maker.actor)
+	command := tradeSigned(maker, match.Trade, "cancel_early", market.TradePayload{
+		Generation: d.Generation, PreviousState: "matched", Locks: d.Locks, Payout: &payout,
+	})
+	maker.call(t, "command", command, 200, &cancellation)
+	trade := cancellation.Trade
+	d, err = market.ReadDetails(trade)
+	if err != nil || !pendingAutomaticReturn(trade, d) {
+		t.Fatal("missing automatic seller return", err)
+	}
+	plan, err := market.EarlyReturnPlan(trade, d, seller.actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leg := d.EarlyCancellation.Returns[seller.actor]
+	if err := market.EarlyReturnApproved(trade, plan, leg.Payout); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := market.ParsePSBT(leg.Payout.SignedArkTx)
+	if err != nil || tx.UnsignedTx.TxOut[0].Value != p.Locks[0].Value || p.Locks[0].Value <= market.Bond(trade, "taker_bond") {
+		t.Fatal("seller must recover the principal and full deposit", err)
+	}
+	p.ReturnIfCancelled = false
+	other := signFixtureTrade(seller, listed, "match", p)
+	plan.TakerConsent, plan.ReleaseConsent = &other, &other
+	if market.EarlyReturnApproved(trade, plan, leg.Payout) == nil {
+		t.Fatal("an ordinary signed losing-take return cannot authorize a maker cancellation")
+	}
 }
 
 func TestEarlyCancellationExactPenaltyAndIndependentReturn(t *testing.T) {
@@ -364,8 +408,9 @@ func (resumeOnlyIdentity) SignTransaction(context.Context, string, map[string]st
 }
 
 func TestSweptTimeoutRestoresOnlyTaker(t *testing.T) {
-	for _, role := range []string{"buyer", "seller"} {
-		t.Run(role, func(t *testing.T) {
+	for _, scenario := range []string{"buyer", "seller", "seller after an approved return"} {
+		t.Run(scenario, func(t *testing.T) {
+			role, _, afterApproval := strings.Cut(scenario, " ")
 			t.Parallel()
 			ctx := t.Context()
 			other := "seller"
@@ -418,6 +463,44 @@ func TestSweptTimeoutRestoresOnlyTaker(t *testing.T) {
 				t.Fatal("missing independent timeout claim", err)
 			}
 			penalty := *closed.EarlyCancellation.Penalty
+			if afterApproval {
+				// Exercise the switch independently of sweep detection. Start
+				// with a saved timeout and the same pending maker penalty.
+				open := p
+				payout := earlyProposal(t, f, receipt.Trade, taker.actor)
+				open.Refresh, open.Payout = nil, &payout
+				original := signFixtureTrade(taker, trade, "cancel_early", open)
+				original.Recovery = nil
+				prior := trade
+				rev, _ := market.Decimal(trade.Revision)
+				prior.Revision = strconv.FormatInt(rev-1, 10)
+				terms.TimeoutReturn = &market.TimeoutReturnApproval{ID: original.Command.CommandId, Signature: original.Signature}
+				terms.Payout, terms.Locks = &payout, d.Locks[1:]
+				match := signFixtureTrade(taker, prior, "match", terms)
+				match.Recovery = nil
+				closed.TakerConsent = &match
+				closed.EarlyCancellation.Consent = original
+				save := func(swept bool) {
+					t.Helper()
+					closed.EarlyCancellation.Returns[taker.actor] = market.EarlyReturn{Automatic: true, Consent: original, Payout: payout, Swept: swept}
+					market.PutDetails(&receipt.Trade, closed)
+					if _, err := f.db.Pool.Exec(ctx, "UPDATE arket_v1.trades SET details=$2 WHERE id=$1", trade.Id, receipt.Trade.Details); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p.MakerTimeout, p.PreviousState = false, "refunding"
+				save(false)
+				taker.call(t, "command", tradeSigned(taker, receipt.Trade, "return_cancelled", p), 409, nil)
+				save(true)
+				f.reader.coins[0].Swept = false
+				taker.call(t, "command", tradeSigned(taker, receipt.Trade, "return_cancelled", p), 409, nil)
+				f.reader.coins[0].Swept = true
+				taker.call(t, "command", tradeSigned(taker, receipt.Trade, "return_cancelled", p), 200, &receipt)
+				closed, err = market.ReadDetails(receipt.Trade)
+				if err != nil || !closed.EarlyCancellation.Returns[taker.actor].Batch || *closed.EarlyCancellation.Penalty != penalty {
+					t.Fatal("batch replaced the independent maker penalty", err)
+				}
+			}
 			plan, err := market.EarlyReturnPlan(receipt.Trade, closed, taker.actor)
 			if err != nil || len(plan.Locks) != 1 || plan.Locks[0] != d.Locks[1] || plan.Released != nil {
 				t.Fatal("batch claimed more than the taker's input", err)

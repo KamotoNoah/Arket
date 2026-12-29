@@ -75,6 +75,16 @@ test("a seller's observed pairing asks the buyer to reopen before payment readin
   assert.doesNotMatch(presentTradeUpdate(retired).title,/secured|payment/i);
 });
 
+test("only the seller sees the manual step when automatic funding loses a spend race",()=>{
+  const manual=event("12","fund_manually","matched",{source:"platform"});
+  assert.deepEqual(watch().ingest([event("11","match","matched"),manual],true),{kind:"follow_up",event:manual});
+  assert.deepEqual(presentTradeUpdate(manual),{title:"Fund your sale manually",attention:true});
+  for(const other of [{...manual,source:"peer" as const},{...manual,viewer_role:"buyer" as const},{...manual,state:"funded"}]){
+    assert.equal(notificationKind(other),undefined);
+    assert.equal(presentTradeUpdate(other).attention,false);
+  }
+});
+
 test("return confirmations, failed returns and dispute reviews get attention but intermediate steps stay quiet",()=>{
   const platform={source:"platform"} as const;
   for(const [action,state] of [["complete","refunded"],["complete","withdrawn"],["review","refunded"],
@@ -93,6 +103,21 @@ test("return confirmations, failed returns and dispute reviews get attention but
     const row=event("13",action,state,platform);
     assert.equal(notificationKind(row),undefined);
     assert.equal(presentTradeUpdate(row).attention,false);
+  }
+});
+
+test("an automatic refund signals personal receipt or manual recovery before compensation settles",()=>{
+  for(const [action,kind,title] of [
+    ["contribution_returned","returned","Your funds have returned. Compensation settles separately."],
+    ["return_follow_up","recover","Approve a batch return of your funds"],
+  ]){
+    const row=event("11",action,"refunding",{source:"platform"});
+    assert.deepEqual(watch().ingest([row],true),{kind,event:row});
+    assert.deepEqual(presentTradeUpdate(row),{title,attention:true});
+    for(const other of [{...row,source:"peer" as const},{...row,state:"refunded"}]){
+      assert.equal(notificationKind(other),undefined);
+      assert.equal(presentTradeUpdate(other).attention,false);
+    }
   }
 });
 

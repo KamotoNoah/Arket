@@ -52,8 +52,7 @@ func checkExpiredReturnRecovery(t *testing.T, api *API, listed wire.Trade, reade
 		return trade
 	}
 	live := reader.coins[0]
-	for _, expiry := range []time.Time{{}, time.Unix(0, 0), time.Now().Add(15 * time.Second), time.Now().Add(-time.Hour), live.ExpiresAt} {
-		reader.coins[0].Swept = expiry.Equal(live.ExpiresAt)
+	for _, expiry := range []time.Time{{}, time.Unix(0, 0), time.Now().Add(15 * time.Second), time.Now().Add(-time.Hour)} {
 		reader.coins[0].ExpiresAt = expiry
 		if err := advance(); err != nil || check("listed").Revision != listed.Revision || transport.submits != 0 {
 			t.Fatal("reserved an unavailable automatic return", err)
@@ -85,6 +84,7 @@ func checkExpiredReturnRecovery(t *testing.T, api *API, listed wire.Trade, reade
 		t.Fatal("did not restore the maker's batch withdrawal", err)
 	}
 	paused := check("paused")
+	checkExpiredOfferDue(t, api, paused, false)
 	if err := advance(); err != nil || check("paused").Revision != paused.Revision {
 		t.Fatal("monitor reserved swept bond again", err)
 	}

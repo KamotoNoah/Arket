@@ -143,6 +143,24 @@ test("exit collection closes an older signed parent omitted by the provider's an
  assert.equal(f.calls.roots,1,"a virtual parent is never mistaken for a Bitcoin root");
 });
 
+test("a repeated signed ancestor cannot stand in for another requested transaction",async()=>{
+  const f=await escrowExitFixture();
+  f.transactions.set(f.signedAncestor.id,f.transactions.get(f.request.txid)!);
+  // The SDK deduplicates by txid. A cached sibling response bypasses that step.
+  await assert.rejects(captureExitAncestors(f.wallet,f.request,f.reader),/missing signed ancestors/);
+  const siblings=new Map([[JSON.stringify([...f.transactions.keys()]),[...f.transactions.values()]]]);
+  await assert.rejects(captureExitAncestors(f.wallet,f.request,f.reader,siblings),/unexpected ancestor/);
+  assert.equal(f.calls.virtual,1);
+  assert.equal(f.calls.roots,0);
+});
+
+test("the buyer never probes an undeclared parent on the Bitcoin explorer",async()=>{
+  const f=await escrowExitFixture();
+  f.chain.pop();
+  await assert.rejects(captureExitAncestors(f.wallet,f.request,f.reader,undefined,{declaredRootsOnly:true}),/declared Bitcoin commitment/);
+  assert.equal(f.calls.roots,0);
+});
+
 test("sibling output captures share signed transaction reads while checking both chains",async()=>{
   const f=await escrowExitFixture(), siblings=new Map<string,string[]>();
   for(const vout of [0,1])await captureExitAncestors(f.wallet,{txid:f.request.txid,vout},f.reader,siblings);

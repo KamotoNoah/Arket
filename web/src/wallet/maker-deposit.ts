@@ -28,7 +28,8 @@ export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
     throw new TradeValidationError("The saved deposit belongs to another offer.");
   const locks=contributionLocks(id,submit);
   const {snapshot}=approval;
-  const payload={generation:member.generation,operation:id,locks,standing:approval.standing};
+  const offlineSale=details(snapshot).offlineSale;
+  const payload={generation:member.generation,operation:id,locks,standing:approval.standing,...(offlineSale?{offlineSale}:{})};
   function state(trade:Trade,d=details(trade)){
     if(trade.id!==member.id||d.generation!==member.generation||trade.maker!==member.actor||
        d.makerConsent.signature!==details(snapshot).makerConsent.signature)
@@ -36,7 +37,7 @@ export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
     if(d.locks.some(lock=>sameRecoveryValue(lock,locks[0])))return "published";
     const pending=d.funding?.[member.actor];
     if(trade.state==="draft"){
-      if(pending?.operation===id&&sameRecoveryValue(pending.locks,locks))return "reserved";
+      if(pending?.operation===id&&sameRecoveryValue(pending.locks,locks)&&sameRecoveryValue(d.offlineSale??null,offlineSale??null))return "reserved";
       if(!pending&&trade.revision===snapshot.revision)return "draft";
     }
   }
@@ -45,7 +46,7 @@ export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
       guard();
       const signed=saved.signed,approved=JSON.parse(signed.command.payload);
       if(!sameRecoveryValue(approved.locks,locks))continue;
-      if((approved.generation??signed.recovery?.generation)!==member.generation||
+      if((approved.generation??signed.recovery?.generation)!==member.generation||!sameRecoveryValue(approved.offlineSale??null,offlineSale??null)||
          approved.operation!==undefined&&approved.operation!==id)
         throw new TradeValidationError("The saved publication differs from the approved deposit.");
       return saved;
@@ -59,13 +60,13 @@ export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
 export async function verifyDepositReceipt(signed:SignedTradeCommand,receipt:Receipt,
   journal:FinancialJournal|undefined,verifyTerms:(trade:Trade,d:TradeDetails)=>unknown,guard:()=>void){
   const {command,recovery}=signed,trade=receipt.trade;
-  const {generation,operation,locks}=JSON.parse(command.payload);
+  const {generation,operation,locks,offlineSale}=JSON.parse(command.payload);
   const reservation=command.action==="funding";
   // Saved notifications signed after observation used the lock as the
   // operation ID and bound the generation in their recovery envelope.
   const id=operation??(!reservation&&generation===undefined?locks?.[0]?.txid:undefined);
   const d=details(trade),pending=d.funding?.[command.actor];
-  if(receipt.command_id!==command.command_id||trade.id!==command.trade_id||trade.maker!==command.actor||
+  if(!sameRecoveryValue(d.offlineSale??null,offlineSale??null)||receipt.command_id!==command.command_id||trade.id!==command.trade_id||trade.maker!==command.actor||
      trade.revision!==String(BigInt(command.expected_revision)+1n)||d.generation!==(generation??recovery?.generation)||
      recovery&&recovery.generation!==d.generation||!id||!Array.isArray(locks)||locks.length!==1||
      locks[0]?.role!=="maker_bond"||locks[0].txid!==id||

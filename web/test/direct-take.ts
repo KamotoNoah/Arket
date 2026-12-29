@@ -96,7 +96,10 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
   `competing ${makerRole==="seller"?"buyer-taker deposits":"seller-taker principal and deposits"} return independently from a fresh profile${swept?" after a sweep":""}`,
   {timeout:120000},async({mock})=>{
   globalThis.indexedDB=new IDBFactory();
-  const f=await boardingFixture({verifyArkScripts:true,indexedFees:!swept});
+  const reads=new Map<string,number>();
+  const f=await boardingFixture({verifyArkScripts:true,indexedFees:!swept,onCoordinatorRead(points){
+    for(const {Txid} of points)reads.set(Txid,(reads.get(Txid)??0)+1);
+  }});
   const endpoint=f.bitcoinURL.replace(/\/api$/,""),profiles:Awaited<ReturnType<typeof profile>>[]=[];
   try {
     const route=await (await fetch(f.url+"/service.json")).json() as ServiceConnection;
@@ -261,11 +264,14 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       const returned=await expired.takeCall<Payout>("return",expired.signed);
       assert.equal(financialPSBT(returned.signedArkTx).id,financialPSBT(JSON.parse(expired.signed.command.payload).payout.signedArkTx).id);
       await new Promise(resolve=>setTimeout(resolve,Math.max(0,shortQuoteExpiry!-Date.now()+25)));
-      const observed=f.calls.coordinatorVtxos;
+      // The competing take still has a live observation job. Count only
+      // requests for this contribution and prove the counter saw it earlier.
+      const observed=reads.get(lock.txid);
+      assert.ok(observed);
       const result=await expired.p.channel.send(expired.p.channel.prepare("command",expired.signed));
       assert.equal(result.status,409);
       assert.equal(JSON.parse(result.payload).code,"take_expired");
-      assert.equal(f.calls.coordinatorVtxos,observed);
+      assert.equal(reads.get(lock.txid),observed);
       assert.equal((await f.trade(id)).state,"listed");
       const payout=await expired.takeCall<Payout>("return",expired.signed);
       assert.deepEqual(payout,returned);

@@ -61,7 +61,7 @@ type WriterOptions={
 // the latest observed lease for one device and optional trade generation.
 export class WriterSession {
   private readonly device:Uint8Array;
-  private readonly publicKey:string;
+  readonly publicKey:string;
   private view:WalletState["writer"];
   private timer:ReturnType<typeof setTimeout>|undefined;
   private closed=false;

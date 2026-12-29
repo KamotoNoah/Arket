@@ -38,7 +38,10 @@ test("Lightning invoice, approved fee, incoming sats and outgoing receipt",{
   await network.fundVirtual(ArkAddress.decode(address).pkScript,42000);
   await expect.poll(()=>balance(payer)).toBe("42000");
   assert.ok((await receiver.call<{lnurl:string}>("lightning.lnurl",{confirm:"true"})).lnurl);
-  const {invoice,id}=await receiver.call<{invoice:string;id:string}>("lightning.receive",{amount:"1000",confirm:"true"});
+  const {invoice,id,payAmount,expectedAmount,fee}=await receiver.call<{invoice:string;id:string;payAmount:number;expectedAmount:number;fee:number}>("lightning.receive",{amount:"1000",confirm:"true"});
+  assert.deepEqual([payAmount,expectedAmount,fee],[1000,900,100]);
+  const status=await receiver.call<{lightning:{fee:number}}>("lightning.status",{id});
+  assert.equal(status.lightning.fee,fee);
   const hash=lightningInvoice(invoice).paymentHash;
   const {review,bind}=await payer.call<{review:{amount:number;fundAmount:number;fee:number};bind:{quote:string}}>("lightning.pay",{invoice});
   assert.equal(review.amount,1000);

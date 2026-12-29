@@ -29,11 +29,17 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 	if t.State == "draft" && d.Rollover != nil {
 		p = d.Rollover
 	} else if t.State == "listed" || t.State == "paused" {
-		// An expired or swept input needs the maker's batch withdrawal.
-		// Leave that path available if the monitor missed the offchain window.
 		coins, err := a.observedFunding(ctx, t, d, d.Locks)
 		if err != nil {
 			return err
+		}
+		// Only a confirmed sweep ends automatic attempts. An expired date,
+		// missing input or inconclusive read must not retire this return.
+		if len(coins) == 1 && coins[0].Swept {
+			if err := a.TradeAuthority.CheckExpiredReturn(t, d, a.now()); err != nil {
+				return err
+			}
+			return a.Store.PauseSweptOffer(ctx, t, d)
 		}
 		if _, err = fundingExpiry(coins, time.Now(), false); err != nil {
 			return nil

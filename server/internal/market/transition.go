@@ -87,6 +87,15 @@ func ProposeContribution(t wire.Trade, d TradeDetails, c wire.TradeCommand, p Tr
 	if len(p.Locks) != 1 || p.Locks[0].Role != "maker_bond" {
 		return refuse("publication requires only the maker deposit.")
 	}
+	if c.Action == "funding" && p.OfflineSale != nil {
+		if d.OfflineSale != nil || p.OfflineGrant == nil || p.OfflineSale.Operation != "" || d.Rollover != nil {
+			return refuse("automatic funding needs a fresh sale.")
+		}
+		d.OfflineSale = p.OfflineSale
+	} else if p.OfflineGrant != nil || (p.OfflineSale == nil) != (d.OfflineSale == nil) ||
+		p.OfflineSale != nil && (*p.OfflineSale != *d.OfflineSale || len(d.Funding) != 1) {
+		return refuse("automatic funding differs from the saved deposit.")
+	}
 	l := p.Locks[0]
 	pk, err := ContractScript(t, d, l.Role)
 	if err != nil || l.Script != hex.EncodeToString(pk) || l.Value <= 0 || l.Value != LockValue(t, d, l.Role) || !ValidKey(l.Txid) {
@@ -157,7 +166,7 @@ func PreparePayout(t wire.Trade, d *TradeDetails, actor string, p TradePayload) 
 	if d.Outcome == "early_refund" {
 		var err error
 		plan, err = EarlyReturnPlan(t, *d, actor)
-		if err != nil {
+		if err != nil || d.EarlyCancellation.Returns[actor].Automatic {
 			return errors.New("this early return is unavailable.")
 		}
 	}

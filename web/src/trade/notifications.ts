@@ -10,6 +10,7 @@ export function notificationKind(event:TradeUpdate){
   const peer=source==="peer";
   switch(action){
     case "match":return peer&&state==="matched"?"accepted":undefined;
+    case "fund_manually":return source==="platform"&&state==="matched"&&viewer_role==="seller"?"follow_up":undefined;
     case "chat":return peer&&["matched","funded","payment_sent","cancelling"].includes(state)?"message":undefined;
     // The buyer's own wallet can complete readiness automatically in the background.
     case "payout":return state==="funded"&&(viewer_role==="buyer"?source==="you":peer)?"ready":undefined;
@@ -23,6 +24,7 @@ export function notificationKind(event:TradeUpdate){
     case "open_bitcoin":return source==="platform"&&state==="disputed"?"exit_available":undefined;
     case "ruling":return source==="platform"&&state==="disputed"?"ruling":undefined;
     case "escrow_follow_up":return source==="platform"?"follow_up":undefined;
+    case "return_follow_up":return source==="platform"&&state==="refunding"?"recover":undefined;
     case "review":return source==="platform"&&state==="disputed"?"follow_up":undefined;
     case "publish":
     case "withdraw":return state==="paused"?"follow_up":undefined;

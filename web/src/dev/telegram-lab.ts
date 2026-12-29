@@ -64,7 +64,8 @@ export function deliver(boxes:Inboxes,{action,trade,now,sender}:LabEvent,at:numb
     const text=statuses[event+":"+trade.state]??statuses[event];
     if(!text)return;
     for(const role of [maker,peer] as const){
-      if((paired&&role===maker)||(event==="chat"&&sender===role))continue;
+      if(event==="fund_manually"&&(maker!=="seller"||role!==maker))continue;
+      if((paired||event==="contribution_returned"||event==="return_follow_up")&&role===maker||event==="chat"&&sender===role)continue;
       const chat=boxes[role];
       if(chat.linked&&chat.preferences.trades&&(role===maker||trade.taker))
         send(role,text.replace("{id}",trade.id.slice(-6)));
@@ -88,7 +89,7 @@ const sceneAction:Partial<Record<SceneID,string>>={
   listed:"publish","mixed-offer":"publish",paused:"pause",withdrawing:"withdraw",withdrawn:"complete",
   matched:"match","seller-funded":"complete",funded:"payout",payment_sent:"paid",releasing:"release",completed:"complete",
   "cancel-requested":"cancel","cancel-received":"cancel","early-cancelled":"cancel_early",
-  "early-returned":"complete","bond-pending":"cancel_early","bond-settled":"maker_penalty",
+  "early-returned":"complete","bond-pending":"contribution_returned","bond-settled":"maker_penalty",
   refunding:"refund",refunded:"complete","partial-refund":"complete",disputed:"dispute",
   "ruling-buyer":"ruling","ruling-seller":"ruling",adjudicating:"accept_ruling",resolved:"complete",
 };

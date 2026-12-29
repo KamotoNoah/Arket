@@ -17,12 +17,17 @@ export function updateSound({action,state,source}:Update):UpdateSound|undefined{
     case "publish":
     case "resume":return state==="listed"?"listed":"attention";
     case "match":return "matched";
+    case "fund_manually":return source==="platform"&&state==="matched"?"attention":undefined;
     case "pair_bond":
     case "funding":return source==="peer"?"selection":undefined;
     case "payout":return "ready";
     case "chat":return source==="peer"?"message":undefined;
     case "paid":return "reported";
     case "release":return "releasing";
+    case "contribution_returned":
+    case "return_follow_up":
+      if(source==="platform"&&state==="refunding")return action==="return_follow_up"?"attention":"closed";
+      return;
     case "complete":
       if(state==="completed")return "completed";
       if(state==="matched")return "secured";

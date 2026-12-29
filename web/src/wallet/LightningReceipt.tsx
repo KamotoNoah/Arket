@@ -7,8 +7,8 @@ import { Button, Dialog, Disclosure, HelpTip, Notice } from "../ui/controls";
 import { timeLeft, useNow } from "../ui/time";
 import { sats } from "../protocol";
 import { wallet } from "./client";
-import type { WalletState, LightningDetails } from "./types";
-import { ReceiveCode } from "./ReceiveCode";
+import { receivingFee, type WalletState, type LightningDetails } from "./types";
+import { ReceiveCode, missingLightningQuote } from "./ReceiveCode";
 export function LightningReceiveDetails({ value, pending, onContinue, onRecovery, onDone }: {
     value: NonNullable<WalletState["lightning"]>;
     pending?: boolean;
@@ -29,8 +29,7 @@ export function LightningReceiveDetails({ value, pending, onContinue, onRecovery
     const paid = value.phase === "ready" || value.phase === "claiming";
     const amount = credited ? value.expectedAmount : value.payAmount;
     const showSender = !paid || credited;
-    const fee = value.payAmount !== undefined && value.expectedAmount !== undefined
-      ? value.payAmount - value.expectedAmount : undefined;
+    const fee = receivingFee(value);
     const expired = value.phase === "waiting" && payWindowClosed;
     return <>
     {paid ? <div className="payment-result" role="status" aria-atomic="true">
@@ -49,7 +48,10 @@ export function LightningReceiveDetails({ value, pending, onContinue, onRecovery
           <div><dt>{paid ? "Expected in Ark" : "You receive in Ark"}</dt><dd>{sats(String(value.expectedAmount))} sats</dd></div>}
         {fee !== undefined && <div><dt className="help-label">Receiving fee<HelpTip label="Lightning receiving fee">The difference between the Lightning invoice amount and the Ark funds you receive. It is included in the sender's payment.</HelpTip></dt><dd>{sats(String(fee))} sats</dd></div>}
       </dl>}
-      {value.phase === "waiting" && !payWindowClosed && <ReceiveCode value={value.invoice} label="invoice"/>}
+      {value.phase === "waiting" && !payWindowClosed && <>
+        {fee===undefined && <p className="caption">{missingLightningQuote}</p>}
+        <ReceiveCode value={value.invoice} label="invoice"/>
+      </>}
       {!paid && <p className="caption">Invoice expires {deadline(value.expiresAt!)}{value.refundAt!==undefined&&`. Refund deadline ${deadline(value.refundAt)}`}</p>}
       {value.phase==="claiming" && value.refundAt!==undefined && <p className="caption">Refund deadline {deadline(value.refundAt)}</p>}
     </>}

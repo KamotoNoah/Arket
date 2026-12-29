@@ -37,6 +37,16 @@ test("each input schema describes exactly the user arguments, independent of acc
   assert.ok(!Object.hasOwn(schema("send").properties,"approval"));
 });
 
+test("only a publication can opt in to automatic funding, without supplying its own cap",()=>{
+  const args=parse(["offer","publish","draft","--automatic","true"]).args;
+  assert.deepEqual({...args},{id:"draft",automatic:"true"});
+  assert.equal(parse(["offer","publish","draft"]).args.automatic,undefined);
+  invalid(()=>validate("offer.publish",{...args,automatic:"yes"}),/true or false/);
+  invalid(()=>validate("offer.publish",{...args,autoSaleLimitSats:"42"}),/Unexpected argument/);
+  invalid(()=>validate("trade.lock",args),/Unexpected argument/);
+  invalid(()=>validate("offer.publish",{id:"draft",instructions:"private"}),/Unexpected argument/);
+});
+
 test("only the session can lock and unlock, and public reads never require an action",()=>{
   assert.deepEqual([...publicReads].sort(),["book","market.policy","offer.show"]);
   for(const name of publicReads)assert.equal(shellCommands.find(c=>c.name===name)?.effect,false);

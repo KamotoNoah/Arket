@@ -4,7 +4,7 @@ import type {TradeActionRequest} from "./types";
 import type {components} from "../api.gen";
 import {coordinator,ServiceError,type ServiceOperation,type ServiceResponse,type SavedServiceAttempt,type ServiceAccess} from "../service";
 import {inactiveDraft,satsForFiat,validContractDescription,type OfferTerms} from "../trade/catalog";
-import {depositSats,saleReserveIssue,validEconomics} from "../trade/terms";
+import {automaticSaleLimit,depositSats,saleReserveIssue,validEconomics} from "../trade/terms";
 import {verifyRate} from "../trade/rates";
 import {makerFundingPolicy} from "../trade/payment-timing";
 import {isWalletContract,canRecoverOnchain,canSpendOffchain,collectContracts,Estimator,toOffchainInputFeeParams,VtxoScript} from "@arkade-os/sdk";
@@ -38,6 +38,7 @@ import {
   selectTradeAmount,
   settlementPlan,
   takeAccountBinding,
+  takeReturnTemplate,
   tradeCommandBytes,tradeCommandPayload,verifiedTraderCommandBytes,
   tradeCommandSlot,
   validatePayoutBundle,
@@ -56,9 +57,9 @@ import {
   type TradeDetails,
   type TradeMember,
 } from "../trade/model";
-import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameSignedFields,sellerChatRestriction} from "../trade/lifecycle";
+import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameReviewTerms,sameSignedFields,sellerChatRestriction} from "../trade/lifecycle";
 import {followUpFor,pairingStep} from "../trade/follow-up";
-import {psbtString, financialPSBT, parseSubmit} from "./psbt";
+import {psbtString, financialPSBT, parseSubmit, withholdCheckpoints} from "./psbt";
 import {read,writeCommand,writeCommandRefusal,type CommandRefusal,writeMember,pendingCommands,commandReceipts,exclusive} from "../trade/storage";
 import {signTrade,tradeActor,tradeChatPublicKey,type WalletKeys} from "./keys";
 import type {StandingOwner} from "./standing-store";
@@ -79,7 +80,7 @@ import {
   tradeMembers
 } from "./trade";
 import {closedTrade,tradeProgressText} from "../trade/view";
-import {contributionLocks, FundingAdmissionRefused, type FinancialOperation, type SubmitRecord, type FinancialJournal} from "./financial";
+import {contributionLocks, finalizationObserved, indexedSubmission, FundingAdmissionRefused, type FinancialOperation, type SubmitRecord, type FinancialJournal} from "./financial";
 import {makerDeposit,savedMakerDeposit,verifyDepositReceipt} from "./maker-deposit";
 import {queueRecovery,recoveryRecord,saveRecovery,measured,localRecovery,sameRecoveryValue} from "./recovery-store";
 import {coordinatorRecovery,findStandingCheckpoint,openCoordinatorRecovery,takeStatusRequest,verifyCoordinatorReceipt} from "./coordinator-recovery";
@@ -95,7 +96,7 @@ import {FinancialPending,PairingObservationPending,PublishRefusal,WalletRefusal,
 import {encryptEvidence} from "./dispute";
 import {WriterSession,type TradeWriterMode,type ReservationAuthorization,type FinalizationAuthorization} from "./writer";
 import {reservationEntity} from "./escrow-reservations";
-import {retireSale} from "./sale-reserve";
+import {retireSale,type SaleObservation} from "./sale-reserve";
 import {recoveryDigest,decodeRecovery,recoveryBundle,type RecoveryBundle} from "./recovery";
 
 type PayoutResult={prepared?:Trade;complete?:()=>Promise<Trade>};
@@ -256,7 +257,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
           value.standing?standingCheckpoint?.():undefined,
         ]);
         guard();
-        if(value.standing&&!standingState)throw new Error("The exact reputation recovery is missing.");
+        if(value.standing&&!standingState?.window)throw new Error("The exact reputation recovery is missing.");
         const entity=reservation??`command:${command.command_id}`;
         const data={protocol:"arket.market.v1",kind:"trade-command",member,signed,phases:phases.map(({event,parts})=>({event,...(parts?{parts}:{})})),...(standingState?{standingState}:{})};
         // Each command has a unique ID. Validate the encrypted envelope before
@@ -804,12 +805,14 @@ export function pendingMakerPairing(journal:FinancialJournal|undefined,trade:Tra
 // This is orchestration of the one wallet journal, outbox and writer transport.
 // It has no separate spending queue, balance ledger, signer or retry engine.
 export function tradeSession(s:Session){
-  const {keys,connection,journal}=s,wallet=connection.wallet,admitted=new Set<string>();
+  const {keys,connection,journal}=s,wallet=connection.wallet;
+  const admitted=new Map<string,WalletReply["escrowCheck"]>();
+  const checkingChat=new Map<string,{trade:Trade;work:Promise<WalletReply["escrowCheck"]>}>();
   let closed=false;
   const guard=()=>{if(closed)throw new Error("Financial trade wallet session changed.");};
   let renewalReview:string|undefined;
   function emitProgress(intent:TradeProgressIntent,source:string|Trade,
-    update?:Partial<Pick<TradeProgress,"stage"|"pending"|"funding"|"revision"|"takeRecovery"|"milestone"|"error">>){
+    update?:Partial<Pick<TradeProgress,"stage"|"pending"|"funding"|"revision"|"takeRecovery"|"milestone"|"depositID"|"error">>){
     const subject=typeof source==="string"?{id:source}:{id:source.id,trade:source};
     s.progress({...subject,intent,stage:tradeProgressText[intent],pending:true,...update});
   }
@@ -828,7 +831,7 @@ export function tradeSession(s:Session){
     const current=s.currentProgress?.(trade.id);
     if(!current?.pending)return;
     try{verifyTerms(trade);}catch{return;}
-    s.progress({id:trade.id,stage:current.stage,pending:true,intent:current.intent,funding:current.funding,milestone:current.milestone,trade});
+    s.progress({id:trade.id,stage:current.stage,pending:true,intent:current.intent,funding:current.funding,milestone:current.milestone,depositID:current.depositID,trade});
   }
   const writers=new Map<string,WriterSession>();
   function writerFor(trade:Trade){
@@ -885,7 +888,7 @@ export function tradeSession(s:Session){
     const member=members.get(trade.id);
     if(!member||member.actor!==trade.taker||member.generation!==d.generation||member.address!==d.taker?.address)return;
     verifyTerms(trade,d);
-    buyerPreview=previewPayout(trade,d,member,JSON.parse(d.pairingConsent.command.payload).operation);
+    buyerPreview=previewPayout(trade,d,member,d.offlineSale?.operation??JSON.parse(d.pairingConsent.command.payload).operation);
   }
   // One selected, unadmitted review. SDK allocation stays with its wallet;
   // no participant, command, standing use or reservation is created here.
@@ -1007,21 +1010,21 @@ export function tradeSession(s:Session){
     if(locks.status==="rejected")throw locks.reason;
     return {...identity.value,appearance};
   }
-  async function observedLocks(trade:TradeInput,allowRecoverable=false){
+  async function observedLocks(trade:TradeInput,allowRecoverable=false,batch?:SaleObservation){
     const locks=details(trade).locks;
     if(!locks.length)return [];
-    const {vtxos,page}=await wallet.indexerProvider.getVtxos({outpoints:locks.map(l=>({txid:l.txid,vout:l.vout}))});
+    const {vtxos,page}=batch?(await batch).escrow:await wallet.indexerProvider.getVtxos({outpoints:locks.map(l=>({txid:l.txid,vout:l.vout}))});
     const now={timestamp:new Date()};
     if(page&&page.current<page.total||vtxos.length!==locks.length||locks.some(l=>!vtxos.some(v=>v.txid===l.txid&&v.vout===l.vout&&v.script===l.script&&v.value===l.value&&!v.assets?.length&&(canSpendOffchain(v,now)||allowRecoverable&&canRecoverOnchain(v,now)))))
       throw new Error("Financial trade exact funding is not currently eligible.");
     return vtxos;
   }
-  async function checkEscrow(trade:Trade){
+  async function checkEscrow(trade:Trade,batch?:SaleObservation){
     // An indexer read is independent of the writer lease. Settle both before
     // leaving the financial queue, even when the indexer fails first.
     const [writer,locks]=await Promise.allSettled([
       measured(keys.accountID,trade.id,"trade writer",()=>authority(trade)),
-      measured(keys.accountID,trade.id,"escrow observation",()=>observedLocks(trade)),
+      measured(keys.accountID,trade.id,"escrow observation",()=>observedLocks(trade,false,batch)),
     ]);
     guard();
     if(writer.status==="rejected")throw writer.reason;
@@ -1173,12 +1176,16 @@ export function tradeSession(s:Session){
     const id=recoveryDigest({trade:trade.id,generation:d.generation,payout:d.payout,readiness:d.readinessProof,locks:d.locks});
     if(admitted.has(id)){
       if(purpose==="release")await observedLocks(trade);
-      return;
+      return admitted.get(id);
     }
-    await measured(keys.accountID,trade.id,"chat admission verification",async()=>{
+    // Opening chat and delivering preapproved instructions can overlap. Share
+    // only identical chat checks. A release always needs its own observation.
+    const pending=purpose==="chat"&&checkingChat.get(id);
+    if(pending&&sameReviewTerms(pending.trade,trade))return pending.work;
+    const work=measured(keys.accountID,trade.id,"chat admission verification",async()=>{
       // Fresh Ark observation and immutable signature checks are independent.
       // Admit only after BOTH succeed; no check or recovery barrier is removed.
-      await Promise.all([observedLocks(trade,purpose==="chat"&&Boolean(d.dispute||d.payout)),(async()=>{
+      const [coins]=await Promise.all([observedLocks(trade,purpose==="chat"&&Boolean(d.dispute||d.payout)),(async()=>{
         if(dispute){verifyDispute(trade,d);return;}
         if(d.payout){const plan=settlementPlan(trade,{parsed:d});validatePayoutBundle(plan,d.payout,payoutTemplate(wallet,plan),[participant(plan,"buyer",d).key]);}
         else if(d.readinessProof)originalDisputeLocks(trade,d);
@@ -1187,7 +1194,21 @@ export function tradeSession(s:Session){
           validatePayoutBundle(plan,JSON.parse(d.cancellation!.command.payload).payout,payoutTemplate(wallet,plan),[]);
         }
       })()]);
-    });admitted.add(id);
+      guard();
+      // A chat can also open against recoverable coins. Only date an exact,
+      // spendable pair with a checked payout or verified renewal chain.
+      const timestamp=new Date();
+      return !dispute&&(d.payout||d.readinessProof)&&coins.length===2&&coins.every(v=>canSpendOffchain(v,{timestamp}))
+        ?{at:timestamp.getTime(),expiresAt:escrowExpiry(coins)}:undefined;
+    });
+    if(purpose==="chat")checkingChat.set(id,{trade,work});
+    try{
+      const checked=await work;
+      admitted.set(id,checked);
+      return checked;
+    }finally{
+      if(checkingChat.get(id)?.work===work)checkingChat.delete(id);
+    }
   }
   async function admitStanding(id:string){
     const actor=tradeActor(keys,id);
@@ -1203,8 +1224,16 @@ export function tradeSession(s:Session){
   }
   async function recoverPublishStanding(){
     const owner=s.standing;
+    let expected=await owner.checkpoint();guard();
+    // A previous trade can close the window between signing and admission.
+    // Finish only that claim before deciding whether archive recovery is needed.
+    const closing=expected.window?.closing;
+    if(closing){
+      for(const [key,claim] of claims)if(key.startsWith(closing.trade+":"))await claim;
+      guard();expected=await owner.checkpoint();guard();
+    }
+    if(!expected.window)return true;
     if(!s.archiveStanding)return false;
-    const expected=await owner.checkpoint();guard();
     return findStandingCheckpoint(keys,walletNetwork.arbiter,s.archiveStanding,async(binding,checkpoint)=>{
       const scope=await owner.statusProof(binding.trade_id,binding.actor,checkpoint);guard();
       if(!scope)return;
@@ -1220,8 +1249,17 @@ export function tradeSession(s:Session){
       return recovered;
     },guard);
   }
-  async function publish(trade:Trade,member:TradeMember){
-    try{return await funding(trade,member);}
+  async function publish(trade:Trade,member:TradeMember,autoSaleLimitSats?:string){
+    const submit=()=>{
+      const saved=savedMakerDeposit(journal,member),record=saved?.stages.get("submit");
+      // A retry can only replay the approval already saved with this deposit.
+      if(record?.stage==="submit"&&record.funding?.automaticSale?.limitSats!==autoSaleLimitSats)
+        throw new WalletRefusal(record.funding?.automaticSale
+          ?"This deposit already has automatic funding approval. Select Automatic funding to resume it."
+          :"This deposit was approved without automatic funding. Uncheck Automatic funding to resume it.");
+      return funding(trade,member,saved,autoSaleLimitSats);
+    };
+    try{return await submit();}
     catch(error){
       if(!(error instanceof FundingAdmissionRefused)||!commandConflict(error.cause,"standing_admission"))throw error;
       if(!error.retired)throw new FinancialPending("Checking your saved deposit. Check progress before continuing.");
@@ -1238,7 +1276,7 @@ export function tradeSession(s:Session){
       throw new WalletRefusal("Couldn’t verify the current offer. Reopen the trade to check its terms.");
     if(current.state!=="draft"||current.revision!==trade.revision||inactiveDraft(current)||
       details(current).generation!==member.generation||details(current).makerConsent.signature!==details(trade).makerConsent.signature)return current;
-    try{return await funding(trade,member);}
+    try{return await submit();}
     catch(error){
       if(error instanceof FundingAdmissionRefused&&commandConflict(error.cause,"standing_admission")&&error.retired)throw recoveryNeeded();
       throw error;
@@ -1248,7 +1286,7 @@ export function tradeSession(s:Session){
     const packed=tradeCommandPayload(payload);
     return saveCommand({...trade,revision},action,payload,packed,tradeCommandSlot({trade_id:trade.id,action,expected_revision:revision,payload:packed}));
   }
-  async function funding(trade:Trade,member:TradeMember,savedOperation=savedMakerDeposit(journal,member)){
+  async function funding(trade:Trade,member:TradeMember,savedOperation?:FinancialOperation,autoSaleLimitSats?:string){
     return measured(keys.accountID,trade.id,"publish funding",async()=>{
     guard();s.beforeFunding();
     if(!savedOperation&&trade.state==="draft"&&details(trade).operator!==walletNetwork.signer.slice(2))
@@ -1278,9 +1316,13 @@ export function tradeSession(s:Session){
         }
         if(state!=="draft")
           throw new FinancialPending("Check the saved deposit before continuing this offer.");
-        const command=await stageWriterCommand(current,"funding",approved.payload);
+        const offlineGrant=approved.payload.offlineSale
+          ?await (await import("./offline-sale-approval")).approveOfflineSale(wallet,keys,saved,approved.payload.locks)
+          :undefined;
         guard();
-        emitProgress("publish",trade.id,{stage:"Locking your deposit…",milestone:"prepared",funding:true});
+        const command=await stageWriterCommand(current,"funding",offlineGrant?{...approved.payload,offlineGrant}:approved.payload);
+        guard();
+        emitProgress("publish",trade.id,{stage:"Locking your deposit…",milestone:"prepared",depositID:id,funding:true});
         return {
           commands:{preparation:command.signed},
           async receive({preparation,submission,recovery}){
@@ -1312,7 +1354,7 @@ export function tradeSession(s:Session){
       },
       async finalizing(id:string,saved:SubmitRecord):Promise<FinalizationAuthorization|void>{
         guard();
-        emitProgress("publish",trade.id,{stage:"Confirming your deposit…",milestone:"submitted",funding:true});
+        emitProgress("publish",trade.id,{stage:"Confirming your deposit…",milestone:"submitted",depositID:id,funding:true});
         if(!reserved||deposit?.payload.operation!==id)throw new FinancialPending("Check the deposit reservation before publishing.");
         if(reserved.state!=="draft")return;
         // Only after the SDK has checked the signed response and saved the
@@ -1337,7 +1379,7 @@ export function tradeSession(s:Session){
       if(operation.status!=="observed")throw new Error("Financial trade must observe the exact saved contribution before cancellation or refund.");
       if(submit?.stage!=="submit")throw new Error("Financial trade contribution is missing.");
       const approved=approvedDeposit(id,submit);
-      emitProgress("publish",trade.id,{stage:"Deposit locked. Publishing…",milestone:"deposit"});
+      emitProgress("publish",trade.id,{stage:"Deposit locked. Publishing…",milestone:"deposit",depositID:id});
       return measured(keys.accountID,trade.id,"notify exact funding",async()=>{
         if(listing&&receipt)return (await saveReceipt(listing,receipt)).trade;
         // A lost reply can only resume the original signed notification.
@@ -1363,6 +1405,7 @@ export function tradeSession(s:Session){
       requireIdle(trade);
       const freshDraft=trade.state==="draft"&&member.actor===trade.maker;
       const id=await connection.fundTrade(member,trade,()=>admitStanding(trade.id),{...execution,
+        autoSaleLimitSats,
         async authorize(){
           if(!await authority(trade,undefined,freshDraft?"fresh":undefined))
             throw new WalletRefusal("This device couldn’t take control of the offer. Check for a pending deposit on the device that started it before trying again.");
@@ -1409,13 +1452,25 @@ export function tradeSession(s:Session){
       const {take}=await pendingTakeFor(candidate.id,member.actor,{operation:id});
       if(take)return {exact:take};
       // A new take reaches this saved snapshot only after explicit acceptance in action().
+      const payout=await signTakeReturn(wallet,keys,member,candidate,locks);
+      guard();
+      // A proven spend of the optional sale coin adds one revision before
+      // manual funding. Both timeout signatures cover the same exact return.
+      const timeout:TradeCommand={command_id:crypto.randomUUID(),actor:member.actor,trade_id:candidate.id,
+        expected_revision:String(BigInt(candidate.revision)+1n),network:NETWORK,coordinator:COORDINATOR,action:"cancel_early",
+        payload:tradeCommandPayload({makerTimeout:true,generation:d.generation,previousState:"matched",
+          locks:[...d.locks,...locks].map(({role,txid,vout,value,script})=>({role,txid,vout,value,script})),payout})};
+      const returns={
+        returnIfOutbid:true,returnIfCancelled:true,
+        timeoutReturn:{id:timeout.command_id,signature:signTrade(tradeCommandBytes(timeout),keys,candidate.id),
+          conflictSignature:d.offlineSale?signTrade(tradeCommandBytes({...timeout,expected_revision:String(BigInt(candidate.revision)+2n)}),keys,candidate.id):undefined}
+      } satisfies components["schemas"]["TakeReturnPermissions"];
       const payload={person:d.taker,principal:candidate.principal_sats,fiat:candidate.fiat_minor,currency:candidate.fiat_currency,
         paymentMethod:d.paymentMethod,paymentOptions:d.paymentOptions,latestMatchAt:d.latestMatchAt,swift:d.swift,reserve:d.reserve,publicDuration:d.publicDuration,rate:d.acceptedRate,premiumBps:d.premiumBps??0,
         policy:POLICY,economics:candidate.economics,directFunding:d.directFunding,
         acceptedDescription:d.contractDescription?d.makerConsent.signature:undefined,standing:funding.standing,generation:d.generation,locks,operation:id,
         take:{accountBinding:takeAccountBinding(keys.coordinationPublicKey,candidate.id,d.generation),role,rail:"ark",returnAddress:member.address},
-        payout:await signTakeReturn(wallet,keys,member,candidate,locks)};
-      guard();
+        payout,...returns};
       return {payload};
     })()]);
     let exact=prepared.exact;
@@ -1604,7 +1659,7 @@ export function tradeSession(s:Session){
     });
   }
 
-  // Both return routes spend only this take's original contribution. A
+  // All return routes spend only this take's original contribution. A
   // coordinator authorization alone never retires the pending command.
   async function recoverTakeReturn(saved:SavedCommand,operation:string,submit:SubmitRecord,payout:Payout|undefined,decision?:TakeStatus){
     if(!payout||!submit.funding)throw new TradeValidationError("Recover the exact take return before continuing.");
@@ -1655,6 +1710,20 @@ export function tradeSession(s:Session){
       if(await observed())return;
       emitProgress("return",snapshot.id,{stage:`Returning your ${amount} sats…`,funding:true,takeRecovery:"returning"});
       if(approval?.batch)return observeBatch(approval.batch);
+      if(approval?.otherWinner&&!approval.payout&&!approval.refresh&&!saved.takeRefresh&&JSON.parse(saved.signed.command.payload).returnIfOutbid===true){
+        // The coordinator owns dispatch. Verify the original wallet-approved
+        // refund and its Ark outputs independently, even after a restart.
+        const {operator,taker}=details(snapshot),reader=wallet.indexerProvider;
+        if(!payout||!taker||!verifiedTraderCommandBytes(snapshot.id,saved.signed))
+          throw new TradeValidationError("Recover the exact take return before continuing.");
+        validatePayoutBundle(plan,payout,takeReturnTemplate(wallet,snapshot,member.actor,locks),[taker.key]);
+        if(journal.operations.get(operation)?.status==="uncertain")
+          await journal.observe(operation,observeArkFinalization,guard);
+        const request=withholdCheckpoints(payout);
+        const response=await indexedSubmission(reader,parseSubmit(request),operator,guard);
+        if(!await finalizationObserved(reader,request,response,operator))throw new FinancialPending("Waiting for the exact Ark return.");
+        guard();return;
+      }
       if(!saved.takeRefresh&&!approval?.refresh){
         const retained=await journal.saved(returnID,"submit");guard();
         if(retained){
@@ -1843,6 +1912,9 @@ export function tradeSession(s:Session){
   // A committed approval already authorizes the coordinator to finish the
   // exact transaction. Keep observation evidence, never a second dispatch.
   async function recordPairing(trade:Trade,d:TradeDetails){
+    // The preapproved spend belongs to the coordinator's journal. Its
+    // receipt was verified in verifyTradeConsent. Never dispatch it locally.
+    if(d.offlineSale?.operation)return;
     const member=members.get(trade.id);
     if(!member||member.actor!==trade.maker||member.generation!==d.generation||!d.released)
       throw new TradeValidationError("The signed deposit pairing is missing.");
@@ -1959,7 +2031,7 @@ export function tradeSession(s:Session){
     let activePlan=settlementPlan(trade,{parsed:terms});
     if(activePlan.outcome==="early_refund"){
       const leg=activePlan.details.earlyCancellation?.returns[member.actor];
-      if(!leg||leg.observed)return trade;
+      if(!leg||leg.observed||leg.automatic)return trade;
       if(leg.batch){
         await grant(trade.id);
         const updated=await call<Trade>("trade",{id:trade.id,withdrawal_progress:true});
@@ -1971,9 +2043,10 @@ export function tradeSession(s:Session){
     }
     let d=activePlan.details;
     const role=roleOf(activePlan,member.actor);
-    const cap=d.directFunding?.autoPairSellerMaxSats;
-    const automaticSale=!securePrincipal&&role==="seller"&&!!cap&&!saleReserveIssue(BigInt(cap),BigInt(trade.principal_sats));
     const pairing=pairingStep(trade,d);
+    const cap=d.directFunding?.autoPairSellerMaxSats;
+    // A spent offline grant never authorizes signing with replacement coins.
+    const automaticSale=!securePrincipal&&!d.offlineSale&&role==="seller"&&!!cap&&!saleReserveIssue(BigInt(cap),BigInt(trade.principal_sats));
     if(pairing==="pair"&&
       ((securePrincipal||automaticSale||d.directFunding?.autoPairBuyer&&role==="buyer")&&!!d.fundingDeadline&&Date.now()<d.fundingDeadline*1000)&&member.actor===trade.maker&&d.locks.some(lock=>lock.role==="taker_bond")&&Object.keys(d.funding??{}).length===0){
       if(automaticSale)verifyTerms(trade);
@@ -1987,7 +2060,7 @@ export function tradeSession(s:Session){
         const maker=escrowSigner(keys,member);
         let payout:Payout,operation:string;
         try{
-          ({payout,operation}=await connection.pairSale(member,plan,maker.signer,{automaticSale,authorize:()=>checkEscrow(trade)}));
+          ({payout,operation}=await connection.pairSale(member,plan,maker.signer,{automaticSale,authorize:batch=>checkEscrow(trade,batch)}));
         }finally{maker.raw.fill(0);}
         guard();
         const securePrincipal=trade.principal_sats;
@@ -2081,9 +2154,6 @@ export function tradeSession(s:Session){
     verifyRate(rate,walletNetwork.arbiter,true);
     const fundingPolicy=makerFundingPolicy(paymentMethods,walletNetwork.offerPolicy);
     if(!fundingWindow||!fundingPolicy?.choices.includes(fundingWindow))throw new TradeValidationError("Choose a supported maker funding window.");
-    const cap=terms.autoPairSellerMaxSats;
-    if(cap!==undefined&&(role!=="seller"||minimumFiat!==fiat||minimum!==principal||cap!==principal))
-      throw new TradeValidationError("Automatic funding needs a fixed offer and its exact sale limit.");
     if(!walletNetwork.arbiter)throw new TradeValidationError("The marketplace platform is unavailable.");
     if(!s.reservationsKnown())throw new Error("Financial restore this account's saved reservations before starting a trade.");
     if(!/^[0-9a-f]{64}$/.test(appearance))throw new TradeValidationError("Choose a valid fresh trade persona.");
@@ -2095,7 +2165,7 @@ export function tradeSession(s:Session){
     try{
       const identity=await prepareParticipant(member,appearance,review?.profile);
       const result=await post(draft,"draft",{economics:terms.economics,makerRole:role,principal,minimum,fiat,minimumFiat,currency,paymentOptions,latestMatchAt:Math.floor(Date.now()/1000)+limits.draftLifetime+publicDuration,publicDuration,rate,premiumBps,policy:POLICY,generation,swift,reserve,
-        directFunding:{fundingWindow,...(role==="buyer"?{autoPairBuyer:true}:{autoPairSellerMaxSats:cap})},contractDescription:contractDescription||undefined,person:identity});
+        directFunding:{fundingWindow,...(role==="buyer"?{autoPairBuyer:true}:{})},contractDescription:contractDescription||undefined,person:identity});
       if(reviewing===review)reviewing=undefined;return result;
     }finally{discard?.();emitProgress("offer",id,{pending:false});}
   }
@@ -2188,8 +2258,9 @@ export function tradeSession(s:Session){
     requireIdle(trade);
     const d=details(trade);
     const closure=fundingClosure?fundingClosurePlan(trade,member.actor,Date.now(),d):undefined;
+    const early=d.earlyCancellation,leg=early?.returns[member.actor];
     if(action==="cancel_early"?(fundingClosure?!closure:!canCancelEarly(trade,member.actor,d)):
-      d.outcome!=="early_refund"||d.earlyCancellation?.consent.command.actor===member.actor||!!d.earlyCancellation?.returns[member.actor])
+      d.outcome!=="early_refund"||!early||!leg?.swept&&(early.consent.command.actor===member.actor||!!leg))
       throw new Error("Early cancellation or return is unavailable for this trade.");
     if(!await authority(trade))throw new Error("Continue this trade on its active device.");
     const plan=closure??settlementPlan(trade,{outcome:"early_refund",actor:member.actor,parsed:d});
@@ -2204,6 +2275,7 @@ export function tradeSession(s:Session){
       const accepted=await post(trade,action,{generation:d.generation,previousState:trade.state,locks:d.locks,refresh,...(closure?{makerTimeout:true}:{})});
       return sync(accepted,member);
     }
+    if(leg?.swept)throw new WalletRefusal("The deposit is not available for a batch return yet. Check again shortly.");
     if(closure){
       const payout=JSON.parse(d.takerConsent!.command.payload).payout as Payout;
       validatePayoutBundle(plan,payout,payoutTemplate(wallet,plan),[d.taker!.key]);
@@ -2294,6 +2366,8 @@ export function tradeSession(s:Session){
   async function action(request:TradeActionRequest):Promise<Trade>{
     let {trade}=request;
     const {action,fundingClosure=false,paymentInstructions}=request;
+    if(request.autoSaleLimitSats!==undefined&&(action!=="publish"||request.autoSaleLimitSats!==automaticSaleLimit(trade,details(trade))))
+      throw new WalletRefusal("Review automatic funding for this fixed sale before publishing.");
     if(paymentInstructions){
       if(!s.instructions||!(action==="lock"||action==="match"&&trade.maker_role==="buyer"))
         throw new WalletRefusal("Only the seller can attach instructions when funding this trade.");
@@ -2364,11 +2438,11 @@ export function tradeSession(s:Session){
       if(!terms.fundingDeadline||Date.now()>=terms.fundingDeadline*1000)throw new TradeValidationError("The funding window has ended.");
       return sync(trade,member,terms,true,undefined,paymentInstructions);
     }
-    if(action==="publish")return publish(trade,member);
+    if(action==="publish")return publish(trade,member,request.autoSaleLimitSats);
     if(action==="sync"&&member.actor===trade.taker&&trade.state==="matched"){
       const d=terms;
       if(d.outcome==="pairing"&&d.pairingConsent){
-        const operation=d.released?financialPSBT(d.released.signedArkTx).id:JSON.parse(d.pairingConsent.command.payload).operation;
+        const operation=d.offlineSale?.operation??(d.released?financialPSBT(d.released.signedArkTx).id:JSON.parse(d.pairingConsent.command.payload).operation);
         const paired=await completeArk(trade,operation,s.pendingTrade);
         guard();
         verifyTerms(paired);
@@ -2480,9 +2554,9 @@ export function tradeSession(s:Session){
   async function chat(trade:Trade,withProof=false,after?:string,admissionOnly=false){
     const {member}=await memberFor(trade);
     const frozen=["disputed","adjudicating"].includes(trade.state);
-    const [,messages]=await Promise.all([admit(trade),admissionOnly&&!frozen&&!withProof?[]:call<SignedTradeCommand[]>("chat",{id:trade.id,all:withProof||frozen,after:withProof||frozen?undefined:after})]);
+    const [escrowCheck,messages]=await Promise.all([admit(trade),admissionOnly&&!frozen&&!withProof?[]:call<SignedTradeCommand[]>("chat",{id:trade.id,all:withProof||frozen,after:withProof||frozen?undefined:after})]);
     if(!withProof)for await(const saved of pendingCommands<SavedCommand>({trade:trade.id,actor:member.actor,action:"chat"}))resumeChat(saved);
-    return readTradeChat(keys,trade,member.actor,messages,withProof);
+    return {messages:readTradeChat(keys,trade,member.actor,messages,withProof),escrowCheck};
   }
   async function evidence(trade:Trade,statement:string,chatDisclosure:"all"|"none",retryRevision=true):Promise<Trade>{
     const {member:{actor},terms:d}=await memberFor(trade);verifyDispute(trade,d);
@@ -2496,7 +2570,7 @@ export function tradeSession(s:Session){
     let saved=await read<SavedCommand>("commands",slot);
     await grant(trade.id);
     if(!saved){
-      const messages=chatDisclosure==="all"?await chat(trade,true):[];
+      const messages=chatDisclosure==="all"?(await chat(trade,true)).messages:[];
       const ciphers=encryptEvidence(keys,trade,{statement:statement.trim(),chatDisclosure,messages:messages.map(message=>({...message,proof:message.proof!}))});
       const command:TradeCommand={command_id:crypto.randomUUID(),actor,trade_id:trade.id,expected_revision:trade.revision,
         action:"evidence",payload:JSON.stringify({generation:d.generation,dispute:d.dispute!.command.command_id,chatDisclosure,chatIDs,ciphers}),network:NETWORK,coordinator:COORDINATOR};

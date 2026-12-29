@@ -13,6 +13,14 @@ import (
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 )
 
+func validTakeRecovery(signed wire.SignedTradeCommand, d market.TradeDetails, payload market.TradePayload) bool {
+	c, r := signed.Command, signed.Recovery
+	return r != nil && market.ValidateRecovery(*r, d.Arbiter) == nil &&
+		r.Actor == c.Actor && r.TradeId == c.TradeId && r.Generation == d.Generation &&
+		r.OperationId == c.CommandId && r.Phase == string(c.Action) && r.RequestDigest == market.TradeDigest(c) &&
+		payload.Take != nil && payload.Take.AccountBinding == market.TakeAccountBinding(r.Account, c.TradeId, d.Generation)
+}
+
 func (a *API) directTakeCall(ctx context.Context, session authSession, request wire.TakeRequest) (any, *applicationError) {
 	if a.TradeAuthority == nil || request.Phase != "status" && a.Ark == nil {
 		return nil, &applicationError{409, "direct_funding_unavailable", "Direct escrow funding is unavailable."}
@@ -65,10 +73,7 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		return nil, &applicationError{409, "take_invalid", "The signed contribution or payer return differs."}
 	}
 	recovery := signed.Recovery
-	if recovery == nil || market.ValidateRecovery(*recovery, d.Arbiter) != nil ||
-		recovery.Actor != c.Actor || recovery.TradeId != c.TradeId || recovery.Generation != d.Generation ||
-		recovery.OperationId != c.CommandId || recovery.Phase != string(c.Action) || recovery.RequestDigest != market.TradeDigest(c) ||
-		payload.Take.AccountBinding != market.TakeAccountBinding(recovery.Account, c.TradeId, d.Generation) {
+	if !validTakeRecovery(signed, d, payload) {
 		return nil, &applicationError{400, "recovery_invalid", "The exact encrypted take recovery is missing."}
 	}
 
@@ -119,7 +124,7 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		if err != nil {
 			return nil, internalError(err)
 		}
-		if saved == nil || saved.Refresh == nil && saved.Receipt == nil {
+		if saved == nil || !saved.Automatic && saved.Refresh == nil && saved.Receipt == nil {
 			coins, err := a.observedFunding(ctx, candidate, d, payload.Locks)
 			if err != nil {
 				if saved != nil && request.Refresh == nil {
@@ -141,12 +146,15 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 				}
 			}
 			if saved == nil || refresh != nil {
-				approved, err := a.Store.AuthorizeTakeReturn(ctx, signed, payload.Operation, operator, expiry, a.TradeAuthority, refresh)
+				approved, err := a.Store.AuthorizeTakeReturn(ctx, signed, payload.Operation, operator, expiry, a.TradeAuthority, refresh, false)
 				if err != nil {
 					return nil, &applicationError{409, "take_return", "Only a losing take may use this return authorization."}
 				}
 				saved = &approved
 			}
+		}
+		if saved.Automatic {
+			return nil, &applicationError{409, "take_return_pending", "Arket is checking the exact automatic return."}
 		}
 		if saved.Receipt != nil {
 			return saved.Receipt, nil

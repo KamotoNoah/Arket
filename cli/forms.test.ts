@@ -54,6 +54,18 @@ test("a draft needs a deliberate role and Enter skips all optional terms at once
   term.clean();
 });
 
+test("publication starts manual and opt-in applies to just one review",async t=>{
+  const term=terminal(t),id="draft";
+  const automatic=parameters("offer.publish",{id});
+  assert.match(term.frame(),/\[Manual\].*Automatic/);
+  term.write("\x1b[C\r");
+  assert.deepEqual(await automatic,{id,automatic:"true"});
+  const manual=parameters("offer.publish",{id});
+  term.write("\r");
+  assert.deepEqual(await manual,{id});
+  term.clean();
+});
+
 test("Tab can add optional terms and arrows can correct the required ones",async t=>{
   const term=terminal(t),answer=parameters("offer.create",{});
   term.write("\x1b[C\rEUR\r120\rsepa\t30\t0\x1b[Z\x1b[A\x1b[A\x7f5\r");

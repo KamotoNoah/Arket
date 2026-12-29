@@ -5,9 +5,60 @@ import {
   createSwapClient,SwapRefusal,QuoteVerificationFailed,DiscoverySnapshotUnavailable,
 } from "@arkade-os/swap";
 import {ReceivingSession,lightningQuoteError} from "./lightning";
+import {ArkAddress,SingleKey} from "@arkade-os/sdk";
+import {claimPublicKeyOf} from "@arkade-os/lnurl-client/arkade";
+import {createReceiverInvoice,quotedReceiveAmount,receiverLinks} from "./lnurl-receiver";
 import mainnetSolver from "./mainnet-solver.json" with {type:"json"};
 import {FinancialPending,type WalletState} from "./types";
 import {fixtureSwap} from "../../test/swap-record";
+
+test("only a whole net amount matching the Lightning invoice can show a receiving fee",()=>{
+ const payment={unit:"msat",amount:"1000000"},receive={...payment,amount:"900000"};
+ assert.equal(quotedReceiveAmount(1000,{payment,receive}),900);
+ assert.equal(quotedReceiveAmount(1000,{receive:payment}),1000);
+ assert.equal(quotedReceiveAmount(1000,{receive:{unit:"sat",amount:"900"}}),900);
+ assert.equal(quotedReceiveAmount(1000),undefined);
+ assert.equal(quotedReceiveAmount(1000,{payment:receive,receive}),undefined);
+ assert.equal(quotedReceiveAmount(1000,{receive,expiresAt:"invalid"},100),undefined);
+ assert.equal(quotedReceiveAmount(1000,{receive,expiresAt:new Date(99999).toISOString()},100),undefined);
+ assert.equal(quotedReceiveAmount(1000,{receive,expiresAt:new Date(100000).toISOString()},100),900);
+ assert.equal(quotedReceiveAmount(1000,{receive:{unit:"USD",amount:"900"}}),undefined);
+ for(const amount of ["0","-1000","900001","1001000","9e5","900000.0"])
+  assert.equal(quotedReceiveAmount(1000,{receive:{unit:"msat",amount}}),undefined);
+});
+
+test("a verified receiver is shared only for the same wallet, destinations and unlock",async t=>{
+ const identity=SingleKey.fromRandomBytes(),claimPublicKey=await claimPublicKeyOf(identity);
+ const operator=await SingleKey.fromRandomBytes().xOnlyPublicKey();
+ const address=async()=>new ArkAddress(operator,await SingleKey.fromRandomBytes().xOnlyPublicKey(),"tark").encode();
+ let ark=await address(),btc="btc-a",reads=0,now=Date.now();
+ const wallet={identity,getAddress:async()=>ark,getBoardingAddress:async()=>btc};
+ const lifetime=new AbortController(),links=receiverLinks(lifetime.signal);
+ t.mock.method(Date,"now",()=>now);
+ t.mock.method(globalThis,"fetch",async(input:string,init?:RequestInit)=>{
+   const url=new URL(input);
+   if(url.pathname!=="/lnurl/address")return new Response(null,{status:404});
+   assert.equal(init?.method??"GET","GET");
+   reads++;
+   return Response.json([{domain:url.hostname,handle:"fixture",sessionLnurl:"fixture",status:"active",
+     arkadeAddress:ark,boardingAddress:btc,claimPublicKey,nameless:true,lightningAddress:null}]);
+ });
+ const first=await links(wallet);
+ const [warm,opened]=await Promise.all([first.warm(),first.get()]);
+ assert.ok(warm);assert.equal(warm,opened);assert.equal(reads,1);
+ now+=14*60_000;
+ assert.equal(await (await links(wallet)).get(),opened);assert.equal(reads,1);
+ now+=60_000;
+ const next=await (await links(wallet)).get();assert.equal(reads,2);
+ // A delayed failure for an older binding must not evict the current one.
+ opened.invalidate();assert.equal(await (await links(wallet)).get(),next);
+ await assert.rejects(createReceiverInvoice(next,1000,lifetime.signal));
+ await (await links(wallet)).get();assert.equal(reads,3);
+ ark=await address();await (await links(wallet)).get();assert.equal(reads,4);
+ btc="btc-b";await (await links(wallet)).get();assert.equal(reads,5);
+ await (await links({...wallet})).get();assert.equal(reads,6);
+ lifetime.abort();await assert.rejects(links(wallet),{name:"AbortError"});
+});
 
 type Options=ConstructorParameters<typeof ReceivingSession>[0];
 function fixture(record=fixtureSwap("lightning_receive","selected","settled")){
@@ -40,13 +91,13 @@ for(const replacement of [false,true])test(`held receipt ignores a ${replacement
  release();await assert.rejects(pending,/session changed/);assert.equal(f.publications,0);f.session.close();
 });
 test("closing the owner prevents connection or publication",async()=>{
- const f=fixture();f.session.close();await assert.rejects(f.session.receive({method:"receiveLightning",amount:"1000"}),/session changed/);assert.equal(f.opens,0);assert.equal(f.publications,0);
+ const f=fixture();f.session.close();await assert.rejects(f.session.receive({method:"receiveLightning",amount:"1000"},assert.fail),/session changed/);assert.equal(f.opens,0);assert.equal(f.publications,0);
 });
 
 test("an unfinished account restore gives Lightning a safe actionable prerequisite without starting the SDK client",async()=>{
  const f=fixture();f.options.publish({...f.state,marketRecoveryRequired:true});
  try{
-  await assert.rejects(f.session.receive({method:"receiveLightning",amount:"2300"}),error=>
+  await assert.rejects(f.session.receive({method:"receiveLightning",amount:"2300"},assert.fail),error=>
    error instanceof FinancialPending&&/Retry account recovery/.test(error.message));
   assert.equal(f.opens,0);assert.equal(f.reads,0);assert.equal(f.session.pending,undefined);
  }finally{f.session.close();}
@@ -113,7 +164,7 @@ test("creating a second receive invoice while registration is pending preserves 
  const f=fixture();
  f.options.publish({...f.state,lightningEnabled:true,lightning:{phase:"creating",stage:"Requesting invoice"}});
  try{
-  await assert.rejects(f.session.receive({method:"receiveLightning",amount:"2000"}),/already being created/);
+  await assert.rejects(f.session.receive({method:"receiveLightning",amount:"2000"},assert.fail),/already being created/);
   assert.equal(f.state.lightning?.stage,"Requesting invoice");
  }finally{f.session.close();}
 });

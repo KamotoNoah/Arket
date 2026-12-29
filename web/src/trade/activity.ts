@@ -47,6 +47,7 @@ function inspectTradeBindings(trade:Trade):CachedTradeBinding|undefined{
  const entry:CachedTradeBinding={raw:trade.details,parsed,covered,ids,spends};
  try{
   for(const lock of parsed.locks)covered.push(lock.txid);
+  if(parsed.offlineSale?.operation)covered.push(parsed.offlineSale.operation);
   if(parsed.pairingConsent){const saved=JSON.parse(parsed.pairingConsent.command.payload),p=saved.payout;if(saved.operation)covered.push(saved.operation);if(p)covered.push(financialPSBT(p.signedArkTx).id);for(const lock of saved.locks??[])covered.push(lock.txid);}
   const candidates:ActivityPayout[]=[];
   if(parsed.earlyCancellation){

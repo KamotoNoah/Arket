@@ -203,6 +203,7 @@ func TestTelegramStatusMessages(t *testing.T) {
 	for _, tc := range []struct{ action, state, want string }{
 		{"publish", "listed", "live"}, {"publish", "paused", "could not"},
 		{"match", "matched", "accepted"}, {"payout", "funded", "funded"},
+		{"fund_manually", "matched", "fund your sale manually"},
 		{"chat", "payment_sent", "New message from your trading partner."},
 		{"complete", "matched", "maker locked"}, {"case_reply", "disputed", "arbiter replied"},
 		{"paid", "payment_sent", "does not confirm receipt"},
@@ -211,6 +212,8 @@ func TestTelegramStatusMessages(t *testing.T) {
 		{"refund", "refunding", "Returns are in progress"},
 		{"dispute", "disputed", "dispute"}, {"ruling", "disputed", "ruling"},
 		{"escrow_follow_up", "adjudicating", "attention"},
+		{"contribution_returned", "refunding", "Compensation settles separately"},
+		{"return_follow_up", "refunding", "approve a batch return"},
 		{"open_bitcoin", "disputed", "unilateral exit"},
 		{"review", "disputed", "renewed"}, {"review", "withdrawn", "returned"},
 		{"review", "refunded", "returns"},

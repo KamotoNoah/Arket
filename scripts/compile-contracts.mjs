@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { compile } from "@arkade-os/compiler";
+import { arkade } from "@arkade-os/sdk";
 
 const write = process.argv[2] === "--write";
 const root = new URL("../", import.meta.url);
@@ -199,7 +200,37 @@ export const releasePolicy = {
 } as const;
 `;
 
+// Only the opt-in sale adds a programmable leaf. The compiler groups
+// covenants first. Keep the ordinary spend and exit at their SDK indexes.
+const offline = arkade.programFromArtifact(await compilePolicy("OfflineSale"), { singleOperatorKey: true });
+const { spend, exit, fill } = offline.functions;
+assert.deepEqual(Object.keys(offline.functions).sort(), ["exit", "fill", "spend"]);
+assert.deepEqual(fill.tapscript.signers, ["$arbiter", { tweak: "$operatorKey", fn: "verifyFill" }]);
+assert.deepEqual(spend.tapscript.signers, ["$owner", "$operatorKey"]);
+assert.deepEqual(exit.tapscript.signers, ["$owner"]);
+const program = arkade.stringifyProgram({ ...offline, functions: { spend, exit, fill } });
+// Encode the fixed opcode runs once with the SDK. At runtime the Go side
+// only inserts minimal pushes of the contract parameters between them.
+const chunks = [];
+let run = [];
+function encodeRun() {
+  if (run.length) chunks.push(Buffer.from(arkade.ArkadeScript.encode(run)).toString("hex"));
+  run = [];
+}
+for (const token of fill.arkadeScript.asm) {
+  if (typeof token === "string" && token.startsWith("$")) {
+    encodeRun();
+    chunks.push(token);
+  } else run.push(token);
+}
+encodeRun();
+go += `
+var offlineSaleTemplate = []string{
+${chunks.map(part => "\t" + JSON.stringify(part) + ",").join("\n")}
+}
+`;
 for (const [path, source] of [
+  ["web/src/wallet/offline-sale.gen.ts", `${header}\nexport const offlineSale = ${program} as const;\n`],
   ["web/src/wallet/contracts.gen.ts", ts],
   ["server/internal/market/contracts.gen.go", go],
 ]) {

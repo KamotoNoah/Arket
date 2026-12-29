@@ -68,7 +68,7 @@ export function validContractDescription(text: unknown): text is string {
     Array.from(text).length <= CONTRACT_DESCRIPTION_LIMIT;
 }
 
-export type OfferTerms={economics?:TradeEconomics;paymentOptions:import("./payment-timing").PaymentOption[];contractDescription?:string;role:"buyer"|"seller";principal:string;minimum:string;fiat:string;minimumFiat:string;currency:string;publicDuration:number;appearance:string;rate:ExchangeRate;premiumBps?:number;swift?:import("./payment-timing").SWIFTProfile;reserve:number;fundingWindow:number;autoPairSellerMaxSats?:string};
+export type OfferTerms={economics?:TradeEconomics;paymentOptions:import("./payment-timing").PaymentOption[];contractDescription?:string;role:"buyer"|"seller";principal:string;minimum:string;fiat:string;minimumFiat:string;currency:string;publicDuration:number;appearance:string;rate:ExchangeRate;premiumBps?:number;swift?:import("./payment-timing").SWIFTProfile;reserve:number;fundingWindow:number};
 function premiumFactor(premiumBps:number):bigint {
  if(!Number.isInteger(premiumBps)||premiumBps < -9999||premiumBps > 99900)throw new TradeValidationError("Choose a premium between -99.99% and 999%, with up to two decimal places.");
  return BigInt(10000+premiumBps);

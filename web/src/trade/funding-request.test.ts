@@ -36,6 +36,17 @@ test("only display updates can carry a selection into a new snapshot",()=>{
   assert.equal(currentFunding(request,source,"buyer","new-session"),undefined);
 });
 
+test("an automatic funding check cannot close the seller's top-up or approve a manual lock",()=>{
+  const sale={...request,action:"lock" as const,choice:undefined};
+  const checking={checkingSale:true,ready:false,method:"ach",waitingForRate:false,covered:false};
+  assert.equal(fundingStep(sale,checking),"wait");
+  assert.equal(fundingStep(sale,{...checking,checkingSale:false}),"dismiss");
+  assert.equal(fundingStep(request,checking),"dismiss");
+  const funded={...sale,phase:"funded" as const};
+  assert.equal(fundingStep(funded,{...checking,covered:true}),"wait");
+  assert.equal(fundingStep(funded,{...checking,checkingSale:false,action:"lock",ready:true,covered:true}),"review");
+});
+
 test("a Take needs a fresh quote for the original choice and sufficient funds at review",()=>{
   const room={action:"match" as const,fiat:"10000",method:"ach",ready:true,waitingForRate:false,covered:true};
   assert.equal(fundingStep(request,room),"wait");

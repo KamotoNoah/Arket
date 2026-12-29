@@ -27,7 +27,7 @@ export function labDraft(terms:OfferTerms,at:number):Trade{
       minimumFiat:terms.minimumFiat,premiumBps:terms.premiumBps,contractDescription:terms.contractDescription,
       paymentMethod:first.method,paymentOptions:terms.paymentOptions,swift:terms.swift,reserve:terms.reserve,
       publicDuration:terms.publicDuration,latestMatchAt:d.draftExpiresAt!+terms.publicDuration,
-      directFunding:{...d.directFunding,fundingWindow:terms.fundingWindow,autoPairSellerMaxSats:terms.autoPairSellerMaxSats}})};
+      directFunding:{...d.directFunding,fundingWindow:terms.fundingWindow}})};
 }
 
 const bytes=(value:string)=>sha256(new TextEncoder().encode(value));

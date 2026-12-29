@@ -229,11 +229,6 @@ export function offerPresets(keys:WalletKeys,values?:OfferPreset[],current=()=>{
     values===undefined?undefined:{replace:()=>validatePresets(values)},current);
 }
 
-export function automaticSaleFunding(keys:WalletKeys,enabled?:boolean,current=()=>{}):Promise<boolean>{
-  return encryptedSetting<boolean>(keys,"settings:automatic-sale-funding",false,value=>value===true,
-    enabled===undefined?undefined:{replace:()=>enabled===true},current);
-}
-
 // The only persistent hint for Lightning Receive. The address, token and
 // provider response never belong in this setting.
 export function usedLightningReceiver(keys:WalletKeys,current:()=>void,remember=false){

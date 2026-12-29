@@ -24,6 +24,17 @@ export function sellerFunded(trade:Pick<Trade,"maker_role">,d:Pick<TradeDetails,
     d.locks.some(l=>l.role==="taker_bond");
 }
 
+// Renewal can replace both outpoints without changing the trade generation.
+export function sellerBacking(trade:Trade,d:TradeDetails){
+  const lock=d.locks.find(l=>l.role===(trade.maker_role==="seller"?"maker_bond":"taker_bond"));
+  if(lock&&sellerFunded(trade,d))
+    return {lock,key:[d.generation,lock.txid,lock.vout,lock.script,lock.value,lock.signer].join(":")};
+}
+export function paymentConflict(trade:Trade,d:TradeDetails,conflicts?:Record<string,string>){
+  if(trade.state==="funded"&&conflicts?.[trade.id]&&conflicts[trade.id]===sellerBacking(trade,d)?.key)
+    return "Don’t pay. A confirmed Bitcoin transaction conflicts with the seller’s escrow. If you already paid, report it here.";
+}
+
 export function hasBothEscrowLocks(d:Pick<TradeDetails,"locks">){
   return d.locks.length===2&&d.locks[0].role==="maker_bond"&&d.locks[1].role==="taker_bond";
 }

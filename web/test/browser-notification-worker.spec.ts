@@ -88,9 +88,19 @@ test("a push with the wallet closed displays only the local inbox prompt",async(
   });
   await expect.poll(()=>registrationId).not.toBe("");
   await page.close();
+  // Push delivery can return before Chromium finishes posting. Reading the
+  // notification store during that write can miss the new entry entirely.
+  let displayed=false;
+  cdp.on("BackgroundService.backgroundServiceEventReceived",({backgroundServiceEvent:event})=>{
+    if(event.serviceWorkerRegistrationId===registrationId&&event.eventName==="Notification displayed")displayed=true;
+  });
+  await cdp.send("BackgroundService.startObserving",{service:"notifications"});
+  await cdp.send("BackgroundService.setRecording",{service:"notifications",shouldRecord:true});
   await cdp.send("ServiceWorker.deliverPushMessage",{origin,registrationId,data:"ignore this untrusted trade ID and URL"});
-  await expect.poll(()=>context.serviceWorkers()[0]?.evaluate(async()=>{
+  await expect.poll(()=>displayed).toBe(true);
+  const notices=await context.serviceWorkers()[0].evaluate(async()=>{
     const {registration}=globalThis as unknown as {registration:ServiceWorkerRegistration};
     return (await registration.getNotifications()).map(n=>[n.title,n.body,n.tag,n.data]);
-  })).toEqual([["Arket","Open the app to check your updates.","arket-trades-inbox",null]]);
+  });
+  expect(notices).toEqual([["Arket","Open the app to check your updates.","arket-trades-inbox",null]]);
 });

@@ -5,13 +5,23 @@ import {
   ArkAddress, collectContracts, CSVMultisigTapscript, identityDescriptor, InMemoryContractRepository,
   InMemoryBatchRegistrationRepository, InMemoryWalletRepository, MnemonicIdentity, RestOperatorProvider,
   RestIndexerProvider, SingleKey, Transaction, Wallet, type OperatorInfo, type VirtualCoin,
+  DefaultContractHandler,buildOffchainTx,getArkPsbtFields,OperatorKeyTweak,verifyTapscriptSignatures,
 } from "@arkade-os/sdk";
 import {arkFixtureInfo} from "../../test/ark-fixture";
-import {offchainFixture} from "../../test/offchain-fixture";
+import {fixtureStanding,offchainFixture} from "../../test/offchain-fixture";
+import {signDirectFixture,tradeCryptoFixture} from "../../test/trade-fixture";
 import {hex, paymentAmount} from "../protocol";
-import {arkOnly, arkSnapshot} from "./ark";
+import {arkOnly, arkSnapshot,fundingOwnership,onchainAddress,restoreSaleCoins} from "./ark";
 import {newPhrase} from "./keys";
-import {installOwnedContract} from "./trade";
+import {escrowSigner,installOwnedContract,newTradeMember,signSellerPairing} from "./trade";
+import {installSaleCoin,isOwnedContract} from "./sale-coin";
+import {walletContractSigner} from "./contract-signing";
+import {escrowContract} from "./contracts";
+import {FinancialJournal,validateFunding} from "./financial";
+import {prepareSavedOwnedExit,verifyExitGraph} from "./exit";
+import {startExitVerifier} from "../../test/owned-exit-fixture";
+import {details,fundingTarget,settlementPlan,verifyMixedPayment} from "../trade/model";
+import {automaticSaleLimit} from "../trade/terms";
 import {paymentAddress} from "./destination";
 import {requireFreshInputs} from "./payment";
 import {psbtString,financialPSBT,parseSubmit} from "./psbt";
@@ -107,7 +117,7 @@ async function fixture() {
   const coin:VirtualCoin={txid:root.id,vout:0,value:42000,script:hex(root.getOutput(0).script!),
     createdAt:new Date(),isUnrolled:false,isSpent:false,isPreconfirmed:false,status:{confirmed:true}};
   coins.push(coin);await sender.getSpendableVtxos({requireSynced:true});
-  return {sender,receiver,provider,calls,coins,indexer,address:recipientAddress,
+  return {sender,receiver,provider,operator,calls,coins,indexer,address:recipientAddress,
     send:()=>sender.send({recipients:[{address:recipientAddress,amount:10000}],maxChangeFee:0}),
     async close(){await sender.dispose();await receiver.dispose();},
   };
@@ -116,6 +126,125 @@ async function fixture() {
     throw error;
   }
 }
+
+test("an approved offline sale survives restore, can exit and spends with its HD owner while listed",async t=>{
+  const f=await fixture();
+  t.after(f.close);
+  const market=await tradeCryptoFixture("seller",undefined,undefined,undefined,false,f.operator);
+  t.after(market.close);
+  const {sender}=f,{trade,data:d,seller}=market;
+  const member=await newTradeMember(sender,seller,trade.id,d.generation,d.arbiter);
+  const owner=member.params.pubKey;
+  assert.notEqual(owner,hex(await sender.identity.xOnlyPublicKey()));
+  d.maker={...d.maker,payoutKey:owner,address:member.address};
+  await signDirectFixture(market);
+  const asDraft=({trade,data}:typeof market,offlineSale?:{limitSats:string})=>({...trade,state:"draft" as const,taker:undefined,
+    details:JSON.stringify({...data,offlineSale,locks:[],taker:undefined,takerConsent:undefined,matchedAt:undefined,
+      matchProof:undefined,fundingDeadline:undefined,acceptedRate:undefined,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined})});
+  const terms={limitSats:"110000"},draft=asDraft(market,terms),approved=details(draft);
+  assert.equal(automaticSaleLimit(draft,approved),terms.limitSats);
+  assert.equal(automaticSaleLimit(draft,{...approved,minimumFiat:"9000"}),undefined);
+  assert.equal(automaticSaleLimit({...draft,maker_role:"buyer"},approved),undefined);
+  await assert.rejects(installSaleCoin(f.receiver,draft,member));
+  await assert.rejects(installSaleCoin(sender,asDraft(market),member));
+  const info=t.mock.method(sender,"getOperatorInfo");
+  const sale=await installSaleCoin(sender,draft,member);
+  const script=hex(sale.pkScript),manager=await sender.getContractManager();
+  const fundingKey=await sender.signerForDescriptor(member.descriptor);
+  const input=DefaultContractHandler.createScript(member.params);
+  const {arkTx,checkpoints}=buildOffchainTx([{txid:"ab".repeat(32),vout:0,value:115330,
+    tapTree:input.encode(),tapLeafScript:input.forfeit()}],[
+    {script:escrowContract(fundingTarget(draft,member.actor).binding).pkScript,amount:5000n},
+    {script:sale.pkScript,amount:110330n}],sender.serverUnrollScript);
+  const request={signedArkTx:psbtString(await fundingKey.sign(arkTx)),checkpointTxs:checkpoints.map(psbtString)};
+  const funding={member,snapshot:draft,standing:fixtureStanding(draft.id,member.actor),destination:await onchainAddress(sender.identity),
+    automaticSale:terms,...await fundingOwnership(sender,parseSubmit(request))};
+  assert.equal(funding.contracts[script].params.program,undefined);
+  const journal=new FinancialJournal(seller.accountID,seller.recovery);
+  await journal.prepareFunding(request,funding);
+  assert.equal(journal.operations.get(arkTx.id)!.saleUntil,undefined,"the sale output remains spendable");
+  assert.throws(()=>validateFunding(request,{...funding,automaticSale:undefined}),/Missing automatic sale/);
+  assert.throws(()=>validateFunding(request,{...funding,automaticSale:{limitSats:"110001"}}),/approved fixed sale/);
+  const wrong={...draft,details:JSON.stringify({...approved,latestMatchAt:d.latestMatchAt+1})};
+  assert.throws(()=>validateFunding(request,{...funding,snapshot:wrong}));
+  await manager.deleteContract(script);
+  await restoreSaleCoins(sender,journal.operations.values(),()=>{});
+  await manager.updateContract(script,{metadata:{}});
+  await restoreSaleCoins(sender,journal.operations.values(),()=>{});
+  assert.equal(info.mock.callCount(),0,"wallet registration uses the pinned contract without a live operator read");
+  const [row]=await collectContracts(sender.contractRepository,{script});
+  assert.ok(isOwnedContract(row));
+  assert.equal(row.metadata?.signingDescriptor,member.descriptor);
+  assert.equal(isOwnedContract({...row,params:{...row.params,program:"{}"}}),false);
+  assert.equal(isOwnedContract({...row,metadata:{signingDescriptor:member.descriptor}}),false);
+  const identity=await walletContractSigner(sender,row);
+  assert.equal(hex(await identity.xOnlyPublicKey()),owner);
+  const coin={...f.coins[0],txid:arkTx.id,vout:1,value:110330,script};
+  const exit=await prepareSavedOwnedExit(sender,coin,new Map(),{[arkTx.id]:arkTx.hex},funding.destination,
+    {identity,params:row.params,type:"arkade"});
+  assert.equal(exit.script,script);
+  await startExitVerifier();
+  await verifyExitGraph(exit);
+  f.coins[0].isSpent=true;
+  f.coins.push(coin);
+  const [available]=await sender.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});
+  assert.equal(available.script,script);
+  assert.equal((await arkSnapshot(sender)).availableSats,"110330");
+  const tweaks=sale.vtxoScript.operatorKeyTweaks(sale.vtxoScript.functionByName("spend")!);
+  assert.equal(tweaks.length,1);
+  await t.test("manual pairing can spend the original special bond and sale",async()=>{
+    const bond={...d.locks[0],txid:arkTx.id,script:hex(arkTx.getOutput(0).script!)};
+    const matched={...trade,state:"matched" as const,details:JSON.stringify({...d,offlineSale:terms,
+      locks:[bond,d.locks[1]],paymentReadyAt:undefined,deadline:undefined,timingProof:undefined})};
+    const plan=settlementPlan(matched,{outcome:"pairing"}),maker=escrowSigner(seller,member);
+    try{
+      const bundle=await signSellerPairing(sender,plan,maker.signer,[available]);
+      const {tx}=verifyMixedPayment(plan,bundle,member,false);
+      for(const index of [0,1])assert.deepEqual(getArkPsbtFields(tx,index,OperatorKeyTweak),[tweaks]);
+      assert.equal(tx.getOutput(1).amount,10330n);
+      assert.equal(hex(tx.getOutput(1).script!),hex(input.pkScript));
+    }finally{maker.raw.fill(0);}
+  });
+  await t.test("a different offer may spend the coin but cannot recreate that permission as change",async()=>{
+    const next=await tradeCryptoFixture("seller",undefined,undefined,undefined,false,f.operator);
+    try{
+      const other=await newTradeMember(sender,next.seller,next.trade.id,next.data.generation,next.data.arbiter);
+      next.data.maker={...next.data.maker,payoutKey:other.params.pubKey,address:other.address};
+      await signDirectFixture(next);
+      const snapshot=asDraft(next);
+      const bond=escrowContract(fundingTarget(snapshot,other.actor).binding).pkScript;
+      for(const change of [input.pkScript,sale.pkScript]){
+        const built=buildOffchainTx([{...available,tapLeafScript:available.forfeitTapLeafScript}],
+          [{script:bond,amount:5000n},{script:change,amount:105330n}],sender.serverUnrollScript);
+        const submit={signedArkTx:psbtString(await identity.sign(built.arkTx)),checkpointTxs:built.checkpoints.map(psbtString)};
+        const saved={member:other,snapshot,destination:funding.destination,standing:fixtureStanding(other.id,other.actor),
+          ...await fundingOwnership(sender,parseSubmit(submit))};
+        if(hex(change)===hex(input.pkScript)){
+          validateFunding(submit,saved);
+          assert.throws(()=>validateFunding(submit,{...saved,automaticSale:terms}),/approved fixed sale/);
+        }
+        else assert.throws(()=>validateFunding(submit,saved),/unbound output/);
+      }
+    }finally{next.close();}
+  });
+  await t.test("interrupted payments use the same seller key for the recovery intent",async()=>{
+    const state=await sender.walletRepository.getWalletState();
+    assert.ok(state);
+    await sender.walletRepository.saveWalletState({...state,settings:{...state.settings,hasPendingTx:true}});
+    const pending=t.mock.method(f.provider,"getPendingTxs",async(_intent:Parameters<RestOperatorProvider["getPendingTxs"]>[0])=>[]);
+    await sender.finalizePendingTxs([available]);
+    const proof=financialPSBT(pending.mock.calls[0].arguments[0].proof);
+    for(const index of [0,1])verifyTapscriptSignatures(proof,index,[owner],[],[1]);
+    assert.deepEqual(getArkPsbtFields(proof,1,OperatorKeyTweak),[tweaks]);
+  });
+  const submit=t.mock.method(f.provider,"submitTx"),finalize=t.mock.method(f.provider,"finalizeTx");
+  await f.send();
+  const tx=financialPSBT(submit.mock.calls[0].arguments[0]);
+  verifyTapscriptSignatures(tx,0,[owner]);
+  assert.deepEqual(getArkPsbtFields(tx,0,OperatorKeyTweak),[tweaks]);
+  const [,signed]=finalize.mock.calls[0].arguments as unknown as [string,string[]];
+  verifyTapscriptSignatures(financialPSBT(signed[0]),0,[owner]);
+});
 
 test("ordinary SDK send delivers exact sats and returns the change to the sender",async()=>{
   const f=await fixture(),fetch=globalThis.fetch;let network=0;

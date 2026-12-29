@@ -57,8 +57,8 @@ function tradeAttention(trade:Trade,actor:string|undefined,now:number,d:TradeDet
       if(role==="seller"&&d.paymentReport)return {rank:1,label:"Check payment",deadline:d.deadline};
       break;
     case "refunding":{
-      const early=d.earlyCancellation;
-      if(d.outcome==="early_refund"&&early&&!early.makerTimeout&&!early.returns[actor]&&
+      const early=d.earlyCancellation,leg=early?.returns[actor];
+      if(d.outcome==="early_refund"&&early&&(leg?leg.swept&&!leg.observed:!early.makerTimeout)&&
           d.locks.some(lock=>lock.role===(actor===trade.maker?"maker_bond":"taker_bond")))
         return {rank:2,label:"Recover funds",reminder:{...row,kind:"recover",at:0}};
       break;

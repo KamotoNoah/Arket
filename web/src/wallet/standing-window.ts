@@ -177,7 +177,8 @@ export function standingWindowState(options:{
     async checkpoint(){
       return ordered(async()=>{
         const state=await options.read();
-        if(!state?.window)throw new Error("The exact reputation state is missing.");
+        // A completed closure leaves an authenticated pass, or {} for zero points.
+        if(!state)throw new Error("The exact reputation state is missing.");
         return state;
       });
     },

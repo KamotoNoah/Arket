@@ -3,12 +3,13 @@ import type {TradeProgress,WalletState} from "../wallet/types";
 import type {TradeDetails} from "./model";
 import type {fundingReviewState} from "./signing";
 import {fiat} from "./catalog";
-import {participantRole,sellerFunded} from "./lifecycle";
+import {participantRole,sellerFunded,paymentConflict} from "./lifecycle";
 import {saleReserveIssue} from "./terms";
 import {tradeGuidance} from "./trade-guidance";
 import {closedTrade,currentFeedback,fundingWaiting,offerStage,tradeProgressText} from "./view";
 
 const publicationSteps=new Map<TradeProgress["milestone"],number>([["prepared",2],["submitted",3],["deposit",4]]);
+export type ActionStep={current:number;total:number};
 const commandText={
   publish:tradeProgressText.publish,match:tradeProgressText.match,lock:"Locking your Bitcoin…",
   paid:"Confirming payment…",release:tradeProgressText.release,withdraw:tradeProgressText.withdraw,
@@ -21,7 +22,7 @@ const commandText={
 export type RoomCommand={phase:Trade["state"];action:keyof typeof commandText};
 export type RoomFailure={phase:Trade["state"];action?:RoomCommand["action"];revision?:string;error:Error};
 
-type Wallet=Pick<WalletState,"tradeFeedback"|"connected"|"preparation">;
+type Wallet=Pick<WalletState,"tradeFeedback"|"connected"|"preparation"|"escrowConflicts">;
 type Room={
   trade:Trade;terms:TradeDetails;actor:string;wallet:Wallet;now:number;
   command?:RoomCommand;failedAction?:RoomFailure;visible:boolean;offline?:boolean;connectionProblem?:boolean;
@@ -43,7 +44,6 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
   const busy=!!local||!!progress?.pending;
   const publishing=trade.state==="draft"&&(local==="publish"||progress?.pending&&progress.intent==="publish");
   const milestone=progress?.pending&&progress.intent==="publish"?progress.milestone:undefined;
-  const publicationStep=publishing?publicationSteps.get(milestone)??1:undefined;
   // Preserve a retry through same-phase updates, except a new listing after
   // a failed take. Its previous refusal no longer describes this offer.
   const actionError=failedAction?.phase===trade.state&&
@@ -62,6 +62,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     const needsFunding=action==="publish"||action==="lock";
     const canChat=chat==="write",chatReadOnly=chat==="expired";
     const conversation=!!chat&&chat!=="frozen";
+    const conflict=role==="buyer"&&paymentConflict(trade,d,wallet.escrowConflicts);
     const chatView=visible&&chat?d.disputeTranscriptDigest??d.dispute?.command.command_id??"live":undefined;
     const sellerSecured=role==="seller"&&approvingPayment;
     const securing=!!role&&(trade.state==="matched"&&!sellerSecured||(trade.state==="funded"||sellerSecured)&&!chatReady);
@@ -78,8 +79,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     const openingWallet=!wallet.connected&&wallet.preparation?.phase==="connecting";
     const checkingFunds=!!action&&!fundingReady&&!connectionProblem&&!busy&&!failed&&!verifyingSecurity;
     const paused=checkingFunds&&wallet.preparation?.phase==="paused";
-    // Only the seller executes a normal release or agreed return. Each
-    // participant still handles their own early cancellation leg.
+    // Only the seller executes a normal release or agreed return.
     // A pre-signed expiry return belongs to the coordinator. Unlike an
     // interactive withdrawal it never needs an open, unlocked wallet.
     const automaticReturn=trade.state==="withdrawing"&&d.expiryReturn&&!d.expiryReturn.observed?d.expiryReturn:undefined;
@@ -88,16 +88,16 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     const leg=d.earlyCancellation?.returns[actor];
     const batchWithdrawal=trade.state==="withdrawing"&&actor===trade.maker&&d.outcome==="withdrawal"&&
       !d.released&&!d.expiryReturn&&d.releaseConsent?.command.action==="withdraw"&&d.releaseConsent.command.actor===actor;
-    const batchReturn=trade.state==="refunding"&&d.outcome==="early_refund"&&
-      leg?.batch&&!leg.observed&&leg.consent.command.actor===actor;
-    const handedOff=automaticReturn||pairingSubmitted||batchWithdrawal||batchReturn||
+    const delegatedReturn=trade.state==="refunding"&&d.outcome==="early_refund"&&
+      (leg?.batch||leg?.automatic)&&!leg.swept&&!leg.observed&&leg.consent.command.actor===actor;
+    const handedOff=automaticReturn||pairingSubmitted||batchWithdrawal||delegatedReturn||
       progress?.pending&&progress.milestone==="contribution";
     const active=settling?role==="seller"||!!working:busy||verifyingSecurity||trade.state==="withdrawing";
     const running=checkingFunds?!paused:active&&!failed&&!connectionProblem&&(wallet.connected||openingWallet);
     const secureMessage=sellerMaker?commandText.lock:tradeProgressText.secure;
 
     function emptyChat(){
-      if(!conversation||matched)return;
+      if(!conversation||matched||conflict)return;
       if(canChat)switch(next){
         case "share-instructions":return "Agree with buyer on where to send the payment";
         case "review-payment":return "Agree with seller on where to send the payment";
@@ -123,7 +123,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
         ?"Your deposit is waiting for Bitcoin block time to pass the timelock. This can take several blocks. Arket retries automatically, even if you close the app."
         :"Your offer expired. Arket will return your deposit automatically. You can close the app.";
       if(batchWithdrawal)return "Deposit return approved.";
-      if(batchReturn)return "Return approved.";
+      if(delegatedReturn)return leg.automatic?"Your funds will return automatically.":"Return approved.";
       if(savedTake||progress?.pending&&progress.milestone)return progress?.stage;
       if(verifyingSecurity){
         if(failed)return "Securing this trade is paused.";
@@ -174,7 +174,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
           if(agreedReturn&&role==="buyer")return "Return pending.";
           const early=d.earlyCancellation;
           if(!early)return tradeProgressText.refund;
-          if(!early.makerTimeout&&leg&&!leg.observed)return tradeProgressText.return;
+          if(!early.makerTimeout&&leg&&!leg.observed&&!leg.swept)return tradeProgressText.return;
           return;
         }
         case "adjudicating":
@@ -185,8 +185,22 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
       }
     }
 
+    // The worker starts funding after review. Payouts move to execution
+    // when the signed approval is recorded. Passive waits have no steps.
+    function actionStep():ActionStep|undefined{
+      if(publishing)return {current:publicationSteps.get(milestone)??1,total:4};
+      if(!role&&!savedTake&&(local==="match"||progress?.pending&&progress.intent==="match"))
+        return {current:progress?.intent==="match"&&progress.funding?2:1,total:2};
+      if(role!=="seller")return;
+      if(local==="lock")
+        return {current:progress?.intent==="secure"&&progress.funding?2:1,total:2};
+      if(settling)return {current:2,total:2};
+      if(local==="release"||local==="refund")return {current:1,total:2};
+    }
     const message=nextAction();
-    const status=message?{message,working:!handedOff&&running,
+    const background=conversation&&!local&&(verifyingSecurity||progress?.intent==="secure"&&progress.pending);
+    const advancing=running&&!handedOff&&!background;
+    const status=message?{message,working:advancing,step:advancing?actionStep():undefined,
       label:verifyingSecurity?"Securing trade funds":checkingFunds?"Checking available funds":undefined}
       :undefined;
     const control=busy?undefined:
@@ -194,12 +208,12 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
       primary&&{action:primary.action,disabled:primary.disabled||
         (primary.action==="paid"||primary.action==="release")&&(!wallet.connected||!!offline)};
     return {
-      guide,status,control,paused,canChat,chatReadOnly,conversation,chatView,emptyChat:emptyChat(),chatHint:chatHint(),securing,reconcilePairing,
+      guide,status,control,paused,canChat,chatReadOnly,conversation,conflict,chatView,emptyChat:emptyChat(),chatHint:chatHint(),securing,reconcilePairing,
       buyerApproval:approvingPayment&&role==="buyer",
       release:primary?.action==="release"||trade.state==="releasing"&&role==="seller",
       myTurn:needsFunding||primary?.action==="paid"||primary?.action==="release",
     };
   }
   return {role,closed,working,progress,busy,actionError,savedTake,saleReserve,fundingReady,
-    agreedReturn,settling,publishing,publicationStep,stage:publishing?1:offerStage(trade),view};
+    agreedReturn,settling,publishing,stage:publishing?1:offerStage(trade),view};
 }

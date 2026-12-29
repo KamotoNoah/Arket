@@ -3,19 +3,23 @@
 import {TxType} from "@arkade-os/sdk";
 import {subscribeWallet,wallet} from "../web/src/wallet/client";
 import {payer,recipientInvoice} from "../web/src/wallet/lnurl-payer";
-import {FinancialPending,WalletStorageError} from "../web/src/wallet/types";
+import {FinancialPending,receivingFee,WalletStorageError,type LightningDetails} from "../web/src/wallet/types";
 import {market} from "./market";
+import {takeRecoveries} from "./market-view";
 import {waitForTrade} from "./trade-wait";
 import {history} from "./history";
 
 type Args=Record<string,string>;
 const state=wallet.snapshot;
+function incoming(receipt:LightningDetails["lightning"]){
+  return receipt?.invoice?{...receipt,fee:receivingFee(receipt)??null}:receipt;
+}
 function status(){
   const s=state();
   return {status:s.status,connected:s.connected,preparation:s.preparation,
     discoveryRequired:s.discoveryRequired,marketRecoveryRequired:s.marketRecoveryRequired,
     pendingOperations:s.financialRecovery?.unresolved,ordinaryCheckNeeded:s.ordinaryCheckNeeded,
-    standing:s.standing,backup:s.backupSync?.phase};
+    standing:s.standing,backup:s.backupSync?.phase,takeRecoveries:takeRecoveries(s)};
 }
 async function bitcoinDeposits(){
   const {deposits}=await wallet.bitcoinDeposits();
@@ -148,7 +152,7 @@ async function operation(op:string,a:Args):Promise<unknown>{
       if(!confirm)return {review:{requestSats:a.amount},bind:{}};
       const receipt=(await wallet.receiveLightning(a.amount)).state?.lightning;
       if(!receipt?.invoice)throw Error(receipt?.error??"Invoice unavailable.");
-      return receipt;
+      return incoming(receipt);
     }
     case "lightning.pay":{
       if(confirm){
@@ -169,12 +173,13 @@ async function operation(op:string,a:Args):Promise<unknown>{
       return {review:{recipient:quote.target,invoice:quote.invoice,amount:quote.amount,fundAmount:quote.fundAmount,fee:quote.fundAmount&&quote.amount?quote.fundAmount-quote.amount:undefined,validUntil:quote.validUntil},bind:{quote:quote.id}};
     }
     case "lightning.status":
-      if(!a.id)return {enabled:s.lightningEnabled,lightning:s.lightning,lightningSend:s.lightningSend};
+      if(!a.id)return {enabled:s.lightningEnabled,lightning:incoming(s.lightning),lightningSend:s.lightningSend};
       if(a.id.startsWith("lnurl:")){
         if(s.lightning?.id!==a.id)throw Error("This invoice was issued in another session. Check incoming Ark transfers in history.");
-        return {lightning:s.lightning};
+        return {lightning:incoming(s.lightning)};
       }
-      return (await wallet.lightningDetails(a.id)).lightningDetails;
+      const details=(await wallet.lightningDetails(a.id)).lightningDetails;
+      return details&&{...details,lightning:incoming(details.lightning)};
     case "bitcoin.pause":
       if(!confirm)return {review:{pause:"Automatic conversion of Bitcoin deposits"},bind:{}};
       return (await wallet.receiveBitcoin(false)).state?.receiving;

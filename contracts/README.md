@@ -1,14 +1,15 @@
 # Escrow policies
 
-Two Arkade programs define Taproot spending paths. A third defines local payout checks for the wallet and coordinator.
+Arket compiles its deposit, escrow, automatic funding and settlement policies with the Arkade compiler.
 
 | Source | Use |
 | --- | --- |
+| `OfflineSale.ark` | Optional seller funding at match from two specific publication outputs |
 | `Offer.ark` | The maker's publication deposit, including its fixed timeout |
 | `Escrow.ark` | The taker's contribution from funding and the maker's contribution after pairing |
 | `Release.ark` | The exact two-input sale payout, including release after renewal |
 
-Arket uses Arkade compiler 0.3.1 at build time. The application uses the native Ark libraries and generated path names. After editing a policy, run `npm run generate:contracts` and review both generated files. Builds and tests run `npm run check:contracts` to verify the output.
+Arket uses Arkade compiler 0.3.1 at build time. The application uses the native Ark libraries and generated path names. After editing a policy, run `npm run generate:contracts` and review the generated Go and TypeScript files. Builds and tests run `npm run check:contracts` to verify the output.
 
 The generator checks the compiler’s raw instructions for every named path, including key order, witness bindings and timelocks. It rejects extra leaves or instructions. For `Release.ark` it checks the exact transaction comparisons before emitting the native verifier. This policy runs locally before signing. Its implicit leaf is never installed in either Taproot tree.
 
@@ -24,7 +25,9 @@ Installing the implicit `settle` leaf would let the operator key satisfy that Bi
 
 ## From publication to payout
 
-Before pairing, the maker and arbitrator co-sign the publication deposit with the provider. Its timeout is fixed at the latest permitted match time plus the funding window. After that time the arbitrator and provider can spend it together. Arket checks whether the deposit returns to an unmatched maker or covers an admitted no-show claim. A separate sale reserve stays in the seller's wallet.
+[Automatic seller funding](../api/signing.md#automatic-seller-funding) adds one fill leaf to both the deposit and a spendable wallet output. The provider checks the program before signing. The arbiter and provider together could bypass it. Integration qualification runs the program in the Arkade emulator, using a separate test module to keep it out of application dependencies. Run `cd contracts/test && go test -mod=readonly -count=1 .`.
+
+Before pairing, the maker and arbitrator co-sign the publication deposit with the provider. Its timeout is fixed at the latest permitted match time plus the funding window. After that time the arbitrator and provider can spend it together. Arket checks whether the deposit returns to an unmatched maker or covers an admitted no-show claim. The seller can still spend the sale amount until funding, including when they approved automatic funding for that offer.
 
 Each trader funds one output. A seller taking an offer funds the deposit and sale together. A seller posting an offer combines the publication deposit and wallet inputs at pairing. A buyer funds only a deposit. The paired outputs have distinct outpoints and the same script. Independent returns before payment readiness still require the owner, arbitrator and provider.
 

@@ -40,6 +40,7 @@ test("overlapping admissions reuse one private key and a lost close reply recove
  assert.notEqual(competing.payload.blinded,pending.payload.blinded);
  await assert.rejects(first.complete(b,receipt(b,{count:1,signature:grant}),competing.payload));
  await first.recoverClosure(open(declarationA).key,winning,{count:1,signature:grant});
+ assert.equal((await first.checkpoint()).pass?.count,1);
  assert.equal((await first.projection()).count,1);
  const next=open(await first.admit(a,actor));
  assert.notEqual(next.key,open(declarationA).key);
@@ -115,9 +116,11 @@ test("a delayed zero-count receipt cannot clear a renewed offer's claim",async()
  let saved:StandingWindowState|undefined;
  const owner=standingWindowState({issuer:[],service:async()=>service,read:async()=>structuredClone(saved),write:async state=>{saved=structuredClone(state);}});
  const status={count:0,revision:"1",ready:true,closed:false};
+ await assert.rejects(owner.checkpoint(),/exact reputation state is missing/);
  const first=open(await owner.admit(a,actor));
  const oldClaim=(await owner.observe(a,actor,status,first.key))!;
  await owner.recoverClosure(first.key,await owner.checkpoint(),undefined);
+ assert.deepEqual(await owner.checkpoint(),{});
  const next=open(await owner.admit(a,actor));
  const current=(await owner.observe(a,actor,status,next.key))!;
  await assert.rejects(owner.complete(a,receipt(a),oldClaim.payload),/another claim/);

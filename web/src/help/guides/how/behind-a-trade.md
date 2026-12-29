@@ -2,6 +2,8 @@
 
 Once a trade is secure, two of three signatures can move the Bitcoin. The buyer and seller normally sign. Arket’s arbitrator can sign with either trader in a dispute or with the seller for a release the buyer already approved. The Ark provider also co-signs transfers on Ark.
 
+Tap the lock between the portraits to see the amounts and signing rules. Once your wallet checks both deposits, open **Ark outputs** to see the transaction references, earliest expiry and any renewals.
+
 ## What am I signing?
 
 Sofa Owl offers to sell 100,000 sats for $100 by bank transfer. Herb Rabbit wants to buy them. Before Rabbit accepts the offer, Arket asks for approval to lock a 5,000-sat deposit.

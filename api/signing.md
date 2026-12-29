@@ -401,17 +401,40 @@ checks the full return to the maker. A recoverable swept bond instead needs
 A buyer-maker’s signed `directFunding.autoPairBuyer` authorizes the same-value
 deposit move after unlock and verification of the winning take.
 
-For a new single-amount seller offer, optional `directFunding.autoPairSellerMaxSats`
-must equal the original principal as a decimal string. Both fiat bounds and
-both quoted sat bounds must coincide. The signed limit cannot accompany
-`autoPairBuyer` or `renewFrom`. Publication output 0 is the deposit. Output 1
-returns the limit to the seller's trade address. The wallet reserves that
-outpoint until use, retirement or `latestMatchAt + fundingWindow`.
+### Automatic seller funding
 
-Automatic signing verifies the original publication, maker, generation,
-fixed fiat amount, accepted rate and funding deadline. Only the maker's
-unlocked wallet may add output 1 to the deposit automatically. A principal
-above the limit, an ineligible reserve or dust change requires manual review.
+For a fixed sale the maker can add `offlineSale: {limitSats}` to the
+signed `funding` reservation and repeat it on `publish`. The limit is
+the smaller of the market maximum and 110% of the quoted sats, rounded
+down. Output 0 is the deposit. Output 1 holds the limit plus 330 sats
+to ensure spendable change. The owner can spend or exit output 1.
+
+Only `funding` carries the private `offlineGrant`. It contains the
+unsigned publication bytes, an owner-signed pending lookup on both
+ordinary leaves and a signed maker `pair_bond` consent at the draft
+revision. Its exact payload fields in order are `generation`, `locks`
+(the publication deposit), `limitSats` and `permit`. The permit is the
+owner's Schnorr signature over SHA256 of the scope digest and the two
+fill checkpoint txids in wire order. The scope is SHA256 of the UTF-8
+pipe-separated sequence `arket.offline-sale.v1`, network, coordinator,
+trade ID, generation, draft signature, latest match time plus the
+funding window, and limit. Decimal fields use their canonical strings.
+
+The winning match consumes the permission once. Arket checks the buyer
+deposit, rate, amount, unspent inputs and deadlines. The Ark operator
+checks the [spending program](../contracts/OfflineSale.ark). Both inputs
+require the arbiter and the tweaked operator. Together these signers
+could bypass the program. The transfer places only the deposit plus
+agreed price into the original two-of-three escrow, with all change
+to the signed maker address. Wallets reconstruct the operation in
+`offlineSale.operation` from that approval and the winning buyer key.
+An ineligible match leaves the maker to fund manually. No approval
+covers fiat confirmation, release or dispute.
+
+### Wallet-signed seller funding
+
+An existing signed `directFunding.autoPairSellerMaxSats` still binds the original
+publication reserve at output 1. It never permits selecting other wallet inputs.
 
 The seller-maker's `pair_bond` spend combines the publication deposit and
 wallet inputs. Output 0 holds the deposit plus principal. Any change goes
@@ -493,6 +516,46 @@ single retry after a definitive revision conflict. A lost reply requires receipt
 recovery for the original command. Changed outpoints require fresh review.
 
 ### Early cancellation and independent returns
+
+The taker signs two independent permissions in `match`, both scoped to the
+same exact `payout` back to their wallet.
+
+- `returnIfOutbid: true` lets the pending observation job return a funded
+  contribution after a different taker wins. The job checks the winner,
+  verifies the original unspent output and reserves the return under the
+  existing take lock. The wallet checks the resulting spend independently.
+- `returnIfCancelled: true` lets the coordinator commit the taker's return
+  alongside a maker's signed early cancellation. Pairing can change the
+  maker's output. The taker outpoint, amount and destination must still
+  match the signed take. A taker cancelling their own trade pays the usual
+  penalty and cannot use this permission.
+
+A new `match` can include `timeoutReturn: {id, signature}`. The signature covers
+a separate `cancel_early` command for the same deployment, taker and trade,
+using that ID and the listing revision plus one. The payload fields in order
+are `makerTimeout` (true), `generation`, `previousState` ("matched"), `locks`
+(original maker then taker, each in role, txid, vout, value, script order),
+and the exact take `payout` (signedArkTx, checkpointTxs, pendingProof).
+Only an offer with `offlineSale` may include a second `conflictSignature` in
+`timeoutReturn`. It covers the identical command at listing revision plus two.
+Both timeout signatures must verify before the coordinator can start
+automatic seller funding. Otherwise funding stays manual. The extra revision
+is eligible after a proven spend of the sale output with both deposits intact,
+or after independently observing the exact maker timeout spend.
+
+After the funding deadline an automatic sale may recover an existing
+registration but cannot start a new one. If no registration is found, the
+coordinator waits for the original publication timelock. It can then use
+the same signed penalty and destinations as an ordinary missed deadline,
+even after a provider outage. The old pairing and the penalty spend the
+same maker bond. A failed lookup, an empty response or a finalization reply
+alone cannot resolve this race. An observed pairing wins normally. An
+observed penalty displaces the pairing and permits the signed taker return.
+The signed match already retains the return transaction. The coordinator
+reconstructs and verifies both commands, requires the unpaired match at
+the signed cutoff and rechecks it under the trade lock. A committed automatic
+return belongs to the coordinator until independently observed. An older
+take without this approval or a swept contribution requires the wallet.
 
 `cancel_early` binds `generation`, `previousState: "matched"`, the original complete
 `locks` array and the exact `payout` PSBT bundle or timeout batch described above. The locked SQL transition requires

@@ -158,6 +158,42 @@ test("cold relay connections retain the complete bounded readback window",async 
   }finally{replicas.close();key.fill(0);}
 });
 
+for(const mode of ["progress","duplicate","hard stop","late first record"] as const)
+test("archive read deadline with "+mode,async t=>{
+  const key=generateSecretKey(),replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"],key);
+  const events=[base,{...base,entity:"second"}].map(record=>recoveryBundle(key,record).event);
+  t.after(()=>{replicas.close();key.fill(0);});
+  t.mock.timers.enable({apis:["setTimeout","Date"],now:0});
+  t.mock.method(performance,"now",()=>Date.now());
+  type Handlers={onevent:(event:Event)=>void;oneose:()=>void};
+  const readers:Handlers[]=[];
+  t.mock.method(replicas.pool,"ensureRelay",async()=>({
+    subscribe:(_filters:unknown,handlers:Handlers)=>{readers.push(handlers);return {close(){}};},
+  }));
+  const read=replicas.readHead(base.entity);
+  for(let i=0;i<20&&readers.length<2;i++)await Promise.resolve();
+  assert.equal(readers.length,2);
+  if(mode==="late first record"){
+    t.mock.timers.setTime(5100);
+    for(const reader of readers)reader.onevent(events[0]);
+  }else{
+    t.mock.timers.tick(4000);
+    for(const reader of readers)reader.onevent(events[0]);
+    t.mock.timers.tick(1000);
+    if(mode==="progress"){
+      t.mock.timers.tick(1000);
+      for(const reader of readers)reader.oneose();
+      assert.equal((await read)?.event.id,events[0].id);
+      return;
+    }
+    t.mock.timers.tick(3000);
+    for(const reader of readers)reader.onevent(events[mode==="duplicate"?0:1]);
+    t.mock.timers.tick(mode==="duplicate"?1000:2000);
+  }
+  for(const reader of readers)reader.oneose();
+  await assert.rejects(read,{issue:{kind:"unavailable",service:"127.0.0.1",reason:"read-timeout"}});
+});
+
 test("audit repair joins a pending checkpoint publication after a replica failure",async t=>{
   const a=await relayFixture(),b=await relayFixture(),key=generateSecretKey(),client=new RecoveryReplicas([a.url,b.url],key);
   const event=recoveryBundle(key,base).event;

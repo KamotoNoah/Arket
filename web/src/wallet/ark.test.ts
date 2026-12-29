@@ -11,6 +11,7 @@ import {
 } from "@arkade-os/sdk";
 import type {FinancialJournal,FinancialOperation} from "./financial";
 import {offchainFixture,fixtureStanding} from "../../test/offchain-fixture";
+import {startExitVerifier} from "../../test/owned-exit-fixture";
 import {labFixture} from "../dev/trade-scenes";
 import {details} from "../trade/model";
 
@@ -205,9 +206,10 @@ test("one Ark-only observation separates usable, swept and expired funds without
     getBoardingUtxos:async()=>{throw new Error("Bitcoin reader must stay blocked");},
     async getContractManager(){return {async getContractsWithVtxos(filter:unknown,pageSize:unknown,options:unknown){
       assert.equal(reads,0,"one public snapshot precedes both SDK projections");
-      assert.deepEqual(filter,{type:["default","delegate","executor"]});
+      assert.deepEqual(filter,{type:["default","delegate","executor","arkade"]});
       assert.equal(pageSize,undefined);assert.deepEqual(options,{unspentOnly:true,maxSyncAgeMs:30000,requireSynced:true});
-      balanceReads++;return [{vtxos:[ordinary,swept,expired,spent,smallChange,assetCoin]}];
+      balanceReads++;return [{contract:{type:"default"},vtxos:[ordinary,swept,expired,spent,smallChange,assetCoin]},
+        {contract:{type:"arkade",params:{},metadata:{genericallySpendable:true,signingDescriptor:"other"}},vtxos:[ordinary]}];
     }};},
     async getBalance(this:Wallet){
       await this.getBoardingUtxos();
@@ -477,11 +479,7 @@ test("SDK snapshot, reservations and exit recovery use the same ordinary output"
     const destination=(await OnchainWallet.create(owner,"mutinynet",arkOnly)).address;
     const material=await prepareSavedOwnedExit(wallet,{txid:root.id,vout:0,value:187495,script:hex(script.pkScript)},new Map(),{[root.id]:root.hex},destination);
     assert.equal(material.outpoint,`${root.id}:0`);
-    await import(new URL("../../public/wasm_exec.js",import.meta.url).href);
-    const runtime=globalThis as typeof globalThis & {Go:new()=>{importObject:WebAssembly.Imports;run(instance:WebAssembly.Instance):Promise<void>}};
-    const go=new runtime.Go();
-    const {readFile}=await import("node:fs/promises");
-    void go.run((await WebAssembly.instantiate(await readFile(new URL("../../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
+    await startExitVerifier();
     const {verifyExitGraph}=await import("./exit");
     await verifyExitGraph(material);
     // Root substitution cannot turn the saved owner sweep into another payout.
@@ -521,7 +519,7 @@ test("a reservation arriving during the pending write stops ordinary dispatch an
     intentRepository:provider.exclusions.share(new InMemoryBatchRegistrationRepository()),
     isTransactionBusy:()=>false,
     getContractManager:async()=>({
-      getContractsWithVtxos:async()=>[{vtxos:[point]}],
+      getContractsWithVtxos:async()=>[{contract:{type:"default"},vtxos:[point]}],
       annotateVtxos:async()=>assert.fail("no ordinary input is eligible"),
     }),
     finalizePendingTxs:async()=>assert.fail("an empty list would start unfiltered recovery"),

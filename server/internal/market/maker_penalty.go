@@ -11,6 +11,7 @@ import (
 	"arket/server/internal/wire"
 	"github.com/arkade-os/arkd/pkg/ark-lib/intent"
 	"github.com/arkade-os/arkd/pkg/ark-lib/offchain"
+	"github.com/btcsuite/btcd/btcutil/psbt"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/txscript"
 	btcwire "github.com/btcsuite/btcd/wire"
@@ -62,6 +63,30 @@ func authorizedPenalty(t wire.Trade, d TradeDetails) bool {
 		VerifyMatch(t.Id, d, d.Arbiter) == nil
 }
 
+// The ordinary timeout spend competes with the saved pairing for the same
+// maker bond. Only observing that spend can exclude the pairing and safely
+// allow the taker's independently signed return at the next revision.
+func (a *Authority) PrepareOfflineTimeout(ctx context.Context, t wire.Trade, d TradeDetails, now int64) (*MakerPenalty, error) {
+	if !d.OfflinePaired() || now < d.LatestMatchAt+d.DirectFunding.FundingWindow || d.EarlyCancellation != nil ||
+		d.PaymentReadyAt != 0 || d.Deadline != 0 || d.TimingProof != nil || d.Payout != nil {
+		return nil, errors.New("automatic sale is not awaiting a mature bond timeout")
+	}
+	claim, ok := offlineTimeout(t, d)
+	if !ok || claim.Command.ExpectedRevision != t.Revision {
+		return nil, errors.New("missing signed automatic sale timeout")
+	}
+	lock, err := PairingLock(t, d)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.VerifySavedPairing(t, d, lock); err != nil {
+		return nil, err
+	}
+	t.State, d.Outcome = "refunding", "early_refund"
+	d.EarlyCancellation = &EarlyCancellation{Consent: claim, MakerTimeout: true}
+	return a.PrepareMakerPenalty(ctx, t, d)
+}
+
 func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d TradeDetails) (*MakerPenalty, error) {
 	if d.Arbiter != a.PublicKey || t.State != "refunding" || d.Outcome != "early_refund" || d.EarlyCancellation == nil ||
 		!d.EarlyCancellation.MakerTimeout || d.MakerBondPaired || !authorizedPenalty(t, d) {
@@ -97,10 +122,17 @@ func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d Tra
 	return a.prepareTimedBond(ctx, t, d, outs)
 }
 
-func (a *Authority) PrepareExpiredReturn(ctx context.Context, t wire.Trade, d TradeDetails, now int64) (*MakerPenalty, error) {
+func (a *Authority) CheckExpiredReturn(t wire.Trade, d TradeDetails, now int64) error {
 	if d.Arbiter != a.PublicKey || t.State != "listed" && t.State != "paused" || !OfferExpired(d, now) || now < d.LatestMatchAt+d.DirectFunding.FundingWindow || t.Taker != nil || d.Taker != nil || d.MakerBondPaired || d.Outcome != "" || len(d.Locks) != 1 || len(d.Funding) != 0 ||
 		!authorizedMakerBond(t, d) {
-		return nil, errors.New("expired offer return differs from authorized deposit")
+		return errors.New("expired offer return differs from authorized deposit")
+	}
+	return nil
+}
+
+func (a *Authority) PrepareExpiredReturn(ctx context.Context, t wire.Trade, d TradeDetails, now int64) (*MakerPenalty, error) {
+	if err := a.CheckExpiredReturn(t, d, now); err != nil {
+		return nil, err
 	}
 	pk, err := AddressScript(d.Maker.Address, d.Operator)
 	if err != nil {
@@ -163,10 +195,6 @@ func (a *Authority) prepareTimedBond(ctx context.Context, t wire.Trade, d TradeD
 	if err != nil {
 		return nil, err
 	}
-	arkTx, err := tx.B64Encode()
-	if err != nil {
-		return nil, err
-	}
 	cp, err := cps[0].B64Encode()
 	if err != nil {
 		return nil, err
@@ -179,6 +207,19 @@ func (a *Authority) prepareTimedBond(ctx context.Context, t wire.Trade, d TradeD
 		query.Inputs[i].TaprootLeafScript = cps[0].Inputs[0].TaprootLeafScript
 	}
 	query.Inputs[1].Unknowns = cps[0].Inputs[0].Unknowns
+	if d.OfflineSale != nil {
+		policy, err := offlinePolicy(t, d)
+		if err != nil {
+			return nil, err
+		}
+		field := &psbt.Unknown{Key: offlineTweakKey, Value: offlineScriptHash(policy.program)}
+		tx.Inputs[0].Unknowns = append(tx.Inputs[0].Unknowns, field)
+		query.Inputs[1].Unknowns = append(query.Inputs[1].Unknowns, field)
+	}
+	arkTx, err := tx.B64Encode()
+	if err != nil {
+		return nil, err
+	}
 	encoded, err := query.B64Encode()
 	if err != nil {
 		return nil, err

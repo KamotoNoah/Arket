@@ -292,6 +292,9 @@ func checkTradePayout(trade wire.Trade, matchedTakeReturn bool, c wire.WriterCom
 	}) {
 		return store.ErrObservedPairing
 	}
+	if d.EarlyCancellation != nil && d.EarlyCancellation.Returns[c.Scope.Actor].Automatic {
+		return errors.New("the coordinator is executing the signed return")
+	}
 	if err := checkWriterCompletion(trade, d, c, completion, finalCheckpoints); err != nil {
 		return err
 	}

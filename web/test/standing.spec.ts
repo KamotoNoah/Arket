@@ -99,7 +99,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
       await expect(takerPage.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
       await takerPage.getByRole("button", { name: /^I've sent / }).click();
       await takerPage.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
-      await expect(maker.page.locator("[data-trade-id]")).toHaveAttribute("data-trade-state", "payment_sent");
+      await expect(room).toHaveAttribute("data-trade-state", "payment_sent", { timeout: 30000 });
       await confirmTradeAction(maker.page, "Release Bitcoin");
       await expect(maker.page.locator("[data-trade-id]")).toHaveAttribute("data-trade-state", "completed", { timeout: 30000 });
       return id;

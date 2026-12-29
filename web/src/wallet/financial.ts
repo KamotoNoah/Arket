@@ -1,5 +1,5 @@
 import {EscrowReservations} from "./escrow-reservations";
-import {checkSaleOutput,saleReserveUntil,reserveSpentBy} from "./sale-reserve";
+import {checkSaleOutput,saleApprovalUntil,reserveSpentBy} from "./sale-reserve";
 import {
   financialPSBT, psbtString,
   parseSubmit,
@@ -10,13 +10,13 @@ import {
   type Submit,
 } from "./psbt";
 import {
-  walletContractScript, walletContractKey,
   Transaction, combineTapscriptSigs,
   verifyTapscriptSignatures,
   P2A,
   Extension,
   deriveDescriptorLeafPubKey,
-  type OperatorProvider, type WalletContractType,
+  walletContractScript,
+  type OperatorProvider,
   type IndexerProvider,
 } from "@arkade-os/sdk";
 import { TradeValidationError, NETWORK, fromBase64, hex, toBase64, unhex, type Trade } from "../protocol";
@@ -37,14 +37,18 @@ import {checkPaymentFields,verifyTradePayment,type TradePayment,type TradeMember
 import {knownSigner} from "../deployment";
 import {escrowSigner,sameEscrowLocks} from "../trade/lifecycle";
 import {sha256} from "@noble/hashes/sha2.js";
+import {ownedLocator,type OwnedType} from "./sale-coin";
+import {offlineSaleContract} from "./offline-sale-contract";
 
 export type FundingApproval = {
   member:TradeMember;snapshot:Trade;standing:StandingWindowEnvelope;retryTag?:string;
+  // The offline grant is bound to this publication's two exact outputs.
+  automaticSale?:{limitSats:string};
 };
 export type EscrowFunding = FundingApproval & {
   destination:string;
   // One signer per script. The signed inputs and outputs supply all outpoints.
-  contracts:Record<string,{type:WalletContractType;descriptor:string;params:Record<string,string>}>;
+  contracts:Record<string,{type:OwnedType;descriptor:string;params:Record<string,string>}>;
   // Wallet.send may park its one change output below the dust limit.
   // The SDK recovers this OP_RETURN value. It has no exit package.
   subdust?:{vout:number;script:string;value:number};
@@ -151,7 +155,7 @@ function checkFundingFields(funding:EscrowFunding){
   if(!validStandingEnvelope(funding.standing))throw new Error("Financial funding requires the signed standing authorization.");
   if(!funding.contracts||typeof funding.contracts!=="object"||Array.isArray(funding.contracts)||
     funding.subdust!==undefined&&(!funding.subdust||typeof funding.subdust!=="object"||Array.isArray(funding.subdust))||
-    Object.keys(funding).some(key=>!["destination","contracts","subdust","snapshot","member","standing","retryTag"].includes(key)))
+    Object.keys(funding).some(key=>!["destination","contracts","subdust","snapshot","member","standing","retryTag","automaticSale"].includes(key)))
     throw new Error("Financial funding requires exact wallet contracts and change.");
 }
 
@@ -168,6 +172,13 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
     throw new TradeValidationError("Escrow funding output, trade or generation differs from the exact terms.");
   checkSaleOutput(funding,tx);
   const {contracts,subdust}=funding;
+  const sale=snapshot.state==="draft"&&details(snapshot).offlineSale;
+  if(sale){
+    const value=tx.getOutput(1),expected=hex(offlineSaleContract(snapshot,member).pkScript);
+    if(!value.script||hex(value.script)!==expected||contracts[expected]?.type!=="arkade"||
+      contracts[expected].descriptor!==member.descriptor)
+      throw new TradeValidationError("The automatic sale differs from the approved offer.");
+  }
   const scripts=new Set(inputs.map(input=>input.script));
   for(const script of scripts)if(!Object.hasOwn(contracts,script))
     throw new Error("Financial funding input locators differ from exact inputs.");
@@ -186,13 +197,14 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
     }
     if(out.amount===0n&&script===hex(P2A.script))continue;
     if(out.amount===0n&&script===retryScript&&!extensionSeen){extensionSeen=true;continue;}
-    if(!Object.hasOwn(contracts,script))throw new Error("Financial funding has an unbound output.");
+    if(!Object.hasOwn(contracts,script)||contracts[script].type==="arkade"&&(!sale||i!==1))
+      throw new Error("Financial funding has an unbound output.");
     scripts.add(script);
   }
   for(const [script,contract] of Object.entries(contracts)){
-    const derived=walletContractScript(contract);
+    const {sale:program,owner}=ownedLocator(contract),derived=program??walletContractScript(contract);
     if(!scripts.has(script)||!derived||hex(derived.pkScript)!==script||typeof contract.descriptor!=="string"||
-      hex(deriveDescriptorLeafPubKey(contract.descriptor))!==walletContractKey(contract))
+      hex(deriveDescriptorLeafPubKey(contract.descriptor))!==owner)
       throw new Error("Financial funding HD locators differ from exact wallet scripts.");
   }
   if(inputs.reduce((sum,input)=>sum+input.value,0n)!==Array.from({length:tx.outputsLength},(_,i)=>tx.getOutput(i).amount??0n).reduce((a,b)=>a+b,0n))
@@ -268,25 +280,25 @@ function pairingReceipt(parsed:ReturnType<typeof parseSubmit>,payment:TradePayme
   return {arkTxid:parsed.tx.id,finalArkTx:psbtString(ark),signedCheckpointTxs};
 }
 
-// After a lost submit reply a finalized pairing is no longer in Ark's pending
-// set. Import only operator signatures, onto the exact locally saved PSBTs.
-// In particular the indexer cannot supply replacement prevouts or leaves.
-async function indexedPairing(indexer:Pick<IndexerProvider,"getVirtualTxs">,parsed:ReturnType<typeof parseSubmit>,operator:string,current:()=>void):Promise<PendingTx>{
+// Ark can retain signed transactions after losing a reply or dropping a
+// finalized pairing from the pending set. Import only operator signatures
+// onto the saved PSBTs. The indexer cannot supply new prevouts or leaves.
+export async function indexedSubmission(indexer:Pick<IndexerProvider,"getVirtualTxs">,parsed:ReturnType<typeof parseSubmit>,operator:string,current:()=>void):Promise<PendingTx>{
   const originals=[parsed.tx,...parsed.inputs.map(input=>input.checkpoint)];
   const signed:string[]=[];
   for(let i=0;i<originals.length;i+=100){
     current();
     const batch=originals.slice(i,i+100);
     const {txs,page}=await indexer.getVirtualTxs(batch.map(tx=>tx.id),{pageIndex:0,pageSize:100});
-    if(txs.length!==batch.length||page&&page.current<page.total)
-      throw new ProviderConfirmationRequired("Waiting for Ark to confirm the paired deposit.");
+    current();
+    if(txs.length!==batch.length||page&&page.current<page.total)throw new ProviderConfirmationRequired();
     const replies=new Map(txs.map(financialPSBT).map(tx=>[tx.id,tx]));
     for(const original of batch){
       const remote=replies.get(original.id),tx=original.clone();
-      if(!remote)throw new TradeValidationError("Ark returned a different deposit transaction.");
+      if(!remote)throw new TradeValidationError("Ark returned a different transaction.");
       for(let j=0;j<tx.inputsLength;j++){
         const shares=remote.getInput(j).tapScriptSig?.filter(([key])=>hex(key.pubKey)===operator);
-        if(shares?.length!==1)throw new TradeValidationError("The paired deposit is missing the Ark signature.");
+        if(shares?.length!==1)throw new TradeValidationError("The transaction is missing the Ark signature.");
         tx.updateInput(j,{tapScriptSig:shares},true);
       }
       signed.push(psbtString(tx));
@@ -347,7 +359,7 @@ export async function localFinancialReservations(account:string,key:Uint8Array){
   const known=new Set(entities);
   const terminals=await localRecovery(account,entities.filter(entity=>/:(observed|sale-retired)$/.test(entity)));
   const completed=new Set<string>(),observedTrades=new Map<string,string>();
-  const held=new Set<string>(),spent=new Set<string>();
+  const sales=new Set<string>(),spent=new Set<string>();
   for(const saved of terminals){
     const record=decodeRecovery(key,saved.event,saved.parts);
     if(record.entity!==saved.entity||!terminalRecoveryRecord(record))throw new Error("Financial terminal receipt is invalid.");
@@ -355,13 +367,13 @@ export async function localFinancialReservations(account:string,key:Uint8Array){
     if(record.payload.stage==="sale-retired"){spent.add(id);continue;}
     if(known.has(`financial:${id}:superseded`)||known.has(`financial:${id}:admission-refused`))throw new Error("Financial approval has conflicting terminal receipts.");
     if(record.payload.stage==="observed"&&typeof record.payload.tradeID==="string")observedTrades.set(id,record.payload.tradeID);
-    if(typeof record.payload.saleUntil==="number"&&record.payload.saleUntil*1000>Date.now())held.add(id);
+    if(typeof record.payload.saleUntil==="number"&&record.payload.saleUntil*1000>Date.now())sales.add(id);
     if(typeof record.payload.spentSale==="string")spent.add(record.payload.spentSale);
     if(!known.has(`financial:${id}:submit`))
       throw new Error("Financial terminal receipt is missing its original operation.");
     completed.add(id);
   }
-  for(const id of held)if(!spent.has(id))completed.delete(id);
+  for(const id of sales)if(!spent.has(id))completed.delete(id);
   const records=await localRecovery(account,entities.filter(entity=>!completed.has(entity.split(":")[1])));
   const heads=new Map(records.map(saved=>[saved.entity,{...saved,record:decodeRecovery(key,saved.event,saved.parts)}]));
   // An observation may commit immediately before a crash, leaving no
@@ -467,7 +479,7 @@ function financialOperation(id: string, stages: Map<string, FinancialRecord>,ver
   }
   if (observed?.stage === "observed" && (!finalize || observed.arkTxid !== id))
     throw new Error("Financial observation has no exact finalization.");
-  const retired=stages.get("sale-retired"),saleUntil=saleReserveUntil(submit.funding);
+  const retired=stages.get("sale-retired"),saleUntil=submit.funding?.automaticSale?undefined:saleApprovalUntil(submit.funding);
   if(retired&&(retired.stage!=="sale-retired"||retired.arkTxid!==id||!saleUntil))
     throw new TradeValidationError("Sale reserve retirement needs its exact publication.");
   return {
@@ -744,7 +756,7 @@ export class FinancialJournal {
       const phase=await this.phase(id,"finalize");current();
       if(phase.value)return;
       const response=proof===undefined
-        ?await this.response(id,phase)??await indexedPairing(indexer,parsed,operator,current)
+        ?await this.response(id,phase)??await indexedSubmission(indexer,parsed,operator,current)
         :pairingReceipt(parsed,payment,operator,proof);
       current();
       if(!await finalizationObserved(indexer,submit.request,response,operator))throw new ProviderConfirmationRequired();
@@ -780,7 +792,7 @@ export class FinancialJournal {
   }
   private async recordObservation(id:string,submit:SubmitRecord,current:()=>void,done?:LoadedPhase){
     const trade=submit.payment;
-    const saleUntil=saleReserveUntil(submit.funding),spentSale=reserveSpentBy(submit);
+    const saleUntil=saleApprovalUntil(submit.funding),spentSale=reserveSpentBy(submit);
     await this.prepare(id, {stage:"observed",arkTxid:id,...trade&&!trade.takeFunding?{tradeID:trade.member.id}:{},
       ...(saleUntil?{saleUntil}:{}),...(spentSale?{spentSale}:{})},current,done);
     return true;
@@ -850,7 +862,9 @@ export class FinancialJournal {
 // caller supplies the actual guarded transport and input coverage checks. A
 // local receipt is never current authority; both pre-effect barriers remain.
 export function journaledOffchainProvider(
-  provider: Pick<OperatorProvider, "submitTx" | "finalizeTx">,
+  provider: Pick<OperatorProvider, "submitTx" | "finalizeTx"> & {
+    submitIndex?:{reader:Pick<IndexerProvider,"getVirtualTxs">;active:string};
+  },
   journal: FinancialJournal,
   authorize: (id: string, stage: "submit" | "finalize", submit: SubmitRecord) => Promise<void>,
   reconcile: (id: string) => Promise<PendingTx | undefined>,
@@ -903,8 +917,8 @@ export function journaledOffchainProvider(
           }
         }
         if (!response) {
-          // An interrupted submit gets one read of its signed response. Only
-          // resumption of an already saved attempt can consult the guarded executor.
+          // Prefer the original signed reply. Only resumption of an already
+          // saved attempt can consult the guarded executor.
           let pendingLookupFailed = false;
           try { response = await journal.measure(id,"submit pending recovery",()=>reconcile(id)); }
           catch(error) {
@@ -918,6 +932,21 @@ export function journaledOffchainProvider(
             } catch(error) {
               if(!(error instanceof ProviderConfirmationRequired))throw error;
             }
+          }
+          // Last resort for an ambiguous submit. Prove acceptance only, never
+          // completion. Finalization still needs fresh authority and observation.
+          if(!response && provider.submitIndex && authorityScope){
+            const {reader,active}=provider.submitIndex,operator=recordedOperator(saved,active);
+            const scope=authorityScope();
+            const current=()=>{if(authorityScope()!==scope)throw new ProviderConfirmationRequired();};
+            try{
+              response=await journal.measure(id,"submit index recovery",async()=>{
+                const receipt=await indexedSubmission(reader,parsed,operator,current);
+                verifySubmissionResponse(parsed,receipt,operator);
+                return receipt;
+              });
+            }catch{pendingLookupFailed=true;}
+            current();
           }
           if (!response) throw new ProviderConfirmationRequired(pendingLookupFailed
             ? "Confirmation is unavailable. The funds for this payment stay reserved."

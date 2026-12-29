@@ -2,12 +2,13 @@ import {RecoveryFailure} from "./types";
 import {ripemd160} from "@noble/hashes/legacy.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
-  isWalletContract,
   arkade, ArkadeContractHandler, contractHandlers, collectContracts, UnifiedHTLC,
   OnchainWallet, UnilateralExit, Transaction, EsploraProvider, serializeExitPackage, deserializeExitPackage,
   type Wallet, type NormalizedExtendedVirtualCoin, type OnchainProvider, type VirtualCoin, type Identity,
 } from "@arkade-os/sdk";
 import { hex, unhex } from "../protocol";
+import {isOwnedContract} from "./sale-coin";
+import {walletContractSigner} from "./contract-signing";
 import {CHAIN,NETWORK} from "../deployment";
 import { recoveryDigest, decodeRecovery, type RecoveryRecord } from "./recovery";
 import { recoveryRecord, queueRecovery,recoveryByOutput } from "./recovery-store";
@@ -289,13 +290,14 @@ export async function savedOwnedExit(account: string, key: Uint8Array, coin: Pic
 export async function prepareExitMaterial(wallet: Wallet, coin: NormalizedExtendedVirtualCoin, reader=wallet.onchainProvider,siblings?:Map<string,string[]>) {
   if (coin.assets?.length) throw new Error("Recovery of asset-bearing outputs is unsupported.");
   const [contract] = await collectContracts(wallet.contractRepository, { script: coin.script });
-  if (!contract || !isWalletContract(contract)) throw new Error("Recovery of trade contracts requires their complete exit authorization.");
+  if (!contract || !isOwnedContract(contract)) throw new Error("Recovery of trade contracts requires their complete exit authorization.");
   const view = exitWallet(wallet,reader);
   const onchain = await OnchainWallet.create(wallet.identity, CHAIN.sdk, view.onchainProvider);
   // Reuse the same signed closure as Lightning collection. The SDK's
   // full graph preparer omits ConditionWitness on old HTLC claim ancestors.
   const {transactions,roots}=await captureExitAncestors(wallet,coin,view.onchainProvider,siblings);
-  const value=await prepareSavedOwnedExit(wallet,coin,transactions,roots,onchain.address);
+  const owner=contract.type==="arkade"?{type:contract.type,params:contract.params,identity:await walletContractSigner(wallet,contract)} as const:undefined;
+  const value=await prepareSavedOwnedExit(wallet,coin,transactions,roots,onchain.address,owner);
   await verifyExitMaterial(value,undefined,reader); // Full graph verification precedes the first save/publication.
   return value;
 }
@@ -325,7 +327,7 @@ contractHandlers.register({
 // spend-status assertion: only the complete combined graph is verified/saved.
 export async function prepareSavedOwnedExit(wallet:Wallet,coin:Pick<VirtualCoin,"txid"|"vout"|"script"|"value">,
   transactions:Map<string,Transaction>,availableRoots:Record<string,string>,destination:string,
-  claim?:{identity:Identity;params:Record<string,string>;type?:"boarding"|"executor";feeRate?:number}):Promise<ExitMaterial> {
+  claim?:{identity:Identity;params:Record<string,string>;type?:"boarding"|"executor"|"arkade";feeRate?:number}):Promise<ExitMaterial> {
   const {roots,steps}=signedExitAncestors(coin.txid,coin.vout,transactions,availableRoots);
   const reader:OnchainProvider={...wallet.onchainProvider,getCoins:async()=>[]};
   const indexer={async getVtxos(){return {vtxos:[{...coin,createdAt:new Date(),isUnrolled:false,isSpent:false,

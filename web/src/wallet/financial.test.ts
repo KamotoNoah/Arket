@@ -8,7 +8,7 @@ import {timings} from "./timings";
 import { relayFixture } from "../../test/relay-fixture";
 import { earlyCancelFixture } from "../../test/early-cancel-fixture";
 import { sellerPairingFixture } from "../../test/seller-pairing-fixture";
-import { takeFundingFixture, preparedPayoutFixture, preparedRenewedReleaseFixture, renewalConsent, renewEscrowFixture, reportPaymentFixture, ruleFixture, tradeCryptoFixture } from "../../test/trade-fixture";
+import { takeFundingFixture, paidTradeFixture, preparedPayoutFixture, preparedRenewedReleaseFixture, renewalConsent, renewEscrowFixture, reportPaymentFixture, ruleFixture, tradeCryptoFixture } from "../../test/trade-fixture";
 import { checkpointTrade, details, earlyReturnTrade, payoutTemplate, releaseApproval, renewedReleaseDigest, settlementPlan } from "../trade/model";
 import { contributionRoles } from "../trade/terms";
 import { prepareBuyerApproval, preparePeerPayout, signDisputeRefresh, signPayout } from "./trade";
@@ -270,14 +270,16 @@ for (const delegated of [false,true]) test(`SDK trade funding commits two local 
   const f = await fixture({delegated,prepare:false});
   try {
     const authorized:string[]=[];
-    const provider = journaledOffchainProvider(f.sdk.transport, f.journal, async (id, stage) => {
+    const provider = journaledOffchainProvider({...f.sdk.transport,
+      get submitIndex():never{return assert.fail("A successful submission needs no index lookup.");},
+    }, f.journal, async (id, stage) => {
       const local = await recoveryRecord(f.account, `financial:${id}:${stage}`);
       assert.equal(local?.pending,1);
       assert.equal(local?.dispatch?.state,"prepared");
       assert.equal(local?.background,1);
       assert.equal(f.a.writes.length+f.b.writes.length,0);
       authorized.push(stage);
-    }, f.reconcile, f.observe);
+    }, f.reconcile, f.observe,undefined,()=>"writer");
     const id=await f.send(provider);
     assert.deepEqual(authorized,["submit","finalize"]);
     assert.equal(f.sdk.calls.pending, 0);
@@ -378,6 +380,91 @@ test("explicit recovery uses a durable saved submit reply when pending has disap
     await resumeFinancial(await journal.phase(f.id,"submit"),provider,hex(f.sdk.operatorKey),tx=>f.sdk.identity.sign(tx));
     assert.equal(recoveries,1);assert.equal(f.sdk.calls.submit.length,1);assert.equal(f.sdk.calls.finalize.length,1);
   } finally {await f.close();}
+});
+
+test("an interrupted escrow payout recovers in the approving call with checkpoint shares still withheld until finalize",async t=>{
+  const f=await paidTradeFixture();
+  t.after(()=>f.close());
+  const journal=new FinancialJournal(f.seller.accountID,f.seller.recovery);
+  const payout=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,f.early),request=withholdCheckpoints(payout);
+  const id=financialPSBT(payout.signedArkTx).id,operator=f.data.operator;
+  await journal.preparePayment(request,{member:f.sellerMember,snapshot:checkpointTrade(f.trade),
+    destination:"fixture",pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs});
+  const sign=async(tx:string)=>psbtString(await f.operator.sign(financialPSBT(tx)));
+  const txs=await Promise.all([request.signedArkTx,...request.checkpointTxs].map(sign));
+  const steps:string[]=[];
+  const provider=journaledOffchainProvider({
+    async submitTx(tx,cps){
+      assert.deepEqual({signedArkTx:tx,checkpointTxs:cps},request);
+      throw new ProviderConfirmationRequired();
+    },
+    submitIndex:{reader:{async getVirtualTxs(){steps.push("index");return {txs:txs.toReversed()};}},active:operator},
+    async finalizeTx(operation,cps){
+      assert.equal(operation,id);
+      for(const [i,cp] of cps.entries()){
+        const shares=financialPSBT(cp).getInput(0).tapScriptSig!;
+        assert.deepEqual(shares.filter(([key])=>hex(key.pubKey)!==operator),financialPSBT(payout.checkpointTxs[i]).getInput(0).tapScriptSig);
+      }
+    },
+  },journal,async(_id,stage)=>{steps.push(stage);},async()=>undefined,async()=>{steps.push("observe");return true;},undefined,()=>"writer");
+  await resumeFinancial(await journal.phase(id,"submit"),provider,operator,async()=>assert.fail("No new wallet signature required."));
+  assert.deepEqual(steps,["submit","index","finalize","observe"]);
+  assert.equal(journal.operations.get(id)?.status,"observed");
+});
+
+test("a lost submit with empty pending and no writer reply recovers only verified operator shares",async t=>{
+  const f=await fixture();
+  t.after(()=>f.close());
+  let accepted!:PendingTx,scope="writer:1",reads=0,signs=0;
+  const operator=hex(f.sdk.operatorKey);
+  const lost={...f.sdk.transport,async submitTx(tx:string,cps:string[]){
+    accepted=await f.sdk.transport.submitTx(tx,cps);
+    f.sdk.pending.clear();
+    throw new Error("fixture lost submit reply");
+  }};
+  await assert.rejects(f.submit(journaledOffchainProvider(lost,f.journal,async()=>{},f.reconcile,f.observe)),/lost submit/);
+  const journal=new FinancialJournal(f.account,f.key);
+  const txs=[...accepted.signedCheckpointTxs,accepted.finalArkTx];
+  const ids=[f.id,...f.sdk.built.checkpoints.map(tx=>tx.id)];
+  let reply=txs,changeScope=false,allowFinalize=false;
+  const reader={async getVirtualTxs(request:string[]){
+    reads++;
+    assert.deepEqual(request,ids);
+    if(changeScope)scope="writer:2";
+    return {txs:reply};
+  }};
+  const provider=journaledOffchainProvider({...f.sdk.transport,submitIndex:{reader,active:operator}},journal,
+    async(_id,stage)=>{if(stage==="finalize"&&!allowFinalize)throw new Error("fixture finalize blocked");},
+    f.reconcile,f.observe,{...f.sdk.transport,async submitTx(){throw new ProviderConfirmationRequired();}},()=>scope);
+  const resume=async()=>resumeFinancial(await journal.phase(f.id,"submit"),provider,operator,async tx=>{
+    signs++;
+    return f.sdk.identity.sign(tx,[0]);
+  });
+  const bad=financialPSBT(txs[0]);
+  const shares=bad.getInput(0).tapScriptSig!;
+  shares[0][1][0]^=1;
+  bad.updateInput(0,{tapScriptSig:undefined},true);
+  bad.updateInput(0,{tapScriptSig:shares},true);
+  for(reply of [[],[...f.sdk.request.checkpointTxs,accepted.finalArkTx],[psbtString(bad),accepted.finalArkTx],txs]){
+    changeScope=reply===txs;
+    await assert.rejects(resume(),ProviderConfirmationRequired);
+    assert.equal(await journal.response(f.id),undefined);
+    assert.equal(journal.operations.get(f.id)?.status,"uncertain");
+  }
+  assert.equal(signs,0);
+  changeScope=false;
+  await assert.rejects(resume(),/finalize blocked/);
+  assert.equal(f.sdk.calls.finalize.length,0);
+  assert.deepEqual(await journal.response(f.id),accepted);
+  assert.equal(journal.operations.get(f.id)?.status,"uncertain");
+  allowFinalize=true;
+  await resume();
+  assert.equal(reads,5);
+  assert.equal(signs,1);
+  assert.equal(f.sdk.calls.submit.length,1);
+  assert.equal(f.sdk.calls.finalize.length,1);
+  assert.equal(f.observations.count,1);
+  assert.equal(journal.operations.get(f.id)?.status,"observed");
 });
 
 for(const interrupted of [false,true]) test(`saved finalize bytes resume without re-signing after ${interrupted?"a lost acknowledgement":"an unsent restored checkpoint"}`,async()=>{

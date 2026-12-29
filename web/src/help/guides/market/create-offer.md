@@ -34,11 +34,13 @@ Use **Instructions for the taker** to specify the network, how to calculate the 
 
 ## Can my wallet fund a sale automatically?
 
-By default, you [fund the sale yourself](../start/first-trade.md#secure-the-trade) after a buyer accepts. To automate this step, turn on **Settings → Wallet settings → Fund sales automatically**. It applies to new fixed-amount sell offers from this wallet on this device. Existing offers keep their original terms.
+You can turn on **Automatic funding** when you lock the deposit for a fixed sale. It applies to that offer alone. Leave it off to [fund the sale yourself](../start/first-trade.md#secure-the-trade).
 
-Check the amount marked **Reserved for automatic funding** before you publish. Only the deposit goes into escrow at publication. The sale amount stays in your wallet, but you can’t spend it elsewhere while it’s reserved. Pausing keeps the reservation. Closing an unmatched offer frees the sats. Anyone who sees the transaction can link the two amounts.
+For a 100,000-sat quote, the limit is 110,000 sats or the market maximum, whichever is lower. You need the deposit plus that limit and 330 sats for change. Only your deposit locks now. The rest is spendable.
 
-On a match, your unlocked wallet checks the buyer’s deposit and the new price. If the sale needs more sats, would leave 1–329 sats in change, or can’t use the reserved funds, review funding in **Your trades**. Always check your bank before releasing Bitcoin.
+When a buyer accepts, Arket and the Ark operator can move the agreed amount into escrow while you’re offline. The operator checks the limit, deadline and destination. This relies on the two services acting independently. Together they could bypass those checks on the two offer outputs.
+
+If you spend the sale funds first or the new quote exceeds your limit, open **Your trades** to fund manually before the [deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds). The usual deposit penalty applies if the deadline is missed, including during an outage. You still check your bank and release the bitcoin yourself.
 
 ## How much time should I allow?
 

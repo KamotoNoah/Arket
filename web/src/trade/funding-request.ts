@@ -24,8 +24,7 @@ function coverage(required:bigint,available?:string){
   return {shortfall:difference>0n?difference:0n,covered:difference<=0n};
 }
 
-// Publication creates a sale reserve. Pairing may use that reserve even
-// though the wallet has already excluded it from available sats.
+// An existing reserved sale can use its previously excluded sats exactly once.
 export function fundingNeed(action:FundingRequest["action"]|undefined,amount:bigint,available?:string,reserve=0n){
   const required=action==="publish"?amount+reserve:action==="lock"?(amount>reserve?amount-reserve:0n):amount;
   return {required,...coverage(required,available)};
@@ -43,8 +42,12 @@ export function receiveProgress(request:FundingRequest,wallet:{
 
 export function fundingStep(request:FundingRequest,room:{
   action?:FundingRequest["action"];fiat?:string;method:string;
-  ready:boolean;waitingForRate:boolean;covered:boolean;
+  ready:boolean;waitingForRate:boolean;covered:boolean;checkingSale?:boolean;
 }){
+  // An automatic balance check temporarily hides the manual lock action.
+  // Keep a top-up open for this same match. A new revision, expired window
+  // or changed wallet still dismisses it before any manual review.
+  if(request.action==="lock"&&room.checkingSale&&!room.action)return "wait";
   if(request.action!==room.action)return "dismiss";
   if(request.action==="match"&&(!request.choice||request.choice.fiat!==room.fiat||request.choice.method!==room.method))return "dismiss";
   if(request.phase==="receiving")return "wait";

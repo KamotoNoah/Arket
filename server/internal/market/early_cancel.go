@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 
 	"arket/server/internal/wire"
 	btcwire "github.com/btcsuite/btcd/wire"
@@ -20,11 +21,90 @@ type EarlyCancellation struct {
 	MakerTimeout bool                    `json:"makerTimeout,omitempty"`
 }
 type EarlyReturn struct {
+	Swept       bool                    `json:"swept,omitempty"`
+	Automatic   bool                    `json:"automatic,omitempty"`
 	Batch       bool                    `json:"batch,omitempty"`
 	Consent     wire.SignedTradeCommand `json:"consent"`
 	Payout      Submission              `json:"payout"`
 	Preparation *PayoutPreparation      `json:"preparation,omitempty"`
 	Observed    string                  `json:"observed,omitempty"`
+}
+
+// TimeoutReturnApproval carries only the detached consent. The match already
+// retains the exact payout, and the two original contributions fix the inputs.
+type TimeoutReturnApproval = wire.TimeoutReturnApproval
+
+// Both consents bind the same payout. Retiring an approved pairing advances
+// the revision once, so that case needs its own detached signature.
+func timeoutConsents(t wire.Trade, d TradeDetails, original []Lock) (ordinary, retired wire.SignedTradeCommand) {
+	if d.TakerConsent == nil || t.Taker == nil || len(original) != 2 {
+		return
+	}
+	match := d.TakerConsent.Command
+	p, err := DecodeTradePayload(match.Payload)
+	if err != nil || p.TimeoutReturn == nil || p.Payout == nil || p.Generation != d.Generation ||
+		len(p.Locks) != 1 || p.Locks[0] != original[1] || match.Actor != *t.Taker || match.Action != "match" || match.TradeId != t.Id ||
+		!ValidateTradeCommand(match) || !Verify(match.Actor, d.TakerConsent.Signature, TradeCommandBytes(match)) {
+		return
+	}
+	// Field order is shared with prepareTakeContribution. Rebuild only the
+	// separately signed command, never reserialize the original match.
+	payload, err := json.Marshal(struct {
+		Timeout    bool        `json:"makerTimeout"`
+		Generation string      `json:"generation"`
+		Previous   string      `json:"previousState"`
+		Locks      []Lock      `json:"locks"`
+		Payout     *Submission `json:"payout"`
+	}{true, d.Generation, "matched", original, p.Payout})
+	if err != nil {
+		return
+	}
+	rev, _ := Decimal(match.ExpectedRevision)
+	c := match
+	c.Action, c.ExpectedRevision, c.CommandId, c.Payload = "cancel_early", strconv.FormatInt(rev+1, 10), p.TimeoutReturn.ID, string(payload)
+	ordinary = wire.SignedTradeCommand{Command: c, Signature: p.TimeoutReturn.Signature}
+	if t.MakerRole == "seller" && d.OfflineSale != nil && !d.MakerBondPaired {
+		c.ExpectedRevision = strconv.FormatInt(rev+2, 10)
+		retired = wire.SignedTradeCommand{Command: c, Signature: p.TimeoutReturn.ConflictSignature}
+	}
+	return ordinary, retired
+}
+
+func signedTimeout(s wire.SignedTradeCommand) bool {
+	c := s.Command
+	return ValidateTradeCommand(c) && Verify(c.Actor, s.Signature, TradeCommandBytes(c))
+}
+
+// Verify at match admission, before authorizing either seller input. The
+// match may still have the listing revision until the store commits it.
+func CanRecoverOfflineSale(t wire.Trade, d TradeDetails) bool {
+	_, ok := offlineTimeout(t, d)
+	return ok
+}
+
+func offlineTimeout(t wire.Trade, d TradeDetails) (wire.SignedTradeCommand, bool) {
+	ordinary, retired := timeoutConsents(t, d, d.Locks)
+	return ordinary, signedTimeout(ordinary) && signedTimeout(retired)
+}
+
+func timeoutCommand(t wire.Trade, d TradeDetails, original []Lock, revision string) (wire.SignedTradeCommand, bool) {
+	ordinary, retired := timeoutConsents(t, d, original)
+	if ordinary.Command.ExpectedRevision == revision && signedTimeout(ordinary) {
+		return ordinary, true
+	}
+	if retired.Command.ExpectedRevision == revision && !d.OfflinePaired() && d.PairingConsent == nil && signedTimeout(retired) {
+		return retired, true
+	}
+	return wire.SignedTradeCommand{}, false
+}
+
+// AutomaticTimeout only authorizes the original unpaired match. The store
+// checks the deadline and revision again under the same lock as pairing.
+func AutomaticTimeout(t wire.Trade, d TradeDetails, now int64) (wire.SignedTradeCommand, bool) {
+	if t.Taker == nil || !CanCloseMakerTimeout(t, d, *t.Taker, now) {
+		return wire.SignedTradeCommand{}, false
+	}
+	return timeoutCommand(t, d, d.Locks, t.Revision)
 }
 
 func LockOwner(t wire.Trade, role string) string {
@@ -150,6 +230,12 @@ func EarlyReturnApproved(t wire.Trade, d TradeDetails, s Submission) error {
 				return errors.New("cancellation was not before payment readiness")
 			}
 			original = p.Locks
+			if d.EarlyCancellation.Returns[c.Actor].Automatic {
+				approval, ok := timeoutCommand(t, d, original, c.ExpectedRevision)
+				if !ok || approval.Signature != signed.Signature || !p.MakerTimeout {
+					return errors.New("automatic return differs from the signed take")
+				}
+			}
 
 			expected := slices.DeleteFunc(slices.Clone(original), func(l Lock) bool { return LockOwner(t, l.Role) != d.Executor })
 			if !slices.Equal(expected, d.Locks) {
@@ -157,8 +243,22 @@ func EarlyReturnApproved(t wire.Trade, d TradeDetails, s Submission) error {
 			}
 			continue
 		}
-		if !slices.Equal(p.Locks, original) || Role(t, c.Actor) != d.Executor || c.Actor == d.EarlyCancellation.Consent.Command.Actor && c.Action != "cancel_early" || c.Actor != d.EarlyCancellation.Consent.Command.Actor && c.Action != "return_cancelled" {
+		if Role(t, c.Actor) != d.Executor {
 			return errors.New("wrong early return signer")
+		}
+		early := d.EarlyCancellation
+		if c.Action == "match" {
+			// Pairing may replace the maker's output. Only the taker's
+			// unchanged contribution was approved for this full return.
+			if !p.ReturnIfCancelled || early.MakerTimeout || early.Consent.Command.Actor != t.Maker ||
+				!early.Returns[c.Actor].Automatic || t.Taker == nil || c.Actor != *t.Taker ||
+				d.TakerConsent == nil || d.TakerConsent.Command != c || d.TakerConsent.Signature != signed.Signature ||
+				!slices.Equal(p.Locks, original[1:]) || p.Operation != original[1].Txid {
+				return errors.New("maker cancellation differs from the signed taker return")
+			}
+		} else if !slices.Equal(p.Locks, original) || c.Actor == early.Consent.Command.Actor && c.Action != "cancel_early" ||
+			c.Actor != early.Consent.Command.Actor && (c.Action != "return_cancelled" || early.Returns[c.Actor].Automatic) {
+			return errors.New("wrong early return authorization")
 		}
 		if len(p.Payout.CheckpointTxs) != len(s.CheckpointTxs) {
 			return errors.New("early return checkpoints differ")
@@ -184,7 +284,8 @@ func (a *Authority) ReturnEarly(ctx context.Context, t wire.Trade, d TradeDetail
 		return s, err
 	}
 	var required []string
-	if d.EarlyCancellation.MakerTimeout && d.ReleaseConsent.Command.Actor == d.EarlyCancellation.Consent.Command.Actor {
+	if d.EarlyCancellation.Returns[d.ReleaseConsent.Command.Actor].Automatic ||
+		d.EarlyCancellation.MakerTimeout && d.ReleaseConsent.Command.Actor == d.EarlyCancellation.Consent.Command.Actor {
 		required = []string{Person(t, d, d.Executor).Key}
 	}
 	if err := ValidatePayout(t, d, s, a.CheckpointScript, required...); err != nil {

@@ -67,7 +67,6 @@ import { PhraseGrid } from "../ui/PhraseGrid";
 import { HomeBalance, HomeMarket } from "./Home";
 type Rail = "ark" | "bitcoin" | "lightning";
 const exitOutputCount = (count: number) => `${count} ${count === 1 ? "output" : "outputs"}`;
-const enablingSaleFunding = "Enabling automatic funding…";
 const enablingService = "Enabling service…";
 const pausingService = "Pausing service…";
 const settingsLabels = {
@@ -221,8 +220,8 @@ export function WalletPanel({
   // display choices grant no approval until the fresh result arrives.
   const newLightning=state.lightningEnabled===true;
   const receiveInvoice=receiveInvoiceID && state.lightning?.id===receiveInvoiceID ? state.lightning : undefined;
-  // The provider binds the LNURL to these destinations. Reuse a confirmed
-  // registration across openings, never across unlocks or address rotation.
+  // Keep the code stable while open. The worker owns registration freshness
+  // across openings and verifies the binding again after an unlock.
   const canRegister=newLightning && !state.marketRecoveryRequired;
   const lnurl=canRegister && receiver && receiver.account===state.accountID && receiver.actor===state.sessionActor &&
     receiver.ark===state.address && receiver.bitcoin===state.receiving?.address ? receiver.url : undefined;
@@ -405,6 +404,7 @@ export function WalletPanel({
   function openReceive(){
     setReceiptID(undefined);
     resetReceiveInvoice();
+    setReceiver(undefined);
     setErrors(old=>({...old,receive:undefined,lnurl:undefined}));
     setReceiveRail("default");
     setConversionOpen(false);
@@ -628,18 +628,6 @@ export function WalletPanel({
           <TelegramSettings key={state.sessionActor}/>
         </Suspense>}
         {settingsTab==="wallet"&&<>
-        <Section title="Sell offers" help="Applies to new fixed-amount offers from this wallet on this device. Your wallet reserves the Bitcoin when you publish.">
-          <label className="checkbox-field">
-            <input type="checkbox" checked={pending.saleFunding?pending.saleFunding===enablingSaleFunding:!!state.automaticSaleFunding} disabled={!!pending.saleFunding}
-              aria-describedby="sale-funding-help" onChange={event=>{
-                const enabled=event.target.checked;
-                void run("saleFunding",enabled?enablingSaleFunding:"Disabling automatic funding…",()=>wallet.setAutomaticSaleFunding(enabled));
-              }}/>
-            Fund sales automatically
-          </label>
-          {feedback("saleFunding")}
-          <p id="sale-funding-help" className="caption">When a buyer accepts, your unlocked wallet can move the reserved Bitcoin into escrow. You still check payment and release it yourself.</p>
-        </Section>
         {import.meta.env.MODE==="native"&&installed&&<InstalledSettings/>}
         {import.meta.env.MODE!=="native"&&<WebInstall/>}
         <Section title="Wallet maintenance"
@@ -1062,7 +1050,7 @@ export function WalletPanel({
               : receiveRail === "bitcoin"
                 ? "Incoming Bitcoin converts into Ark funds you can spend. Automatic conversion only accepts a zero fee. Keep this wallet open until the funds are available."
                 : newLightning
-                  ? "Share this code and the sender chooses the amount."
+                  ? lightningAmount ? "Create an invoice to check the receiving fee." : "The sender chooses the amount. Set an amount to check the receiving fee."
                   : "New Lightning invoices are unavailable with this wallet’s provider. Find past invoices in Activity."}
           </p>}
           {receiveRail==="default" && !invoicePaid && state.address && pending.receive!=="Preparing your QR code…" && <>

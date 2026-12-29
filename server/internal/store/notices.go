@@ -33,6 +33,7 @@ func (s *Store) Notices(ctx context.Context, sessionHash, observer string, after
 // Keep locked-session polling and browser push on the same private event policy.
 const noticeWorthy = `role IS NOT NULL AND CASE
 	WHEN action='match' THEN source='peer' AND state='matched' AND latest_revision
+	WHEN action='fund_manually' THEN source='platform' AND role='seller' AND state='matched' AND latest_revision
 	WHEN action='chat' THEN source='peer' AND state IN ('matched','funded','payment_sent','cancelling')
 	WHEN action='payout' THEN state='funded' AND ((role='buyer' AND source='you') OR (role='seller' AND source='peer'))
 	WHEN action='paid' THEN source='peer' AND role='seller' AND state='payment_sent'
@@ -42,6 +43,7 @@ const noticeWorthy = `role IS NOT NULL AND CASE
 	WHEN action='dispute' THEN source='peer' AND state='disputed'
 	WHEN action IN ('case_reply','open_bitcoin','ruling') THEN source='platform' AND state='disputed'
 	WHEN action='escrow_follow_up' THEN source='platform'
+	WHEN action IN ('contribution_returned','return_follow_up') THEN source='platform' AND state='refunding'
 	WHEN action='review' THEN source='platform' AND state IN ('disputed','refunded','withdrawn')
 	WHEN action='publish' THEN state='paused'
 	WHEN action='withdraw' THEN state='paused' OR (source='platform' AND state='withdrawn')

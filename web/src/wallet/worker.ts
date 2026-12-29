@@ -2,6 +2,7 @@ import {nativeTor} from "../tor-capability";
 import {lockedNotices} from "./locked-notices";
 import {CHAIN,DEPLOYMENT,knownSigner} from "../deployment";
 import {rulingUsesBitcoin, sameSignedRuling, details, binding, fundingTarget, roleOf, type TradeDetails, type TradeMember} from "../trade/model";
+import {escrowBacking} from "./escrow-backing";
 import {ServiceError,coordinator as rawCoordinator,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
 import {collectContracts,OnchainWallet,SingleKey,EsploraProvider,isVtxoExpiringSoon} from "@arkade-os/sdk";
 /// <reference lib="webworker" />
@@ -24,7 +25,7 @@ import {
 } from "./keys";
 import {installVault, loadVault, walletLockName, walletLockWaitMs, decryptPhrase, encryptPhrase, openReload, sealReload, exportDeviceVaultKey, openDeviceVault, vaultDeviceBinding, type VaultEnvelope } from "./vault";
 import {paymentInstructions} from "./payment-instructions";
-import { loadWalletSettings, saveWalletFlag,deviceScope,offerPresets,automaticSaleFunding,tradeUpdateRead,cachedTrades,cachedActivity,walletSnapshotWriter } from "./storage";
+import { loadWalletSettings, saveWalletFlag,deviceScope,offerPresets,tradeUpdateRead,cachedTrades,cachedActivity,walletSnapshotWriter } from "./storage";
 import { recoveryDigest, type RecoveryReplicas, validateReplicas, decodeRecovery } from "./recovery";
 import { RecoveryLocations } from "./recovery-locations";
 import { exitDuration } from "./exit-timing";
@@ -46,7 +47,7 @@ import {
   all as allMarket,
   pendingCommands,
 } from "../trade/storage";
-import { connectArk, arkOnlyHistory, localArkSnapshot, configureWalletNetwork, readOfferPolicy, useCachedWalletNetwork, sdkContracts, sdkWalletRepository, sdkIntents, sdkPending, observeArkFinalization, onchainAddress, walletNetwork } from "./ark";
+import { connectArk, arkOnlyHistory, localArkSnapshot, configureWalletNetwork, readOfferPolicy, useCachedWalletNetwork, sdkContracts, sdkWalletRepository, sdkIntents, sdkPending, observeArkFinalization, onchainAddress, restoreSaleCoins, walletNetwork } from "./ark";
 import { standingOwner, type StandingOwner } from "./standing-store";
 import {assertSdkOutpointsUnlocked} from "./input-exclusions";
 import {
@@ -319,6 +320,14 @@ function trades(){
   if(trading)return trading;
   const owner=keys,active=connection,journal=recovery.journal,writerOwner=writer!;
   const current=()=>keys===owner&&connection===active&&recovery?.outbox===outbox&&writer===writerOwner;
+  const checkBacking=escrowBacking(active.wallet,active.escrowOutspends,current,(id,key,conflict)=>{
+    if(conflict?state.escrowConflicts?.[id]===key:!state.escrowConflicts?.[id])return;
+    const escrowConflicts={...state.escrowConflicts};
+    if(conflict)escrowConflicts[id]=key;
+    else delete escrowConflicts[id];
+    state={...state,escrowConflicts};
+    self.postMessage({state});
+  });
   const standing=standingFor();
   const publishStanding=async()=>{
     if(!current())return;
@@ -369,6 +378,7 @@ function trades(){
       // session's own in-flight map. Its result updates the self-view and
       // the local pass record; it can never change a financial effect.
       const d=details(trade);
+      if(roleOf(trade,member.actor)==="buyer")void checkBacking(trade,d);
       observeTrade(trade,d);
       const ownReturn=d.earlyCancellation?.returns[member.actor]?.observed;
       const targets=closedTrade(trade,undefined,d)||ownReturn?[]:d.locks.filter(lock=>binding(trade,lock.role,d).owner===roleOf(trade,member.actor))
@@ -475,12 +485,10 @@ async function adopt(phrase: string) {
     // Local authenticated records establish exclusions before ordinary dispatch.
     // Remote recovery remains an explicit marketplace/retained-operation action.
     instructions=paymentInstructions(next,changed);
-    const [recovered, settings, reservations, autoFundSales] = await Promise.all([
+    const [recovered, settings, reservations] = await Promise.all([
       localFinancialReservations(next.accountID, next.recovery),
       loadWalletSettings(),
       EscrowReservations.open(next.accountID,next.recovery),
-      // An unreadable preference leaves new offers manual without blocking unlock.
-      automaticSaleFunding(next,undefined,changed).catch(()=>false),
       // A damaged optional note must never prevent access to funds.
       instructions.open().catch(()=>{}),
     ]);
@@ -507,7 +515,6 @@ async function adopt(phrase: string) {
       recoveryLocations: settings.recoveryLocations,
       receivingEnabled: settings.receivingEnabled,
       delegationEnabled: settings.delegationEnabled,
-      automaticSaleFunding: autoFundSales,
       discoveryRequired: settings.discoveryRequired,
       marketRecoveryRequired: settings.marketRecoveryRequired,
       ...(saved?{totalSats:saved.totalSats,availableSats:saved.availableSats,reservedSats:saved.reservedSats,
@@ -631,6 +638,7 @@ async function auditArchive(owner: WalletKeys, locations: RecoveryLocations, req
         current();
         await writeMember(member);
       }
+      if(connection)await restoreSaleCoins(connection.wallet,operations,current);
       // Observations can advance during a relay read. Leave settled heads
       // alone and compare every changed head with the original local ID.
       const snapshot = new Map(local.map(row=>[row.entity,row]));
@@ -759,6 +767,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
   if(keys!==owner||writer!==coordinator){await active.close();throw new Error("Wallet session changed.");}
   sessionWallet=active;
   try {
+    if(recovery)await restoreSaleCoins(active.wallet,recovery.journal.operations.values(),guard);
     const ordinaryCheckNeeded=await active.ordinaryPending();guard();
     const maintenancePending=await active.maintenancePending();guard();
     if(maintenancePending){
@@ -981,7 +990,7 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
     if(command.method==="escrowRenewal")return trades().sponsoredRenewal(command.trade,command.reviewID);
     if(command.method==="tradeEvidence")return {trade:await trades().evidence(command.trade,command.statement,command.chatDisclosure)};
     if(command.method==="tradeChat")return command.text===undefined
-      ? {messages:await trades().chat(command.trade,false,command.after,command.admissionOnly)}
+      ? await trades().chat(command.trade,false,command.after,command.admissionOnly)
       : {chatSaved:await trades().sendChat(command.trade,command.text)};
     if(offerAvailability(command.action))throw new Error("Use the offer availability command owner.");
     const trade=await trades().action(command);
@@ -1105,14 +1114,6 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
   if(command.method==="receiveLightning"){
     const lightningInvoiceID=await receiving!.receive(command);
     return command.reusable ? {state,receiverLnurl:lightningInvoiceID} : {state,lightningInvoiceID};
-  }
-  if(command.method==="automaticSaleFunding"){
-    const owner=keys,session=state.sessionActor;
-    const current=()=>requireUnlockedSession(owner,session);
-    const enabled=await automaticSaleFunding(owner,command.enabled,current);
-    current();
-    state={...state,automaticSaleFunding:enabled};
-    return {state};
   }
   if(command.method==="delegation"){
     const owner=keys;
@@ -1364,6 +1365,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       },
       async operation=>{
         guard();
+        await restoreSaleCoins(connection!.wallet,[operation],guard);
         journal.operations.set(operation.id,operation);
         // Import exact exclusions now. The existing observation owner checks
         // historical completion independently after reservation admission.

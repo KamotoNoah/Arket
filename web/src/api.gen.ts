@@ -459,7 +459,7 @@ export interface components {
             /** @description Time of the latest committed trade transition */
             event_at?: string;
             event_seq?: components["schemas"]["Decimal"];
-            /** @description Exact public funded-trade terms and signed payout, including prior ruling authority when renewed; never plaintext chat or wallet recovery material */
+            /** @description Exact JSON trade terms and applicable signed proofs, including prior ruling authority after renewal. Optional offlineSale uses OfflineSale. Excludes the private OfflineGrant, plaintext chat and wallet backups. */
             details?: string;
             listing_display?: components["schemas"]["ListingDisplay"];
             recipient_recovery?: components["schemas"]["RecipientRecovery"];
@@ -478,6 +478,7 @@ export interface components {
             expected_revision: components["schemas"]["Decimal"];
             /** @enum {string} */
             action: "draft" | "discard" | "publish" | "pause" | "resume" | "match" | "pair_bond" | "funding" | "payout" | "replace_payout" | "paid" | "release" | "withdraw" | "cancel_early" | "return_cancelled" | "cancel" | "decline" | "retract" | "refund" | "prepared" | "complete" | "chat" | "dispute" | "renew_escrow" | "evidence" | "accept_ruling" | "bitcoin" | "handoff_bitcoin" | "review" | "ruling" | "standing" | "admin";
+            /** @description Exact signed JSON bytes. The funding and publish actions may include offlineSale. Only the original funding reservation carries offlineGrant. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments. */
             payload: string;
             network: components["schemas"]["DeploymentNetwork"];
             coordinator: string;
@@ -487,6 +488,34 @@ export interface components {
             signature: string;
             recovery?: components["schemas"]["CoordinatorRecovery"];
             take_observation?: components["schemas"]["TakeObservation"];
+        };
+        /** @description Optional fixed seller offer. The amount remains spendable before matching. The coordinator adds operation only when the approved sale is used. */
+        OfflineSale: {
+            limitSats: components["schemas"]["Decimal"];
+            operation?: string;
+        };
+        /** @description Private part of the funding reservation. Never included in public offers. */
+        OfflineGrant: {
+            consent: components["schemas"]["SignedTradeCommand"];
+            /** @description Signed lookup proof for the two original outputs. */
+            pendingProof: string;
+            /**
+             * Format: byte
+             * @description Base64 unsigned publication transaction.
+             */
+            publication: string;
+        };
+        /** @description Optional signed fields in match. All refer to the exact taker return already included in the command. */
+        TakeReturnPermissions: {
+            returnIfOutbid?: boolean;
+            returnIfCancelled?: boolean;
+            timeoutReturn?: components["schemas"]["TimeoutReturnApproval"];
+        };
+        TimeoutReturnApproval: {
+            id: string;
+            signature: string;
+            /** @description Same taker timeout at listing revision plus two, only after a verified automatic sale input conflict. */
+            conflictSignature?: string;
         };
         /** @description Signed terms required on every new draft and funded take. */
         DirectFundingTerms: {
@@ -590,6 +619,7 @@ export interface components {
         TradeUpdate: {
             seq: components["schemas"]["Decimal"];
             trade_id: string;
+            /** @description Includes platform events. fund_manually asks the seller to fund before the original deadline. contribution_returned reports the taker's observed return. return_follow_up signals that the wallet must check recovery. */
             action: string;
             state: string;
             occurred_at: string;

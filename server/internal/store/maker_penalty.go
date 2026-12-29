@@ -9,6 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// A platform withdrawal to paused means a confirmed sweep needs the maker's
+// batch signature. Key it to this exact revision so an ordinary pause or a
+// later offer generation remains eligible. The event and state commit together.
+const pendingExpiredOffer = `state IN ('listed','paused') AND taker IS NULL
+	AND (state='listed' OR NOT EXISTS (
+		SELECT 1 FROM arket_v1.events e WHERE e.trade_id=trades.id AND e.revision=trades.revision
+			AND e.kind='trade_changed' AND e.action='withdraw' AND e.state='paused' AND e.command_id IS NULL))`
+
 func (s *Store) DueMakerPenalties(ctx context.Context, after string, now int64) ([]string, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT id FROM arket_v1.trades WHERE id>$1 AND (
 		(state='refunding' AND (details::jsonb#>>'{earlyCancellation,penalty,at}')::bigint <= $2
@@ -17,7 +25,7 @@ func (s *Store) DueMakerPenalties(ctx context.Context, after string, now int64) 
 		OR (state='withdrawing' AND (details::jsonb#>>'{expiryReturn,at}')::bigint <= $2
 			AND coalesce((details::jsonb#>>'{expiryReturn,timelockRetryAt}')::bigint,0) <= $2)
 		OR (state='draft' AND details::jsonb->'rollover' IS NOT NULL)
-		OR (state IN ('listed','paused') AND taker IS NULL AND (details::jsonb->>'publicUntil')::bigint BETWEEN 1 AND $2
+		OR (`+pendingExpiredOffer+` AND (details::jsonb->>'publicUntil')::bigint BETWEEN 1 AND $2
 			AND (details::jsonb->>'latestMatchAt')::bigint+(details::jsonb#>>'{directFunding,fundingWindow}')::bigint <= $2)
 	) ORDER BY id LIMIT $3`, after, now, EscrowMonitorPageSize)
 	if err != nil {
@@ -158,22 +166,31 @@ func (s *Store) ReserveExpiredReturn(ctx context.Context, t wire.Trade, d market
 	d.ExpiryReturn = p
 	d.Outcome = "withdrawal"
 	market.PutDetails(&t, d)
+	return s.advanceExpiredOffer(ctx, t, d.Arbiter, "withdrawing")
+}
+
+func (s *Store) PauseSweptOffer(ctx context.Context, t wire.Trade, d market.TradeDetails) error {
+	_, err := s.advanceExpiredOffer(ctx, t, d.Arbiter, "paused")
+	return err
+}
+
+func (s *Store) advanceExpiredOffer(ctx context.Context, t wire.Trade, arbiter string, state wire.TradeState) (bool, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
 	previous := t.State
-	err = tx.QueryRow(ctx, `UPDATE arket_v1.trades SET state='withdrawing',details=$3,revision=revision+1
-		WHERE id=$1 AND revision=$2 AND state IN ('listed','paused') AND taker IS NULL
-		RETURNING revision::text,state,maker,taker`, t.Id, t.Revision, t.Details).Scan(&t.Revision, &t.State, &t.Maker, &t.Taker)
+	err = tx.QueryRow(ctx, `UPDATE arket_v1.trades SET state=$4,details=$3,revision=revision+1
+		WHERE id=$1 AND revision=$2 AND `+pendingExpiredOffer+`
+		RETURNING revision::text,state,maker,taker`, t.Id, t.Revision, t.Details, state).Scan(&t.Revision, &t.State, &t.Maker, &t.Taker)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if err = recordTradeChange(ctx, tx, previous, &t, changeOrigin{actor: d.Arbiter, action: "withdraw"}); err != nil {
+	if err = recordTradeChange(ctx, tx, previous, &t, changeOrigin{actor: arbiter, action: "withdraw"}); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)

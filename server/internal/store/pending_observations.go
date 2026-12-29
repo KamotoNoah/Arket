@@ -76,6 +76,7 @@ func (s *Store) WakePendingObservation(ctx context.Context, operation string) (b
 type PendingObservation struct {
 	Signed                wire.SignedTradeCommand
 	Generation, Operation string
+	OtherWinner           bool
 }
 
 // ObservePending claims one due record without holding a connection across
@@ -84,19 +85,25 @@ func (s *Store) ObservePending(ctx context.Context, authority string, check func
 	var actor, id, trade, revision, operation, account, recoveryID string
 	var raw, archive []byte
 	var obsolete bool
+	var job PendingObservation
 	err := s.Pool.QueryRow(ctx, `WITH candidate AS (
  SELECT actor,command_id FROM arket_v1.pending_observations WHERE due<=now()
  ORDER BY due,actor,command_id LIMIT 1 FOR UPDATE SKIP LOCKED
  ), job AS (
  UPDATE arket_v1.pending_observations p SET due=now()+interval '4 seconds' FROM candidate c
  WHERE (p.actor,p.command_id)=(c.actor,c.command_id) RETURNING p.*,coalesce(p.signed->'command'->>'action','') AS action
+ ), decision AS (
+ SELECT j.*,t.revision AS current_revision,t.state,
+ coalesce(j.action='match' AND t.taker<>j.actor,false) AS other_winner
+ FROM job j LEFT JOIN arket_v1.trades t ON t.id=j.trade_id
  )
  SELECT j.actor,j.command_id,j.trade_id,j.revision::text,j.operation,j.account,j.recovery_id,j.signed,
- CASE WHEN j.action IN ('match','publish') AND t.revision=j.revision AND j.expires_at>now() THEN r.result END,
- (j.expires_at<=now() OR t.revision IS DISTINCT FROM j.revision OR r.command_id IS NULL OR
-  (j.action='match' AND t.state<>'listed') OR (j.action='publish' AND t.state<>'draft'))
- FROM job j LEFT JOIN arket_v1.commands r ON r.actor=j.account AND r.command_id=j.recovery_id AND r.status=202
- LEFT JOIN arket_v1.trades t ON t.id=j.trade_id`).Scan(&actor, &id, &trade, &revision, &operation, &account, &recoveryID, &raw, &archive, &obsolete)
+ CASE WHEN j.action IN ('match','publish') AND (j.current_revision=j.revision OR j.other_winner) AND j.expires_at>now() THEN r.result END,
+ (j.expires_at<=now() OR r.command_id IS NULL OR NOT j.other_winner AND
+  (j.current_revision IS DISTINCT FROM j.revision OR (j.action='match' AND j.state<>'listed') OR (j.action='publish' AND j.state<>'draft'))),
+ j.other_winner
+ FROM decision j LEFT JOIN arket_v1.commands r ON r.actor=j.account AND r.command_id=j.recovery_id AND r.status=202`).Scan(
+		&actor, &id, &trade, &revision, &operation, &account, &recoveryID, &raw, &archive, &obsolete, &job.OtherWinner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -104,13 +111,18 @@ func (s *Store) ObservePending(ctx context.Context, authority string, check func
 		return false, err
 	}
 	discard := func(reason error) (bool, error) {
-		_, err := s.Pool.Exec(ctx, `DELETE FROM arket_v1.pending_observations WHERE actor=$1 AND command_id=$2 AND operation=$3`, actor, id, operation)
+		// A stale match observer may finish after another taker wins and
+		// a second observer starts the return. Only that return can retire
+		// an extended row, and only after a successful terminal check.
+		_, err := s.Pool.Exec(ctx, `DELETE FROM arket_v1.pending_observations p WHERE actor=$1 AND command_id=$2 AND operation=$3
+			AND (expires_at<>'infinity' OR $4)
+			AND ($5 OR NOT EXISTS (SELECT 1 FROM arket_v1.trades t WHERE t.id=p.trade_id AND t.taker<>p.actor))`,
+			actor, id, operation, job.OtherWinner && reason == nil && !obsolete, job.OtherWinner || job.Signed.Command.Action != "match")
 		return true, errors.Join(reason, err)
 	}
 	if obsolete {
 		return discard(nil)
 	}
-	var job PendingObservation
 	if err := json.Unmarshal(raw, &job.Signed); err != nil {
 		return discard(err)
 	}
@@ -143,8 +155,8 @@ func (s *Store) ObservePending(ctx context.Context, authority string, check func
 	default:
 		return discard(errors.New("unsupported stored observation"))
 	}
-	obsolete, err = check(job)
-	if obsolete {
+	done, err := check(job)
+	if done {
 		return discard(err)
 	}
 	return true, err

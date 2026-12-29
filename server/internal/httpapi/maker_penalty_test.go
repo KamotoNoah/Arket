@@ -27,6 +27,49 @@ func TestMakerTimelockRetryIsBounded(t *testing.T) {
 	}
 }
 
+func checkExpiredOfferDue(t *testing.T, api *API, trade wire.Trade, want bool) {
+	t.Helper()
+	due, err := api.Store.DueMakerPenalties(t.Context(), "", api.now())
+	if err != nil || slices.Contains(due, trade.Id) != want {
+		t.Fatalf("expected automatic return due=%t, got %v: %v", want, due, err)
+	}
+}
+
+func TestExpiredOfferSweepRequiresOneMakerFollowUp(t *testing.T) {
+	api, maker, _, listed, _, reader := listedOffer(t, "seller")
+	ctx := t.Context()
+	var paused wire.Receipt
+	maker.call(t, "command", tradeSigned(maker, listed, "pause", offerGeneration(listed)), 200, &paused)
+	terms, err := market.ReadDetails(paused.Trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.FixtureOnlyClockOffset = terms.LatestMatchAt + terms.DirectFunding.FundingWindow + 1 - time.Now().Unix()
+	checkExpiredOfferDue(t, api, paused.Trade, true)
+	reader.coins[0].Swept = true
+	reader.coins[0].Amount++
+	if api.advanceMakerPenalty(ctx, listed.Id) == nil {
+		t.Fatal("accepted a sweep for the wrong deposit")
+	}
+	checkExpiredOfferDue(t, api, paused.Trade, true)
+	reader.coins[0].Amount--
+	for range 2 { // Also simulate another monitor holding a stale page.
+		if err := api.advanceMakerPenalty(ctx, listed.Id); err != nil {
+			t.Fatal(err)
+		}
+		checkExpiredOfferDue(t, api, paused.Trade, false)
+	}
+	got, err := api.Store.PublicTrade(ctx, listed.Id)
+	if err != nil || got.State != "paused" || *got.Details != *paused.Trade.Details {
+		t.Fatal("sweep changed the deposit or its withdrawal terms", err)
+	}
+	var count int
+	if err := api.Store.Pool.QueryRow(ctx, `SELECT count(*) FROM arket_v1.events
+		WHERE trade_id=$1 AND actor=$2 AND action='withdraw' AND state='paused'`, listed.Id, terms.Arbiter).Scan(&count); err != nil || count != 1 {
+		t.Fatal("expected exactly one wallet follow-up", count, err)
+	}
+}
+
 type lockedBondTransport struct {
 	pendingExecutionTransport
 	submitted, checkpoint string

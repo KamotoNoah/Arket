@@ -181,7 +181,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	}
 
 	p, payloadErr := market.DecodeTradePayload(c.Payload)
-	if payloadErr != nil {
+	if payloadErr != nil || p.OfflineGrant != nil && c.Action != "funding" || p.OfflineSale != nil && c.Action != "funding" && c.Action != "publish" {
 		failure = &applicationError{400, "trade_payload", "Invalid exact trade payload."}
 		return
 	}
@@ -416,7 +416,17 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			failure = &applicationError{409, "take_unobserved", "Take funding observation is unavailable."}
 			return
 		}
-		observed, err := a.Ark.FundingSnapshot(ctx, append(slices.Clone(maker), taker...))
+		outputs := append(slices.Clone(maker), taker...)
+		var sale []ark.FundingOutput
+		if d.OfflineSale != nil && a.Offchain != nil {
+			principal, priceErr := market.Decimal(candidate.PrincipalSats)
+			coin, coinErr := a.TradeAuthority.OfflineSaleCoin(t, d)
+			if priceErr == nil && coinErr == nil && principal <= coin.Value-330 && terms.Taker.Key != d.Maker.PayoutKey {
+				sale = []ark.FundingOutput{{Outpoint: types.Outpoint{Txid: coin.Txid, VOut: 1}, Script: coin.Script, Amount: uint64(coin.Value)}}
+				outputs = append(outputs, sale...)
+			}
+		}
+		observed, err := a.Ark.FundingSnapshot(ctx, outputs)
 		sdkTime += time.Since(begin)
 		if err == nil {
 			var coins []types.Vtxo
@@ -447,8 +457,18 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			reject(err.Error())
 			return
 		}
+		// Reuse the take observation. Spending the sale coin is always
+		// allowed before match and merely leaves this sale for the seller.
+		var eligible bool
+		if len(sale) > 0 {
+			if coins, err := ark.ExactFundingGroup(observed, sale); err == nil {
+				_, err = fundingExpiry(coins, requiredUntil, false)
+				eligible = err == nil
+			}
+		}
 		fundedTake = market.FundedTake{
-			Review: review, Consent: signed, Authority: a.TradeAuthority,
+			OfflineEligible: eligible,
+			Review:          review, Consent: signed, Authority: a.TradeAuthority,
 			ObservedAt: takeObservedAt, MakerExpiry: makerExpiry, TakerExpiry: takeObservedUntil,
 			FixtureOnlyClockOffset: a.FixtureOnlyClockOffset,
 		}
@@ -529,6 +549,13 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		if err != nil {
 			reject(err.Error())
 			return
+		}
+		if c.Action == "funding" && p.OfflineSale != nil {
+			if admission.writer == nil || a.TradeAuthority.ValidateOfflineGrant(t, proposed, p) != nil {
+				reject("Automatic funding could not be verified. Review the deposit again.")
+				return
+			}
+			admission.writer.OfflineGrant = p.OfflineGrant
 		}
 		if c.Action != "funding" && !observe(p.Locks) {
 			return
@@ -840,25 +867,22 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 				reject("early cancellation requires your confirmed deposit, no pending funding and a trade whose chat has not opened.")
 				return
 			}
-			d.Outcome = "early_refund"
-			d.EarlyCancellation = &market.EarlyCancellation{Consent: signed, Returns: map[string]market.EarlyReturn{}, MakerTimeout: p.MakerTimeout}
-			t.State = "refunding"
-		} else if t.State != "refunding" || d.Outcome != "early_refund" || d.EarlyCancellation == nil || d.EarlyCancellation.Consent.Command.Actor == c.Actor {
-			reject("this trade has no cancelled contribution to return.")
-			return
-		}
-		if _, exists := d.EarlyCancellation.Returns[c.Actor]; exists {
-			reject("resume the original exact return instead of authorizing another.")
-			return
-		}
-		// Both transports retain the same independently authorized maker claim.
-		savePenalty := func(next *market.TradeDetails) error {
-			if !p.MakerTimeout {
-				return nil
+			openCancellation(&t, &d, signed, p.MakerTimeout)
+		} else {
+			early := d.EarlyCancellation
+			if t.State != "refunding" || d.Outcome != "early_refund" || early == nil {
+				reject("this trade has no cancelled contribution to return.")
+				return
 			}
-			penalty, err := a.TradeAuthority.PrepareMakerPenalty(ctx, t, *next)
-			next.EarlyCancellation.Penalty = penalty
-			return err
+			leg, exists := early.Returns[c.Actor]
+			// Only a confirmed sweep can retire a delegated return. The
+			// maker claim stays unchanged, and the owner signs a fresh batch.
+			recoverSwept := t.Taker != nil && *t.Taker == c.Actor &&
+				leg.Automatic && leg.Swept && leg.Observed == "" && !leg.Batch && p.Refresh != nil
+			if (exists || early.Consent.Command.Actor == c.Actor) && !recoverSwept {
+				reject("resume the original exact return instead of authorizing another.")
+				return
+			}
 		}
 		if p.Refresh != nil {
 			plan, err := market.EarlyReturnPlan(t, d, c.Actor)
@@ -873,33 +897,19 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			}
 			d.EarlyCancellation.Returns[c.Actor] = market.EarlyReturn{Consent: signed, Batch: true}
 			if p.MakerTimeout {
-				commit = savePenalty
+				commit = a.savePenalty(ctx, t)
 			}
 			break
 		}
-		d.EarlyCancellation.Returns[c.Actor] = market.EarlyReturn{Consent: signed, Payout: *p.Payout}
-		plan, err := market.EarlyReturnPlan(t, d, c.Actor)
-		var required []string
-		if p.MakerTimeout {
-			required = []string{market.Person(t, d, market.Role(t, c.Actor)).Key}
-		}
-		if err != nil || market.EarlyReturnApproved(t, plan, *p.Payout) != nil || market.ValidatePayout(t, plan, *p.Payout, a.TradeAuthority.CheckpointScript, required...) != nil {
+		plan, err := a.prepareReturn(t, &d, signed, *p.Payout, false)
+		if err != nil {
 			reject("early return must preserve the exact authorized inputs and allocation.")
 			return
 		}
 		if !observe(plan.Locks) {
 			return
 		}
-		commit = func(next *market.TradeDetails) error {
-			value, err := a.TradeAuthority.ReturnEarly(ctx, t, plan, *p.Payout)
-			if err != nil {
-				return err
-			}
-			leg := next.EarlyCancellation.Returns[c.Actor]
-			leg.Payout = value
-			next.EarlyCancellation.Returns[c.Actor] = leg
-			return savePenalty(next)
-		}
+		commit = a.commitEarlyReturn(ctx, t, plan, c.Actor, *p.Payout)
 	case "cancel":
 		if t.State != "matched" && t.State != "funded" && t.State != "payment_sent" || p.Payout == nil || t.State != "matched" && !market.CanRestorePayment(t, d) || d.Outcome != "" || p.PreviousState != string(t.State) || len(d.Funding) > 0 {
 			reject("cooperative cancellation needs a funded trade without a release.")
@@ -1105,11 +1115,14 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		failure = internalError(e)
 		return
 	}
-	if out.Status == 200 && c.Action == "pair_bond" && a.Service != nil {
+	// Allow the maker to finish their own cancellation first. The periodic
+	// monitor can settle the taker's independent leg if the maker goes away.
+	returnDue := c.Action == "complete" && c.Actor == t.Maker && pendingAutomaticReturn(t, d)
+	if out.Status == 200 && (c.Action == "pair_bond" || c.Action == "match" && fundedTake.OfflineEligible || returnDue) && a.Service != nil {
 		// Only a committed approval can wake execution. The trade itself
 		// survives a restart or a full buffer for the periodic sweep.
 		select {
-		case a.Service.pairings <- t.Id:
+		case a.Service.approvedSpends <- t.Id:
 		default:
 		}
 	}

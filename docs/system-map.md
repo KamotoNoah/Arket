@@ -104,8 +104,8 @@ For outgoing Lightning invoices, the Swap SDK uses Solver Discovery. Incoming in
 
 Wallet-funded takes use this writer before the winning market transition. The
 coordinator retains the payer's exact consent and return before dispatch, commits
-one observed funding attempt, and independently authorizes returns for losing
-attempts. A losing payer can resume from authenticated account recovery without
+one observed funding attempt, and can dispatch approved returns for losing
+attempts while the payer is offline. A losing payer can resume from authenticated account recovery without
 visibility into the winning trade. After an interrupted submission the unlocked
 wallet retries the saved command in the background. It only reports a refund
 after verifying the exact spend. A separate maker default claim can remain
@@ -114,7 +114,7 @@ pending after the taker's own contribution has returned.
 Full matched-trade updates also reach the unlocked worker while the trade room
 is closed. The worker resumes approved contributions, pairs the offer deposit
 and sends the buyer's payout authorization through the usual trade execution
-path. Wallet completion wakes every waiting trade. A seller-maker normally approves **Secure trade**. With [automatic funding](../web/src/help/guides/market/create-offer.md) enabled, the seller reviews the reserve before publishing a fixed-amount offer. The unlocked wallet can sign within that limit after it connects and verifies the match.
+path. Wallet completion wakes every waiting trade. A seller-maker normally approves **Secure trade**. With [automatic funding](../web/src/help/guides/market/create-offer.md) enabled, the seller approves a limit when locking the deposit for one fixed-amount offer. The sale amount stays spendable until funding. Arket and the Ark operator can fund the winning match while the seller is offline. If the approved output has been spent or the price exceeds the cap, the seller funds manually.
 
 The market read owner checks listing, full-trade and recipient-check revisions
 within the current account. The worker keeps its own retry progress for durable

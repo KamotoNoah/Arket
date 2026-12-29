@@ -87,11 +87,11 @@ function MarketRead({currency}:{currency?:string}){
  return <span className="loading-status" role="status">{message}</span>;
 }
 
-export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,onPrepare,creating,error,presetStore,revision,readRate,readPolicy}:{
+export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,error,presetStore,revision,readRate,readPolicy}:{
  readRate:(currency:string,signal:AbortSignal,refresh?:boolean)=>Promise<ExchangeRate>;
  readPolicy:(refresh:boolean)=>Promise<OfferTimingPolicy>;
  revision?:{terms:OfferTerms;review:boolean};
- open:boolean;onClose:()=>void;account?:string;automaticSaleFunding?:boolean;
+ open:boolean;onClose:()=>void;account?:string;
  onCreate:(terms:OfferTerms,reviewDeposit:boolean)=>Promise<void>;onPrepare?:()=>Promise<void>;
  creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>;
 }) {
@@ -170,9 +170,6 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
  if(draft)try {
    if(!rate)throw new Error("Choose a currency and load its live rate.");
    terms=draft.terms({role,appearance,rate,premium,amount:range?maximum:minimum,minimum:range?minimum:undefined});
-   // A timing-only revision must never introduce a reserve or raise its limit.
-   if(automaticSaleFunding&&role==="seller"&&!range&&(!initial||initial.autoPairSellerMaxSats===terms.principal))
-     terms.autoPairSellerMaxSats=terms.principal;
  } catch(e){amountError=e instanceof Error?e.message:"Check your amount.";}
  function goTo(next:number){setValidation("");moved.current=true;setStep(next);feedbackCue("selection");}
  function edit(next:number){setReviewEdit(true);goTo(next);}
@@ -394,7 +391,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
               <dl className="value-list offer-review-pricing">
                 <div><dt>Premium</dt><dd>{premiumPercent(terms.premiumBps)}</dd></div>
                 <div><dt>Deposit · {percentText(economics.depositBps)}%</dt><dd>{sats(String(depositSats(BigInt(terms.principal),economics)))} sats</dd></div>
-                {terms.autoPairSellerMaxSats&&<div><dt>Reserved for automatic funding</dt><dd>{sats(terms.autoPairSellerMaxSats)} sats</dd></div>}
+
                 <div><dt>Platform fee</dt><dd>{percentText(economics.makerFeeBps)}% of the trade amount</dd></div>
               </dl>
             </section>

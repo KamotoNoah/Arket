@@ -1,18 +1,19 @@
 import {ArkAddress,canSpendOffchain,type Wallet} from "@arkade-os/sdk";
-import {TradeValidationError,hex} from "../protocol";
+import {TradeValidationError,hex,type Trade} from "../protocol";
 import {makerBondMaturity} from "../trade/lifecycle";
 import {details,type SettlementPlan,type TradeDetails,type TradeMember} from "../trade/model";
+import {automaticSaleLimit} from "../trade/terms";
 import type {EscrowFunding,FinancialJournal,FinancialOperation,SubmitRecord} from "./financial";
 import {financialPSBT,parseSubmit} from "./psbt";
 
-// The sale stays in the maker's own wallet at publication output 1. Only
-// output 0 is subject to the offer timeout. A hold is never a spend signature.
-export function saleReserveUntil(funding?:EscrowFunding){
+// Keep the signed publication available across unlock until its last possible
+// match. Only earlier offers with an explicit output 1 reserve hold any sats.
+export function saleApprovalUntil(funding?:EscrowFunding){
   if(funding?.snapshot.state!=="draft")return;
   const d=details(funding.snapshot);
-  if(!d.directFunding.autoPairSellerMaxSats)return;
+  if(!d.directFunding.autoPairSellerMaxSats&&!funding.automaticSale)return;
   const maturity=makerBondMaturity(d);
-  if(!maturity)throw new TradeValidationError("The sale reserve has no valid signed deadline.");
+  if(!maturity)throw new TradeValidationError("The sale has no valid signed deadline.");
   return maturity;
 }
 
@@ -58,8 +59,21 @@ export async function retireSale(journal:FinancialJournal,d:TradeDetails,current
 }
 
 export function checkSaleOutput(funding:EscrowFunding,tx:ReturnType<typeof financialPSBT>){
+  const d=details(funding.snapshot);
+  if(funding.automaticSale!==undefined){
+    const approval=funding.automaticSale;
+    if(!approval||!d.offlineSale||Object.keys(approval).length!==1||typeof approval.limitSats!=="string"||
+      funding.member.actor!==funding.snapshot.maker||
+      funding.member.address!==d.maker.address||approval.limitSats!==automaticSaleLimit(funding.snapshot,d))
+      throw new TradeValidationError("Automatic funding differs from the approved fixed sale.");
+    if(d.offlineSale.operation!==undefined||approval.limitSats!==d.offlineSale.limitSats||
+       tx.getOutput(1)?.amount!==BigInt(approval.limitSats)+330n)
+      throw new TradeValidationError("The sale output differs from the approved limit.");
+    return;
+  }
   if(funding.snapshot.state!=="draft")return;
-  const d=details(funding.snapshot),cap=d.directFunding?.autoPairSellerMaxSats;
+  if(d.offlineSale)throw new TradeValidationError("Missing automatic sale approval.");
+  const cap=d.directFunding?.autoPairSellerMaxSats;
   if(!cap)return;
   const output=tx.getOutput(1);
   if(!output?.script||!Object.hasOwn(funding.contracts,hex(output.script))||output.amount!==BigInt(cap)||
@@ -73,7 +87,7 @@ export function checkSaleOutput(funding:EscrowFunding,tx:ReturnType<typeof finan
 export function salePublication(plan:SettlementPlan,member:TradeMember,operation?:FinancialOperation){
   const {trade,details:d}=plan,cap=d.directFunding?.autoPairSellerMaxSats;
   const bond=d.locks.find(l=>l.role==="maker_bond");
-  if(!cap||trade.id!==member.id||trade.maker_role!=="seller"||trade.maker!==member.actor||trade.state!=="matched"||
+  if(!cap||d.offlineSale||trade.id!==member.id||trade.maker_role!=="seller"||trade.maker!==member.actor||trade.state!=="matched"||
     d.generation!==member.generation||d.makerBondPaired||!d.taker||!bond||bond.vout!==0||
     !d.fundingDeadline||Date.now()>=d.fundingDeadline*1000||operation?.status!=="observed"||operation.id!==bond.txid||
     !operation.saleUntil||operation.saleUntil<d.fundingDeadline)return;
@@ -81,19 +95,31 @@ export function salePublication(plan:SettlementPlan,member:TradeMember,operation
   if(submit?.stage!=="submit"||submit.protocol!=="arket.market.v1"||!submit.funding)return;
   const saved=submit.funding,original=details(saved.snapshot);
   if(saved.snapshot.state!=="draft"||saved.snapshot.id!==trade.id||saved.snapshot.maker!==member.actor||
-    saved.member.id!==trade.id||saved.member.generation!==d.generation||
-    saved.member.address!==member.address||original.makerConsent.signature!==d.makerConsent.signature||
+    saved.member.id!==trade.id||saved.member.generation!==d.generation||saved.member.actor!==member.actor||
+    saved.member.address!==member.address||member.address!==d.maker.address||original.makerConsent.signature!==d.makerConsent.signature||
     original.directFunding?.autoPairSellerMaxSats!==cap||saved.snapshot.principal_sats!==cap||
     trade.fiat_minor!==saved.snapshot.fiat_minor||d.minimumFiat!==trade.fiat_minor)return;
   const tx=financialPSBT(submit.request.signedArkTx),deposit=tx.getOutput(0);
   if(tx.id!==bond.txid||deposit.amount!==BigInt(bond.value)||hex(deposit.script!)!==bond.script)return;
-  checkSaleOutput(submit.funding,tx);
+  checkSaleOutput(saved,tx);
   return {txid:bond.txid,vout:1,value:Number(cap),script:hex(tx.getOutput(1).script!)};
 }
 
-export async function readReservedSale(wallet:Wallet,expected:NonNullable<ReturnType<typeof salePublication>>){
+type Reserve=NonNullable<ReturnType<typeof salePublication>>;
+// One exact outpoint query for a reserved sale. Keep the original validation
+// and freshness checks independent for the wallet coin and the two deposits.
+export async function observeSale(wallet:Wallet,trade:Trade,reserve:Reserve){
+  const outpoints=details(trade).locks.map(({txid,vout})=>({txid,vout}));
+  outpoints.push({txid:reserve.txid,vout:reserve.vout});
+  const {vtxos,page}=await wallet.indexerProvider.getVtxos({outpoints});
+  const held=(v:{txid:string;vout:number})=>v.txid===reserve.txid&&v.vout===reserve.vout;
+  return {escrow:{page,vtxos:vtxos.filter(v=>!held(v))},sale:{page,vtxos:vtxos.filter(held)}};
+}
+export type SaleObservation=ReturnType<typeof observeSale>;
+
+export async function readReservedSale(wallet:Wallet,expected:Reserve,batch?:SaleObservation){
   const {txid,vout,script,value}=expected;
-  const {vtxos,page}=await wallet.indexerProvider.getVtxos({outpoints:[{txid,vout}]});
+  const {vtxos,page}=batch?(await batch).sale:await wallet.indexerProvider.getVtxos({outpoints:[{txid,vout}]});
   const coin=vtxos[0];
   if(page&&page.current<page.total||vtxos.length!==1||coin.txid!==txid||coin.vout!==vout||
     coin.script!==script||coin.value!==value||coin.assets?.length||!canSpendOffchain(coin,{timestamp:new Date()})||

@@ -150,25 +150,25 @@ export async function prepareEscrowExit(wallet: Wallet, request: EscrowExitReque
   return assembleEscrowExit(request,destination,transactions,roots);
 }
 
-export async function captureExitAncestors(wallet:Wallet,{txid,vout}:{txid:string;vout:number},reader:OnchainProvider,siblings?:Map<string,string[]>) {
+export async function captureExitAncestors(wallet:Wallet,{txid,vout}:{txid:string;vout:number},reader:OnchainProvider,siblings?:Map<string,string[]>,options?:{declaredRootsOnly:true}) {
   const resolver=createExitChainResolver({indexer:exitIndexer(wallet.indexerProvider),repository:wallet.virtualTxRepository});
   const chain=await resolver.getVtxoChain({txid,vout});
   if(!chain.length || chain.length>512 || new Set(chain.map(tx=>tx.txid)).size!==chain.length ||
     chain.some(tx=>!["INDEXER_CHAINED_TX_TYPE_COMMITMENT","INDEXER_CHAINED_TX_TYPE_TREE","INDEXER_CHAINED_TX_TYPE_ARK","INDEXER_CHAINED_TX_TYPE_CHECKPOINT"].includes(tx.type)))
     throw new Error("Recovery exit dependency chain is incomplete or too large.");
-  const virtual=chain.filter(tx=>tx.type!=="INDEXER_CHAINED_TX_TYPE_COMMITMENT");
-  const ids=virtual.map(tx=>tx.txid);
+  const ids=chain.filter(tx=>tx.type!=="INDEXER_CHAINED_TX_TYPE_COMMITMENT").map(tx=>tx.txid);
   const key=siblings&&JSON.stringify(ids);
   const cached=key&&siblings?.get(key);
   const encoded=cached||(ids.length?await resolver.getVirtualTxs(ids):[]);
   const pending=new Map<string,Transaction>();
+  const expected=new Set(ids);
   for(const psbt of encoded) {
-    const tx=readPSBT(psbt);
-    const entry=virtual.find(entry=>entry.txid===tx.id);
-    if(!entry || pending.has(tx.id)) throw new Error("Recovery exit has an unexpected ancestor.");
-    pending.set(tx.id,tx);
+    // Transaction.id serializes and hashes the transaction on every access.
+    const tx=readPSBT(psbt),id=tx.id;
+    if(!expected.delete(id))throw new Error("Recovery exit has an unexpected ancestor.");
+    pending.set(id,tx);
   }
-  if(pending.size!==virtual.length) throw new Error("Recovery exit is missing signed ancestors.");
+  if(expected.size)throw new Error("Recovery exit is missing signed ancestors.");
   // Keep only the last complete response during a collection group. Each
   // outpoint still resolves its own chain and verifies its exact signed graph.
   if(siblings&&key&&!cached){
@@ -178,16 +178,18 @@ export async function captureExitAncestors(wallet:Wallet,{txid,vout}:{txid:strin
   // Live chain pages can omit older parents which getVirtualTxs still serves.
   // Close those exact PSBT dependencies before interpreting a missing parent
   // as Bitcoin. No coin selection, new signatures or alternative recovery path.
-  const checked=new Set(chain.filter(tx=>tx.type==="INDEXER_CHAINED_TX_TYPE_COMMITMENT").map(tx=>tx.txid));
+  const commitments=chain.filter(tx=>tx.type==="INDEXER_CHAINED_TX_TYPE_COMMITMENT").map(tx=>tx.txid);
+  const checked=new Set(commitments);
   for(let pass=0;pass<32;pass++) {
     const missing=[...new Set([...pending.values()].flatMap(tx=>Array.from({length:tx.inputsLength},(_,i)=>hex(tx.getInput(i).txid!))))]
       .filter(id=>!pending.has(id) && !checked.has(id));
     if(!missing.length)break;
+    const requested=new Set(missing);
     for(const id of missing)checked.add(id);
     for(const encoded of await resolver.getVirtualTxs(missing)) {
-      const tx=readPSBT(encoded);
-      if(!missing.includes(tx.id) || pending.size>=512)throw new Error("Recovery exit has an unexpected or oversized ancestor closure.");
-      pending.set(tx.id,tx);
+      const tx=readPSBT(encoded),id=tx.id;
+      if(!requested.delete(id)||pending.size>=512)throw new Error("Recovery exit has an unexpected or oversized ancestor closure.");
+      pending.set(id,tx);
     }
     if(pass===31)throw new Error("Recovery exit ancestor closure exceeded its bounded passes.");
   }
@@ -195,6 +197,10 @@ export async function captureExitAncestors(wallet:Wallet,{txid,vout}:{txid:strin
   for(const [id,tx] of pending) dependencies.set(id,Array.from({length:tx.inputsLength},(_,i)=>hex(tx.getInput(i).txid!)));
   const rootIDs=pending.size ? new Set([...dependencies.values()].flat().filter(id=>!pending.has(id))) : new Set([txid]);
   if(!rootIDs.size || rootIDs.size>100) throw new Error("Recovery exit is missing Bitcoin roots.");
+  // An incomplete indexer response must not send a private virtual transaction
+  // id to the Bitcoin explorer during an unsolicited background check.
+  if(options?.declaredRootsOnly&&[...rootIDs].some(id=>!commitments.includes(id)||!/^[a-f0-9]{64}$/.test(id)))
+    throw new Error("The escrow ancestry is missing a declared Bitcoin commitment.");
   for(const id of rootIDs) roots[id]=hex(await reader.getRawTransaction(id));
   return {transactions:pending,roots};
 }

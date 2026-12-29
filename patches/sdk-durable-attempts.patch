@@ -14307,6 +14307,23 @@ index 002847b6..64541c01 100644
              expect(store.records.has(RFQ_ID)).toBe(true);
              await expect(m.waitForSwapCompletion(RFQ_ID)).resolves.toMatchObject({
                  state: "settled",
+diff --git a/packages/sdk/src/wallet/inputSignerRouter.ts b/packages/sdk/src/wallet/inputSignerRouter.ts
+--- a/packages/sdk/src/wallet/inputSignerRouter.ts
++++ b/packages/sdk/src/wallet/inputSignerRouter.ts
+@@ -116,6 +116,12 @@
+             }
+
+-            if (!DESCRIPTOR_CAPABLE_CONTRACT_TYPES.has(contract.type)) {
++            // A wallet-owned program can use an allocated HD key. Preserve
++            // baseline routing for every other program and watch-only row.
++            const ownedProgram =
++                contract.type === "arkade" &&
++                contract.metadata?.genericallySpendable === true &&
++                typeof contract.metadata.signingDescriptor === "string";
++            if (!ownedProgram && !DESCRIPTOR_CAPABLE_CONTRACT_TYPES.has(contract.type)) {
+                 identityIndexes.push(job.index);
+                 continue;
+             }
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml

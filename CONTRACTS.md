@@ -184,18 +184,15 @@ saves the exact operation before dispatch. The Go service
 checks scoped execution authority and retains the encrypted recovery record.
 It forwards the authorized SDK submit/finalize requests to the Ark provider.
 
-**Optional automatic funding.** Sellers can enable **Fund sales automatically**
-in Wallet settings. It is off by default. Before publishing a new fixed-amount offer,
-the seller reviews the reserve at the current rate. For a 100,000-sat quote
-and a 5,000-sat bond, the transaction locks 5,000 sats under the offer
-contract and sends 100,000 sats to the seller's own trade address. Only the
-bond is subject to the no-show penalty. The seller needs both amounts up front, and
-the shared transaction links the bond to the wallet output.
-
-Arket keeps that output out of ordinary payments while reserved. Pausing the
-offer keeps the reservation. It ends when the wallet records use or retirement
-of the reserve, or at the signed latest match time plus the funding window.
-An offer can expire in the order book earlier.
+**Optional automatic funding.** A seller can check **Automatic funding** on
+the deposit review of a fixed-amount sale. It starts off for each offer.
+For a 100,000-sat quote and 5,000-sat deposit, only 5,000 sats lock at
+publication. The seller can spend the rest while the offer is public.
+The approval applies to the two exact publication outputs and allows up
+to 110,000 sats, within the market maximum. The second output includes
+330 extra sats to ensure spendable change. The seller can spend that
+output first, which leaves the sale for manual funding. See the
+[offline funding policy](api/signing.md#automatic-seller-funding).
 
 The browser and coordinator check the exact Ark funding output. The coordinator
 lists the offer only if the deposit has enough lifetime. Otherwise it stays
@@ -233,8 +230,8 @@ When recovery needs a direct command receipt lookup, the wallet checks before re
 funding and again before dispatch. The invocation that just created the command and observed
 its funding sends directly after retaining the transport. An authenticated funding refusal
 permits a new transport over the same signed command. [Saved match dispatch](web/src/wallet/trade-runtime.ts).
-For a losing funded take, the payer and arbitrator can authorize a full
-return with the Ark provider. The payer can recover the original consent
+For a losing funded take, the coordinator can submit the payer's preapproved
+full return with the arbitrator and Ark provider. The payer can recover the original consent
 and phases on a fresh profile without the maker or winning taker online.
 
 The state becomes `matched`. Both traders can read chat, but only the buyer
@@ -246,19 +243,15 @@ deadline. **Wait for payment readiness before sending fiat.**
 
 The seller-taker’s single output already contains the deposit and principal. A buyer-maker can authorize the same-value deposit move at publication. Their wallet signs after unlock and verification of the winning take.
 
-The seller-maker's wallet pairs the deposit and exact principal together.
-With a reserve, the unlocked wallet can do this automatically before the
-funding deadline. The fiat amount stays fixed. The accepted rate determines
-the sats needed. If the sale needs fewer sats, spendable change returns to
-the maker. An insufficient, unavailable or short-lived reserve requires
-review. So does change below the provider minimum or 330 sats. For example,
-a 99,900-sat match against a 100,000-sat reserve leaves 100 sats of dust.
-The seller may need another wallet input to make change spendable.
-The funding deadline still applies.
+For an eligible automatic sale, the coordinator uses the maker's signed
+permission to pair the deposit and exact principal at match. The Ark operator
+checks the program on both inputs. The seller can stay offline. If the price
+exceeds the cap or the approved output has been spent, the seller must fund
+manually before the same deadline. Arket cannot substitute other wallet funds.
 
-The wallet records the signed transaction, checkpoints and pending proof for
-recovery. The coordinator checks every input and the change address before
-co-signing. Either trader can record the paired output once Ark reports it.
+The coordinator retains the signed transaction, checkpoints and pending
+proof for recovery. Either trader can record the paired output once Ark
+reports it. The seller still checks payment and decides when to release.
 
 If the funding window ends without an accepted pairing, the taker can
 recover their full contribution using the taker and arbitrator signers with the
@@ -435,8 +428,11 @@ remains separate from the locked commit.
 | `adjudicating` | Ark `accept_ruling` or authorized `bitcoin` | Observed completion → `resolved`. A permitted renewal before Ark execution → `disputed`. | Only the selected trader can execute the award. |
 | `resolved` | `complete` | Nothing; terminal | The ruling's Ark payout is observed, or its Bitcoin payout is confirmed. |
 
-The taker can use `cancel_early` if the maker misses the
+The taker can preapprove `cancel_early` if the maker misses the
 [pairing deadline](ARCHITECTURE.md#funding-deadline-and-returns).
+If the maker cancels before payment readiness, the coordinator can also
+execute the taker's separately approved return. Neither permission extends
+to the maker's funds.
 `prepared` commits the payout preparation inside `releasing`, `refunding` and
 `adjudicating` without changing the state, and `chat` never changes it.
 

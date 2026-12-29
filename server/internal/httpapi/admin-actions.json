@@ -36,6 +36,8 @@
     "open_bitcoin": "Unilateral exit made available",
     "case_reply": "Arbiter replied",
     "escrow_follow_up": "Escrow follow-up",
+    "contribution_returned": "Taker contribution returned",
+    "return_follow_up": "Taker batch return needed",
     "maker_penalty": "Maker penalty updated"
   },
   "requests": {

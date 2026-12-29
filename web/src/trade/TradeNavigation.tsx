@@ -9,11 +9,12 @@ import {tradeTitle,closedTrade,tradeStatus} from "./view";
 import type {TradeDetails} from "./model";
 import {readTradeDetails} from "./lifecycle";
 import {fiat,paymentMethodLabel,premiumPercent} from "./catalog";
+import type {ActionStep} from "./room-view";
 
-export function TradeWorking({label="Trade action in progress",step}:{label?:string;step?:number}){
-  if(step)return <div className="publication-progress" role="progressbar" aria-label={label}
-    aria-valuemin={0} aria-valuemax={4} aria-valuenow={step-1} aria-valuetext={`Step ${step} of 4`}>
-    {[1,2,3,4].map(at=><span key={at} className={at===step?"trade-working":at<step?"is-done":undefined}/>)}
+export function TradeWorking({label="Trade action in progress",step}:{label?:string;step?:ActionStep}){
+  if(step)return <div className="trade-steps" role="progressbar" aria-label={label}
+    aria-valuemin={0} aria-valuemax={step.total} aria-valuenow={step.current-1} aria-valuetext={`Step ${step.current} of ${step.total}`}>
+    {Array.from({length:step.total},(_,i)=><span key={i} className={i+1===step.current?"trade-working":i+1<step.current?"is-done":undefined}/>)}
   </div>;
   return <div className="trade-working" role="progressbar" aria-label={label}/>;
 }

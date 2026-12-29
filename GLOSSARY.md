@@ -134,7 +134,7 @@ The coordinator's atomic commitment of one take, which fixes the accepted terms.
 The maker's transfer of the full publication bond into trade escrow after a match. A seller-maker adds the principal in the same transaction. A seller-taker already supplied it when taking the offer.
 
 **Sale reserve**:
-Sats held in the seller’s own wallet when **Fund sales automatically** is on for a new fixed-amount sell offer. The seller reviews the amount before publishing. After a match the unlocked wallet can use the reserve within the signed limit.
+An output set aside by an older sell offer. With **Automatic funding** on a new fixed offer, the sale sats stay spendable. Arket and the Ark operator can fund the match while the seller is offline. Spending those sats first leaves the sale for manual funding.
 
 **Funding window**:
 The maker-chosen time, counted from matching, within which funding should be complete.

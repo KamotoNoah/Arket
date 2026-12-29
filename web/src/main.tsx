@@ -153,7 +153,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
       fiat:trade.maximum_fiat_minor!,minimumFiat:d.minimumFiat,currency:trade.fiat_currency,
       paymentOptions:d.paymentOptions,publicDuration:d.publicDuration,
       appearance:d.maker.appearance??"",rate:d.rate,premiumBps:d.premiumBps,
-      swift:d.swift,reserve:d.reserve,fundingWindow:d.directFunding.fundingWindow,autoPairSellerMaxSats:d.directFunding.autoPairSellerMaxSats,
+      swift:d.swift,reserve:d.reserve,fundingWindow:d.directFunding.fundingWindow,
       contractDescription:d.contractDescription,...changes,
     }});
     setCreateError("");setOfferDraft(n=>n+1);setOfferOpened(true);setOfferDialog(true);
@@ -607,7 +607,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
       {offerOpened&&<Suspense fallback={<p role="status">Opening offer form…</p>}>
         <OfferWizard readRate={readMarketRate} readPolicy={readPolicy} revision={offerRevision} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog}
           onClose={()=>{if(creatingOffer.current)navigationVersion.current++;setOfferDialog(false);}} account={identity.accountID}
-          automaticSaleFunding={identity.automaticSaleFunding} presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
+          presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
       </Suspense>}
 
     </div>

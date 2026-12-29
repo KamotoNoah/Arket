@@ -466,11 +466,22 @@ func (s *Store) Events(ctx context.Context, sessionHash string, after, through i
 	return page, rows.Err()
 }
 
+// Both traders must refresh this financial revision, but only the taker
+// owns the automatic return. The maker sees a quiet cancellation update.
+const takerReturnEvent = `e.action IN ('contribution_returned','return_follow_up')`
+
+// The seller can intervene only on the unmodified match, before cutoff.
+// A stale alert must never ask them to fund an already secured sale.
+const manualFundingDue = `t.maker_role='seller' AND t.state='matched' AND e.revision=t.revision
+ AND (t.details::jsonb->>'fundingDeadline')::bigint>extract(epoch FROM now())`
+
 // Only roles leave SQL. Audience is captured at commit, so a later taker grant
 // never grants access to the maker's earlier private events. The only other
 // origin for a private change is the platform, including automatic returns
 // that share an action with a participant command.
-const updateColumns = `e.action,e.state,e.occurred_at,
+const updateColumns = `CASE WHEN ` + takerReturnEvent + ` AND t.maker=ANY(e.actors) THEN 'review'
+ WHEN e.action='fund_manually' THEN CASE WHEN t.maker=ANY(e.actors) AND ` + manualFundingDue + ` THEN e.action ELSE 'review' END
+ ELSE e.action END,e.state,e.occurred_at,
  CASE WHEN e.actor=ANY(e.actors) THEN 'you' WHEN e.actor=ANY(e.audience) THEN 'peer' ELSE 'platform' END,
  CASE WHEN t.maker=ANY(e.audience) AND t.maker=ANY(e.actors) THEN t.maker_role
  WHEN t.taker=ANY(e.audience) AND t.taker=ANY(e.actors) THEN CASE WHEN t.maker_role='buyer' THEN 'seller' ELSE 'buyer' END END`

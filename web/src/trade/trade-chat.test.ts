@@ -335,15 +335,22 @@ test("a late read after closing a room cannot replace the re-opened transcript",
 test("a hidden read cannot settle a later request with identical view inputs",async()=>{
   const stale=deferred<WalletReply>(),fresh=deferred<WalletReply>();
   let reads=0;
-  const room=open(tradeChats(),{...quiet,tradeChat:()=>++reads===1?stale.promise:fresh.promise});
+  const chats=tradeChats();
+  const room=open(chats,{...quiet,tradeChat:()=>++reads===1?stale.promise:fresh.promise});
   room.observe(room.read);
   room.observe();
   room.observe(room.read);
-  stale.resolve({messages:[row("stale")]});await setImmediate();
+  stale.resolve({messages:[row("stale")],escrowCheck:{at:100}});await setImmediate();
   assert.equal(room.snapshot().loaded,false);
-  fresh.resolve({messages:[row("fresh")]});await setImmediate();
+  assert.equal(room.snapshot().escrowCheck,undefined);
+  fresh.resolve({messages:[row("fresh")],escrowCheck:{at:200}});await setImmediate();
   assert.deepEqual(room.snapshot().messages,[row("fresh")]);
+  assert.deepEqual(room.snapshot().escrowCheck,{trade,at:200});
   room.close();
+  const reopened=open(chats);
+  assert.deepEqual(reopened.snapshot().messages,[row("fresh")]);
+  assert.equal(reopened.snapshot().escrowCheck,undefined,"cached messages cannot attest to escrow");
+  reopened.close();
 });
 
 test("a new trade revision updates the next send without a redundant chat read",async()=>{
@@ -359,6 +366,29 @@ test("a new trade revision updates the next send without a redundant chat read",
   room.edit("second");await room.send();
   assert.equal(reads,1);
   assert.equal(sent,newer);
+  room.close();
+});
+
+for(const pending of [false,true])test(`a new payout on the same outputs refreshes just the escrow check · pending=${pending}`,async()=>{
+  const first=deferred<WalletReply>(),calls:[string|undefined,boolean|undefined][]=[];
+  const original={...trade,revision:"8",details:'{"readinessProof":{}}'};
+  const replacement={...original,revision:"9",details:'{"payout":{}}'};
+  const room=open(tradeChats(),{...quiet,tradeChat:async(current,after,admissionOnly)=>{
+    calls.push([after,admissionOnly]);
+    if(current===original)return first.promise;
+    assert.equal(current,replacement);
+    return {escrowCheck:{at:200}};
+  }},original);
+  room.observe(room.read);
+  if(pending)room.observe({...room.read,trade:replacement});
+  first.resolve({messages:[row("first")]});await setImmediate();
+  if(!pending)room.observe({...room.read,trade:replacement});
+  await setImmediate();
+  room.observe({...room.read,trade:{...replacement,event_seq:"15"}});
+  await setImmediate();
+  assert.deepEqual(calls,[[undefined,false],["first",true]]);
+  assert.deepEqual(room.snapshot().messages,[row("first")]);
+  assert.deepEqual(room.snapshot().escrowCheck,{trade:replacement,at:200});
   room.close();
 });
 

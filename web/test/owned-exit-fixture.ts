@@ -4,6 +4,14 @@ import type { ExitMaterial } from "../src/wallet/exit";
 import { hex } from "../src/protocol";
 import { offchainFixture } from "./offchain-fixture";
 
+export async function startExitVerifier(){
+  await import(new URL("../public/wasm_exec.js",import.meta.url).href);
+  const runtime=globalThis as typeof globalThis & {Go:new()=>{importObject:WebAssembly.Imports;run(instance:WebAssembly.Instance):Promise<void>}};
+  const go=new runtime.Go();
+  const {readFile}=await import("node:fs/promises");
+  void go.run((await WebAssembly.instantiate(await readFile(new URL("../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
+}
+
 export async function ownedExit(sdk:Awaited<ReturnType<typeof offchainFixture>>,root=sdk.root) {
   const destination=(await OnchainWallet.create(sdk.identity,"mutinynet",arkOnly)).address;
   const input={txid:root.id,vout:0,script:hex(sdk.script.pkScript),value:150000n};

@@ -192,6 +192,10 @@ func telegramStatus(action, state string) string {
 		}
 	case "match":
 		return "Offer accepted. Open the trade in Arket."
+	case "fund_manually":
+		if state == "matched" {
+			return "Open Arket to fund your sale manually."
+		}
 	case "chat":
 		return "New message from your trading partner."
 	case "case_reply":
@@ -243,6 +247,14 @@ func telegramStatus(action, state string) string {
 		return "The unilateral exit was approved."
 	case "escrow_follow_up":
 		return "Your escrow needs attention. Open the trade in Arket."
+	case "contribution_returned":
+		if state == "refunding" {
+			return "Your funds have returned. Compensation settles separately."
+		}
+	case "return_follow_up":
+		if state == "refunding" {
+			return "Open Arket to approve a batch return of your funds."
+		}
 	case "review", "complete", "maker_penalty":
 		// Payment readiness still needs the buyer's wallet after pairing.
 		if action == "complete" && state == "matched" {
@@ -314,6 +326,8 @@ const telegramTradeRecipients = `
    JOIN arket_v1.trades t ON t.id=e.trade_id
    JOIN arket_v1.telegram_participants p ON p.trade_id=e.trade_id AND p.actor=ANY(e.audience)
    WHERE e.seq=$1 AND p.actor IN (t.maker,t.taker)
+     AND (NOT (` + takerReturnEvent + `) OR (p.actor=t.taker AND t.state='refunding'))
+     AND (e.action<>'fund_manually' OR (p.actor=t.maker AND ` + manualFundingDue + `))
      AND (e.action<>'chat' OR (p.actor<>e.actor AND t.state IN ('matched','funded','payment_sent','cancelling')))
      -- A taker's timeout recovery can also record complete/matched.
      AND (e.action <> 'complete' OR e.state <> 'matched' OR

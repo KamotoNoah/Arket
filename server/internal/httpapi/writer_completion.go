@@ -65,7 +65,7 @@ func canCompleteFinalization(trade wire.Trade, d market.TradeDetails, cmd wire.T
 			return false
 		}
 		leg, ok := d.EarlyCancellation.Returns[cmd.Actor]
-		return ok && !leg.Batch && leg.Observed == "" && leg.Preparation != nil
+		return ok && !leg.Automatic && !leg.Batch && leg.Observed == "" && leg.Preparation != nil
 	}
 	if d.Released == nil {
 		return false

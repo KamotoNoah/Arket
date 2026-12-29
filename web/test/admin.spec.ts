@@ -74,7 +74,7 @@ for (const width of [1440, 768, 390]) test(`admin dashboard: private access, dis
     const activityFilters=page.locator(".admin-search .disclosure");
     await activityFilters.locator("summary").click();
     await expect(activityFilters.locator('option[value="renew_escrow"]')).toHaveText("Escrow renewal approved");
-    for (const action of ["discard","pause","resume","bitcoin","handoff_bitcoin","open_bitcoin","maker_penalty","escrow_follow_up"])
+    for (const action of ["discard","pause","resume","bitcoin","handoff_bitcoin","open_bitcoin","maker_penalty","escrow_follow_up","contribution_returned","return_follow_up"])
       await expect(activityFilters.locator(`option[value="${action}"]`)).toHaveCount(1);
     await expect(activityFilters.locator('option[value="archive"],option[value="lock"]')).toHaveCount(0);
     await page.getByLabel("Action",{exact:true}).selectOption("ruling");

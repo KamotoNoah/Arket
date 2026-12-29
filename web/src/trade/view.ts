@@ -1,7 +1,7 @@
 import type {Trade} from "../protocol";
 import type {WalletState} from "../wallet/types";
 import type {LockedOutput,TradeDetails} from "./model";
-import {participantRole} from "./lifecycle";
+import {participantRole,readTradeDetails} from "./lifecycle";
 
 // Display only: missing observed contributions identify the waiting party;
 // this grants neither funding admission nor authority to pay/release.
@@ -44,9 +44,12 @@ export const tradeStatus=(trade:Trade,actor?:string,parsed?:Pick<TradeDetails,"o
   const claim=parsed.expiryReturn;
   return claim?.timelockRetryAt&&!claim.observed?"Waiting for Bitcoin block time":label;
  }
- if(!closedTrade(trade,actor,parsed))return label;
  const early=parsed.earlyCancellation;
- return early?.makerTimeout&&!early.penalty?.observed?"Funds returned · compensation pending":"Cancelled";
+ if(!closedTrade(trade,actor,parsed))return actor&&early?.returns[actor]?.swept?"Approve a batch return":label;
+ if(!early)return "Cancelled";
+ const opener=early.consent?.command.actor;
+ const waiting=early.makerTimeout?!early.penalty?.observed:opener&&!early.returns[opener]?.observed;
+ return waiting?"Funds returned · compensation pending":"Cancelled";
 };
 export const statusTone=(trade:Pick<Trade,"state">)=>trade.state==="matched"?"caution":["funded","completed","withdrawn"].includes(trade.state)?"positive":["payment_sent","releasing","withdrawing"].includes(trade.state)?"accent":"neutral";
 export const estimatedTrade=(trade:Pick<Trade,"state">)=>trade.state==="draft"||trade.state==="listed"||trade.state==="paused";
@@ -94,7 +97,13 @@ export function currentFeedback(trade:Trade,wallet:Pick<WalletState,"tradeFeedba
   // A public removal can beat our private match. Keep the submitted take or
   // its return visible until the wallet resolves it, even on a newer listing.
   if(participant||!feedback.pending){
-    if(feedback.revision?BigInt(feedback.revision)<BigInt(trade.revision):feedback.phase&&feedback.phase!==trade.state)return;
+    if(feedback.revision?BigInt(feedback.revision)<BigInt(trade.revision):feedback.phase&&feedback.phase!==trade.state){
+      // The draft reservation can reach the room before its writer reply.
+      // Only the very same pending deposit can span this revision change.
+      if(feedback.pending&&feedback.intent==="publish"&&trade.state==="draft"&&feedback.depositID&&
+        trade.details&&readTradeDetails(trade).funding?.[trade.maker]?.operation===feedback.depositID)return feedback;
+      return;
+    }
   }
   // Stage-only callbacks can arrive after the receipt, with no phase or
   // with the receipt's own revision. The completed step cannot own the room.

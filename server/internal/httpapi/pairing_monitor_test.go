@@ -155,7 +155,8 @@ func testUnattendedPairing(t *testing.T, role string) {
 	transport := &interruptedPairing{operator: operator, index: reader}
 	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, Offchain: transport, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	server := httptest.NewServer(api.testHandler(nil))
-	api.Service.pairings = make(chan string, 1)
+	api.Service.approvedSpends = make(chan string, 1)
+	api.Service.pairingChecks = make(chan pairingCheck, 2)
 	defer server.Close()
 	maker, taker := newBrowser(t, server), newBrowser(t, server)
 	f.Trade.Maker, f.Trade.Taker = maker.actor, &taker.actor
@@ -196,7 +197,7 @@ func testUnattendedPairing(t *testing.T, role string) {
 	approval := tradeSigned(maker, f.Trade, "pair_bond", p)
 	maker.call(t, "command", approval, 200, &accepted)
 	select {
-	case id := <-api.Service.pairings:
+	case id := <-api.Service.approvedSpends:
 		if id != f.Trade.Id {
 			t.Fatal("wrong approved pairing scheduled")
 		}
@@ -204,7 +205,7 @@ func testUnattendedPairing(t *testing.T, role string) {
 		t.Fatal("the committed approval did not wake the pairing worker")
 	}
 	maker.call(t, "command", approval, 200, &accepted)
-	if len(api.Service.pairings) != 0 {
+	if len(api.Service.approvedSpends) != 0 {
 		t.Fatal("replaying the receipt scheduled another submission")
 	}
 	current := func() (wire.Trade, market.TradeDetails) {
@@ -319,6 +320,16 @@ func testUnattendedPairing(t *testing.T, role string) {
 		if got.Revision != trade.Revision || terms.MakerBondPaired || transport.lookups != lookups || transport.submits != 1 || transport.finalizes != 1 {
 			t.Fatal("acknowledged recovery must wait only for observation")
 		}
+		if len(api.Service.pairingChecks) != 1 {
+			t.Fatal("a newly acknowledged, unindexed pairing needs exactly one prompt check")
+		}
+		wrong := lock
+		wrong.Value++
+		if db.RecordFinalizedPairing(ctx, trade.Id, trade.Revision, wrong) == nil {
+			t.Fatal("accepted a different output for the acknowledged transaction")
+		}
+	} else if len(api.Service.pairingChecks) != 0 {
+		t.Fatal("an already observed pairing needs no further check")
 	}
 	// A wallet that was asleep during recovery can still have a stale
 	// dispatch in its journal. The writer must ask it to observe the spend.
@@ -353,8 +364,26 @@ func testUnattendedPairing(t *testing.T, role string) {
 		t.Fatal("a stale wallet must recover via observation", failure.Code, err)
 	}
 	if transport.indexLag {
+		// A prompt read must finish even while another writer holds the
+		// original bond lock. It cannot enter spend recovery or wait for it.
+		guard, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer guard.Rollback(context.Background())
+		if _, err = guard.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,2))`, d.Locks[0].Txid+":0"); err != nil {
+			t.Fatal(err)
+		}
 		reader.coins = append(reader.coins, transport.coin)
-		tick()
+		reads, lookups := reader.reads, transport.lookups
+		close(api.Service.pairingChecks)
+		api.runPairingChecks(ctx, api.Service.pairingChecks)
+		if reader.reads != reads+1 || transport.lookups != lookups {
+			t.Fatal("expected one read of the indexed output only")
+		}
+		if err := guard.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	got, terms := current()
 	if got.Revision != "7" || !market.FullySecuredMatch(got, terms) || terms.Locks[0] != lock || terms.Locks[1] != d.Locks[1] ||

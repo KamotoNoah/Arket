@@ -8,12 +8,20 @@ import {hex,type Trade} from "../web/src/protocol";
 import {sellerPairingConsent,sellerPairingFixture} from "../web/test/seller-pairing-fixture";
 import {financialPSBT} from "../web/src/wallet/psbt";
 import {disputeCryptoFixture,paidTradeFixture,paymentCommandFixture,renewEscrowFixture,signDirectFixture,tradeCryptoFixture} from "../web/test/trade-fixture";
-import {readTradeDetails} from "../web/src/trade/lifecycle";
+import {readTradeDetails,sellerBacking} from "../web/src/trade/lifecycle";
 import {DEFAULT_ECONOMICS,type TradeEconomics} from "../web/src/trade/terms";
 import {wallet} from "../web/src/wallet/client";
-import type {ChatResult} from "../web/src/wallet/types";
+import type {ChatResult,WalletState} from "../web/src/wallet/types";
 import {market,participantPage} from "./market";
-import {draftTerms,policyView,room} from "./market-view";
+import {draftTerms,policyView,room,takeRecoveries} from "./market-view";
+
+test("a known Bitcoin conflict warns a buyer without hiding the payment report",()=>{
+  const {trade,actor}=labFixture({scene:"funded",viewer:"buyer",maker:"seller"});
+  const key=sellerBacking(trade,readTradeDetails(trade))!.key;
+  const view=room(trade,actor,LAB_TIME,undefined,{[trade.id]:key});
+  assert.match(view.next!,/Don’t pay/);
+  assert.ok(view.actions.includes("trade.paid"));
+});
 
 test("an omitted premium uses the fixed market price adjustment for both ends of a range",()=>{
   const policy={...labOfferPolicy,offerLimits:{...labOfferPolicy.offerLimits,minPremiumBps:250,maxPremiumBps:250}};
@@ -257,6 +265,39 @@ function tradeSession(t:TestContext,trade:Trade,actor?:string){
   return ()=>({status:"unlocked" as const,connected:true,sessionActor:"test-session"});
 }
 
+test("unmatched takers see only their local return status, even without trade access",async t=>{
+  const worker={stage:"private stage",error:"private error",depositID:"private operation",pending:true};
+  const state:WalletState={status:"unlocked",sessionActor:"session",connected:false,tradeFeedback:{
+    first:{...worker,id:"first",takeRecovery:"checking"},
+    second:{...worker,id:"second",takeRecovery:"returning"},
+    third:{...worker,id:"third",takeRecovery:"returned",pending:false},
+    fourth:{...worker,id:"fourth",takeRecovery:"refused",pending:false},
+    other:{...worker,id:"other"},
+  }};
+  const expected=[
+    {id:"first",takeRecovery:"checking"},{id:"second",takeRecovery:"returning"},
+    {id:"third",takeRecovery:"returned"},{id:"fourth",takeRecovery:"refused"},
+  ];
+  assert.deepEqual(takeRecoveries(state),expected);
+  for(const hidden of [{status:"locked" as const},{sessionActor:undefined},{tradeFeedback:undefined}])
+    assert.equal(takeRecoveries({...state,...hidden}),undefined);
+  t.mock.method(wallet,"prepareMarketplace",async()=>{throw new Error("offline");});
+  for(const result of expected)
+    assert.deepEqual(await market("trade.show",{id:result.id},()=>state),result);
+  await assert.rejects(market("trade.show",{id:"other"},()=>state),/offline/);
+  await assert.rejects(market("trade.chat",{id:"second"},()=>state),/offline/);
+});
+
+test("a return discovered during startup does not request the winners' private trade",async t=>{
+  const state:WalletState={status:"unlocked",sessionActor:"session",connected:true};
+  const result={id:"lost",takeRecovery:"returning" as const};
+  t.mock.method(wallet,"prepareMarketplace",async()=>{
+    state.tradeFeedback={lost:{...result,pending:true,stage:"private stage"}};
+  });
+  t.mock.method(wallet,"service",async()=>assert.fail("Unexpected coordinator request"));
+  assert.deepEqual(await market("trade.show",{id:"lost"},()=>state),result);
+});
+
 test("a confirmed sync follows only the same buyer, take and pairing across a missed update",async t=>{
   const f=await sellerPairingFixture();
   t.after(f.close);
@@ -366,6 +407,94 @@ async function listedOffer(t:TestContext,maker:"buyer"|"seller",economics?:Trade
   return f;
 }
 
+for(const maker of ["seller","buyer"] as const)test(`publication binds the exact funding mode and limit for a ${maker} maker`,async t=>{
+  const {trade,data}=await listedOffer(t,maker);
+  trade.state="draft";
+  data.locks=[];
+  delete data.publicUntil;
+  trade.details=JSON.stringify(data);
+  const state=tradeSession(t,trade,trade.maker);
+  const action=t.mock.method(wallet,"tradeAction",async (command:Parameters<typeof wallet.tradeAction>[0])=>({trade:command.trade}));
+  const args={id:trade.id},automatic={...args,automatic:"true"};
+  const manual=await market("offer.publish",args,state) as {review:object;bind:Record<string,string>};
+  assert.ok(!("autoSaleLimitSats" in manual.review));
+  if(maker==="buyer"){
+    await assert.rejects(market("offer.publish",automatic,state),/fixed-amount seller/);
+  }else{
+    const {review,bind}=await market("offer.publish",automatic,state) as {
+      review:{lockSats:string;autoSaleLimitSats:string;authorization:string;inputs:{sats:string}[];outputs:{sats:string}[]};bind:Record<string,string>};
+    assert.equal(review.lockSats,"5000");
+    assert.equal(review.autoSaleLimitSats,"110000");
+    assert.deepEqual(review.inputs.map(i=>i.sats),["115330"]);
+    assert.deepEqual(review.outputs.map(o=>o.sats),["5000","110330"]);
+    assert.match(review.authorization,/offline.*Release stays manual/);
+    await assert.rejects(market("offer.publish",{...automatic,...manual.bind,confirm:"true"},state),/changed/);
+    await assert.rejects(market("offer.publish",{...args,...bind,confirm:"true"},state),/changed/);
+    assert.equal(action.mock.callCount(),0);
+    await market("offer.publish",{...automatic,...bind,confirm:"true"},state);
+    assert.equal(action.mock.calls[0].arguments[0].autoSaleLimitSats,"110000");
+  }
+  await market("offer.publish",{...args,...manual.bind,confirm:"true"},state);
+  assert.equal(action.mock.calls.at(-1)!.arguments[0].autoSaleLimitSats,undefined);
+});
+
+test("an automatic sale over its limit retains the manual funding action and keeps seller chat read-only",()=>{
+  const {trade,actor}=labFixture({scene:"matched",maker:"seller",viewer:"seller"});
+  const d=readTradeDetails(trade);
+  // Posted at 80,000 sats and taken at 100,000 sats after a price move.
+  d.rate=labRate("USD",LAB_TIME-3600000,"125000");
+  d.locks[0].value=4000;
+  trade.details=JSON.stringify({...d,offlineSale:{limitSats:"88000"}});
+  const view=room({...trade,minimum_sats:"80000",maximum_sats:"80000",maker_bond_sats:"4000"},actor,LAB_TIME);
+  assert.equal(view.autoSaleLimitSats,"88000");
+  assert.match(view.next!,/exceeds your automatic limit.*trade lock/);
+  assert.ok(view.actions.includes("trade.lock"));
+  assert.ok(!view.actions.includes("trade.message"));
+});
+
+test("escrow inspection uses only wallet admission and withholds expired observations and messages",async t=>{
+  const f=await paidTradeFixture();
+  t.after(()=>f.close());
+  await signDirectFixture(f);
+  const state=tradeSession(t,f.trade,f.sellerMember.actor),args={id:f.trade.id};
+  const at=Date.now();
+  let expiresAt=Math.ceil(at/1000)+3600;
+  t.mock.method(wallet,"tradeChat",async (_:Trade,after?:string,only?:boolean)=>{
+    assert.equal(only,true);
+    assert.equal(after,undefined);
+    return {escrowCheck:{at,expiresAt},messages:[{text:"private"}]};
+  });
+  const read=()=>market("trade.escrow",args,state) as Promise<{outputs?:{outpoint:string}[];checkedAt?:number}>;
+  const checked=await read();
+  assert.equal(checked.checkedAt,at);
+  assert.deepEqual(checked.outputs?.map(o=>o.outpoint),f.data.locks.map(l=>l.txid+":"+l.vout));
+  assert.doesNotMatch(JSON.stringify(checked),/private|signature|checkpointTxs|script|publicKey/);
+  expiresAt=1;
+  assert.equal((await read()).outputs,undefined);
+});
+
+for(const op of ["offer.take","trade.lock"])test(`a seller's one-trade payment note is explicit and bound to ${op}`,async t=>{
+  const f=op==="offer.take"?await listedOffer(t,"buyer"):await sellerPairingFixture();
+  const {trade,data,sellerMember}=f;
+  if(op==="offer.take")t.mock.method(Date,"now",()=>Date.parse(data.rate.as_of));
+  else t.after(f.close);
+  const state=tradeSession(t,trade,sellerMember.actor);
+  const outcome={id:trade.id,takeRecovery:"returned" as const};
+  if(op==="offer.take")t.mock.method(wallet,"snapshot",()=>({...state(),tradeFeedback:{
+    [trade.id]:{...outcome,stage:"private stage",pending:false},
+  }}));
+  const action=t.mock.method(wallet,"tradeAction",async (request:Parameters<typeof wallet.tradeAction>[0])=>({trade:request.trade}));
+  const args={id:trade.id,instructions:"Payment reference 123"};
+  const {review,bind}=await market(op,args,state) as {review:Record<string,string>;bind:Record<string,string>};
+  assert.equal(review.sendToBuyer,args.instructions);
+  assert.match(review.delivery,/escrow is ready/);
+  await assert.rejects(market(op,{...args,...bind,instructions:"different",confirm:"true"},state),/changed/);
+  assert.equal(action.mock.callCount(),0);
+  const result=await market(op,{...args,...bind,confirm:"true"},state);
+  if(op==="offer.take")assert.deepEqual(result,outcome,"the returned contribution must not re-offer the stale listing");
+  assert.deepEqual(action.mock.calls[0].arguments[0].paymentInstructions,{text:args.instructions,remember:false});
+});
+
 for(const maker of ["buyer","seller"] as const)test(`offer approval includes the signed deposit penalty and split, maker ${maker}`,async t=>{
   const economics={...DEFAULT_ECONOMICS,minSats:50000,slashBps:6525,slashPlatformBps:3750};
   const {trade,data,buyerMember,sellerMember}=await listedOffer(t,maker,economics);
@@ -377,6 +506,7 @@ for(const maker of ["buyer","seller"] as const)test(`offer approval includes the
   assert.equal(review.role,maker==="buyer"?"seller":"buyer");
   assert.match(review.depositTerms,/Deposit · 5%.*cancel early, the penalty is 65\.25% of your matched deposit.*other trader receives 62\.5%.*platform receives 37\.5%/);
   assert.doesNotMatch(review.depositTerms,/miss the funding deadline/);
+  assert.match(review.automaticReturn,/full contribution automatically.*someone else accepts first.*maker cancels early.*funding deadline/);
   assert.doesNotMatch(JSON.stringify(review),/signature|command_id|details|recovery|checkpointTxs/);
   trade.economics={...economics,slashBps:8000};
   await assert.rejects(market("offer.take",{...args,...bind,confirm:"true"},state),/signed limits, fees or penalties/);

@@ -579,7 +579,6 @@ export const wallet = {
   bitcoinDeposits:()=>rpc({method:"bitcoinDeposits"}),
   receiveView:(open:boolean)=>worker?.postMessage({command:{method:"receiveView",open}}),
   delegation:(enabled:boolean)=>rpc({method:"delegation",enabled}),
-  setAutomaticSaleFunding:(enabled:boolean)=>rpc({method:"automaticSaleFunding",enabled}),
   retryDelegation:()=>rpc({method:"retryDelegation"}),
   receiveLightning:(amount?:string,id?:string,reusable?:boolean)=>rpc({method:"receiveLightning",amount,id,reusable}),
   quoteLightning:(invoice:string,target?:string)=>rpc({method:"quoteLightning",invoice,target}),

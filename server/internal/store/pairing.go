@@ -9,9 +9,16 @@ import (
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var ErrObservedPairing = errors.New("paired deposit already observed")
+
+// A competing sale spend restores manual funding. An observed timeout
+// of the original bond instead permits only the signed timeout refund.
+type OfflineSaleClosed struct{ TimeoutSpend string }
+
+func (OfflineSaleClosed) Error() string { return "automatic sale inputs already spent" }
 
 func finalizedPairing(operation string) string { return "pairing-finalized:" + operation }
 
@@ -19,19 +26,47 @@ func finalizedPairing(operation string) string { return "pairing-finalized:" + o
 // the wallet writer and the operation against retirement or another recovery.
 // Never wait behind a live wallet or keep a SQL transaction open across Ark.
 func (s *Store) ResumePairing(ctx context.Context, t wire.Trade, d market.TradeDetails, lock market.Lock, monitor bool, observe func(finalized bool, retain func([]byte) error) (seen, acknowledged bool, err error)) (bool, error) {
-	if d.Outcome != "pairing" || d.PairingConsent == nil || len(d.Locks) != market.EscrowLockCount || d.Locks[0].Role != "maker_bond" {
+	if t.State != "matched" || d.Outcome != "pairing" || d.PairingConsent == nil || len(d.Locks) != market.EscrowLockCount || d.Locks[0].Role != "maker_bond" {
 		return false, errors.New("missing original pairing input")
 	}
+	return s.withApprovedSpend(ctx, t, d.Locks[0], lock.Txid, finalizedPairing(lock.Txid), func(conn *pgxpool.Conn, finalized bool) (bool, bool, error) {
+		// Save just the operator signatures before finalization can remove the
+		// pending response. The maker already has the complete signed templates.
+		// This receipt is evidence for independent verification, never authority
+		// to spend or a claim that the transaction was finalized.
+		retain := func(proof []byte) error {
+			_, err := conn.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
+			VALUES ($1,$2,$3,200,$4) ON CONFLICT DO NOTHING`,
+				escrowReservationOwner, "pairing-proof:"+t.Id+":"+d.PairingConsent.Signature, lock.Txid, proof)
+			return err
+		}
+		seen, acknowledged, err := observe(finalized, retain)
+		if closed, ok := err.(OfflineSaleClosed); ok && monitor && !seen && !acknowledged && !finalized && d.OfflinePaired() {
+			return false, false, retireOfflineSale(ctx, conn, t, lock.Txid, closed.TimeoutSpend)
+		}
+		if err != nil || !seen || !monitor {
+			// A taker request commits through the ordinary signed command path.
+			return seen, acknowledged, err
+		}
+		seen, err = recordObservedPairing(ctx, conn, t, d, lock)
+		return seen, acknowledged, err
+	})
+}
+
+// A wallet or monitor may have finalized a spend before either side is
+// indexed. Fence the input and operation across recovery and retain that
+// acknowledgement separately from the independently observed result.
+func (s *Store) withApprovedSpend(ctx context.Context, t wire.Trade, input market.Lock, operation, marker string, run func(*pgxpool.Conn, bool) (seen, acknowledged bool, err error)) (bool, error) {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer conn.Release()
-	bond := d.Locks[0].Txid + ":" + strconv.FormatUint(uint64(d.Locks[0].Vout), 10)
+	bond := input.Txid + ":" + strconv.FormatUint(uint64(input.Vout), 10)
 	for _, key := range []struct {
 		id        string
 		namespace int
-	}{{bond, 2}, {lock.Txid, 4}} {
+	}{{bond, 2}, {operation, 4}} {
 		var held bool
 		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1,$2))`, key.id, key.namespace).Scan(&held); err != nil {
 			_ = conn.Conn().Close(context.Background())
@@ -52,25 +87,15 @@ func (s *Store) ResumePairing(ctx context.Context, t wire.Trade, d market.TradeD
 	// Observe its exact output without resubmitting or finalizing again.
 	var current, finalized bool
 	err = conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.trades
-		WHERE id=$1 AND revision=$2 AND state='matched' AND details=$3),
+		WHERE id=$1 AND revision=$2 AND state=$8 AND details=$3),
 		EXISTS(SELECT 1 FROM arket_v1.writer_operations WHERE input_points @> ARRAY[$4::text]
 			AND operation_id=$5 AND phase='finalize' AND effect_result IS NOT NULL)
 		OR EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$6 AND command_id=$7)`,
-		t.Id, t.Revision, t.Details, bond, lock.Txid, escrowReservationOwner, finalizedPairing(lock.Txid)).Scan(&current, &finalized)
+		t.Id, t.Revision, t.Details, bond, operation, escrowReservationOwner, marker, t.State).Scan(&current, &finalized)
 	if err != nil || !current {
 		return false, err
 	}
-	// Save just the operator signatures before finalization can remove the
-	// pending response. The maker already has the complete signed templates.
-	// This receipt is evidence for independent verification, never authority
-	// to spend or a claim that the transaction was finalized.
-	retain := func(proof []byte) error {
-		_, err := conn.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
-			VALUES ($1,$2,$3,200,$4) ON CONFLICT DO NOTHING`,
-			escrowReservationOwner, "pairing-proof:"+t.Id+":"+d.PairingConsent.Signature, lock.Txid, proof)
-		return err
-	}
-	seen, acknowledged, err := observe(finalized, retain)
+	seen, acknowledged, err := run(conn, finalized)
 	if acknowledged && !seen {
 		// Ark can drop the pending entry before indexing either side of the
 		// spend. Keep that success under the input lock for the next sweep
@@ -79,13 +104,39 @@ func (s *Store) ResumePairing(ctx context.Context, t wire.Trade, d market.TradeD
 		defer cancel()
 		_, savedErr := conn.Exec(receipt, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
 			VALUES ($1,$2,$3,200,$4) ON CONFLICT DO NOTHING`,
-			escrowReservationOwner, finalizedPairing(lock.Txid), lock.Txid, []byte("{}"))
+			escrowReservationOwner, marker, operation, []byte("{}"))
 		return false, errors.Join(err, savedErr)
 	}
-	if err != nil || !seen || !monitor {
-		// A taker request commits through the ordinary signed command path.
-		return seen, err
+	return seen, err
+}
+
+// A delayed index read never needs the spend locks. Only record its result
+// against the exact acknowledged operation and still-pending revision.
+func (s *Store) RecordFinalizedPairing(ctx context.Context, id, revision string, lock market.Lock) error {
+	t, err := scanTrade(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades
+		WHERE id=$1 AND revision=$2 AND state='matched' AND EXISTS (
+			SELECT 1 FROM arket_v1.commands WHERE actor=$3 AND command_id=$4)`,
+		id, revision, escrowReservationOwner, finalizedPairing(lock.Txid)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
+	if err != nil {
+		return err
+	}
+	d, err := market.ReadDetails(t)
+	if err != nil {
+		return err
+	}
+	if expected, err := market.PairingLock(t, d); err != nil || expected != lock {
+		return errors.New("observed pairing differs from the acknowledged output")
+	}
+	_, err = recordObservedPairing(ctx, s.Pool, t, d, lock)
+	return err
+}
+
+func recordObservedPairing(ctx context.Context, conn interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, t wire.Trade, d market.TradeDetails, lock market.Lock) (bool, error) {
 	// Give a signed completion already queued by the wallet its own receipt.
 	// Otherwise publish the observed maker operation once without inventing
 	// a participant command, starting the fiat clock or approving a payout.

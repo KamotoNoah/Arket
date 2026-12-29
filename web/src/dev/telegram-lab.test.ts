@@ -55,6 +55,27 @@ test("the maker's confirmed lock invites only the taker back before payment read
   }
 });
 
+test("only the taker is notified about their automatic return",()=>{
+  for(const maker of ["seller","buyer"] as const){
+    const event=sceneEvent("bond-pending",maker,"room")!;
+    const taker=maker==="seller"?"buyer":"seller";
+    for(const action of ["contribution_returned","return_follow_up"]){
+      const boxes=deliver(newInboxes(),{...event,action},LAB_TIME);
+      assert.deepEqual(boxes[maker].messages,[]);
+      assert.match(boxes[taker].messages[0].text,action==="return_follow_up"?/batch return/:/funds have returned/);
+    }
+  }
+});
+
+test("manual funding alerts go only to a seller who listed the offer",()=>{
+  for(const maker of ["seller","buyer"] as const){
+    const event=sceneEvent("matched",maker,"room")!;
+    const boxes=deliver(newInboxes(),{...event,action:"fund_manually"},LAB_TIME);
+    assert.deepEqual(boxes.buyer.messages,[]);
+    assert.equal(boxes.seller.messages.length,maker==="seller"?1:0);
+  }
+});
+
 test("a simulated code expires, is single-use and is invalidated after five bad attempts",()=>{
   const stopped=command(newInboxes().buyer,{kind:"stop"},0);
   assert.deepEqual(stopped.preferences,{trades:true,offers:false,rules:[]});

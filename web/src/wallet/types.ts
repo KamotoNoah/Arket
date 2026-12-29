@@ -106,6 +106,7 @@ export type TradeProgress={
   id:string;stage:string;pending:boolean;funding?:boolean;trade?:Trade;error?:string;
   intent?:TradeProgressIntent;phase?:Trade["state"];revision?:Trade["revision"];
   milestone?:"prepared"|"submitted"|"deposit"|"contribution";
+  depositID?:string;
   takeRecovery?:"checking"|"returning"|"returned"|"refused";blocked?:"funds"|"wallet-payment"|"wallet-read";
 };
 
@@ -148,7 +149,6 @@ export type WalletState = {
     funding?:import("./bitcoin-exit-funding").ExitFunding;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string};
   receivingEnabled?:boolean;
   delegationEnabled?:boolean;
-  automaticSaleFunding?:boolean;
   executorURL?:string;
   receiving?:{deposits?:{outpoint:string;value:number;confirmed:boolean}[];address?:string;pendingSats:string;stage:string;error?:string};
   conversion?:{phase:"needs_review"|"review"|"running"|"completed"|"paused";stage:string;id?:string;
@@ -185,6 +185,7 @@ export type WalletState = {
     phase:"review"|"running"|"broadcast"|"confirmed"|"paused";stage:string;error?:string};
   tradeProgress?:TradeProgress;
   tradeFeedback?:Record<string,Omit<TradeProgress,"trade">>;
+  escrowConflicts?:Record<string,string>;
   tradeSync?:{id:string;wake:number};
   timings?:typeof import("./timings").timings;
   payment?: { id:string;address:string;amount:string;observed:boolean };
@@ -198,6 +199,10 @@ export type WalletState = {
     leaseExpired: boolean;
   };
 };
+export function receivingFee({payAmount,expectedAmount}:NonNullable<WalletState["lightning"]>){
+  return payAmount !== undefined && expectedAmount !== undefined ? payAmount-expectedAmount : undefined;
+}
+
 export type LightningDetails=Pick<WalletState,"lightning"|"lightningSend">;
 export type TradeActionRequest = Omit<Extract<WalletCommand,{method:"tradeAction"}>,"method">;
 
@@ -236,7 +241,6 @@ export type WalletCommand =
   | { method:"receiveBitcoin";enabled?:boolean }
   | { method:"bitcoinDeposits" }
   | { method:"delegation";enabled:boolean }
-  | { method:"automaticSaleFunding";enabled:boolean }
   | { method:"retryDelegation" }
   | {method:"conversion";action:"review"|"send"|"cancel"|"inspect";id?:string}
   | { method:"receiveLightning";amount?:string;id?:string;reusable?:boolean }
@@ -258,7 +262,7 @@ export type WalletCommand =
   | {method:"reviewTrade";trade?:import("../protocol").Trade}
   | {method:"escrowRenewal";trade:import("../protocol").Trade;reviewID?:string}
   | {method:"tradeStart";terms:import("../trade/catalog").OfferTerms}
-  | {method:"tradeAction";trade:import("../protocol").Trade;action:"renew_offer"|"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;paymentInstructions?:{text:string;remember:boolean};fundingClosure?:boolean;acceptedDescription?:string;retryRevision?:string}
+  | {method:"tradeAction";trade:import("../protocol").Trade;action:"renew_offer"|"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;paymentInstructions?:{text:string;remember:boolean};fundingClosure?:boolean;acceptedDescription?:string;retryRevision?:string;autoSaleLimitSats?:string}
   | {method:"tradeEvidence";trade:import("../protocol").Trade;statement:string;chatDisclosure:"all"|"none"}
   | {method:"caseChat";trade:import("../protocol").Trade;after?:string;message?:{id:string;text:string}}
   | {method:"tradeChat";admissionOnly?:boolean;after?:string;trade:import("../protocol").Trade;text?:string}
@@ -306,6 +310,7 @@ export type WalletReply = {
   availabilityFailure?:string;
   activity?:import("./activity").WalletActivityPage;
   messages?:{id:string;actor:string;text:string;pending:boolean}[];
+  escrowCheck?:{at:number;expiresAt?:number};
   chatSaved?:{id:string};
 };
 

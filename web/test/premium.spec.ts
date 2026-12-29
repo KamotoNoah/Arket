@@ -74,8 +74,9 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
    await acceptInstructions.check();
   }
   await confirmFundedTake(other);
-  await expect.poll(async()=>(await f.trade(id)).taker).toBeTruthy();
+  await expect(other.locator(`[data-trade-id="${id}"]`)).toHaveAttribute("data-trade-state",/^(matched|funded)$/,{timeout:30000});
   const accepted=await f.trade(id),d=details(accepted),restored=checkpointTrade(accepted);
+  expect(accepted.taker).toBeTruthy();
   expect(accepted.principal_sats).toBe(principal);expect(accepted.maker_bond_sats).toBe(before.maker_bond_sats);
   expect(JSON.parse(d.makerConsent.command.payload).premiumBps).toBe(Number(premium)*100);
   expect(JSON.parse(d.takerConsent!.command.payload).premiumBps).toBe(Number(premium)*100);

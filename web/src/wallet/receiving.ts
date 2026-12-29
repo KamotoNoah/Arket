@@ -10,20 +10,27 @@ export function receivingSession(options:ReceivingOptions){
   let checking:Promise<void>|undefined;
   let closed=false,empty=false,restoring=false;
   const lifetime=new AbortController();
-  let precheck:ReturnType<typeof import("./lnurl-receiver").precheckReceiver>|undefined;
+  let links:ReturnType<typeof import("./lnurl-receiver").receiverLinks>|undefined;
   let checked=false,used=false,requested=false;
 
   function current(){
     if(closed)throw new Error("Wallet session changed.");
   }
+  async function binding(active:NonNullable<ReturnType<ReceivingOptions["connection"]>>){
+    const {receiverLinks}=await import("./lnurl-receiver");
+    current();
+    links??=receiverLinks(lifetime.signal);
+    return links(active.wallet);
+  }
   async function prepareReceiver(){
     checked=true;
     used=await usedLightningReceiver(options.keys,current);
     if(!used||requested)return;
-    const {precheckReceiver}=await import("./lnurl-receiver");
     const active=options.connection(),state=options.view();
-    if(active&&!closed&&!requested&&state.connected&&state.lightningEnabled&&!state.marketRecoveryRequired)
-      precheck=precheckReceiver(active.wallet,AbortSignal.any([lifetime.signal,AbortSignal.timeout(10000)]));
+    if(active&&state.connected&&state.lightningEnabled&&!state.marketRecoveryRequired){
+      const receiver=await binding(active);
+      if(!closed&&!requested&&active===options.connection())await receiver.warm();
+    }
   }
   async function reusableReceiver(){
     requested=true;
@@ -33,15 +40,14 @@ export function receivingSession(options:ReceivingOptions){
     if(options.view().marketRecoveryRequired)throw new FinancialPending("Retry account recovery before creating an invoice.");
     if(!active||!options.view().lightningEnabled)
       throw new WalletRefusal("Connect your wallet and complete account recovery before creating an invoice.");
-    const {receiverLnurl}=await import("./lnurl-receiver");
-    const lookup=precheck;
-    precheck=undefined;
-    const url=await receiverLnurl(active.wallet,AbortSignal.any([lifetime.signal,AbortSignal.timeout(30000)]),lookup);
+    const receiver=await binding(active);
+    const link=await receiver.get();
     current();
+    if(active!==options.connection())throw new Error("Wallet session changed.");
     if(!used)used=await usedLightningReceiver(options.keys,current,true).catch(()=>false);
     current();
     if(active!==options.connection())throw new Error("Wallet session changed.");
-    return url;
+    return link;
   }
 
   async function open(){
@@ -73,14 +79,11 @@ export function receivingSession(options:ReceivingOptions){
   return {
     open,receivingHint,
     async receive(command:Extract<WalletCommand,{method:"receiveLightning"}>){
-      if(command.reusable)return reusableReceiver();
-      // A preset top-up can create or rebind a receiver before Unified opens.
-      // Never use a lookup from before that change to decide whether to claim.
-      if(command.amount!==undefined){requested=true;precheck=undefined;}
-      return (await open()).receive(command);
+      if(command.reusable)return (await reusableReceiver()).url;
+      return (await open()).receive(command,reusableReceiver);
     },
     get pending(){return checking?checking.then(()=>session?.pending):session?.pending;},
-    close(){closed=true;lifetime.abort();precheck=undefined;session?.close();session=undefined;},
+    close(){closed=true;lifetime.abort();links=undefined;session?.close();session=undefined;},
     async backup(id:string){
       if(!closed&&options.connection())await (await open()).backup(id);
     },

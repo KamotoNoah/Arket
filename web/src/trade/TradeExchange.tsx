@@ -1,7 +1,12 @@
-import {useLayoutEffect, useRef, type ReactNode} from "react";
+import {useLayoutEffect, useRef, useState, type ReactNode} from "react";
 import {Scale} from "lucide-react";
-import type {Trade} from "../protocol";
+import {sats, type Trade} from "../protocol";
 import {appVisible} from "../installed";
+import {Dialog, Disclosure, Notice} from "../ui/controls";
+import {CopyOutpoint} from "../ui/CopyOutpoint";
+import {hasBothEscrowLocks, sameReviewTerms} from "./lifecycle";
+import type {TradeDetails} from "./model";
+import {contributionOwner} from "./terms";
 
 // A payment report is a claim. Only a completed trade moves the coin to the buyer.
 function sceneFor(state: Trade["state"], disputed: boolean, reported: boolean, secured: boolean) {
@@ -50,16 +55,64 @@ function ExchangeMark({scene,buyer}:{scene:Scene;buyer:boolean}) {
   </svg>;
 }
 
-export function TradeExchange({state, disputed, reported, secured, buyer, visible, children}: {
-  state: Trade["state"];
-  disputed: boolean;
-  reported: boolean;
+type EscrowView = {
+  trade: Trade;
+  terms: TradeDetails;
+  check?: {trade:Trade;at:number;expiresAt?:number};
+  conflict?: string;
+};
+
+function escrowTime(ms:number) {
+  const date=new Date(ms);
+  return Number.isFinite(date.getTime())
+    ?<time dateTime={date.toISOString()}>{date.toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})}</time>
+    :"Unavailable";
+}
+
+function EscrowButton({trade,terms,check,conflict,children}:EscrowView & {children:ReactNode}) {
+  const [open,setOpen]=useState(false);
+  const paired=terms.makerBondPaired&&hasBothEscrowLocks(terms);
+  const checked=open&&!conflict&&paired&&trade.state!=="matched"&&check&&sameReviewTerms(check.trade,trade)
+    ?check:undefined;
+  const deposit=(role:"buyer"|"seller")=>sats(trade.maker_role===role?trade.maker_bond_sats:trade.taker_bond_sats);
+  return <>
+    <button type="button" className="exchange-escrow" aria-haspopup="dialog" aria-label="View escrow details"
+      title="View escrow details" onClick={()=>setOpen(true)}>{children}</button>
+    {open&&<Dialog open title="Trade escrow" onClose={()=>setOpen(false)}>
+      {conflict?<Notice tone="danger" role="alert">{conflict}</Notice>
+        :trade.state==="matched"?<p>The payment window hasn’t opened yet.</p>
+        :checked?<p>Your wallet checked both Ark outputs on {escrowTime(checked.at)}.</p>
+        :<p>Showing the agreed amounts. No wallet check is available for this escrow.</p>}
+      <dl className="value-list">
+        <div><dt>Bitcoin for sale</dt><dd>{sats(trade.principal_sats)} sats</dd></div>
+        <div><dt>Buyer deposit</dt><dd>{deposit("buyer")} sats</dd></div>
+        <div><dt>Seller deposit</dt><dd>{deposit("seller")} sats</dd></div>
+      </dl>
+      <p className="caption">{paired?"Spending from escrow takes two of three signatures from the buyer, seller and arbitrator. The Ark provider also signs online.":"The maker’s deposit is separate until both traders’ funds are in escrow."}</p>
+      {checked&&<Disclosure title="Ark outputs">
+        <dl className="value-list">{terms.locks.map(lock=>{
+          const owner=contributionOwner(lock.role,trade.maker_role)==="seller"?"Seller":"Buyer";
+          return <div key={lock.role}><dt>{owner} · {sats(String(lock.value))} sats</dt>
+            <dd><CopyOutpoint compact label={owner} outpoint={`${lock.txid}:${lock.vout}`}/></dd></div>;
+        })}
+          {!!checked.expiresAt&&<div><dt>Earliest output expiry</dt><dd>{escrowTime(checked.expiresAt*1000)}</dd></div>}
+          {terms.readinessProof&&[terms.readinessProof,...(terms.renewalHistory??[]).map(r=>r.proof)].map(proof=>
+            <div key={proof.commitmentTxid}><dt>Escrow renewed</dt><dd>{escrowTime(proof.refreshedAt*1000)}</dd></div>)}
+        </dl>
+      </Disclosure>}
+    </Dialog>}
+  </>;
+}
+
+export function TradeExchange({secured, buyer, visible, children, ...escrow}: EscrowView & {
   secured: boolean;
   buyer: boolean;
   visible: boolean;
   children: ReactNode;
 }) {
-  const scene = sceneFor(state, disputed, reported, secured);
+  const scene = sceneFor(escrow.trade.state, !!escrow.terms.dispute, !!escrow.terms.paymentReport, secured);
+  const inspect=visible&&(scene==="match"||scene==="escrow"||scene==="report");
+  const mark=<ExchangeMark scene={scene} buyer={buyer}/>;
   const previous = useRef({scene, visible});
   const pair = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -83,9 +136,9 @@ export function TradeExchange({state, disputed, reported, secured, buyer, visibl
   return <div ref={pair} className="trade-personas trade-exchange" data-scene={scene}
     data-buyer={buyer?"self":"peer"} role="group" aria-label="You and your trading partner">
     {children}
-    {scene!=="inactive"&&<div className="exchange-link" aria-hidden="true">
+    {scene!=="inactive"&&<div className="exchange-link" aria-hidden={inspect?undefined:true}>
       {scene!=="dispute"&&<span className="exchange-line"/>}
-      <ExchangeMark scene={scene} buyer={buyer}/>
+      {inspect?<EscrowButton key={escrow.trade.id} {...escrow}>{mark}</EscrowButton>:mark}
       {scene!=="dispute"&&<span className="exchange-line"/>}
     </div>}
   </div>;

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { expect } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "../web/test/boarding-fixture";
+import { readTradeDetails } from "../web/src/trade/lifecycle";
 import type { ActivityList } from "../web/src/wallet/activity";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,8 +16,9 @@ type Wait = Trade & { changed: boolean; cursor: string; revision: string; update
 
 // Same disposable PostgreSQL, local relay and synthetic Ark provider as the
 // browser suite. Both wallets use temporary Chromium profiles and the real CLI.
-for (const [role, outcome] of [["buyer", "completed"], ["seller", "refunded"]] as const)
-test(`terminal trade with the ${role} as maker ends in ${outcome === "completed" ? "release" : "a cooperative refund"}`, {
+for (const [role, outcome] of [["buyer", "completed"], ["seller", "refunded"], ["seller", "offline"]] as const)
+test(outcome === "offline" ? "MCP publication funds a CLI buyer's match while the seller is offline" :
+  `terminal trade with the ${role} as maker ends in ${outcome === "completed" ? "release" : "a cooperative refund"}`, {
   skip: !process.env.ARKET_TEST_DATABASE_URL, timeout: 180_000,
 }, async t => {
   const fixture = await boardingFixture();
@@ -43,7 +45,19 @@ test(`terminal trade with the ${role} as maker ends in ${outcome === "completed"
       await expect.poll(async () => (await call<{availableSats:string}>("balance")).availableSats,
         {timeout:30_000}).toBe("250000");
     }
-    return {call, fund, close:app.close};
+    async function publishAutomatically(id:string){
+      const agent=session(config,{wallet:name,mcp:true,allowActions:true},{
+        password:async()=>password, backup:async()=>assert.fail(), phrase:async()=>assert.fail(), approve:async()=>assert.fail(),
+      });
+      try{
+        const args={id,automatic:"true"};
+        const {review,approval}=await agent.run("offer.publish",args) as {review:{details:{autoSaleLimitSats:string}};approval:string};
+        assert.equal(review.details.autoSaleLimitSats,"110000");
+        const published=await agent.run("offer.publish",{...args,approval}) as Trade;
+        assert.equal(published.state,"listed");
+      }finally{await agent.close();}
+    }
+    return {call, fund, publishAutomatically, close:app.close};
   }
   const maker = trader("maker"), taker = trader("taker");
   t.after(async () => {
@@ -61,7 +75,8 @@ test(`terminal trade with the ${role} as maker ends in ${outcome === "completed"
   const ref = { id: draft.id };
   // Separate CLI invocations must continue using only saved state.
   await maker.close();
-  assert.equal((await maker.call("offer.publish", ref)).state, "listed");
+  if (outcome === "offline") await maker.publishAutomatically(ref.id);
+  else assert.equal((await maker.call("offer.publish", ref)).state, "listed");
   const activity = async () => (await maker.call<ActivityList>("history")).items.filter(row => row.tradeID === ref.id);
   assert.ok((await activity()).some(row => row.kind === "Trade lock" && row.amount === 5000));
   await maker.close();
@@ -70,11 +85,16 @@ test(`terminal trade with the ${role} as maker ends in ${outcome === "completed"
   assert.ok(book.items.some(item => item.id === ref.id));
   assert.equal((await taker.call<Trade>("offer.show", ref)).id, ref.id);
   await taker.fund();
+  const beforeTake = fixture.calls.submitArk;
   await taker.call("offer.take", ref);
   await taker.close();
   assert.equal(validate("trade.wait", ref).effect, false);
   const transfers = () => [fixture.calls.submitArk, fixture.calls.finalizeArk, fixture.calls.bitcoinBroadcast];
-  if (role === "seller") {
+  if (outcome === "offline") {
+    // No seller process exists to answer the match. Drive the fixture's
+    // coordinator task once, then use only the buyer's normal sync below.
+    await fixture.monitorEscrow();
+  } else if (role === "seller") {
     // The seller still owes the sale funds. Reading the latest event must
     // leave that transfer for the separately approved lock command.
     const before = transfers();
@@ -91,6 +111,20 @@ test(`terminal trade with the ${role} as maker ends in ${outcome === "completed"
   assert.equal((await buyer.call("trade.sync", ref)).state, "funded");
   const state = async () => (await buyer.call<Trade>("trade.show", ref)).state;
   await expect.poll(state, { timeout: 30_000 }).toBe("funded");
+  const beforeCheck=transfers();
+  const escrow=await buyer.call<{checkedAt:number;outputs:{sats:string}[]}>("trade.escrow",ref);
+  assert.ok(escrow.checkedAt);
+  assert.deepEqual(escrow.outputs.map(o=>o.sats).sort(),["105000","5000"]);
+  assert.deepEqual(transfers(),beforeCheck);
+  if (outcome === "offline") {
+    const funded=readTradeDetails(await fixture.trade(ref.id));
+    assert.ok(funded.makerBondPaired);
+    assert.deepEqual(funded.offlineSale,{limitSats:"110000",operation:funded.locks[0].txid});
+    assert.equal(fixture.serviceCalls.some(c=>c.trade===ref.id&&c.operation==="command"&&c.action==="pair_bond"),false);
+    assert.equal(fixture.calls.submitArk,beforeTake+2);
+    assert.deepEqual(fixture.calls.errors,[]);
+    return;
+  }
   async function checkTrades(state: string, history = "false") {
     for (const [session, role] of [[buyer, "buyer"], [seller, "seller"]] as const) {
       const { items } = await session.call<{ items: Trade[] }>("trades", { history });

@@ -446,6 +446,23 @@ type OfferLimits struct {
 	MinPremiumBps  int64    `json:"minPremiumBps"`
 }
 
+// OfflineGrant Private part of the funding reservation. Never included in public offers.
+type OfflineGrant struct {
+	Consent SignedTradeCommand `json:"consent"`
+
+	// PendingProof Signed lookup proof for the two original outputs.
+	PendingProof string `json:"pendingProof"`
+
+	// Publication Base64 unsigned publication transaction.
+	Publication []byte `json:"publication"`
+}
+
+// OfflineSale Optional fixed seller offer. The amount remains spendable before matching. The coordinator adds operation only when the approved sale is used.
+type OfflineSale struct {
+	LimitSats Decimal `json:"limitSats"`
+	Operation string  `json:"operation,omitempty"`
+}
+
 // PaymentMethodPolicy defines model for PaymentMethodPolicy.
 type PaymentMethodPolicy struct {
 	Ceil        int                      `json:"ceil"`
@@ -639,6 +656,13 @@ type TakeReturnPayout struct {
 	SignedArkTx   string   `json:"signedArkTx"`
 }
 
+// TakeReturnPermissions Optional signed fields in match. All refer to the exact taker return already included in the command.
+type TakeReturnPermissions struct {
+	ReturnIfCancelled bool                   `json:"returnIfCancelled,omitempty"`
+	ReturnIfOutbid    bool                   `json:"returnIfOutbid,omitempty"`
+	TimeoutReturn     *TimeoutReturnApproval `json:"timeoutReturn,omitempty"`
+}
+
 // TakeStatus defines model for TakeStatus.
 type TakeStatus struct {
 	AwaitingMatch *bool              `json:"awaitingMatch,omitempty"`
@@ -667,9 +691,17 @@ type TakeTermsRail string
 // TakeTermsRole defines model for TakeTerms.Role.
 type TakeTermsRole string
 
+// TimeoutReturnApproval defines model for TimeoutReturnApproval.
+type TimeoutReturnApproval struct {
+	// ConflictSignature Same taker timeout at listing revision plus two, only after a verified automatic sale input conflict.
+	ConflictSignature string `json:"conflictSignature,omitempty"`
+	ID                string `json:"id"`
+	Signature         string `json:"signature"`
+}
+
 // Trade defines model for Trade.
 type Trade struct {
-	// Details Exact public funded-trade terms and signed payout, including prior ruling authority when renewed; never plaintext chat or wallet recovery material
+	// Details Exact JSON trade terms and applicable signed proofs, including prior ruling authority after renewal. Optional offlineSale uses OfflineSale. Excludes the private OfflineGrant, plaintext chat and wallet backups.
 	Details *string `json:"details,omitempty"`
 
 	// Economics Maker and taker sign these integer terms. Omission selects the fixed protocol defaults.
@@ -719,8 +751,10 @@ type TradeCommand struct {
 	Coordinator      string             `json:"coordinator"`
 	ExpectedRevision Decimal            `json:"expected_revision"`
 	Network          DeploymentNetwork  `json:"network"`
-	Payload          string             `json:"payload"`
-	TradeId          string             `json:"trade_id"`
+
+	// Payload Exact signed JSON bytes. The funding and publish actions may include offlineSale. Only the original funding reservation carries offlineGrant. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments.
+	Payload string `json:"payload"`
+	TradeId string `json:"trade_id"`
 }
 
 // TradeCommandAction defines model for TradeCommand.Action.
@@ -752,6 +786,7 @@ type TradeEconomics struct {
 
 // TradeUpdate defines model for TradeUpdate.
 type TradeUpdate struct {
+	// Action Includes platform events. fund_manually asks the seller to fund before the original deadline. contribution_returned reports the taker's observed return. return_follow_up signals that the wallet must check recovery.
 	Action     string                `json:"action"`
 	OccurredAt string                `json:"occurred_at"`
 	Seq        Decimal               `json:"seq"`

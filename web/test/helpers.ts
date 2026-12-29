@@ -205,13 +205,6 @@ export async function openMarket(page:Page,connected=true){
   await navigate(page,"Market");
   if(connected)await expect(page.locator("[data-application]")).toHaveAttribute("data-coordinator-connected","true");
 }
-export async function setAutomaticSaleFunding(page:Page,enabled:boolean){
-  await openSettingsSection(page,"wallet");
-  const setting=page.getByRole("checkbox",{name:"Fund sales automatically",exact:true});
-  await setting.setChecked(enabled);
-  await expect(setting).toBeEnabled();
-  await expect(setting).toBeChecked({checked:enabled});
-}
 export async function openBitcoinRecovery(page: Page) {
   await openSettingsSection(page,"advanced");
   const open = page.getByRole("button", {name: "Open unilateral exit", exact: true});
@@ -244,6 +237,9 @@ export async function spendRestoredBalance(page:Page, fixture:Awaited<ReturnType
   await page.getByLabel("Amount in sats").fill(String(amount));
   await page.getByRole("button",{name:"Review payment",exact:true}).click();
   await page.getByRole("button",{name:`Send ${amount} sats`,exact:true}).click();
+  // A fresh restore can still be reconciling its inputs when Send is pressed.
+  // Wait for the transfer to reach Ark before timing the receipt render.
+  await expect.poll(()=>fixture.calls.finalizeArk,{timeout:30000,message:"Finalize the restored wallet payment once"}).toBe(finalizations+1);
   await expect(page.getByRole("heading",{name:"Bitcoin sent",exact:true})).toBeVisible();
   const script=Buffer.from(ArkAddress.decode(address).pkScript).toString("hex");
   expect(fixture.coins.slice(start).filter(coin=>coin.script===script && !coin.isSpent && coin.amount===String(amount))).toHaveLength(1);

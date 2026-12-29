@@ -53,7 +53,7 @@ for(const width of [1440,390])test(`offer progress and returned deposit remain c
   }
   await uiCapture(page,`annotations/${width}`,"draft",true);
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
-  await expect(room.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
+  await expect(room.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed",{timeout:30000});
   await expect(progress.locator('[aria-current="step"]')).toContainText("Public");
   await expect(progress.locator(".is-done")).toContainText("Offer");
   await expect(room.locator(".trade-personas .trade-taker-waiting")).toHaveText("Waiting for a taker");

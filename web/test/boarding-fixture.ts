@@ -12,13 +12,14 @@ import {promisify} from "node:util";
 import {createInterface} from "node:readline";
 import {createServer,type ServerResponse} from "node:http";
 import {once} from "node:events";
-import {SeedIdentity,SingleKey,Transaction,CSVMultisigTapscript,RestOperatorProvider,type Identity,type UnifiedHTLC,OnchainWallet,P2A,verifyTapscriptSignatures,deserializeExitPackage} from "@arkade-os/sdk";
+import {arkade,Extension,MultisigTapscript,SeedIdentity,SingleKey,Transaction,CSVMultisigTapscript,RestOperatorProvider,type Identity,type UnifiedHTLC,OnchainWallet,P2A,verifyTapscriptSignatures,deserializeExitPackage} from "@arkade-os/sdk";
 import {withdrawalScript} from "../src/wallet/destination";
 import {arkOnly} from "../src/wallet/ark";
 import {finalizeExitTransaction} from "../src/wallet/escrow-exit";
 import {pushClaim} from "@arkade-os/swap/protocol";
 import {sha256} from "@noble/hashes/sha2.js";
-import {hex} from "../src/protocol";
+import {schnorr} from "@noble/curves/secp256k1.js";
+import {hex,unhex} from "../src/protocol";
 import type {SignedProof,Proof} from "@arkade-os/sdk";
 import {arkFixtureInfo} from "./ark-fixture";
 
@@ -31,6 +32,30 @@ type Reply={result?:Record<string,any>;trade?:import("../src/protocol").Trade;er
 const decode=(s:string)=>Transaction.fromPSBT(Uint8Array.from(Buffer.from(s,"base64")));
 const encode=(tx:Transaction)=>Buffer.from(tx.toPSBT()).toString("base64");
 
+// The operator signs the two fill leaves with the same script tweak. The
+// independent contracts/test suite exercises the actual Arkade emulator.
+async function fixtureSigner(operator:SingleKey,arbiter:string,tx:Transaction,checkpoints:Transaction[]){
+  if(tx.outputsLength!==4||!Extension.isExtension(tx.getOutput(2).script!))return operator;
+  const entries=Extension.fromTx(tx).getEmulatorPacket()?.entries;
+  if(!entries)return operator;
+  if(entries.length!==2||tx.inputsLength!==2||checkpoints.length!==2)throw new Error("Unexpected sale input count");
+  const script=entries[0].script,tweaked=arkade.computeArkadeScriptPublicKey(await operator.xOnlyPublicKey(),script);
+  const leaf=MultisigTapscript.encode({pubkeys:[unhex(arbiter),tweaked]}).script;
+  for(const [i,entry] of entries.entries()){
+    const cp=checkpoints[i],input=cp.getInput(0),spend=tx.getInput(i);
+    if(entry.vin!==i||hex(entry.script)!==hex(script)||!entry.witness?.length||hex(entry.witness)!==hex(entries[0].witness!)||
+      cp.id!==hex(spend.txid!)||input.index!==i||hex(input.txid!)!==hex(checkpoints[0].getInput(0).txid!)||
+      [input,spend].some(item=>hex(item.tapLeafScript![0][1].slice(0,-1))!==hex(leaf)))
+      throw new Error("Unexpected sale checkpoint or covenant");
+    verifyTapscriptSignatures(tx,i,[arbiter]);
+  }
+  const {Fn}=schnorr.Point,key=Fn.fromBytes(unhex(operator.toHex()));
+  const even=(await operator.compressedPublicKey())[0]===3?Fn.neg(key):key;
+  const signer=SingleKey.fromPrivateKey(Fn.toBytes(Fn.add(even,Fn.fromBytes(arkade.arkadeScriptHash(script)))));
+  if(hex(await signer.xOnlyPublicKey())!==hex(tweaked))throw new Error("Unexpected sale signer");
+  return signer;
+}
+
 // Only the operator and Bitcoin provider are simulated. The test harness serves
 // the production application/API with real SQL writer locks and durable receipts.
 export async function boardingFixture(options:{fundingLifetime?:number;executor?:boolean;webRoot?:string;recoveryRelays?:string[];operator?:SingleKey;
@@ -42,6 +67,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   signedSwapCheckpoint?:(script:string)=>boolean;
   beforeArkFinalize?:()=>Promise<void>;
   beforeVtxoRead?:(outpoints:string[])=>Promise<void|"empty">;
+  onCoordinatorRead?:(outpoints:{Txid:string;VOut:number}[])=>void;
   bitcoinHandler?:(request:import("node:http").IncomingMessage,response:import("node:http").ServerResponse)=>Promise<boolean>}={}){
   // The suite runner prebuilds once. Direct SDK/test callers build on first
   // use and publish atomically when several processes share a checkout.
@@ -73,11 +99,19 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   const rpc=(request:Record<string,unknown>)=>new Promise<Reply>((resolve,reject)=>{
     replies.push({resolve,reject});child.stdin.write(JSON.stringify(request)+"\n");
   });
+  const arbiterKey=crypto.getRandomValues(new Uint8Array(32)),serviceRecipient=getPublicKey(arbiterKey);
   const operator=options.operator??SingleKey.fromRandomBytes(),forfeit=SingleKey.fromRandomBytes(),signer="02"+hex(await operator.xOnlyPublicKey());
   const info={...arkFixtureInfo(),signerPubkey:signer,forfeitPubkey:"02"+hex(await forfeit.xOnlyPublicKey()),
     checkpointTapscript:hex(CSVMultisigTapscript.encode({pubkeys:[await forfeit.xOnlyPublicKey()],timelock:{type:"seconds",value:4096n}}).script)};
   const status={confirmed:true,block_height:100,block_time:Math.floor(Date.now()/1000)};
-  const raw=new Map<string,string>(),deposits=new Map<string,{txid:string;vout:number;value:number;status:typeof status;spent:boolean}[]>();
+  const raw=new Map<string,{hex:string;outputs:number}>(),deposits=new Map<string,{txid:string;vout:number;value:number;status:typeof status;spent:boolean}[]>();
+  // Outspends only needs the count. Decoding a large commitment on every
+  // request or rehashing it per output blocks every service on this fixture.
+  function recordBitcoin(tx:Transaction){
+    const id=tx.id;
+    raw.set(id,{hex:tx.hex,outputs:tx.outputsLength});
+    return id;
+  }
   const coins:{outpoint:{txid:string;vout:number};amount:string;script:string;commitmentTxids:string[];createdAt:string;expiresAt:string;
     isPreconfirmed:boolean;isSwept:boolean;isUnrolled:boolean;isSpent:boolean;spentBy:string;settledBy:string;arkTxid:string}[]=[];
   // Ark still allocates a connector to an expired contract coin until it is
@@ -104,8 +138,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
     if(signedRoot){
       const wallet=await OnchainWallet.create(operator,"mutinynet",arkOnly),parent=new Transaction({version:2});
       parent.addInput({txid:"01".repeat(32),index:raw.size});parent.addOutput({script:wallet.onchainP2TR.script!,amount:BigInt(value+(anchorRoot?0:1000))});
-      raw.set(parent.id,parent.hex);
-      tx.addInput({txid:parent.id,index:0,witnessUtxo:{script:wallet.onchainP2TR.script!,amount:BigInt(value+(anchorRoot?0:1000))},tapInternalKey:await operator.xOnlyPublicKey()});
+      tx.addInput({txid:recordBitcoin(parent),index:0,witnessUtxo:{script:wallet.onchainP2TR.script!,amount:BigInt(value+(anchorRoot?0:1000))},tapInternalKey:await operator.xOnlyPublicKey()});
     }else tx.addInput({txid:"01".repeat(32),index:raw.size});
     tx.addOutput({script,amount:BigInt(value)});
     // A large root exercises real saved-graph storage without copying wallet
@@ -113,10 +146,10 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
     for(let i=0;i<extraOutputs;i++)tx.addOutput({script:Uint8Array.from([0x51,0x20,...sha256(new TextEncoder().encode(`fixture root output ${i}`))]),amount:0n});
     if(anchorRoot)tx.addOutput(P2A);
     if(signedRoot){tx=await operator.sign(tx,[0]);tx.finalize();}
-    raw.set(tx.id,tx.hex);const now=Math.floor(Date.now()/1000);
-    coins.push({outpoint:{txid:tx.id,vout:0},amount:String(value),script:hex(script),commitmentTxids:[tx.id],createdAt:String(now),
+    const txid=recordBitcoin(tx),now=Math.floor(Date.now()/1000);
+    coins.push({outpoint:{txid,vout:0},amount:String(value),script:hex(script),commitmentTxids:[txid],createdAt:String(now),
       expiresAt:String(now+fundingLifetime),isPreconfirmed:false,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
-    hint();return tx.id;
+    hint();return txid;
   }
   const forfeitCounts:number[]=[];
   let batch:{id:string;intent:SignedProof<Proof.RegisterMessage>;swept:boolean;pubkey:string;serverPubkey:string;serverNonces:Record<string,string>;commitment:Transaction;tree:TreeNode[];connectors:TreeNode[];events:unknown[]}|undefined;
@@ -125,17 +158,19 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   let loseBatchStream=false,nextBatchExpiry=604672;
   async function deposit(address:string,value=42000){
     address=address.replace(/^bitcoin:/,"");
-    const built=await rpc({Kind:"deposit",Address:address,Amount:value});raw.set(built.txid!,built.raw!);
+    const built=await rpc({Kind:"deposit",Address:address,Amount:value});
+    if(recordBitcoin(Transaction.fromRaw(unhex(built.raw!)))!==built.txid)throw new Error("Bitcoin fixture deposit differs");
     const list=deposits.get(address)??[];list.push({txid:built.txid!,vout:0,value,status:{...status},spent:false});deposits.set(address,list);
     return list.at(-1)!;
   }
   function acceptBitcoin(encoded:string){
     const transaction=Transaction.fromRaw(Uint8Array.from(Buffer.from(encoded,"hex")));
-    calls.bitcoinBroadcast++;raw.set(transaction.id,transaction.hex);
+    calls.bitcoinBroadcast++;
+    const id=recordBitcoin(transaction);
     for(let i=0;i<transaction.inputsLength;i++){const input=transaction.getInput(i),point=`${hex(input.txid!)}:${input.index}`;
-      if(bitcoinSpends.has(point)&&bitcoinSpends.get(point)!==transaction.id)throw new Error("Bitcoin fixture double spend");bitcoinSpends.set(point,transaction.id);
+      if(bitcoinSpends.has(point)&&bitcoinSpends.get(point)!==id)throw new Error("Bitcoin fixture double spend");bitcoinSpends.set(point,id);
     }
-    return transaction.id;
+    return id;
   }
   async function finishBatch(forfeits:string[],signedCommitmentTx?:string){
     if(!batch)throw new Error("fixture batch unavailable");
@@ -149,7 +184,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       if(options.verifyArkScripts&&batch.intent.message.onchain_output_indexes.length){
         const result=await operator.sign(forfeit,[0]);
         verifyTapscriptSignatures(result,0,[signer.slice(2)],[],[0,0x81]);
-        const funding=raw.get(parent)??decode(virtual.get(parent)!).hex;
+        const funding=raw.get(parent)?.hex??decode(virtual.get(parent)!).hex;
         const connectorID=hex(result.getInput(1).txid!);
         const node=batch.connectors.find(node=>node.Txid===connectorID);
         if(!node)throw new Error("fixture settlement connector differs");
@@ -169,7 +204,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       if(coin){coin.isSpent=true;coin.settledBy=commitment.id;}
       else if(batch.swept)throw new Error("autonomous recovery requires swept ordinary fixture inputs");
     }
-    calls.finalize++;commitment.finalize();raw.set(commitment.id,commitment.hex);
+    calls.finalize++;commitment.finalize();recordBitcoin(commitment);
     for(const list of deposits.values())for(const coin of list)if(Array.from({length:commitment.inputsLength},(_,i)=>commitment.getInput(i)).some(input=>hex(input.txid!)===coin.txid && input.index===coin.vout))coin.spent=true;
     for(const node of batch.tree.filter(node=>!Object.keys(node.Children).length)){
       const tx=decode(node.Tx);
@@ -280,7 +315,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         if(url.pathname==="/v1/tx/submit"){
           calls.submitArk++;
           if(arkSubmitGate&&(!arkSubmitAmount||Array.from({length:decode(data.signedArkTx).outputsLength},(_,i)=>decode(data.signedArkTx).getOutput(i).amount).includes(BigInt(arkSubmitAmount)))){arkSubmitEntered?.();await arkSubmitGate;}
-          const checkpoints=data.checkpointTxs.map((value:string)=>{
+          const checkpoints:Transaction[]=data.checkpointTxs.map((value:string)=>{
             const checkpoint=decode(value);
             const input=checkpoint.getInput(0);
             if(input.tapScriptSig?.length){
@@ -290,10 +325,11 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
             }
             return checkpoint;
           });
-          const tx=await operator.sign(decode(data.signedArkTx));
+          const request=decode(data.signedArkTx),key=await fixtureSigner(operator,serviceRecipient,request,checkpoints);
+          const tx=await key.sign(request);
           // The public provider may return checkpoints in any order. Exercise
           // transaction-identity matching through the real coordinator route.
-          const result={arkTxid:tx.id,finalArkTx:encode(tx),signedCheckpointTxs:(await Promise.all(checkpoints.map(async(cp:Transaction)=>encode(await operator.sign(cp))))).reverse()};
+          const result={arkTxid:tx.id,finalArkTx:encode(tx),signedCheckpointTxs:(await Promise.all(checkpoints.map(async cp=>encode(await key.sign(cp))))).reverse()};
           pending.set(tx.id,result);virtual.set(tx.id,result.finalArkTx);arkTransactions.add(tx.id);
           if(dropArkSubmit){
             dropArkSubmit=false;
@@ -312,7 +348,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
             const coin=coins.find(c=>c.outpoint.txid===parent&&c.outpoint.vout===input.index);
             if(!expected.delete(cp.id)||!coin||coin.isSpent)throw new Error("Ark checkpoint was not pending or its input was already spent");
             finalizeExitTransaction(cp);
-            await rpc({Kind:"verify-ark-script",Proof:cp.hex,Values:{[parent]:raw.get(parent)??decode(virtual.get(parent)!).hex}});
+            await rpc({Kind:"verify-ark-script",Proof:cp.hex,Values:{[parent]:raw.get(parent)?.hex??decode(virtual.get(parent)!).hex}});
             roots[cp.id]=cp.hex;
           }
           if(expected.size)throw new Error("Ark finalization omitted a checkpoint");
@@ -394,7 +430,9 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       }
       if(url.pathname==="/fixture/vtxos"){
         calls.coordinatorVtxos++;if(vtxoUnavailable||coordinatorVtxoUnavailable){response.statusCode=503;return response.end("private fixture provider detail");}
-        const options=await body();return json({Vtxos:coins.filter(coin=>options.Scripts?.includes(coin.script) || options.Outpoints?.some((point:{Txid:string;VOut:number})=>point.Txid===coin.outpoint.txid && point.VOut===coin.outpoint.vout)).map(coin=>({Txid:coin.outpoint.txid,VOut:coin.outpoint.vout,Amount:Number(coin.amount),ExpiresAt:new Date(Number(coin.expiresAt)*1000).toISOString(),Script:coin.script,CommitmentTxids:coin.commitmentTxids,SettledBy:coin.settledBy,Spent:coin.isSpent,Swept:coin.isSwept,Unrolled:coin.isUnrolled}))});
+        const query=await body();
+        options.onCoordinatorRead?.(query.Outpoints??[]);
+        return json({Vtxos:coins.filter(coin=>query.Scripts?.includes(coin.script) || query.Outpoints?.some((point:{Txid:string;VOut:number})=>point.Txid===coin.outpoint.txid && point.VOut===coin.outpoint.vout)).map(coin=>({Txid:coin.outpoint.txid,VOut:coin.outpoint.vout,Amount:Number(coin.amount),ExpiresAt:new Date(Number(coin.expiresAt)*1000).toISOString(),Script:coin.script,CommitmentTxids:coin.commitmentTxids,SettledBy:coin.settledBy,Spent:coin.isSpent,Swept:coin.isSwept,Unrolled:coin.isUnrolled}))});
       }
       if(url.pathname==="/v1/indexer/script/subscribe")return json({subscriptionId:"fixture"});
       if(url.pathname==="/v1/indexer/script/unsubscribe")return json({});
@@ -422,7 +460,13 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
           if(lostBitcoin&&(!lostBitcoinTx||values.some(value=>Transaction.fromRaw(Uint8Array.from(Buffer.from(value,"hex"))).id===lostBitcoinTx))){lostBitcoin=false;throw new Error("Bitcoin fixture lost accepted package reply");}return json({package_msg:"success"});
         }
         const spends=/^\/api\/tx\/([0-9a-f]{64})\/outspends$/.exec(url.pathname);
-        if(spends&&raw.has(spends[1])){const transaction=Transaction.fromRaw(Uint8Array.from(Buffer.from(raw.get(spends[1])!,"hex")));return json(Array.from({length:transaction.outputsLength},(_,i)=>({spent:bitcoinSpends.has(`${transaction.id}:${i}`),txid:bitcoinSpends.get(`${transaction.id}:${i}`)})));}
+        if(spends&&raw.has(spends[1])){
+          const id=spends[1];
+          return json(Array.from({length:raw.get(id)!.outputs},(_,i)=>{
+            const txid=bitcoinSpends.get(`${id}:${i}`);
+            return {spent:txid!==undefined,txid};
+          }));
+        }
         if(url.pathname==="/api/blocks"){
           calls.maturity++;if(maturityUnavailable){response.statusCode=503;return response.end("fixture unavailable");}
           return json([{id:"03".repeat(32),height:100,mediantime:medianTime,timestamp:medianTime+7200}]);
@@ -434,7 +478,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         if(url.pathname.endsWith("/txs"))return json([]);
         const tx=/^\/api\/tx\/([0-9a-f]{64})(\/hex|\/status)?$/.exec(url.pathname);
         if(tx && raw.has(tx[1])){
-          if(tx[2]==="/hex")return response.end(raw.get(tx[1]));
+          if(tx[2]==="/hex")return response.end(raw.get(tx[1])!.hex);
           const depositStatus=[...deposits.values()].flat().find(coin=>coin.txid===tx[1])?.status??status;
           const txStatus={...depositStatus,...depositStatus.confirmed?{block_hash:"03".repeat(32)}:{}};
           return json(tx[2]==="/status"?txStatus:{status:txStatus});
@@ -447,8 +491,6 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   server.listen(0,"127.0.0.1");await once(server,"listening");
   const endpoint=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
   try {
-    const arbiterKey=crypto.getRandomValues(new Uint8Array(32));
-    const serviceRecipient=getPublicKey(arbiterKey);
     // Optional backups are offline loopback endpoints unless the case supplies
     // its own relays. Fresh fixture records must never reach public backups.
     const ready=await rpc({Kind:"serve",Endpoint:endpoint,Signer:signer,Script:info.checkpointTapscript,Key:hex(arbiterKey),WebRoot:webRoot,RecoveryRelays:options.recoveryRelays??["ws://127.0.0.1:1","ws://127.0.0.1:2"],ServiceRelays:[serviceRelay.url,...options.extraServiceRelays??[]],Executor:options.executor===true,BitcoinDisputes:options.bitcoinDisputes===true,Telegram:options.telegram===true,WebPush:options.webPush===true});
@@ -523,7 +565,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         list.reverse();
       },
       indexBitcoinPayout(address:string,txid:string){
-        const encoded=raw.get(txid);if(!encoded)throw new Error("Bitcoin payout is not published");
+        const encoded=raw.get(txid)?.hex;if(!encoded)throw new Error("Bitcoin payout is not published");
         const tx=Transaction.fromRaw(Uint8Array.from(Buffer.from(encoded,"hex"))),script=withdrawalScript(address);
         const list=deposits.get(address)??[];
         for(let vout=0;vout<tx.outputsLength;vout++){
@@ -537,7 +579,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       async expireSessions(){return (await rpc({Kind:"expire-sessions"})).result?.expired as number;},
       async expireWriter(key:string,scope?:{trade_id:string;generation:string}){await rpc({Kind:"expire",Key:key,...(scope?{Writer:{key,scope}}:{})});},
       indexExitGraph(material:import("../src/wallet/exit").ExitMaterial){
-        for(const encoded of Object.values(material.roots)){const tx=Transaction.fromRaw(Uint8Array.from(Buffer.from(encoded,"hex")));raw.set(tx.id,tx.hex);}
+        for(const encoded of Object.values(material.roots))recordBitcoin(Transaction.fromRaw(unhex(encoded)));
         for(const step of deserializeExitPackage(material.package).steps)if(step.kind==="bump"){
           const tx=Transaction.fromRaw(Uint8Array.from(Buffer.from(step.parentHex,"hex")));virtual.set(tx.id,encode(tx));
         }

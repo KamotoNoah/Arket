@@ -103,6 +103,48 @@ func TestMakerPenaltySplitAndOperatorReply(t *testing.T) {
 	}
 	d.Locks = []Lock{{Role: "maker_bond", Txid: strings.Repeat("1", 64), Vout: 2, Value: 10000, Script: hex.EncodeToString(pk)}}
 	sign(trade, &d)
+	t.Run("offline seller timeout reveals the alternate path without spending the sale", func(t *testing.T) {
+		listing, terms := trade, d
+		listing.MinimumSats, listing.FiatMinor = &max, fiatMax
+		terms.MinimumFiat, terms.Maker.PayoutKey = fiatMax, platform.Key
+		terms.OfflineSale = &OfflineSale{LimitSats: "220000"}
+		terms.Locks = []Lock{d.Locks[0]}
+		terms.Locks[0].Vout = 0
+		sign(listing, &terms)
+		script, err := ContractScript(listing, terms, "maker_bond")
+		if err != nil {
+			t.Fatal(err)
+		}
+		terms.Locks[0].Script = hex.EncodeToString(script)
+		sign(listing, &terms)
+		claim, err := arb.PrepareMakerPenalty(ctx, listing, terms)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packet, err := ParsePSBT(claim.ArkTx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query, err := ParsePSBT(claim.Proof)
+		if err != nil || len(packet.Inputs) != 1 || len(query.Inputs) != 2 || len(query.Inputs[0].Unknowns) != 0 ||
+			verifyOfflineTweaks(listing, terms, packet, query) != nil {
+			t.Fatal("incorrect timeout tweak or input scope", err)
+		}
+		if len(packet.UnsignedTx.TxOut) != 3 || packet.UnsignedTx.TxOut[2].Value != 0 {
+			t.Fatal("full sale timeout must pay only the taker and platform plus the anchor")
+		}
+		for i, destination := range []string{terms.Taker.Address, terms.FeeAddress} {
+			want, err := AddressScript(destination, terms.Operator)
+			got := packet.UnsignedTx.TxOut[i]
+			if err != nil || string(got.PkScript) != string(want) || got.Value != 5000 {
+				t.Fatalf("automatic sale changed timeout output %d", i)
+			}
+		}
+		query.Inputs[1].Unknowns = nil
+		if verifyOfflineTweaks(listing, terms, packet, query) == nil {
+			t.Fatal("accepted a missing lookup tweak")
+		}
+	})
 	t.Run("unmatched expiry returns only the full deposit", func(t *testing.T) {
 		listing, terms := trade, d
 		listing.Taker = nil

@@ -29,10 +29,14 @@ export function retainTradeFeedback(previous:WalletState["tradeFeedback"],progre
   feedback.revision=revision??prior?.revision;
   feedback.phase=trade?.state??feedback.phase??(prior?.pending?prior.phase:undefined);
   if(prior?.pending&&!feedback.intent)feedback.intent=prior.intent;
+  // A refused standing admission can restart preparation inside the same
+  // approval. Keep the locking step until the replacement deposit is ready.
+  if(previous&&prior?.pending&&feedback.pending&&prior.intent==="publish"&&feedback.intent==="publish"&&
+    prior.milestone==="prepared"&&!feedback.milestone&&feedback.revision===prior.revision)return previous;
   if(previous&&prior?.pending&&feedback.pending&&feedback.intent===prior.intent&&
     feedback.revision===prior.revision&&feedback.phase===prior.phase&&!!feedback.funding===!!prior.funding&&
     feedback.takeRecovery===prior.takeRecovery&&feedback.stage===prior.stage&&feedback.error===prior.error&&
-    feedback.milestone===prior.milestone&&feedback.blocked===prior.blocked)return previous;
+    feedback.milestone===prior.milestone&&feedback.depositID===prior.depositID&&feedback.blocked===prior.blocked)return previous;
   const entries=Object.entries(previous??{}).filter(([id])=>id!==feedback.id);
   // Trade records own verified milestones. Never evict live feedback to keep recent terminal text.
   return Object.fromEntries([...entries.filter(([,value])=>value.pending),...entries.filter(([,value])=>!value.pending).slice(-15),[feedback.id,feedback]]);

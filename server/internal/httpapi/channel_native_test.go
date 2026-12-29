@@ -65,8 +65,9 @@ func TestNativeStoredMultipartRequestResumesAfterServiceReconnect(t *testing.T) 
 	channel := api.startServiceChannel(ctx, key, strings.Split(relay, ","))
 	// Finish the existing bounded catch-up before replay. The missing request
 	// chunks must then arrive live, rather than through a larger history page.
-	limit := time.Now().Add(20 * time.Second)
-	for channel.metrics.verified.Load() < 512 && time.Now().Before(limit) {
+	// Race instrumentation can slow signature verification. The existing
+	// 90-second context covers storage, catch-up and live replay together.
+	for channel.metrics.verified.Load() < 512 && ctx.Err() == nil {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if channel.metrics.verified.Load() != 512 {

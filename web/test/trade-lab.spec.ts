@@ -234,6 +234,11 @@ test("every trade lab scene renders the product screen without wallet, API or da
       await page.goto(`/?frame=1&state=${scene.id}&maker=buyer&viewer=buyer&viewport=phone`);
       if(["maker-absent","bond-pending","bond-settled"].includes(scene.id))await expect(page.getByRole("heading",{name:"The funding window ended"})).toBeVisible();
       else await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state",scene.state);
+      if(scene.id==="bond-pending"||scene.id==="bond-settled"){
+        const receipt=page.locator(".receipt");
+        await expect(receipt).toContainText(scene.id==="bond-pending"?"Penalty pending":"Penalty paid");
+        await expect(receipt).not.toContainText(/Compensation|Your funds have returned/);
+      }
       await expect(page.getByText("Visual preview · sample funds",{exact:true})).toBeVisible();
       if(scene.id==="listed"){
         await expect(page.locator('.progress-rail [aria-current="step"]')).toContainText("Public");
@@ -583,6 +588,30 @@ test(`the buyer sees a stable pending status during ${state}`,async({page})=>{
     await expect(page.getByText(/Keep Arket open and unlocked/)).toHaveCount(0);
   }
   await expect(page.getByText(receipt,{exact:true})).toHaveCount(0);
+});
+
+test("pressing a trade portrait wiggles only its animal and respects reduced motion",async({page})=>{
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  await page.goto("/?frame=1&state=payment_sent&maker=buyer&viewer=seller");
+  const people=page.locator("button.trade-persona");
+  await expect(people).toHaveCount(2);
+  await expect(people.last().locator(".identity-expression img").last()).toBeVisible();
+  for(const person of await people.all()){
+    // Sample in the click task so a busy worker can't miss the brief motion.
+    const counts=await person.evaluate(async (el:HTMLButtonElement)=>{
+      const animals=Array.from(document.querySelectorAll(".trade-persona .identity-expression"));
+      el.click();el.click();
+      const active=animals.map(a=>a.getAnimations());
+      await Promise.all(active.flat().map(animation=>animation.finished));
+      return active.map((list,i)=>[el.contains(animals[i]),list.length,animals[i].getAnimations().length]);
+    });
+    expect(counts).toEqual(expect.arrayContaining([[true,1,0],[false,0,0]]));
+  }
+  await page.emulateMedia({reducedMotion:"reduce"});
+  expect(await people.last().evaluate((el:HTMLButtonElement)=>{
+    el.click();
+    return el.querySelector(".identity-expression")!.getAnimations().length;
+  })).toBe(0);
 });
 
 for(const width of [320,390,768,1100])test(`trade review keeps peer portraits on one row and the payment action in view at ${width}px`,async({browser,baseURL})=>{
@@ -1231,6 +1260,7 @@ test("seller-maker can read chat from match and write only when the payment wind
   await confirm.click();
   const room=page.locator("[data-trade-state]"),status=room.getByRole("status");
   await expect(status).toHaveText(["Locking your Bitcoin…"]);
+  await expect(room.getByRole("progressbar")).toHaveAttribute("aria-valuetext","Step 1 of 2");
   await page.clock.runFor(400); // The lab confirms the lock here.
   const composer=page.getByLabel("Message",{exact:true});
   await expect(composer).toHaveCount(0);
@@ -1258,6 +1288,26 @@ test("seller-maker can read chat from match and write only when the payment wind
   await expect(composer).toHaveValue("Here are my details");
   expect(await composer.boundingBox()).toEqual(position);
   expect(Math.abs(await chat.evaluate(el=>el.clientHeight)-reserved)).toBeLessThan(4);
+});
+
+test("the escrow lock shows trade terms without inferring a wallet check or payment readiness",async({page})=>{
+  await page.setViewportSize({width:320,height:568});
+  await page.goto("/?frame=1&state=seller-funded&maker=seller&viewer=buyer");
+  const button=page.getByRole("button",{name:"View escrow details"});
+  await button.press("Enter");
+  const dialog=page.getByRole("dialog",{name:"Trade escrow"});
+  await expect(dialog).toContainText("The payment window hasn’t opened yet.");
+  await expect(dialog.getByRole("definition")).toHaveText(["100,000 sats","5,000 sats","5,000 sats"]);
+  await expect(dialog).toContainText("two of three signatures");
+  await expect(dialog.locator("time")).toHaveCount(0);
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(button).toBeFocused();
+  await expect(page.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
+  await page.goto("/?frame=1&state=funded&maker=buyer&viewer=seller");
+  await button.click();
+  await expect(dialog).toContainText("Showing the agreed amounts");
+  await expect(dialog.getByText("Ark outputs",{exact:true})).toHaveCount(0);
 });
 
 test("funding early leaves the original dispute deadline in force",async({page})=>{

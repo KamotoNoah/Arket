@@ -20,6 +20,7 @@ const text={...id,text:"Message or statement, treated as plain text"};
 const after={after:"Cursor from the previous page"};
 const amount={amount:"Positive integer sats"};
 const address={address:"Recipient address"};
+const instructions={instructions:"Seller only. Send this private note to the buyer when escrow is ready and this wallet is unlocked (up to 1,000 characters)."};
 add("wallet.list","List available profiles and the selected wallet");
 add("wallet.create","Generate and back up a new encrypted wallet",name,{},false,true);
 add("wallet.import","Import recovery words into a new encrypted wallet",name,{},false,true);
@@ -50,13 +51,17 @@ add("offer.show","Inspect a public listing without a wallet",id);
 add("offer.create","Create a draft offer. Publish it separately after review",
   {role:"Your role, buyer or seller",currency:"Fiat currency code",amount:"Maximum fiat amount in decimal units",method:"Comma-separated payment method IDs. Use \\, for a comma inside a custom name."},
   {minimum:"Minimum fiat amount in decimal units",premium:"Premium in percent",duration:"Listing lifetime in seconds",funding:"Funding window in seconds",description:"Public offer terms"},true);
-add("offer.take","Accept a listing and fund your contribution",id,{amount:"Decimal fiat amount within the offered range",method:"One offered payment method ID"},true);
+add("offer.take","Accept a listing and fund your contribution",id,{amount:"Decimal fiat amount within the offered range",method:"One offered payment method ID",...instructions},true);
+add("offer.publish","Publish a draft and lock the maker deposit",id,{
+  automatic:"Set true to fund this fixed sale on match, even offline, up to the reviewed limit. Manual by default.",
+},true);
 for(const [op,description] of Object.entries({
-  publish:"Publish a draft and lock the maker deposit",pause:"Pause an unmatched listing",resume:"Resume a paused listing",
+  pause:"Pause an unmatched listing",resume:"Resume a paused listing",
   discard:"Discard an unpublished draft",withdraw:"Close an offer and return its deposit",renew:"Renew an offer and its deposit",
 }))add("offer."+op,description,id,{},true);
 add("trades","List this wallet's trades, drafts and offers",{},{history:"true for past trades",after:"Follow the next cursor even if the previous page was empty"});
 add("trade.show","Inspect current trade state, terms and available actions",id);
+add("trade.escrow","Inspect the agreed amounts and check the two Ark outputs",id);
 add("trade.wait","Wait for a private trade update, including chat or case activity. Returns the latest update and a cursor without opening messages or advancing the trade.",id,{
   after:"Cursor from a previous wait on this trade. Use 0 to read the latest update immediately.",
   timeout:"Seconds to listen, 1–60 (default 25). An idle wait returns changed=false.",
@@ -66,9 +71,10 @@ add("trade.message","Send a message to the other trader",text,{},true);
 add("trade.case","Read private arbitrator messages",id,{after:"Last message ID from cursor"});
 add("trade.reply","Send a private reply to the arbitrator",text,{},true);
 add("trade.evidence","Submit your dispute statement",text,{disclosure:"Share trade chat with the arbitrator, all or none (default none)"},true);
+add("trade.lock","Lock the seller's funds",id,instructions,true);
 for(const [op,description] of Object.entries({
   sync:"Continue funding, authorization or settlement from saved state",
-  lock:"Lock the seller's funds",paid:"Report that you sent the fiat payment",release:"Release Bitcoin after verifying receipt of fiat",
+  paid:"Report that you sent the fiat payment",release:"Release Bitcoin after verifying receipt of fiat",
   cancel:"Request cooperative cancellation",decline:"Decline cancellation",retract:"Retract cancellation request",
   refund:"Agree to cancellation and refund",dispute:"Open a dispute","accept-ruling":"Accept and settle the arbitrator's ruling on Ark",
   "cancel-early":"Cancel early, potentially forfeiting the deposit","return-cancelled":"Recover your cancelled contribution",
@@ -95,6 +101,7 @@ const rules:Record<string,Rule>={
   name:{pattern:walletName,issue:name.name},
   role:{choices:["buyer","seller"]},
   history:{choices:["true","false"]},
+  automatic:{choices:["true","false"]},
   disclosure:{choices:["none","all"]},
   currency:{pattern:/^[A-Za-z]{3}$/,issue:"Choose a currency using its three-letter code, such as EUR."},
   amount:{...integer,issue:"Use a positive whole number of sats."},

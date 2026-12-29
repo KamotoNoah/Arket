@@ -211,6 +211,17 @@ test("public, locked, preview and action sessions only advertise usable tools an
   // Building an action-enabled catalog must not change the next session.
   await list(actions);
   const preview = await list(privateAccess);
+  const publish = preview.find((t: {name: string}) => t.name === "arket_offer_publish");
+  assert.deepEqual(publish.inputSchema.properties.automatic.enum,["true","false"]);
+  assert.deepEqual(publish.inputSchema.required,["id"]);
+  assert.equal("autoSaleLimitSats" in publish.inputSchema.properties,false);
+  const escrow = preview.find((t: {name: string}) => t.name === "arket_trade_escrow");
+  assert.equal(escrow.annotations.readOnlyHint,true);
+  assert.equal("approval" in escrow.inputSchema.properties,false);
+  for(const name of ["arket_offer_take","arket_trade_lock"]){
+    const command=preview.find((t:{name:string})=>t.name===name);
+    assert.match(command.inputSchema.properties.instructions.description,/Seller only/);
+  }
   const wait = preview.find((t: {name: string}) => t.name === "arket_trade_wait");
   assert.equal(wait.annotations.readOnlyHint, true);
   assert.equal("approval" in wait.inputSchema.properties, false);

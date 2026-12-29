@@ -1,10 +1,11 @@
 import {
-  isWalletContract, walletContractTypes, scopeOf, type ExtendedCoin,
+  isWalletContract, scopeOf, type ExtendedCoin,
   collectBatchRegistrations,collectContracts,iteratePages,Estimator,isVirtualCoin,isTerminalBatchRegistrationState,PENDING_BATCH_REGISTRATION_STATES,
   ArkAddress, classifyBoardingExpiry, type Transaction, VtxoManager, Proof,
   type Contract, type OperatorProvider, type BatchRegistration, type BatchFinalizationEvent, type BatchRegistrationRepository, type Wallet, VtxoScript, Ramps, type SettleParams,
 } from "@arkade-os/sdk";
 import {walletContractSigner} from "./contract-signing";
+import {isOwnedContract,ownedContractTypes} from "./sale-coin";
 import {hex,sats} from "../protocol";
 import {readPSBT} from "./psbt";
 import {RenewalPaused,FinancialPending,type WalletCommand,type WalletState} from "./types";
@@ -13,7 +14,7 @@ import {assertSettlementIntent,settlementBinding,intentBinding,type ObservedInte
 import {sameRecoveryValue} from "./recovery-store";
 
 export async function maintenanceContracts(wallet:Wallet){
-  const contracts=await collectContracts(wallet.contractRepository,{type:[...walletContractTypes,"boarding"]});
+  const contracts=await collectContracts(wallet.contractRepository,{type:[...ownedContractTypes,"boarding"]});
   return new Map(contracts.map(contract=>[contract.script,contract]));
 }
 
@@ -33,7 +34,7 @@ export function maintenanceReceipt(proof:Transaction,contracts:ReadonlyMap<strin
   // Only the local presentation of a matching proof uses this classification.
   const coalesced=intent.coalescedBoarding===true&&intent.proofTxId===proof.id;
   const boarding=sources.every(contract=>contract&&(boardingOnlyScript(contract)||coalesced&&sharedBoardingScript(contract)));
-  if(!boarding&&!sources.every(contract=>contract&&isWalletContract(contract)))return;
+  if(!boarding&&!sources.every(contract=>contract&&isOwnedContract(contract)))return;
   const output=proof.getOutput(0),destination=output.script&&contracts.get(hex(output.script));
   if(!destination||!isWalletContract(destination)||output.amount===undefined)
     throw new FinancialPending("The saved maintenance destination could not be authenticated. Its input reservations remain intact.");
@@ -380,7 +381,8 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
             throw new Error("SDK maintenance requires a wallet boarding address for each Bitcoin deposit.");
           if(sharedBoardingScript(contract))coalescedBoarding=true;
           boarding=true;boardingValue+=BigInt(coin.value);boardingInputs.push(coin);
-        }else if(!isWalletContract(contract))throw new Error("SDK maintenance requires wallet-owned Ark inputs.");
+        }else if(!isOwnedContract(contract))throw new Error("SDK maintenance requires wallet-owned Ark inputs.");
+        else if(contract.type==="arkade")await walletContractSigner(wallet,contract);
         inputValue+=BigInt(coin.value);
       }
       if(boardingInputs.length!==params.inputs.length)coalescedBoarding=false;
@@ -485,8 +487,8 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
     if(name==="arkProvider")return batch;
     if(name==="getSelectableBoardingUtxoGroups")return boardingGroups;
     if(name==="getVtxos")return async(...args:Parameters<Wallet["getVtxos"]>)=>{
-      const contracts=await collectContracts(target.contractRepository, {type:[...walletContractTypes]});
-      const scripts=new Set(contracts.map(c=>c.script)),locked=new Set((await repository.getLockedVtxoOutpoints()).map(p=>`${p.txid}:${p.vout}`));
+      const contracts=await collectContracts(target.contractRepository, {type:ownedContractTypes});
+      const scripts=new Set(contracts.filter(isOwnedContract).map(c=>c.script)),locked=new Set((await repository.getLockedVtxoOutpoints()).map(p=>`${p.txid}:${p.vout}`));
       return (await target.getVtxos(...args)).filter(c=>scripts.has(c.script)&&!locked.has(`${c.txid}:${c.vout}`));
     };
     const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;

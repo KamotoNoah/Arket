@@ -120,14 +120,16 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
   const beforePairing={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
   await close(makerContext);
   await confirmFundedTake(taker);
-  await expect.poll(async()=>details(await f.trade(id)).locks.length).toBe(2);
+  // Approval returns while funding is still running. Close the remaining
+  // peer only once its contribution is visible to the coordinator.
+  await expect.poll(async()=>details(await f.trade(id)).locks.length,{timeout:30000}).toBe(2);
   expect(details(await f.trade(id)).makerBondPaired).toBeFalsy();
   if(contractDescription)await expect(taker.locator(".contract-description-text")).toHaveText(contractDescription);
   await uiCapture(taker,`async-trades/${makerRole}-${outcome}`,"maker-offline",true);
   await close(takerContext);
   maker=await reopen(makerContext,id);
   if(makerRole==="seller")await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
-  await expect.poll(async()=>details(await f.trade(id)).makerBondPaired).toBe(true);
+  await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
   if(parkedChange){
    const paired=details(await f.trade(id)).locks.find(lock=>lock.role==="maker_bond")!;
    expect(paired.txid).not.toBe(published.txid);expect(paired.value).toBe(published.value);
@@ -260,6 +262,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
    expect(committed.map(row=>row.id)).toEqual(commands.map(command=>command.command_id));
    expect(committed[1].status).toBe("pending");
    await expect(seller.locator("#trade-next-action")).toHaveText("Sending Bitcoin to the buyer…");
+   await expect(seller.locator("[data-trade-id]").getByRole("progressbar")).toHaveAttribute("aria-valuetext","Step 2 of 2");
    await expect(seller.getByText("Bitcoin received.",{exact:true})).toHaveCount(0);
    expect(f.calls.finalizeArk).toBe(before);
    if(crash)await close(sellerContext);

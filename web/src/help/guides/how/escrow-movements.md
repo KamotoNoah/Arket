@@ -20,7 +20,7 @@ To fund the deposit, Owl’s wallet and the Ark provider sign a funding transact
 
 The offer stays visible and open to other takers during preparation. Before funding, Rabbit signs the terms and a transaction that can return all 5,000 sats to Rabbit’s own address.
 
-Arket checks the funded deposits and confirms one match. If someone else wins, the arbitrator and the Ark provider can complete Rabbit’s return. Rabbit can also [claim a return](../problems/trade-payment.md#how-do-i-recover-locked-funds) if Owl misses the funding deadline.
+Arket checks the funded deposits and confirms one match. Rabbit approves an [automatic return](../problems/trade-payment.md#how-do-i-recover-locked-funds) if someone else wins, Owl cancels before payment is ready or Owl misses the funding deadline. The arbitrator and the Ark provider can complete the return while Rabbit is offline.
 
 ### Inspect: Secure · Owl locks the Bitcoin for sale
 

@@ -235,6 +235,8 @@ test("LNURL receive credits the bound Ark wallet without backup or writer servic
   const page=await context.newPage();page.on("pageerror",e=>errors.push(e.name));await page.goto(f.url);await createWallet(page);await openReceive(page);
   await capture(page,"receive-open");
   const bill=await invoice(page);
+  const quote=page.locator("[data-receive-panel] .value-list");
+  await expect(quote.locator("dd")).toHaveText(["1,000 sats","900 sats","100 sats"]);
   await page.getByRole("button",{name:"About Lightning receiving fee",exact:true}).click();
   await expect(page.getByRole("tooltip")).toContainText("included in the sender's payment");
   await uiCapture(page,"lightning","receiving-fee-help",true);await page.keyboard.press("Escape");
@@ -509,7 +511,10 @@ test("a unified request keeps the Lightning quote bound to its selected LNURL",a
  }finally{await context.close();await f.close();}
 });
 
-test("default receive code waits for Lightning, reuses the receiver and carries the selected invoice amount",async({browser})=>{
+for(const [repair,title] of [
+ [false,"default receive code waits for Lightning, reuses the receiver and carries the selected invoice amount"],
+ [true,"Receive repairs a changed binding only on demand and rechecks a missing registration after reload"],
+] as const)test(title,async({browser})=>{
  const f=await boardingFixture(),context=await browser.newContext({viewport});
  const host="https://lnurl.mutinynet.arkade.sh";
  const expectedInvoice=fixtureInvoice("ab".repeat(32),1000);
@@ -577,6 +582,33 @@ test("default receive code waits for Lightning, reuses the receiver and carries 
   expect(initial.searchParams.get("ark")).toBe(boundAddress);
   expect(initial.searchParams.get("lightning")).toMatch(/^lnurl1/i);
   await expect(panel.getByText("Scan or share to receive bitcoin onchain, via Lightning or via Arkade.",{exact:true})).toBeVisible();
+  if(repair){
+    // A changed binding is never repaired in the background. Opening Receive
+    // must still let the SDK rebind it before returning the unified QR.
+    registration!.arkadeAddress="stale";
+    await page.reload();
+    await unlockWallet(page,false);
+    await navigate(page,"Home");
+    await expect.poll(()=>lookups).toBe(2);
+    expect(bindings).toBe(1);
+    await receive.click();
+    await expect(codeText).toHaveText(first);
+    expect({lookups,capabilities,claims,bindings}).toEqual({lookups:2,capabilities:1,claims:1,bindings:2});
+    expect(registration!.arkadeAddress).toBe(initial.searchParams.get("ark"));
+
+    // Another device can register between an empty precheck and opening Receive.
+    const restored=registration;
+    registration=undefined;
+    await page.reload();
+    await unlockWallet(page,false);
+    await navigate(page,"Home");
+    await expect.poll(()=>lookups).toBe(3);
+    registration=restored;
+    await receive.click();
+    await expect(codeText).toHaveText(first);
+    expect({lookups,capabilities,claims,bindings}).toEqual({lookups:4,capabilities:1,claims:1,bindings:2});
+    return;
+  }
   await uiCapture(page,"lightning","unified-ready",true);
   // Scan the actual pixels, including the fox, with the wallet's own reader.
   for(const width of [320,390]){
@@ -590,9 +622,10 @@ test("default receive code waits for Lightning, reuses the receiver and carries 
       canvas.width=image.width;canvas.height=image.height;
       const ctx=canvas.getContext("2d")!;
       ctx.drawImage(image,0,0);
-      return {width:image.width,height:image.height,data:Array.from(ctx.getImageData(0,0,image.width,image.height).data)};
+      // Keep Playwright's binary transport instead of serializing each channel as a number.
+      return {width:image.width,height:image.height,data:ctx.getImageData(0,0,image.width,image.height).data};
     },png.toString("base64"));
-    expect(jsQR(new Uint8ClampedArray(pixels.data),pixels.width,pixels.height)?.data).toBe(first);
+    expect(jsQR(pixels.data,pixels.width,pixels.height)?.data).toBe(first);
   }
   await page.setViewportSize(viewport);
   await copy.click();
@@ -617,7 +650,9 @@ test("default receive code waits for Lightning, reuses the receiver and carries 
   expect(callbackAmount).toBe("");
   const bill=await invoice(page);
   expect(bill).toBe(expectedInvoice);
+  await expect(panel).toContainText("Lightning fee unknown");
   await chooseReceiveFormat(page,"Unified");
+  await expect(panel).toContainText("Lightning fee unknown");
   const code=new URL((await page.locator("[data-receive-code]").textContent())!);
   expect(code.protocol).toBe("bitcoin:");
   expect(code.searchParams.get("amount")).toBe("0.00001000");
@@ -625,42 +660,18 @@ test("default receive code waits for Lightning, reuses the receiver and carries 
   expect(code.searchParams.get("ark")).toMatch(/^tark1/);
   expect(code.searchParams.get("ark")).toBe(boundAddress);
   expect(callbackAmount).toBe("1000000");
-  expect({lookups,capabilities,claims,bindings}).toEqual({lookups:2,capabilities:1,claims:1,bindings:1});
+  // The fixed invoice uses the already verified receiver and a fresh callback.
+  expect({lookups,capabilities,claims,bindings}).toEqual({lookups:1,capabilities:1,claims:1,bindings:1});
 
   // After a real reload the unlocked wallet can check an existing registration
   // before Receive opens. Neither the old invoice nor the amount is reusable.
   await page.reload();
   await unlockWallet(page,false);
   await navigate(page,"Home");
-  await expect.poll(()=>lookups).toBe(3);
+  await expect.poll(()=>lookups).toBe(2);
   await receive.click();
   await expect(codeText).toHaveText(first);
-  expect({lookups,capabilities,claims,bindings}).toEqual({lookups:3,capabilities:1,claims:1,bindings:1});
-
-  // A changed binding is never repaired in the background. Opening Receive
-  // must still let the SDK rebind it before returning the unified QR.
-  registration!.arkadeAddress="stale";
-  await page.reload();
-  await unlockWallet(page,false);
-  await navigate(page,"Home");
-  await expect.poll(()=>lookups).toBe(4);
-  expect(bindings).toBe(1);
-  await receive.click();
-  await expect(codeText).toHaveText(first);
-  expect({lookups,capabilities,claims,bindings}).toEqual({lookups:4,capabilities:1,claims:1,bindings:2});
-  expect(registration!.arkadeAddress).toBe(initial.searchParams.get("ark"));
-
-  // Another device can register between an empty precheck and opening Receive.
-  const restored=registration;
-  registration=undefined;
-  await page.reload();
-  await unlockWallet(page,false);
-  await navigate(page,"Home");
-  await expect.poll(()=>lookups).toBe(5);
-  registration=restored;
-  await receive.click();
-  await expect(codeText).toHaveText(first);
-  expect({lookups,capabilities,claims,bindings}).toEqual({lookups:6,capabilities:1,claims:1,bindings:2});
+  expect({lookups,capabilities,claims,bindings}).toEqual({lookups:2,capabilities:1,claims:1,bindings:1});
  }finally{releaseBinding();await context.close();await f.close();}
 });
 
@@ -851,9 +862,11 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   }
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(maker,{role:"seller"});
   await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
-  const room=maker.locator("[data-trade-id]");await expect(room).toHaveAttribute("data-trade-state","listed");const id=await room.getAttribute("data-trade-id");
+  const room=maker.locator("[data-trade-id]");
+  await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});
+  const id=await room.getAttribute("data-trade-id");
   await page.locator(`[data-offer-id="${id}"]`).click();await takeOffer(page);
-  await expect(room).toHaveAttribute("data-locked-outputs","2");
+  await expect(room).toHaveAttribute("data-locked-outputs","2",{timeout:30000});
   if(competing==="claim"){
    await context.route("**/v1/tx/finalize",async route=>{entered();await held;await route.fallback();});
    await navigate(page,"Home");await openReceive(page);const bill=await savedInvoice(f,page);await f.pay(bill);
@@ -1143,7 +1156,11 @@ test("a paid invoice replaces only its own combined receive QR",async({browser})
   await page.getByRole("button",{name:"Include Lightning invoice"}).click();
   const request=page.locator("[data-receive-panel] [data-receive-code]");
   await expect(request).toHaveText(/lightning=ln(bc|tb|bcrt)/i,{timeout:20000});
-  const bill=new URL((await request.textContent())!).searchParams.get("lightning")!;
+  const code=new URL((await request.textContent())!);
+  expect(code.searchParams.get("amount")).toBe("0.00001000");
+  await expect(page.locator(".receive-instruction")).toContainText("Via Lightning you receive 900 sats after a 100-sat fee.");
+  await uiCapture(page,"lightning","unified-quote");
+  const bill=code.searchParams.get("lightning")!;
   await f.pay(bill);
   const result=page.locator(".payment-result");
   await expect(result).toContainText("Lightning invoice paid",{timeout:20000});

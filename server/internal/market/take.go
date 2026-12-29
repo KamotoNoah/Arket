@@ -219,6 +219,7 @@ func (r TakeReview) CanCommit(current wire.Trade, d TradeDetails, observedExpiry
 // FundedTake retains the validated consent and the two lifetimes from one
 // Ark snapshot. The take observation attests only to the taker's output.
 type FundedTake struct {
+	OfflineEligible          bool
 	Review                   TakeReview
 	Consent                  wire.SignedTradeCommand
 	Authority                *Authority
@@ -288,16 +289,16 @@ func (r TakeReview) losingTake(current wire.Trade, d TradeDetails, signed wire.S
 	default:
 		return false
 	}
-	if current.Taker != nil {
-		var accepted TradePayload
-		if d.TakerConsent == nil || d.TakerConsent.Command.Actor != *current.Taker ||
-			VerifyMatch(current.Id, d, d.Arbiter) != nil ||
-			json.Unmarshal([]byte(d.TakerConsent.Command.Payload), &accepted) != nil ||
-			accepted.Take == nil || accepted.Operation == p.Operation {
-			return false
-		}
+	return current.Taker == nil || differentWinningTake(current, d, p.Operation)
+}
+
+func differentWinningTake(current wire.Trade, d TradeDetails, operation string) bool {
+	if current.Taker == nil || d.TakerConsent == nil || d.TakerConsent.Command.Actor != *current.Taker ||
+		VerifyMatch(current.Id, d, d.Arbiter) != nil {
+		return false
 	}
-	return true
+	accepted, err := DecodeTradePayload(d.TakerConsent.Command.Payload)
+	return err == nil && accepted.Take != nil && accepted.Operation != operation
 }
 
 func (a *Authority) ValidateSweptTakeReturn(current wire.Trade, signed wire.SignedTradeCommand, activeSigner string, refresh DisputeRefresh, now time.Time) error {
@@ -328,4 +329,33 @@ func (a *Authority) SignLosingTakeReturn(ctx context.Context, current wire.Trade
 		return Submission{}, errors.New("only a losing take may use this return authorization")
 	}
 	return a.signPayout(ctx, *p.Payout)
+}
+
+// A retained return must still pay only the taker who lost this exact offer.
+// The winning pair can move on without changing the losing taker's original
+// transaction id or giving the coordinator a choice of destination.
+func (a *Authority) CheckOutbidReturn(winner, candidate wire.Trade, d TradeDetails, p TradePayload, saved Submission) (string, error) {
+	current, err := ReadDetails(winner)
+	if err != nil || current.Arbiter != a.PublicKey || current.Generation != d.Generation ||
+		!differentWinningTake(winner, current, p.Operation) || d.Taker == nil || *winner.Taker == d.Taker.Actor ||
+		!p.ReturnIfOutbid || p.Payout == nil || p.Take == nil {
+		return "", errors.New("missing authorized outbid take")
+	}
+	d.Outcome = "take_return"
+	outputs, err := takeReturnOutputs(candidate, d)
+	if err != nil {
+		return "", err
+	}
+	if err = validatePayout(candidate, d, saved, a.CheckpointScript, outputs, string(p.Take.Role), d.Taker.Key, a.PublicKey); err != nil {
+		return "", err
+	}
+	expected, err := ParsePSBT(p.Payout.SignedArkTx)
+	if err != nil {
+		return "", err
+	}
+	tx, err := ParsePSBT(saved.SignedArkTx)
+	if err != nil || expected.UnsignedTx.TxID() != tx.UnsignedTx.TxID() {
+		return "", errors.New("outbid return differs from the taker's original transaction")
+	}
+	return tx.UnsignedTx.TxID(), nil
 }

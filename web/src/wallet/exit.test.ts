@@ -16,7 +16,9 @@ import { ExitCollector, type ExitStatus } from "./exit-collector";
 import {escrowExitFixture} from "../../test/escrow-exit-fixture";
 import {prepareEscrowExit} from "./escrow-exit";
 import { ownedExit } from "../../test/owned-exit-fixture";
-import { hex } from "../protocol";
+import { hex, type Trade } from "../protocol";
+import { type TradeDetails } from "../trade/model";
+import { escrowBacking } from "./escrow-backing";
 
 test("the exit reader finds the covered output without reading a financial transaction",async t=>{
   const sdk=await offchainFixture(),key=generateSecretKey(),account=crypto.randomUUID();
@@ -217,10 +219,15 @@ test("saved future roots merge only their exact broadcast witness completion",()
 });
 
 
-test("bounded collection retains explicit escrow targets across trade hints and shares Bitcoin roots",async t=>{
+async function loadVerifier(){
+ if("arketVerifyExitForNetwork" in globalThis)return;
  await import(new URL("../../public/wasm_exec.js",import.meta.url).href);
  const runtime=globalThis as typeof globalThis & {Go:new()=>{importObject:WebAssembly.Imports;run(instance:WebAssembly.Instance):Promise<void>}};
  const go=new runtime.Go();void go.run((await WebAssembly.instantiate(await (await import("node:fs/promises")).readFile(new URL("../../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
+}
+
+test("bounded collection retains explicit escrow targets across trade hints and shares Bitcoin roots",async t=>{
+ await loadVerifier();
  const identity=SingleKey.fromRandomBytes(),f=await escrowExitFixture(identity,{role:"maker_bond",owner:"seller"},false,false,3,3);
  let statuses=0,hold=false,entered!:()=>void,release!:()=>void;
  const started=new Promise<void>(resolve=>entered=resolve),gate=new Promise<void>(resolve=>release=resolve);
@@ -294,4 +301,63 @@ test("closing a collector during a root read installs no graph in the replacemen
   const before=publications;release();await work;assert.equal(publications,before);
   assert.equal(await savedExit(account,key,f.request.txid,f.request.vout),undefined);
  }finally{release();await collector.close();outbox.close();replicas.close();key.fill(0);}
+});
+
+test("buyer verifies the exact seller path once and follows only publicly spent Bitcoin outputs",async t=>{
+ await loadVerifier();
+ const f=await escrowExitFixture(),{keys,tradeID,generation,delaySeconds}=f.request.binding;
+ const trade={id:tradeID,maker_role:"buyer",state:"matched"} as Trade;
+ const bitcoinAddress=(await OnchainWallet.create(SingleKey.fromRandomBytes(),"mutinynet",f.reader)).address;
+ const lock={...f.coin,role:"taker_bond" as const};
+ const d={generation,delay:delaySeconds,operator:keys.operator,arbiter:keys.arbiter,
+   maker:{key:keys.buyer,bitcoinAddress},taker:{key:keys.seller},locks:[lock]} as unknown as TradeDetails;
+ const other=new Transaction();
+ other.addInput({txid:f.signedAncestor.id,index:0});
+ other.addOutput({script:Uint8Array.of(0x51),amount:150000n});
+ const publicReads:string[]=[],results:boolean[]=[];
+ let confirmed=false,active=true,now=Date.now();
+ t.mock.method(Date,"now",()=>now);
+ const reader={...f.reader,
+   async getTxStatus(){return confirmed?{confirmed:true as const,blockHeight:1,blockTime:1}:{confirmed:false as const};},
+   async getRawTransaction(id:string){return id===other.id?Buffer.from(other.hex,"hex"):f.reader.getRawTransaction(id);}};
+ const wallet={...f.wallet,onchainProvider:reader} as unknown as Wallet;
+ const spent=new Map<string,string|undefined>();
+ const check=escrowBacking(wallet,async id=>{
+   publicReads.push(id);
+   return [{spent:spent.has(id),txid:spent.get(id)}];
+ },()=>active,(_id,_key,conflict)=>results.push(conflict));
+ await Promise.all([check(trade,d),check(trade,d)]);
+ await check({...trade,state:"funded"},d);
+ assert.deepEqual(f.calls,{chains:1,virtual:1,roots:1,vtxos:0});
+ assert.deepEqual(publicReads,[f.root.id]);
+ assert.deepEqual(results,[false]);
+ const refresh=()=>{now+=61_000;return check(trade,d);};
+ spent.set(f.root.id,undefined);
+ await refresh();
+ spent.set(f.root.id,other.id);
+ confirmed=true;
+ await refresh(); // Real spender transaction, wrong prevout.
+ assert.deepEqual(results,[false]);
+ spent.set(f.root.id,f.signedAncestor.id);
+ spent.set(f.signedAncestor.id,other.id);
+ confirmed=false;
+ await refresh();
+ assert.deepEqual(results,[false]);
+ confirmed=true;
+ await refresh();
+ assert.deepEqual(results,[false,true]);
+ assert.equal(publicReads.includes(f.signedTarget.id),false);
+ spent.clear();
+ await refresh();
+ assert.deepEqual(results,[false,true,false]);
+ assert.equal(f.calls.chains,1);
+ await check(trade,{...d,locks:[{...lock,value:lock.value+1}]});
+ assert.equal(f.calls.chains,2,"changed output terms invalidate the path");
+ assert.equal(results.length,3,"invalid proof is inconclusive");
+ const reads=f.calls.roots;
+ const pending=check(trade,d);
+ active=false;
+ await pending;
+ assert.equal(results.length,3,"a closed wallet discards outstanding evidence");
+ assert.equal(f.calls.roots,reads,"a late indexer response cannot start a Bitcoin read");
 });

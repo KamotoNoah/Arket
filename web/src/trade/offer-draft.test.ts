@@ -18,7 +18,7 @@ test("only an omitted premium defaults to the allowed value closest to zero",()=
     assert.equal(terms.premiumBps,expected);
     assert.equal(terms.minimum,terms.principal);
     assert.equal(terms.minimumFiat,terms.fiat);
-    assert.equal(terms.autoPairSellerMaxSats,undefined);
+    assert.ok(!("autoPairSellerMaxSats" in terms));
     assert.equal(draft.terms({...input,premium:String(maxPremiumBps/100)}).premiumBps,maxPremiumBps);
     if(expected!==0)assert.throws(()=>draft.terms({...input,premium:"0"}),/premium/);
   }

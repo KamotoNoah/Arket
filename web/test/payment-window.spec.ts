@@ -1,14 +1,16 @@
 import { test, expect, type Page } from "@playwright/test";
-import { ArkAddress } from "@arkade-os/sdk";
+import { ArkAddress, Transaction } from "@arkade-os/sdk";
 import { details } from "../src/trade/model";
 import { boardingFixture } from "./boarding-fixture";
 import {chooseOfferCurrency,confirmOffer,prepareOfferReview,confirmTradeAction,navigate,openSettingsSection,openSavedTrade,takeOffer} from "../../scripts/live-browser";
 import {interruptApproval,receiveArkAddress,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
 
-test("a narrow payment notice keeps the currency and copy control beside a long custom method",async({browser})=>{
+test("a narrow payment notice keeps currency and copy controls, then yields to a confirmed escrow conflict",async({browser})=>{
   test.setTimeout(60000);
   const f=await boardingFixture(),method="W".repeat(40);
   const buyer=await browser.newPage({viewport:{width:320,height:568},hasTouch:true}),seller=await browser.newPage();
+  let sellerRoot="",releaseSpends!:()=>void;
+  const delayed=new Promise<void>(resolve=>releaseSpends=resolve);
   try{
     await setupParticipants([buyer,seller],async page=>{
       await page.goto(f.url);
@@ -16,9 +18,14 @@ test("a narrow payment notice keeps the currency and copy control beside a long 
       await page.getByRole("button",{name:"Receive",exact:true}).click();
       const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
       await page.keyboard.press("Escape");
-      await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
+      const root=await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
+      if(page===seller)sellerRoot=root;
       await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");
       await navigate(page,"Market");
+    });
+    await buyer.context().route(`**/bitcoin/api/tx/${sellerRoot}/outspends`,async route=>{
+      await delayed;
+      await route.continue();
     });
     await buyer.locator("header.page-title").getByRole("button",{name:"Create offer"}).click();
     const dialog=buyer.getByRole("dialog",{name:"Create an offer"});
@@ -45,6 +52,15 @@ test("a narrow payment notice keeps the currency and copy control beside a long 
     await copy.tap();
     expect(await buyer.evaluate(()=>navigator.clipboard.readText())).toBe("100.00");
 
+    // The independent reader can be late. A conflict removes payment advice
+    // but must never prevent reporting a payment already made.
+    const conflict=new Transaction();
+    conflict.addInput({txid:sellerRoot,index:0});
+    conflict.addOutput({script:Uint8Array.of(0x51),amount:299000n});
+    expect(await (await fetch(f.bitcoinURL+"/tx",{method:"POST",body:conflict.hex})).text()).toBe(conflict.id);
+    releaseSpends();
+    await expect(buyer.getByText(/Don’t pay\. A confirmed Bitcoin transaction/)).toBeVisible();
+    await expect(copy).toHaveCount(0);
     await buyer.getByRole("button",{name:"I've sent 100 CAD"}).tap();
     const review=buyer.getByRole("dialog",{name:"Confirm you sent the payment?"});
     const body=review.locator(".dialog-body");
@@ -57,7 +73,7 @@ test("a narrow payment notice keeps the currency and copy control beside a long 
     const release=seller.getByRole("dialog",{name:"Release Bitcoin?"});
     await expect(release).toContainText(`100.00 CAD via Custom · ${method}`);
     expect(await release.locator(".dialog-body").evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0);
-  }finally{await buyer.close();await seller.close();await f.close();}
+  }finally{releaseSpends();await buyer.close();await seller.close();await f.close();}
 });
 
 // The payment-and-confirmation policy through the real browser → Go stack:

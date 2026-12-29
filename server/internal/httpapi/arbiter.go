@@ -584,6 +584,10 @@ func (a *API) advanceDueEscrows(ctx context.Context, after string) string {
 			d, err = market.ReadDetails(t)
 			if err == nil && t.State == "matched" && d.Outcome == "pairing" {
 				err = a.advanceSavedPairing(run, t, d)
+			} else if err == nil && t.State == "matched" {
+				err = a.startAutomaticReturn(run, t, d)
+			} else if err == nil && pendingAutomaticReturn(t, d) {
+				err = a.advanceAutomaticReturn(run, t, d)
 			} else if err == nil && (t.State == "withdrawing" || t.State == "refunding") {
 				actors := []string{t.Maker}
 				if t.Taker != nil {

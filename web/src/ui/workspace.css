@@ -556,14 +556,15 @@
     padding: var(--s6) var(--s4);
   }
 }
-.publication-progress {
+.trade-steps {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   gap: var(--s1);
   height: 3px;
 }
-.publication-progress > span { border-radius: var(--r1); background: var(--raised); }
-.publication-progress > .is-done { background: var(--text); }
+.trade-steps > span { border-radius: var(--r1); background: var(--raised); }
+.trade-steps > .is-done { background: var(--text); }
 .trade-working {
   height: 3px;
   width: 100%;

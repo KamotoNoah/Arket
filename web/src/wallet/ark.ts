@@ -1,5 +1,5 @@
 import {offerPolicy,type OfferTimingPolicy} from "../trade/offer-limits";
-import {readReservedSale,salePublication} from "./sale-reserve";
+import {observeSale,readReservedSale,salePublication,type SaleObservation} from "./sale-reserve";
 import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
 import {takeRateDeadline,takeRateUsable} from "../trade/rates";
 import {contributionCoverage} from "./contribution-coverage";
@@ -10,7 +10,7 @@ import {walletDiscoveryComplete,saveNetworkConfig} from "./storage";
 import {InputExclusions} from "./input-exclusions";
 import {TradeValidationError,PaymentAmountError,paymentAmount,hex,unhex} from "../protocol";
 import {
-  isWalletContract, walletContractKey, walletContractTypes, type Recipient, type VirtualCoin,
+  type Recipient, type VirtualCoin,
   CachingOperatorProvider,
   collectContracts,
   DefaultContractHandler,
@@ -43,7 +43,7 @@ import {
   finalizationObserved,
   recordedOperator,
   journaledOffchainProvider,
-  type FinancialJournal, type FundingApproval, type EscrowFunding,
+  type FinancialJournal, type FinancialOperation, type FundingApproval, type EscrowFunding,
   type FinancialObserver,
   resumeFinancial,
   fundingRetryPacket,
@@ -64,6 +64,7 @@ import {paymentAddress} from "./destination";
 import {validStandingEnvelope} from "./standing-window";
 import type {EscrowBinding} from "./contracts";
 import {installOwnedContract,signSellerPairing} from "./trade";
+import {installSaleCoin,isOwnedContract,ownedContractTypes,ownedLocator} from "./sale-coin";
 import { recoveryRecord,measured } from "./recovery-store";
 import type {Trade} from "../protocol";
 import {checkPaymentFields,verifyMixedPayment,details,fundingTarget,fundingRecipient,payoutPeer,roleOf,checkpointTrade,settlementPlan,type TradeInput,type TradeMember,type Payout} from "../trade/model";
@@ -81,7 +82,7 @@ export type TradeExecution = {
   payout?: (id:string,trade:Trade)=>Promise<FinalizationAuthorization>;
 };
 type ContributionExecution<T=void> = TradeExecution & {
-  authorize:()=>Promise<T>;
+  authorize:(batch?:SaleObservation)=>Promise<T>;
   observed?:(operation:string)=>void;
   automaticSale?:boolean;
 };
@@ -219,12 +220,13 @@ export async function fundingOwnership(wallet:Wallet,{tx,inputs}:ReturnType<type
   }
   const rows=await collectContracts(wallet.contractRepository,{script:[...scripts]});
   for(const contract of rows){
-    if(!isWalletContract(contract))throw new Error("Financial funding requires an ordinary wallet contract.");
+    if(!isOwnedContract(contract))throw new Error("Financial funding requires an ordinary wallet contract.");
     // The SDK can omit signing metadata for the identity's own contract.
     const descriptor=contract.metadata?.signingDescriptor??await identityDescriptor(wallet.identity);
-    if(typeof descriptor!=="string"||hex(deriveDescriptorLeafPubKey(descriptor))!==walletContractKey(contract))
+    const {owner,params}=ownedLocator(contract);
+    if(typeof descriptor!=="string"||hex(deriveDescriptorLeafPubKey(descriptor))!==owner)
       throw new WalletRefusal("Your wallet couldn’t verify where your change would return. Funding stopped before submission.");
-    contracts[contract.script]={type:contract.type,descriptor,params:contract.params};
+    contracts[contract.script]={type:contract.type,descriptor,params};
   }
   return {contracts,subdust};
 }
@@ -232,8 +234,24 @@ export async function fundingOwnership(wallet:Wallet,{tx,inputs}:ReturnType<type
 // An unpaid HD change address may be absent from SDK discovery on a new device.
 async function installFundingContracts(wallet:Wallet,funding:EscrowFunding){
   for(const [script,contract] of Object.entries(funding.contracts)){
+    // A later spend of a sale coin cannot register new permissions. Only
+    // its validated original publication may enrol the spendable output.
+    if(contract.type==="arkade")continue;
     const address=new ArkAddress(wallet.operatorPubkey,unhex(script).slice(2),wallet.network.hrp).encode();
-    await installOwnedContract(wallet,{...contract,address});
+    await installOwnedContract(wallet,{...contract,type:contract.type,address});
+  }
+}
+
+export async function restoreSaleCoins(wallet:Wallet,operations:Iterable<FinancialOperation>,guard:()=>void){
+  for(const op of operations){
+    const saved=op.stages.get("submit");
+    if(op.status==="refused"||saved?.stage!=="submit"||!saved.funding?.automaticSale)continue;
+    const {snapshot,member}=saved.funding;
+    if(snapshot.state!=="draft"||!details(snapshot).offlineSale)continue;
+    if(validateFunding(saved.request,saved.funding).tx.id!==op.id)
+      throw new TradeValidationError("The sale record differs from its original publication.");
+    await installSaleCoin(wallet,snapshot,member,true);
+    guard();
   }
 }
 
@@ -309,7 +327,8 @@ export class PinnedArkProvider extends RestOperatorProvider {
     };
     let reservation:ReservationAuthorization|undefined,completion:FinalizationAuthorization|undefined;
     let earlyProof:{response:PendingTx;verified:Promise<boolean>}|undefined;
-    const transport:Pick<OperatorProvider,"submitTx"|"finalizeTx">={
+    const transport:Parameters<typeof journaledOffchainProvider>[0]={
+        submitIndex:{reader:wallet.indexerProvider,active:walletNetwork.signer.slice(2)},
         submitTx: async (signedArkTx, checkpointTxs) => {
           const parsed=parseSubmit({signedArkTx,checkpointTxs}),id=parsed.tx.id,saved=submission(id);
           if(saved.payment&&parsed.inputs.some(({input})=>
@@ -597,8 +616,8 @@ export class PinnedArkProvider extends RestOperatorProvider {
       const manager=await this.wallet!.getContractManager();
       // A lost submit reply can leave settled inputs outside the SDK's default
       // pending scan. Only this explicit check supplies annotated ordinary inputs.
-      const snapshots=await Promise.all(walletContractTypes.map(type=>manager.getContractsWithVtxos({type},100,{requireSynced:true,unspentOnly:false,maxSyncAgeMs:0})));
-      const coins=await this.exclusions.ordinaryCoins(snapshots.flat().flatMap(contract=>contract.vtxos),this.wallet!.intentRepository);
+      const snapshots=await manager.getContractsWithVtxos({type:ownedContractTypes},100,{requireSynced:true,unspentOnly:false,maxSyncAgeMs:0});
+      const coins=await this.exclusions.ordinaryCoins(snapshots.filter(row=>isOwnedContract(row.contract)).flatMap(row=>row.vtxos),this.wallet!.intentRepository);
       this.checkSession();
       const annotated=coins.length?await manager.annotateVtxos(coins):[];
       this.checkSession();
@@ -668,12 +687,12 @@ export class PinnedArkProvider extends RestOperatorProvider {
       });
       // Only the read-only wallet refresh can overlap admission. Keep this
       // preparation exclusive until all work settles, even on a refusal.
-      const read=async()=>{
+      const read=async(batch?:SaleObservation)=>{
         // A manual top-up can check the reserved output and ordinary coins
         // together. Neither read may extend the other one's freshness window.
         let observed:number|undefined;
         const [reserved,available]=await Promise.allSettled([
-          reserve&&readReservedSale(wallet,reserve).then(held=>{if(held)observed??=Date.now();return held;}),
+          reserve&&readReservedSale(wallet,reserve,batch).then(held=>{if(held)observed??=Date.now();return held;}),
           execution.automaticSale?[]:readFunding().then(inputs=>{observed??=Date.now();return inputs;}),
         ]);
         if(reserved.status==="rejected")throw reserved.reason;
@@ -685,8 +704,9 @@ export class PinnedArkProvider extends RestOperatorProvider {
         const coins=held?[held,...inputs.filter(c=>c.txid!==held.txid||c.vout!==held.vout)]:inputs;
         return {held,coins,until:(observed??Date.now())+30_000};
       };
+      const batch=reserve&&observeSale(wallet,snapshot,reserve);
       const [admission,operator,balance]=await Promise.allSettled([
-        execution.authorize(),wallet.getOperatorInfo(),read(),
+        execution.authorize(batch),wallet.getOperatorInfo(),read(batch),
       ]);
       this.checkSession();
       if(admission.status==="rejected")throw admission.reason;
@@ -773,7 +793,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       return {payout,operation:parsed.tx.id};
     }finally{this.finishPreparation();}
   }
-  async fundTrade(member:TradeMember,snapshot:Trade,admit:()=>Promise<FundingApproval["standing"]>,execution:ContributionExecution) {
+  async fundTrade(member:TradeMember,snapshot:Trade,admit:()=>Promise<FundingApproval["standing"]>,execution:ContributionExecution&{autoSaleLimitSats?:string}) {
     const wallet=this.wallet,action=snapshot.state==="draft"?"publish":"take";
     if(!wallet||!this.spending?.tradeWriter||this.preparation||
       this.spending.reservationsKnown?.()===false||
@@ -782,8 +802,15 @@ export class PinnedArkProvider extends RestOperatorProvider {
     if(wallet.isTransactionBusy())throw new FinancialPending("A wallet operation is finishing. No new payment has started; retry once it completes.");
     this.preparation={kind:"loading"};
     try{
+      if(action==="publish"&&details(snapshot).offlineSale)throw new TradeValidationError("Resume the original deposit for this sale.");
+      if(execution.autoSaleLimitSats){
+        const terms=details(snapshot);
+        if(action!=="publish")throw new TradeValidationError("Only a new offer can enable automatic funding.");
+        snapshot={...snapshot,details:JSON.stringify({...terms,offlineSale:{limitSats:execution.autoSaleLimitSats}})};
+      }
       const terms=details(snapshot),target=fundingTarget(snapshot,member.actor,terms);
-      const sale=action==="publish"?Number(terms.directFunding?.autoPairSellerMaxSats??0):0;
+      const sale=terms.offlineSale&&action==="publish"?Number(terms.offlineSale.limitSats)+330:
+        action==="publish"?Number(terms.directFunding?.autoPairSellerMaxSats??0):0;
       // The fresh wallet read can run through standing admission as well as
       // the grant. Keep the grant behind a valid proof and a live session.
       const selection=await this.selectTradeCoins(wallet,member,snapshot,action,target.value+sale,{
@@ -818,13 +845,18 @@ export class PinnedArkProvider extends RestOperatorProvider {
         authorized=id;
         return reservation;
       });
-      const trade={member,snapshot:checkpointTrade(snapshot),standing:selection.admission,...(retryTag?{retryTag}:{})};
+      const trade={member,snapshot:checkpointTrade(snapshot),standing:selection.admission,...(retryTag?{retryTag}:{}),
+        ...(execution.autoSaleLimitSats&&{automaticSale:{limitSats:execution.autoSaleLimitSats}})};
       this.preparation={kind:"funding",trade,selection,execution:{funding,finalizing:execution.finalizing},
         observed:id=>{if(id===authorized)execution.observed?.(id);}};
       this.sdkSince=performance.now();
       const retry=fundingRetryPacket(trade);
       const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];
-      if(sale)recipients.push({address:member.address,amount:sale,tapTree:DefaultContractHandler.createScript(member.params).encode()});
+      if(terms.offlineSale&&action==="publish"){
+        const coin=await installSaleCoin(wallet,snapshot,member);
+        this.checkSession();
+        recipients.push({address:coin.address,amount:sale,tapTree:coin.tapTree});
+      }else if(sale)recipients.push({address:member.address,amount:sale,tapTree:DefaultContractHandler.createScript(member.params).encode()});
       return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients,selectedVtxos:selection.coins,maxChangeFee:0,validUntil})).catch(error=>{
         // A local check can fail after the reservation request left this wallet.
         // Explain the check without treating an uncertain effect as a refusal.
@@ -1083,6 +1115,7 @@ export async function connectArk(
     diagnosticStage("sdk.connect",started);
     return {
       wallet,swaps,refundMaturity:{getChainTip:explorer.getChainTip.bind(explorer)},
+      escrowOutspends:explorer.getTxOutspends.bind(explorer),
       async renewalFeePolicy(){return (await transport.getInfo()).fees.intentFee;},
       // Disputes may recognize the recipient's non-executable approval or
       // replay exact seller pairing ancestors. Native and swap locks still apply.
@@ -1161,7 +1194,7 @@ export function arkBalanceView(wallet: ArkReads,observedContracts?:import("@arka
       const manager=await (target as Wallet).getContractManager();
       return new Proxy(manager,{get(owner,method,view){
         if(method==="getContractsWithVtxos")return (...[filter,pageSize,options]:Parameters<typeof manager.getContractsWithVtxos>)=>
-          observedContracts?Promise.resolve(observedContracts):owner.getContractsWithVtxos({...filter,type:[...walletContractTypes]},pageSize,{...options,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS});
+          observedContracts?Promise.resolve(observedContracts):owner.getContractsWithVtxos({...filter,type:ownedContractTypes},pageSize,{...options,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS}).then(rows=>rows.filter(row=>isOwnedContract(row.contract)));
         return Reflect.get(owner,method,view);
       }});
     };
@@ -1173,10 +1206,10 @@ async function readArkSnapshot(wallet: ArkReads,local=false) {
   // One read-scoped SDK snapshot, never a persisted/display authorization cache.
   // Both public SDK projections use the same ordinary, unspent contract scope.
   // History retains its separate full scope; dispatch still reads fresh exclusions.
-  const manager=await wallet.getContractManager(),filter={type:[...walletContractTypes]};
+  const manager=await wallet.getContractManager(),filter={type:ownedContractTypes};
   const contracts=local?await manager.getStoredContractsWithVtxos(filter,{unspentOnly:true}):
     await manager.getContractsWithVtxos(filter,undefined,{unspentOnly:true,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS,requireSynced:true});
-  const reporting=arkBalanceView(wallet,contracts.map(row=>row.vtxos.some(coin=>coin.assets?.length)
+  const reporting=arkBalanceView(wallet,contracts.filter(row=>isOwnedContract(row.contract)).map(row=>row.vtxos.some(coin=>coin.assets?.length)
     ? {...row,vtxos:row.vtxos.filter(coin=>!coin.assets?.length)} : row));
   const [address, eligible] = await Promise.all([
     wallet.getAddress(),

@@ -1,6 +1,7 @@
 import type {Trade} from "../protocol";
 import type {WalletReply} from "../wallet/types";
 import {sendChat,type ChatSender} from "./chat-delivery";
+import {sameReviewTerms} from "./lifecycle";
 import type {TradeDetails} from "./model";
 
 type Message=NonNullable<WalletReply["messages"]>[number];
@@ -72,6 +73,8 @@ export function tradeChats(){
     const restored=cached?.admission===scope.admission?cached:undefined;
     let rows=restored?.rows??[],cursor=restored?.cursor,loaded=!!restored;
     let admission=restored?.admission,error="";
+    // Display evidence belongs to the exact wallet reply, never the cached transcript.
+    let escrowCheck:({trade:Trade}&WalletReply["escrowCheck"])|undefined;
     let current:ChatRead|undefined,last:ChatRead|undefined;
     type Refresh={admissionOnly:boolean;reply?:Promise<WalletReply>};
     let running:Refresh|undefined;
@@ -86,7 +89,7 @@ export function tradeChats(){
         transcript=rows;outgoing=draft.pending;saving=draft.saving;
         messages=outgoing?.length||saving?rows.concat(outgoing??[],saving??[]):rows;
       }
-      return {draft,messages,loaded,admission,error};
+      return {draft,messages,loaded,admission,error,escrowCheck};
     }
     let snapshot=view();
     function publish(delivered=false){
@@ -130,6 +133,15 @@ export function tradeChats(){
       if(live && received.some(row=>row.actor!==actor&&!row.pending&&!seen.has(row.id)))read.onMessage();
     }
 
+    // Renewal can replace a payout without changing the conversation or
+    // outpoints. Recheck the latest snapshot without rereading its messages.
+    function refreshEscrow(previous:Trade){
+      const trade=current?.trade;
+      if(running||error||!loaded||!trade||previous===trade||frozen||
+        (trade.state!=="funded"&&trade.state!=="payment_sent"))return;
+      if((escrowCheck||previous.details!==trade.details)&&!sameReviewTerms(previous,trade))void refresh(true);
+    }
+
     async function refresh(admissionOnly=false){
       const read=current;
       if(!read)return;
@@ -146,6 +158,7 @@ export function tradeChats(){
         if(running!==request)return;
         attempt=0;
         admission=read.admission;
+        escrowCheck=reply.escrowCheck?{trade:read.trade,...reply.escrowCheck}:undefined;
         error="";
         if(!admissionOnly)accept(read,reply.messages??[]);
         if(!frozen && cacheable && cursor){
@@ -156,6 +169,7 @@ export function tradeChats(){
         publish();
       }catch{
         if(running!==request)return;
+        escrowCheck=undefined;
         error="Could not refresh the conversation. Retrying automatically.";
         publish();
         again=false;
@@ -164,6 +178,7 @@ export function tradeChats(){
         if(running===request){
           running=undefined;
           if(again)void refresh();
+          else refreshEscrow(read.trade);
         }
       }
     }
@@ -174,7 +189,8 @@ export function tradeChats(){
       current=read;
       // Keep the latest trade for signing even when its new revision
       // changes neither chat admission nor the transcript.
-      if(before?.admission===read.admission && before.revision===read.revision && before.connected===read.connected)return;
+      if(before?.admission===read.admission && before.revision===read.revision && before.connected===read.connected)
+        return refreshEscrow(before.trade);
       // The initial worker read already waits for connection. A real hint
       // during that wait still needs a second incremental read.
       if(running && !loaded && before?.connecting && !before.connected && read.connected &&

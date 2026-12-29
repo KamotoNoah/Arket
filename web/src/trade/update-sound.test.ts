@@ -27,6 +27,10 @@ test("each payment step has its own cue and only a completed release celebrates"
 test("local chat, evidence acknowledgements and internal updates do not echo",()=>{
   assert.equal(updateSound(event("chat","funded")),"message");
   assert.equal(updateSound(event("escrow_follow_up","disputed","platform")),"attention");
+  assert.equal(updateSound(event("return_follow_up","refunding","platform")),"attention");
+  assert.equal(updateSound(event("fund_manually","matched","platform")),"attention");
+  assert.equal(updateSound(event("contribution_returned","refunding","platform")),"closed");
+  assert.equal(updateSound(event("review","refunding","platform")),undefined);
   for(const action of ["chat","funding","pair_bond","withdraw","refund","evidence","prepared","standing","admin","review","unknown"])
     assert.equal(updateSound(event(action,"completed","you")),undefined);
 });

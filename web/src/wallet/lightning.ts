@@ -465,7 +465,7 @@ export class ReceivingSession {
     }
     this.receivingHint();await this.work;this.current(connection);
   }
-  async receive(command:Extract<WalletCommand,{method:"receiveLightning"}>){
+  async receive(command:Extract<WalletCommand,{method:"receiveLightning"}>,receiveLink:()=>Promise<import("./lnurl-receiver").ReceiverLink>){
     if(command.id===undefined){
       if(command.amount===undefined)return;
       if(!this.options.connection())await this.options.connect();
@@ -481,7 +481,9 @@ export class ReceivingSession {
       this.state={...this.state,lightning:{phase:"creating",stage:"Requesting your Arkade Money invoice"}};
       try{
         const {createReceiverInvoice}=await import("./lnurl-receiver");
-        const receipt=await createReceiverInvoice(connection.wallet,amount,check.signal);
+        const link=await receiveLink();
+        this.current(connection);
+        const receipt=await createReceiverInvoice(link,amount,check.signal);
         this.current(connection);
         this.state={...this.state,lightning:{id:receipt.id,invoice:receipt.invoice,payAmount:amount,expectedAmount:receipt.expectedAmount,
           expiresAt:receipt.expiresAt,lnurl:true,phase:"waiting",stage:"Waiting for Lightning payment"}};

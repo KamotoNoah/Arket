@@ -279,7 +279,10 @@ WHERE r.actor=$1 AND r.command_id LIKE 'recovery:%' AND r.recovery_seq>$2 ORDER 
  SELECT NOT EXISTS(SELECT 1 FROM arket_v1.writer_operations w WHERE w.account_key=$1 AND NOT EXISTS(
  SELECT 1 FROM recovery WHERE r->>'operation_id'=w.operation_id AND r->>'phase'=w.phase AND r->>'request_digest'=w.digest))
  AND NOT EXISTS(SELECT 1 FROM arket_v1.events e JOIN members m ON m.actor=e.actor AND m.trade=e.trade_id WHERE e.action=ANY($2) AND NOT EXISTS(
- SELECT 1 FROM recovery WHERE r->>'actor'=e.actor AND r->>'trade_id'=e.trade_id AND r->>'operation_id'=e.command_id AND r->>'phase'=e.action))
+ SELECT 1 FROM recovery WHERE r->>'actor'=e.actor AND r->>'trade_id'=e.trade_id AND r->>'operation_id'=e.command_id
+ AND (r->>'phase'=e.action OR (e.action='cancel_early' AND r->>'phase'='match' AND EXISTS (
+ SELECT 1 FROM arket_v1.events take WHERE take.trade_id=e.trade_id AND take.actor=e.actor
+ AND take.action='match' AND take.command_id=e.command_id AND take.revision<e.revision)))))
  AND NOT EXISTS(SELECT 1 FROM arket_v1.trades t JOIN members m ON m.trade=t.id CROSS JOIN LATERAL jsonb_each(coalesce(t.details::jsonb->'funding','{}')) f
  WHERE f.key=m.actor AND NOT EXISTS(SELECT 1 FROM recovery JOIN arket_v1.commands c ON c.actor=m.actor AND c.command_id=r->>'operation_id'
  WHERE r->>'actor'=m.actor AND r->>'trade_id'=m.trade AND r->>'phase'='funding' AND c.status BETWEEN 200 AND 299
@@ -320,6 +323,11 @@ func (s *Store) ReadTakeStatus(ctx context.Context, c wire.TradeCommand, recover
 		var saved TakeReturn
 		if err = json.Unmarshal(authorized, &saved); err != nil {
 			return status, err
+		}
+		// A monitored return uses the taker's signed transaction. The wallet
+		// observes that exact payout and must never dispatch a second copy.
+		if saved.Automatic {
+			break
 		}
 		if saved.Receipt != nil {
 			status.Batch = &wire.TakeBatchReceipt{Returned: saved.Receipt.Returned, Commitment: saved.Receipt.Commitment}

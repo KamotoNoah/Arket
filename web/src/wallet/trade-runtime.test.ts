@@ -90,7 +90,6 @@ test("offer review and lock validation reach the wallet without exposing coordin
     [{premiumBps:5500},"Enter a premium from −10% to 50%."],
     [{contractDescription:"x".repeat(1001)},"Enter a contract description of up to 1,000 characters."],
     [{fundingWindow:1},"Choose a supported maker funding window."],
-    [{autoPairSellerMaxSats:"1"},"Automatic funding needs a fixed offer and its exact sale limit."],
     [{appearance:""},"Choose a valid fresh trade persona."],
   ] as const)await assert.rejects(session.start({...terms,...patch}),visibleValidation(message));
 
@@ -1849,7 +1848,7 @@ test(`coordinator-owned pairing requires exact Ark evidence without a competing 
  }
 });
 
-for(const mode of ["restored","fresh","lost reply","missing receipt","missing lock after chat",
+for(const mode of ["restored","fresh","lost reply","missing receipt","missing lock after chat","failed shared chat check",
  "missing completion","completion by receipt","no local observation","invalid recovery","wrong completion",
  "cold terminal receipts","active sync receipts"] as const)test(`release sync uses exact authority: ${mode}`,async t=>{
  const fresh=mode==="fresh";
@@ -1890,6 +1889,7 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
  const bundled=new Map<string,Response>();
  let releaseReceipt:Response|undefined;
  const device=crypto.getRandomValues(new Uint8Array(32)),devicePub=hex(ed25519.getPublicKey(device));
+ let chatReads=0,unblock:(()=>void)|undefined,hold:Promise<void>|undefined;
 
  const channel=serviceUnit(async(operation,options)=>{
   if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
@@ -1909,7 +1909,10 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
    }
    return Response.json({code:"not_found"},{status:404});
   }
-  if(operation==="chat")return Response.json([]);
+  if(operation==="chat"){
+   if(++chatReads===2)unblock?.();
+   return Response.json([]);
+  }
   if(operation==="trade"){tradeReads++;return Response.json(currentTrade);}
   if(operation==="writer")return Response.json({fence:"1",device:devicePub,expires_at:new Date(Date.now()+120_000).toISOString(),active_operation:""});
   assert.equal(operation,"command");
@@ -1943,7 +1946,7 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
  const stages:TradeProgress[]=[];
  const wallet={
   ...f.wallet,
-  indexerProvider:{async getVtxos(){lockReads++;return {vtxos:f.data.locks.slice(missingLock?1:0).map(lock=>({...lock,createdAt:new Date(),expiresAt:new Date(Date.now()+3600000),status:{confirmed:true}}))};}},
+  indexerProvider:{async getVtxos(){lockReads++;if(hold)await hold;return {vtxos:f.data.locks.slice(missingLock?1:0).map(lock=>({...lock,createdAt:new Date(),expiresAt:new Date(Date.now()+3600000),status:{confirmed:true}}))};}},
   identity:f.seller.bitcoin,
   operatorPubkey:await f.operator.xOnlyPublicKey(),
   async signerForDescriptor(){return f.seller.bitcoin;},
@@ -2072,9 +2075,24 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
    assert.equal(completeCommands+releaseCommands,0);
    return;
   }
-  if(mode==="missing lock after chat"){
+  if(mode==="missing lock after chat"||mode==="failed shared chat check"){
    trade={...f.trade,state:"payment_sent"};
-   await session.chat(trade);
+   // Both transcript requests must start before the indexer can answer either.
+   hold=new Promise<void>(resolve=>{unblock=resolve;});
+   missingLock=mode==="failed shared chat check";
+   const reads=[session.chat(trade),session.chat({...trade},false,"after-first")];
+   if(missingLock){
+    await Promise.all(reads.map(read=>assert.rejects(read,/exact funding is not currently eligible/)));
+    assert.equal(lockReads,1);
+    missingLock=false;
+    assert.ok((await session.chat(trade)).escrowCheck?.at);
+    assert.equal(lockReads,2,"a failed shared observation must be retried");
+    return;
+   }
+   const [first,second]=await Promise.all(reads);
+   assert.ok(first.escrowCheck?.at);
+   assert.equal(second.escrowCheck?.at,first.escrowCheck?.at);
+   assert.equal((await session.chat(trade)).escrowCheck?.at,first.escrowCheck?.at);
    assert.equal(lockReads,1);
    missingLock=true;
    await assert.rejects(session.action({trade,action:"release"}),/exact funding is not currently eligible/);

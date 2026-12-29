@@ -5,6 +5,7 @@ import {labCommand,labFixture,LAB_TIME,type SceneID,type TraderRole} from "../de
 import type {TradeProgress} from "../wallet/types";
 import {contributionTotal,details,type TradeDetails} from "./model";
 import {tradeRoomStatus,type RoomCommand,type RoomFailure} from "./room-view";
+import {sellerBacking} from "./lifecycle";
 import {fundingReviewState} from "./signing";
 import {tradeProgressText} from "./view";
 
@@ -36,12 +37,12 @@ test("publication progress follows the reservation, checked submission and obser
   const starting=project("draft",{command});
   assert.equal(starting.publishing,true);
   assert.equal(starting.stage,1);
-  assert.equal(starting.publicationStep,1);
+  assert.equal(starting.status?.step?.current,1);
   assert.equal(starting.message,tradeProgressText.publish);
   assert.equal(starting.control,undefined);
   for(const [milestone,stage,step] of [["prepared","Locking your deposit…",2],["submitted","Confirming your deposit…",3]] as const){
     const waiting=project("draft",{command,feedback:{stage,milestone,pending:true,intent:"publish",funding:true}});
-    assert.equal(waiting.publicationStep,step);
+    assert.equal(waiting.status?.step?.current,step);
     assert.equal(waiting.message,stage);
     assert.equal(waiting.control,undefined);
   }
@@ -49,16 +50,51 @@ test("publication progress follows the reservation, checked submission and obser
   for(const local of [command,undefined]){
     const sending=project("draft",{command:local,feedback});
     assert.equal(sending.publishing,true);
-    assert.equal(sending.publicationStep,4);
+    assert.equal(sending.status?.step?.current,4);
     assert.equal(sending.message,feedback.stage);
     assert.equal(sending.status?.working,true);
     assert.equal(sending.control,undefined);
   }
   const listed=project("listed",{command,feedback});
   assert.equal(listed.publishing,false);
-  assert.equal(listed.publicationStep,undefined);
+  assert.equal(listed.status?.step?.current,undefined);
   assert.equal(listed.busy,false);
   assert.equal(listed.status,undefined);
+});
+
+test("a draft reservation arriving before its writer reply keeps the exact deposit's progress",()=>{
+  const {trade}=labFixture({scene:"draft",maker:"seller",viewer:"seller"});
+  const depositID="ab".repeat(32),terms={funding:{[trade.maker]:{operation:depositID,locks:null}}};
+  const feedback={intent:"publish",phase:"draft",revision:"6",stage:"Locking your deposit…",
+    milestone:"prepared",funding:true,pending:true,depositID} as const;
+  for(const command of [{action:"publish",phase:"draft"} as const,undefined]){
+    const room=project("draft",{terms,feedback,command});
+    assert.equal(room.status?.step?.current,2);
+    assert.equal(room.message,feedback.stage);
+    assert.equal(room.control,undefined);
+  }
+  assert.equal(project("draft",{terms,feedback:{...feedback,depositID:"cd".repeat(32)}}).progress,undefined);
+  assert.equal(project("draft",{terms,feedback:{...feedback,pending:false}}).progress,undefined);
+  assert.equal(project("listed",{feedback}).progress,undefined);
+});
+
+test("an approval advances on funding or execution, never on passive chat work",()=>{
+  const first={current:1,total:2},second={current:2,total:2};
+  const take={viewer:"buyer",command:{action:"match",phase:"listed"}} as const;
+  assert.deepEqual(project("listed",take).status?.step,first);
+  assert.deepEqual(project("listed",{...take,feedback:{intent:"match",pending:true,funding:true,stage:"Securing"}}).status?.step,second);
+  assert.deepEqual(project("buyer-funded",{command:lock}).status?.step,first);
+  const funding={...securing,funding:true};
+  assert.deepEqual(project("buyer-funded",{command:lock,feedback:funding}).status?.step,second);
+  assert.equal(project("buyer-funded",{feedback:funding}).status?.working,false);
+  assert.equal(project("buyer-funded",{command:lock,feedback:funding,terms:{outcome:"pairing"}}).status?.step,undefined);
+  assert.deepEqual(project("payment_sent",{command:{action:"release",phase:"payment_sent"}}).status?.step,first);
+  assert.deepEqual(project("cancel-received",{command:{action:"refund",phase:"cancelling"}}).status?.step,first);
+  for(const scene of ["releasing","refunding"] as const){
+    assert.deepEqual(project(scene).status?.step,second);
+    assert.equal(project(scene,{viewer:"buyer"}).status?.step,undefined);
+    assert.equal(project(scene,{failed:true}).status?.step,undefined);
+  }
 });
 
 test("a funded take awaits its own winning receipt without a second action or premature chat",()=>{
@@ -66,6 +102,7 @@ test("a funded take awaits its own winning receipt without a second action or pr
   const room=project("listed",{viewer:"buyer",command:{action:"match",phase:"listed"},feedback});
   assert.equal(room.message,feedback.stage);
   assert.equal(room.status?.working,false);
+  assert.equal(room.status?.step,undefined);
   assert.equal(room.control,undefined);
   assert.equal(room.canChat,false);
   assert.equal(room.conversation,false);
@@ -92,6 +129,18 @@ test("only committed batch approvals make an interactive return passive",()=>{
   assert.equal(pending.message,"Return approved.");
   assert.equal(pending.status?.working,false);
   assert.notEqual(project("early-cancelled",{terms:{earlyCancellation},viewer:"buyer"}).message,pending.message);
+});
+
+test("a taker sees an automatic return after the maker cancels, until a sweep needs approval",()=>{
+  const {trade,actor}=labFixture({scene:"early-cancelled",maker:"seller",viewer:"buyer"});
+  const earlyCancellation=details(trade).earlyCancellation!;
+  earlyCancellation.returns[actor]={automatic:true,consent:labCommand("match",actor),payout:earlyCancellation.returns[trade.maker].payout};
+  const taker=()=>project("early-cancelled",{terms:{earlyCancellation},viewer:"buyer"});
+  assert.equal(taker().message,"Your funds will return automatically.");
+  assert.equal(taker().status?.working,false);
+  assert.equal(project("early-cancelled",{terms:{earlyCancellation}}).message,undefined);
+  earlyCancellation.returns[actor].swept=true;
+  assert.equal(taker().message,undefined);
 });
 
 test("coordinator expiry is a passive wait even across the retry time, but a manual withdrawal still shows progress",()=>{
@@ -128,6 +177,23 @@ test("only live conversations suggest a payment step and closed trades have no c
     const room=project(scene);
     assert.equal(room.chatView,undefined,scene);
     assert.equal(room.canChat,false,scene);
+  }
+});
+
+test("a Bitcoin conflict stops payment advice only for that seller output, not reporting",()=>{
+  for(const maker of ["buyer","seller"] as const){
+    const {trade,actor}=labFixture({scene:"funded",maker,viewer:"buyer"});
+    const terms=details(trade),{key,lock}=sellerBacking(trade,terms)!;
+    const wallet={connected:true,escrowConflicts:{[trade.id]:key}};
+    const view=()=>tradeRoomStatus({trade,terms,actor,wallet,visible:true,now:LAB_TIME}).view({
+      funding:fundingReviewState(trade,actor,{terms,now:LAB_TIME}),lockAmount:0n,chatReady:true,failed:false,checking:false,
+    });
+    assert.match(String(view().conflict),/Don’t pay/);
+    assert.equal(view().emptyChat,undefined);
+    assert.deepEqual(view().control,{action:"paid",disabled:false});
+    lock.vout++;
+    assert.equal(view().conflict,undefined);
+    assert.match(view().emptyChat!,/where to send/);
   }
 });
 

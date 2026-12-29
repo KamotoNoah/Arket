@@ -107,7 +107,9 @@
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  padding-inline: var(--s1);
+  padding: 0 var(--s1);
+  border: 0;
+  background: none;
   min-width: 0;
   text-align: center;
   font-size: var(--type-size-label);
@@ -155,9 +157,27 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  pointer-events: none;
   color: var(--muted);
 }
+.exchange-link[aria-hidden] { pointer-events: none; }
+.exchange-escrow {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r2);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.exchange-escrow:is(:hover,:focus-visible) { color: var(--text); }
+.exchange-link .dialog { width: min(400px, calc(100vw - 32px)); }
+.exchange-link .dialog-body { gap: var(--s3); }
+.exchange-link .value-list { margin: 0; gap: var(--s2); }
+.exchange-link .value-list > div { gap: var(--s2); }
 .exchange-line { flex: 1; border-bottom: 1px dashed currentColor; opacity: .45; }
 .exchange-mark { width: clamp(36px,12cqi,44px); height: auto; overflow: visible; flex: none; }
 .exchange-shackle { transform-origin: 16px 12px; }

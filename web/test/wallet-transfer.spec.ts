@@ -7,7 +7,9 @@ import {navigate,openPayment} from "../../scripts/live-browser";
 
 for(const delayed of [false,true])test(`everyday SDK transfer reaches both browsers; delayed output observation ${delayed}`,async({browser})=>{
   const f=await boardingFixture(),sender=await browser.newContext(),receiver=await browser.newContext();
-  let hold=delayed,writerRequests=0;
+  let checking=false,writerRequests=0;
+  let releaseOutput!:()=>void;
+  const checked=new Promise<void>(resolve=>{releaseOutput=resolve;});
   let releaseGraphs!:()=>void,backgroundGraphRequests=0;
   const graphs=new Promise<void>(resolve=>{releaseGraphs=resolve;});
   for(const context of [sender,receiver]){
@@ -17,7 +19,12 @@ for(const delayed of [false,true])test(`everyday SDK transfer reaches both brows
   }
   f.serviceHook(async(request,phase)=>{if(phase==="request"&&["writer","execute"].includes(request.operation)){writerRequests++;await f.fulfillService(request,503,{code:"unavailable",message:"Fixture service unavailable."});return false;}});
   if(delayed)await sender.route("**/v1/indexer/vtxos?**",async route=>{
-    if(hold&&f.calls.finalizeArk&&new URL(route.request().url()).searchParams.has("outpoints"))return route.fulfill({json:{vtxos:[]}});
+    if(f.calls.finalizeArk&&new URL(route.request().url()).searchParams.has("outpoints")){
+      if(!checking)return route.fulfill({json:{vtxos:[]}});
+      // An SDK hint can recheck the output while Playwright is still clicking.
+      // Keep the receipt from replacing the button until the click lands.
+      await checked;
+    }
     return route.continue();
   });
   try{
@@ -50,11 +57,14 @@ for(const delayed of [false,true])test(`everyday SDK transfer reaches both brows
     },{once:true,capture:true}));
     const reads=f.calls.vtxos,started=performance.now();await control.click();
     if(delayed){
-      await expect(source.page.getByRole("button",{name:"Check payment",exact:true})).toBeVisible();
+      const check=source.page.getByRole("button",{name:"Check payment",exact:true});
+      await expect(check).toBeVisible();
       await expect(source.page.getByRole("heading",{name:"Bitcoin sent",exact:true})).toHaveCount(0);
       await expect(source.page.getByRole("alert")).toHaveCount(0);
       expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
-      hold=false;await source.page.getByRole("button",{name:"Check payment",exact:true}).click();
+      checking=true;
+      await check.click();
+      releaseOutput();
     }
     await expect(source.page.getByRole("heading",{name:"Bitcoin sent",exact:true})).toBeVisible();
     await expect(target.page.locator("[data-wallet-balance]")).toContainText("10,000");
@@ -79,5 +89,5 @@ for(const delayed of [false,true])test(`everyday SDK transfer reaches both brows
     console.info(JSON.stringify({fixture:"two-browser SDK transfer",samples:1,delayedObservation:delayed,clickToBothBalancesMs:observedMs,
       ...feedback,feedbackIsDOMCommit:true,physicalPaintMeasured:false,arkReads:paymentReads,
       submits:1,finalizes:1,writerRequests,bitcoinReads:0,backgroundGraphRequestsHeld:backgroundGraphRequests,mandatoryReplicaWaits:0,liveNetwork:false}));
-  }finally{releaseGraphs();await sender.unrouteAll({behavior:"ignoreErrors"});await receiver.unrouteAll({behavior:"ignoreErrors"});await sender.close();await receiver.close();await f.close();}
+  }finally{releaseOutput();releaseGraphs();await sender.unrouteAll({behavior:"ignoreErrors"});await receiver.unrouteAll({behavior:"ignoreErrors"});await sender.close();await receiver.close();await f.close();}
 });

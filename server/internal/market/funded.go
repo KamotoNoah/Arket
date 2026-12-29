@@ -231,6 +231,7 @@ type PaymentOption struct {
 }
 
 type TradeDetails struct {
+	OfflineSale             *OfflineSale                       `json:"offlineSale,omitempty"`
 	PaymentReport           *wire.SignedTradeCommand           `json:"paymentReport,omitempty"`
 	RenewedRelease          bool                               `json:"renewedRelease,omitempty"`
 	Rollover                *MakerPenalty                      `json:"rollover,omitempty"`
@@ -312,63 +313,68 @@ type TradeDetails struct {
 	MatchProof        *MatchProof  `json:"matchProof,omitempty"`
 }
 type TradePayload struct {
-	PayoutDigest     string                   `json:"payoutDigest,omitempty"`
-	RenewedRelease   string                   `json:"renewedRelease,omitempty"`
-	Economics        *wire.TradeEconomics     `json:"economics,omitempty"`
-	RenewFrom        string                   `json:"renewFrom,omitempty"`
-	BitcoinHandoff   *BitcoinHandoff          `json:"bitcoinHandoff,omitempty"`
-	PaymentOptions   []PaymentOption          `json:"paymentOptions"`
-	SecurePrincipal  string                   `json:"securePrincipal,omitempty"`
-	MakerTimeout     bool                     `json:"makerTimeout,omitempty"`
-	PairingConsent   *wire.SignedTradeCommand `json:"pairingConsent,omitempty"`
-	DirectFunding    *wire.DirectFundingTerms `json:"directFunding,omitempty"`
-	Take             *wire.TakeTerms          `json:"take,omitempty"`
-	Reserve          int64                    `json:"reserve,omitempty"`
-	SWIFT            *wire.SWIFTProfile       `json:"swift,omitempty"`
-	LatestMatchAt    int64                    `json:"latestMatchAt"`
-	PublicDuration   int64                    `json:"publicDuration,omitempty"`
-	PremiumBps       int64                    `json:"premiumBps,omitempty"`
-	Bitcoin          *BitcoinSettlement       `json:"bitcoin,omitempty"`
-	BitcoinSelection bool                     `json:"bitcoinSelection,omitempty"`
-	MinimumFiat      string                   `json:"minimumFiat,omitempty"`
-	Rate             *wire.ExchangeRate       `json:"rate,omitempty"`
-	Currency         string                   `json:"currency,omitempty"`
-	PaymentMethod    string                   `json:"paymentMethod,omitempty"`
-	Approvers        string                   `json:"approvers,omitempty"`
-	Bundles          map[string]Submission    `json:"bundles,omitempty"`
-	Executor         string                   `json:"executor,omitempty"`
-	Allocation       *Allocation              `json:"allocation,omitempty"`
-	Minimum          string                   `json:"minimum,omitempty"`
-	Policy           string                   `json:"policy,omitempty"`
-	Dispute          string                   `json:"dispute,omitempty"`
-	Ruling           string                   `json:"ruling,omitempty"`
-	RulingDigest     string                   `json:"rulingDigest,omitempty"`
-	FeeSats          string                   `json:"feeSats,omitempty"`
-	PenaltySats      string                   `json:"penaltySats,omitempty"`
-	Reviewed         bool                     `json:"reviewed,omitempty"`
-	EvidenceIDs      []string                 `json:"evidenceIDs,omitzero"` // Preserve [] for an explicit timeout review.
-	NoStatementsAt   int64                    `json:"noStatementsAt,omitempty"`
-	ChatDisclosure   string                   `json:"chatDisclosure,omitempty"`
-	ChatIDs          []string                 `json:"chatIDs,omitempty"`
-	PreviousState    string                   `json:"previousState,omitempty"`
-	Principal        string                   `json:"principal,omitempty"`
-	Fiat             string                   `json:"fiat,omitempty"`
-	MakerRole        string                   `json:"makerRole,omitempty"`
-	Generation       string                   `json:"generation,omitempty"`
-	Person           *Participant             `json:"person,omitempty"`
-	Locks            []Lock                   `json:"locks,omitempty"`
-	Refresh          *DisputeRefresh          `json:"refresh,omitempty"`
-	Payout           *Submission              `json:"payout,omitempty"`
-	Preparation      *PayoutPreparation       `json:"preparation,omitempty"`
-	Operation        string                   `json:"operation,omitempty"`
-	Ciphers          []string                 `json:"ciphers,omitempty"`
-	Cipher           string                   `json:"cipher,omitempty"`
-	Commitment       string                   `json:"commitment,omitempty"`
-	FundedOnly       bool                     `json:"fundedOnly,omitempty"`
-	Standing         *StandingWindowEnvelope  `json:"standing,omitempty"`
-	StandingRevision *string                  `json:"standingRevision,omitempty"`
-	Count            int                      `json:"count,omitempty"`
-	Blinded          string                   `json:"blinded,omitempty"`
+	OfflineSale       *OfflineSale             `json:"offlineSale,omitempty"`
+	OfflineGrant      *OfflineGrant            `json:"offlineGrant,omitempty"`
+	ReturnIfOutbid    bool                     `json:"returnIfOutbid,omitempty"`
+	ReturnIfCancelled bool                     `json:"returnIfCancelled,omitempty"`
+	TimeoutReturn     *TimeoutReturnApproval   `json:"timeoutReturn,omitempty"`
+	PayoutDigest      string                   `json:"payoutDigest,omitempty"`
+	RenewedRelease    string                   `json:"renewedRelease,omitempty"`
+	Economics         *wire.TradeEconomics     `json:"economics,omitempty"`
+	RenewFrom         string                   `json:"renewFrom,omitempty"`
+	BitcoinHandoff    *BitcoinHandoff          `json:"bitcoinHandoff,omitempty"`
+	PaymentOptions    []PaymentOption          `json:"paymentOptions"`
+	SecurePrincipal   string                   `json:"securePrincipal,omitempty"`
+	MakerTimeout      bool                     `json:"makerTimeout,omitempty"`
+	PairingConsent    *wire.SignedTradeCommand `json:"pairingConsent,omitempty"`
+	DirectFunding     *wire.DirectFundingTerms `json:"directFunding,omitempty"`
+	Take              *wire.TakeTerms          `json:"take,omitempty"`
+	Reserve           int64                    `json:"reserve,omitempty"`
+	SWIFT             *wire.SWIFTProfile       `json:"swift,omitempty"`
+	LatestMatchAt     int64                    `json:"latestMatchAt"`
+	PublicDuration    int64                    `json:"publicDuration,omitempty"`
+	PremiumBps        int64                    `json:"premiumBps,omitempty"`
+	Bitcoin           *BitcoinSettlement       `json:"bitcoin,omitempty"`
+	BitcoinSelection  bool                     `json:"bitcoinSelection,omitempty"`
+	MinimumFiat       string                   `json:"minimumFiat,omitempty"`
+	Rate              *wire.ExchangeRate       `json:"rate,omitempty"`
+	Currency          string                   `json:"currency,omitempty"`
+	PaymentMethod     string                   `json:"paymentMethod,omitempty"`
+	Approvers         string                   `json:"approvers,omitempty"`
+	Bundles           map[string]Submission    `json:"bundles,omitempty"`
+	Executor          string                   `json:"executor,omitempty"`
+	Allocation        *Allocation              `json:"allocation,omitempty"`
+	Minimum           string                   `json:"minimum,omitempty"`
+	Policy            string                   `json:"policy,omitempty"`
+	Dispute           string                   `json:"dispute,omitempty"`
+	Ruling            string                   `json:"ruling,omitempty"`
+	RulingDigest      string                   `json:"rulingDigest,omitempty"`
+	FeeSats           string                   `json:"feeSats,omitempty"`
+	PenaltySats       string                   `json:"penaltySats,omitempty"`
+	Reviewed          bool                     `json:"reviewed,omitempty"`
+	EvidenceIDs       []string                 `json:"evidenceIDs,omitzero"` // Preserve [] for an explicit timeout review.
+	NoStatementsAt    int64                    `json:"noStatementsAt,omitempty"`
+	ChatDisclosure    string                   `json:"chatDisclosure,omitempty"`
+	ChatIDs           []string                 `json:"chatIDs,omitempty"`
+	PreviousState     string                   `json:"previousState,omitempty"`
+	Principal         string                   `json:"principal,omitempty"`
+	Fiat              string                   `json:"fiat,omitempty"`
+	MakerRole         string                   `json:"makerRole,omitempty"`
+	Generation        string                   `json:"generation,omitempty"`
+	Person            *Participant             `json:"person,omitempty"`
+	Locks             []Lock                   `json:"locks,omitempty"`
+	Refresh           *DisputeRefresh          `json:"refresh,omitempty"`
+	Payout            *Submission              `json:"payout,omitempty"`
+	Preparation       *PayoutPreparation       `json:"preparation,omitempty"`
+	Operation         string                   `json:"operation,omitempty"`
+	Ciphers           []string                 `json:"ciphers,omitempty"`
+	Cipher            string                   `json:"cipher,omitempty"`
+	Commitment        string                   `json:"commitment,omitempty"`
+	FundedOnly        bool                     `json:"fundedOnly,omitempty"`
+	Standing          *StandingWindowEnvelope  `json:"standing,omitempty"`
+	StandingRevision  *string                  `json:"standingRevision,omitempty"`
+	Count             int                      `json:"count,omitempty"`
+	Blinded           string                   `json:"blinded,omitempty"`
 
 	ContractDescription string `json:"contractDescription,omitempty"`
 	AcceptedDescription string `json:"acceptedDescription,omitempty"`
@@ -548,7 +554,15 @@ func Contract(t wire.Trade, d TradeDetails, role string) (*script.TapscriptsVtxo
 			return nil, errors.New("invalid publication bond maturity")
 		}
 		penaltyAt := arklib.AbsoluteLocktime(d.LatestMatchAt + d.DirectFunding.FundingWindow)
-		return offerTree(maker, arb, op, delay, penaltyAt), nil
+		contract := offerTree(maker, arb, op, delay, penaltyAt)
+		if d.OfflineSale != nil {
+			policy, err := offlinePolicy(t, d)
+			if err != nil {
+				return nil, err
+			}
+			contract.Closures = append(contract.Closures, policy.fill)
+		}
+		return contract, nil
 	}
 	buyer, e := contractKey(Person(t, d, "buyer").Key, op, arb)
 	if e != nil {
@@ -897,6 +911,11 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 	if e != nil || !matchesIntentProof(proof, count, 1) || proof.UnsignedTx.TxOut[0].Value != 0 ||
 		!bytes.Equal(proof.UnsignedTx.TxOut[0].PkScript, []byte{txscript.OP_RETURN}) {
 		return errors.New("missing exact pending proof")
+	}
+	if d.OfflineSale != nil && !d.MakerBondPaired && d.Locks[0].Role == "maker_bond" {
+		if err := verifyOfflineTweaks(t, d, tx, proof); err != nil {
+			return err
+		}
 	}
 	seen := make(map[btcwire.OutPoint]bool, count)
 	// Verification is asymmetric by design: only the required keys must have

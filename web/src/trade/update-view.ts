@@ -45,7 +45,7 @@ const confirmed:Record<string,string> = {
   matched:"Trade funding updated",
   completed:"Bitcoin released",
   withdrawn:"Offer deposit returned",
-  refunding:"A cancellation payment was confirmed",
+  refunding:"Cancellation return updated",
   refunded:"Cancellation payments confirmed",
   resolved:"Dispute payment confirmed",
 };
@@ -57,6 +57,7 @@ export function buyerEscrowCheck(event:TradeUpdate){
 }
 
 export function confirmedReturn({action,state,source}:TradeUpdate){
+  if(state==="refunding")return source==="platform"&&action==="contribution_returned";
   if(state!=="refunded"&&state!=="withdrawn")return false;
   return action==="complete"||source==="platform"&&(action==="review"||
     action==="withdraw"&&state==="withdrawn"||action==="maker_penalty"&&state==="refunded");
@@ -81,6 +82,9 @@ export function presentTradeUpdate(event:TradeCue){
     case "match":
       if(other)title="Your offer was accepted";
       attention=other;
+      break;
+    case "fund_manually":
+      if(source==="platform"&&state==="matched"&&event.viewer_role==="seller"){title="Fund your sale manually";attention=true;}
       break;
     case "paid":
       if(other)title="The buyer reported payment";
@@ -110,6 +114,12 @@ export function presentTradeUpdate(event:TradeCue){
       break;
     case "maker_penalty":
       title=state==="refunded"?confirmed.refunded:"Cancellation payment updated";
+      break;
+    case "contribution_returned":
+      if(attention)title="Your funds have returned. Compensation settles separately.";
+      break;
+    case "return_follow_up":
+      if(source==="platform"&&state==="refunding"){title="Approve a batch return of your funds";attention=true;}
       break;
     case "review":
       if(state==="disputed"){title="Escrow renewed. Review your dispute.";attention=true;}

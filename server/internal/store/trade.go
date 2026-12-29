@@ -41,8 +41,9 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 // The device must own the writer at reservation and again at dispatch.
 // A maker sends the encrypted submission once, alongside its reservation.
 type WriterPreparation struct {
-	Command    wire.WriterCommand
-	Submission *wire.StoredCoordinatorRecovery
+	Command      wire.WriterCommand
+	Submission   *wire.StoredCoordinatorRecovery
+	OfflineGrant *market.OfflineGrant
 }
 
 func (s *Store) ApplyPreparation(ctx context.Context, c wire.TradeCommand, next wire.Trade, window *market.StandingWindowProof, preparation *WriterPreparation) (Result, error) {
@@ -92,6 +93,41 @@ func commitFundedTake(ctx context.Context, tx pgx.Tx, current wire.Trade, d mark
 	next, failure := take.Commit(ctx, current, d, claimed, count, time.Now())
 	if failure.Code != "" {
 		return current, failure, nil
+	}
+	if d.OfflineSale != nil {
+		var grant []byte
+		// Claim at most once under the same lock as the winning match.
+		// Never put the seller's signing proof in the public listing.
+		if err := tx.QueryRow(ctx, `DELETE FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND digest=$3 RETURNING result`,
+			escrowReservationOwner, "offline-sale:"+d.Locks[0].Txid, current.Id).Scan(&grant); err != nil {
+			return current, wire.Failure{}, err
+		}
+		matched, err := market.ReadDetails(next)
+		if err != nil {
+			return current, wire.Failure{}, err
+		}
+		// A take without both recovery permissions can still match, but
+		// leaves the seller to fund manually.
+		if take.OfflineEligible && market.CanRecoverOfflineSale(next, matched) {
+			var g market.OfflineGrant
+			if err := json.Unmarshal(grant, &g); err != nil {
+				return current, wire.Failure{}, err
+			}
+			proposed, sign, err := take.Authority.PrepareOfflinePairing(next, matched, g)
+			if err != nil {
+				return current, wire.Failure{}, err
+			}
+			reserved, err := reserveSellerPairing(ctx, tx, current.Id, proposed)
+			if err != nil {
+				return current, wire.Failure{}, err
+			}
+			if reserved {
+				next, err = sign(ctx)
+				if err != nil {
+					return current, wire.Failure{}, err
+				}
+			}
+		}
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4)`,
 		d.Arbiter, "take-winner:"+payload.Operation, market.TradeDigest(c), []byte(`{}`))
@@ -386,6 +422,18 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					}
 				}
 			}
+			if preparation != nil && preparation.OfflineGrant != nil {
+				// Admission bound the grant to the writer's exact deposit.
+				// Keep it private and commit it atomically with the reservation.
+				data, err := json.Marshal(preparation.OfflineGrant)
+				if err != nil {
+					return Result{}, err
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4)`,
+					escrowReservationOwner, "offline-sale:"+preparation.Command.OperationId, c.TradeId, data); err != nil {
+					return Result{}, err
+				}
+			}
 			if chat != nil {
 				encoded, _ := json.Marshal(chat)
 				_, e = tx.Exec(ctx, `INSERT INTO arket_v1.trade_chat(trade_id,command_id,message,created_at) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, c.TradeId, c.CommandId, encoded, chatTime)
@@ -425,6 +473,17 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				}
 			}
 			origin := changeOrigin{actor: c.Actor, action: string(c.Action), commandID: c.CommandId}
+			if c.Action == "cancel_early" && currentDetails.TakerConsent != nil && c.Actor == currentDetails.TakerConsent.Command.Actor {
+				d, err := market.ReadDetails(next)
+				if err != nil {
+					return Result{}, err
+				}
+				// The taker authorized this timeout inside the archived match.
+				// Keep the cancellation receipt under its own id for exact replay.
+				if early := d.EarlyCancellation; early != nil && early.MakerTimeout && early.Returns[c.Actor].Automatic {
+					origin.commandID = currentDetails.TakerConsent.Command.CommandId
+				}
+			}
 			if err := recordTradeChange(ctx, tx, current.State, &next, origin); err != nil {
 				return Result{}, err
 			}
@@ -453,7 +512,10 @@ type BatchReturnReceipt struct {
 type TakeReturn struct {
 	Receipt *BatchReturnReceipt `json:"receipt,omitempty"`
 	market.Submission
-	Refresh *market.DisputeRefresh `json:"refresh,omitempty"`
+	Refresh     *market.DisputeRefresh    `json:"refresh,omitempty"`
+	Automatic   bool                      `json:"automatic,omitempty"`
+	Preparation *market.PayoutPreparation `json:"preparation,omitempty"`
+	Observed    bool                      `json:"observed,omitempty"`
 }
 
 func (s *Store) SavedTakeReturn(ctx context.Context, c wire.TradeCommand, operation, authority string) (*TakeReturn, error) {
@@ -480,7 +542,7 @@ func savedTakeReturn(ctx context.Context, reader interface {
 	return &payout, json.Unmarshal(raw, &payout)
 }
 
-func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTradeCommand, operation, activeSigner string, observedExpiry time.Time, authority *market.Authority, refresh *market.DisputeRefresh) (TakeReturn, error) {
+func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTradeCommand, operation, activeSigner string, observedExpiry time.Time, authority *market.Authority, refresh *market.DisputeRefresh, automatic bool) (TakeReturn, error) {
 	var payout TakeReturn
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -499,7 +561,7 @@ func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTrade
 	if err != nil {
 		return payout, err
 	}
-	if previous != nil && (refresh == nil || previous.Refresh != nil || previous.Receipt != nil) {
+	if previous != nil && (refresh == nil || previous.Automatic || previous.Refresh != nil || previous.Receipt != nil) {
 		return *previous, nil
 	}
 	var accepted bool
@@ -517,6 +579,25 @@ func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTrade
 		if err != nil {
 			return payout, err
 		}
+	}
+	if automatic {
+		p, err := market.DecodeTradePayload(c.Payload)
+		if err != nil || !p.ReturnIfOutbid || p.Operation != operation || current.Taker == nil ||
+			*current.Taker == c.Actor || refresh != nil || signed.Recovery == nil {
+			return payout, errors.New("the taker did not authorize an outbid return")
+		}
+		// Once authorized the queue owns the spend until observation or a
+		// proven sweep. The original quote no longer controls recovery.
+		tag, err := tx.Exec(ctx, `UPDATE arket_v1.pending_observations SET expires_at='infinity'
+			WHERE actor=$1 AND command_id=$2 AND operation=$3 AND account=$4 AND recovery_id=$5
+			AND expires_at>clock_timestamp()`, c.Actor, c.CommandId, operation, signed.Recovery.Account, market.RecoveryID(*signed.Recovery))
+		if err != nil {
+			return payout, err
+		}
+		if tag.RowsAffected() != 1 {
+			return payout, errors.New("missing current take observation")
+		}
+		payout.Automatic = true
 	}
 	if refresh == nil {
 		payout.Submission, err = authority.SignLosingTakeReturn(ctx, current, signed, activeSigner, observedExpiry, time.Now())

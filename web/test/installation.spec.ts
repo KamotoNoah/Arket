@@ -74,8 +74,8 @@ test("wallet settings reuse the browser offer once and hide it after installatio
   await page.goto("/");
   await createWallet(page, false);
   await openSettingsSection(page, "wallet");
-  const funding = page.getByRole("checkbox", {name: "Fund sales automatically"});
-  await expect(funding).not.toBeChecked();
+  const maintenance = page.getByRole("checkbox", {name: "Allow Arkade to renew funds"});
+  await expect(maintenance).toBeChecked();
   const app = page.getByRole("region", {name: "Web app"});
   await app.getByRole("link", {name: "Installation instructions"}).click();
   await expect(page.getByRole("heading", {name: "Install the Arket web app"})).toBeVisible();
@@ -84,7 +84,7 @@ test("wallet settings reuse the browser offer once and hide it after installatio
   await app.getByRole("button", {name: "Install Arket"}).click();
   expect(await accepted.jsonValue()).toEqual([true]);
   await expect(app).toHaveCount(0);
-  await expect(funding).not.toBeChecked();
+  await expect(maintenance).toBeChecked();
 });
 
 test("a home screen launch never offers to install again", async ({ page }) => {

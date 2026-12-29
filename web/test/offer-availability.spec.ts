@@ -26,9 +26,18 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
  try{
   const phrase=await fund(page,1200);
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page,{role:maker});
-  await confirmOffer(page);await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+  await confirmOffer(page);
+  if(maker==="seller"){
+   // The optional fill leaf must survive restore without changing the
+   // owner's ability to withdraw the original deposit while paused.
+   await page.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true}).click();
+   const dialog=page.getByRole("dialog");
+   await dialog.getByRole("checkbox",{name:"Automatic funding",exact:true}).check();
+   await dialog.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true}).click();
+  }else await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
   const room=page.locator("[data-trade-state]");await expect(room).toHaveAttribute("data-trade-state","listed");const id=(await room.getAttribute("data-trade-id"))!;
   const before=await f.trade(id),locked=JSON.parse(before.details!).locks;
+  if(maker==="seller")expect(JSON.parse(before.details!).offlineSale).toEqual({limitSats:"110000"});
   await fund(other);await navigate(other,"Market");await expect(other.locator(`[data-offer-id="${id}"]`)).toBeVisible();
   await other.locator(`[data-offer-id="${id}"]`).click();
   const accept=other.getByRole("button",{name:`Lock ${maker==="buyer"?"105,000":"5,000"} sats and accept offer`,exact:true});

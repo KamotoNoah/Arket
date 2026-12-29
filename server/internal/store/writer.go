@@ -264,9 +264,14 @@ func (d *TradeDispatch) check(ctx context.Context, q rowQuerier, c wire.WriterCo
 	if grant != nil {
 		standalone := c.OperationId != grant.Return
 		if !standalone {
-			if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=200)`,
-				d.Recovery.Authority, "take-return:"+grant.Funding).Scan(&standalone); err != nil {
+			var automatic bool
+			if err := q.QueryRow(ctx, `SELECT true, convert_from(result,'UTF8')::jsonb ? 'automatic'
+				FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=200`,
+				d.Recovery.Authority, "take-return:"+grant.Funding).Scan(&standalone, &automatic); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
+			}
+			if automatic {
+				return errors.New("the coordinator executes the approved outbid return")
 			}
 		}
 		if standalone {

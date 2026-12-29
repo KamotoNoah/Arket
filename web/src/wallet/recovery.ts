@@ -640,7 +640,10 @@ export class RecoveryReplicas {
   // still emit a synthetic EOSE while AUTH or its replacement is in flight.
   private readPage(relay:string, connection:RecoveryConnection, filter:Filter & {limit:number}) {
     const budget=pinnedOnion||onionHost(new URL(relay).hostname)?onionRelayRoundTrip:5000;
-    const deadline=performance.now()+budget;
+    // Verifying a full page can take longer than one round trip on a busy
+    // device. Only new records buy time, at most one more round trip per page.
+    let deadline=performance.now()+budget;
+    const stopAt=deadline+(filter.limit>1?budget:0);
     return new Promise<Event[]>((resolve,reject)=>{
       let done=false,subscription:{close(reason?:string):void}|undefined;
       const events=new Map<string,Event>();
@@ -651,23 +654,33 @@ export class RecoveryReplicas {
         if(error)reject(error);else resolve([...events.values()]);
       };
       const timeout=()=>finish(new RecoveryFailure("unavailable","Recovery relay did not finish its readback.",relay,"read-timeout"));
-      const timer=setTimeout(timeout,budget);
+      const arm=(due:number,delay:number):ReturnType<typeof setTimeout>=>setTimeout(()=>{
+        const remaining=deadline-performance.now();
+        if(deadline>due&&remaining>0)timer=arm(deadline,remaining);
+        else timeout();
+      },delay);
+      let timer=arm(deadline,budget);
       try{
         if(this.closed||connection.connected===false){
           finish(new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay,"disconnected"));
           return;
         }
         const sub=connection.subscribe([{...filter,kinds:[KIND],authors:[this.author]}],{
-          eoseTimeout:budget+1000,
+          eoseTimeout:2*budget+1000,
           onevent:event=>{
             if(done)return;
+            const now=performance.now();
+            if(now>=deadline)return timeout();
             timings.readbackBytes+=new TextEncoder().encode(JSON.stringify(event)).length;
             const previous=events.get(event.id);
             if(previous){
               if(previous.sig!==event.sig||previous.content!==event.content)
                 finish(new Error("Recovery relay returned conflicting bytes for one event ID."));
             }else if(events.size>=filter.limit)finish(new Error("Recovery relay exceeded the read limit."));
-            else events.set(event.id,event);
+            else {
+              events.set(event.id,event);
+              deadline=Math.min(stopAt,now+budget);
+            }
           },
           oneose:()=>{if(performance.now()>=deadline)timeout();else finish();},
           onclose:reason=>{

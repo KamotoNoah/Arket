@@ -860,7 +860,9 @@ test("healthy route admits repeated reads and authentication while another hands
   assert.equal((await channel.send(attempt,AbortSignal.timeout(2000))).payload,authenticated.payload);
   assert.ok(stalled.handshakeAttempts<=4,"requests cannot redial a failed route");
   stalled.resumeHandshakes();
-  await until(()=>stalled.connections>=2);
+  // The two sockets retry independently after 6 s and 7 s handshakes.
+  // Releasing a stall during the second backoff can take 2 s plus jitter.
+  await until(()=>stalled.connections>=2,5000);
   const secondary=new CoordinatorChannel({...connection,relays:[stalled.url]});
   try{assert.deepEqual(await secondary.call("configuration",{},AbortSignal.timeout(3000)),JSON.parse((await channel.send(channel.prepare("configuration",{}))).payload));}finally{secondary.close();}
   console.info(JSON.stringify({fixture:"healthy plus stalled handshake",reads:40,handshakeAttempts:stalled.handshakeAttempts,elapsedMs:performance.now()-started,live:false}));

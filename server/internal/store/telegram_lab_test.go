@@ -14,7 +14,8 @@ import (
 func TestTelegramLabMessages(t *testing.T) {
 	actions := strings.Fields(`draft discard publish pause resume match pair_bond funding payout replace_payout paid release
 		withdraw cancel_early return_cancelled cancel decline retract refund prepared complete chat case_reply dispute renew_escrow
-		evidence accept_ruling bitcoin handoff_bitcoin review ruling standing admin open_bitcoin escrow_follow_up maker_penalty`)
+		evidence accept_ruling bitcoin handoff_bitcoin review ruling standing admin open_bitcoin escrow_follow_up maker_penalty
+		contribution_returned return_follow_up fund_manually`)
 	states := strings.Fields(`draft listed paused matched funded payment_sent releasing completed withdrawing withdrawn
 		cancelling refunding refunded disputed adjudicating resolved`)
 	status := map[string]string{}

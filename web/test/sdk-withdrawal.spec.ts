@@ -81,7 +81,11 @@ test(`ordinary SDK Bitcoin withdrawal without writer or recovery services: ${mod
    return;
   }
   if(mode==="changed fee"){
-   await expect(panel.getByLabel("Bitcoin withdrawal review")).toContainText("100");expect(f.calls.register).toBe(0);
+   const review=panel.getByLabel("Bitcoin withdrawal review");
+   await expect(review.getByRole("listitem").filter({hasText:"Network fee"}).locator("strong")).toHaveText("100 sats");
+   await expect(review).toContainText("20,000 sats to recipient");
+   await expect(review.locator(".payment-review dd")).toHaveText("20,100 sats");
+   expect(f.calls.register).toBe(0);
    await panel.getByRole("button",{name:/Send .* sats to Bitcoin/}).click();
   }
   if(mode==="lost registration"||mode==="lost forfeits"){

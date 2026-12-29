@@ -69,7 +69,7 @@ Run each command below after `./arket-cli`. Use positive whole sats. Replace upp
 | Lightning | `lightning receive 1000` or `lightning lnurl` | `lightning pay INVOICE` or `lightning pay ADDRESS --amount 1000` | `lightning status --id ID` |
 | Bitcoin on-chain | `bitcoin receive` | `bitcoin withdraw ADDRESS 20000` | `bitcoin status` or `bitcoin status --id WITHDRAWAL_ID` |
 
-`balance` shows available, reserved, recoverable and total Ark sats. Lightning payments and Bitcoin withdrawals use the same Ark funds. Lightning receipts credit Ark. An incoming Lightning invoice issued through LNURL can be tracked by ID in the issuing session. After reopening, check incoming Ark transfers in `history`.
+`balance` shows available, reserved, recoverable and total Ark sats. Lightning payments and Bitcoin withdrawals use the same Ark funds. Lightning receipts credit Ark. CLI and MCP report the invoiced `payAmount`, quoted `expectedAmount` and receiving `fee` in sats. A null fee means the provider supplied no usable net quote. An incoming Lightning invoice issued through LNURL can be tracked by ID in the issuing session. After reopening, check incoming Ark transfers in `history`.
 
 `bitcoin receive` enables automatic conversion of eligible deposits at zero fee while the wallet is running. Use `bitcoin pause` to pause it and `bitcoin convert` to review a conversion, including any fee. `bitcoin status` checks deposits and confirmations without enabling conversion. Once receiving has been configured, `balance` also shows pending Bitcoin, including the confirmed portion. These deposits become spendable in Ark after conversion.
 
@@ -95,6 +95,8 @@ Offer amounts use decimal fiat units. Use the payment method IDs and limits retu
 ./arket-cli offer publish ID
 ```
 
+Seller funding is manual by default. For a fixed-amount sale you can instead use `./arket-cli offer publish ID --automatic true`. Review the limit, up to 10% above the original quote. You need that amount plus 330 sats alongside the deposit. Only the deposit locks now. Arket and the Ark provider can fund this sale on match while your wallet is offline. Spending the separate wallet output disables automatic funding. If you spend it or the price exceeds the limit, open `trade show ID` and use `trade lock ID` before the funding deadline. The usual missed-deadline penalty also applies during service outages. You still check payment and release the bitcoin yourself.
+
 Omit `--premium` to use the permitted percentage closest to zero. If the market fixes the premium at 2.5%, the CLI uses 2.5% automatically and rejects an explicit `--premium 0`.
 
 If a pause, resume or discard is interrupted, open `trade show ID`. Follow the suggested command to check the saved result, even if the listing has already changed. The review identifies the original revision.
@@ -105,6 +107,14 @@ As a taker, use `offer take ID` with `--amount` for a range and `--method` to ch
 2. Read `trade chat ID` after matching. Buyers can write immediately. Sellers can reply once the payment window opens. Use `trade message ID "text"` or the TUI while chat is open. Shell arguments can remain in shell history.
 3. Wait for payment readiness. The buyer transfers fiat outside Arket and only then uses `trade paid ID`. Check the buyer’s payout and fee. Bitcoin stays in escrow. The report authorizes the seller, Arket’s arbitrator and the Ark provider to release the same amounts to the same destinations after renewal without another buyer signature. The seller checks their own account for the full payment before `trade release ID`.
 4. Check settlement with `trade show ID` and `history`.
+
+Use `trade escrow ID` to inspect the agreed amounts and signing rules. Once the wallet checks both Ark outputs, the result includes their references and the check time. This read never opens chat or signs a payment.
+
+When selling, you can add `--instructions "Payment reference 123"` to `trade lock ID` or to `offer take ID` on a buyer’s listing. The review includes the exact note. This wallet sends it once escrow is ready and the wallet is unlocked, while payment and chat are open. Use the interactive form to keep details out of shell history.
+
+Accepting an offer also authorizes the return of your contribution if another taker wins, the maker cancels early or misses the funding deadline. Follow `trade show ID` for progress and any recovery step.
+
+If another taker wins, you can’t see their trade. While your wallet tracks the attempt, `trade show ID` returns only the offer ID and `takeRecovery`. An unlocked `wallet status` lists these attempts under `takeRecoveries`. `checking` means the outcome is still unknown, `returning` means the wallet is checking the refund, `returned` means it verified the return, and `refused` means no funds were sent. These updates last only for the current session. A missing update doesn’t confirm a refund. Check `history` before trying again.
 
 For cancellations use `trade cancel`, `decline`, `retract` or `refund` as offered. The seller may need to sync to finish a refund. Early cancellation may cost a deposit. For disputes use `trade dispute`, `evidence`, `case`, `reply` and `accept-ruling` as available. Evidence defaults to no chat disclosure. Passing `--disclosure all` shares the trade chat with the arbitrator. See `help trade` and `help offer` for timeouts, renewals and listing controls.
 
@@ -173,6 +183,8 @@ an action. A disconnect cannot undo an action already submitted.
 To access one private profile, have a trusted launcher supply an inherited password pipe. For example, with a configured `pass` entry in Bash or Zsh, run `./arket-cli mcp --wallet daily --password-fd 3 3< <(pass show arket/daily | head -n 1)`. The server reads the credential once on first private use. If the wallet locks, restart with a fresh pipe. Create, import, switch, lock and unlock stay local.
 
 **By default, MCP returns reviews without execution authority. Adding `--allow-actions` gives the client authority to spend and sign.** The same client receives and can redeem the approval token. Enforce human confirmation in the host if required.
+
+For automatic funding, call `arket_offer_publish` with `{"id":"OFFER_ID","automatic":"true"}`. The wallet calculates the limit. Review it before approving. `arket_trade_show` lists available actions, including `arket_trade_lock` for manual funding. `arket_trade_escrow` checks escrow without an approval. Sellers can include an optional `instructions` string in `arket_trade_lock` or `arket_offer_take`. Only include details you want the MCP client to see.
 
 1. Call an action without `approval`. Show the full review to the user.
 2. With authorization, repeat the identical call with its returned `approval`. Only the newest review is valid. It expires after 90 seconds and is consumed on the first attempt.

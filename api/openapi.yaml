@@ -553,7 +553,12 @@ components:
         fixture: { type: boolean }
         event_at: { type: string, description: Time of the latest committed trade transition, when available }
         event_seq: { $ref: "#/components/schemas/Decimal" }
-        details: { type: string, description: "Exact public funded-trade terms and signed payout, including prior ruling authority when renewed; never plaintext chat or wallet recovery material" }
+        details:
+          type: string
+          description: >
+            Exact JSON trade terms and applicable signed proofs, including prior
+            ruling authority after renewal. Optional offlineSale uses OfflineSale.
+            Excludes the private OfflineGrant, plaintext chat and wallet backups.
         listing_display: { $ref: "#/components/schemas/ListingDisplay" }
         recipient_recovery: { $ref: "#/components/schemas/RecipientRecovery" }
     RecipientRecovery:
@@ -579,7 +584,13 @@ components:
         trade_id: { type: string }
         expected_revision: { $ref: "#/components/schemas/Decimal" }
         action: { type: string, enum: [draft, discard, publish, pause, resume, match, pair_bond, funding, payout, replace_payout, paid, release, withdraw, cancel_early, return_cancelled, cancel, decline, retract, refund, prepared, complete, chat, dispute, renew_escrow, evidence, accept_ruling, bitcoin, handoff_bitcoin, review, ruling, standing, admin] }
-        payload: { type: string }
+        payload:
+          type: string
+          description: >
+            Exact signed JSON bytes. The funding and publish actions may include
+            offlineSale. Only the original funding reservation carries offlineGrant.
+            The match action may include the fields in TakeReturnPermissions.
+            See api/signing.md for the exact commitments.
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
         coordinator: { type: string }
     SignedTradeCommand:
@@ -591,6 +602,45 @@ components:
         signature: { type: string }
         recovery: { $ref: "#/components/schemas/CoordinatorRecovery" }
         take_observation: { $ref: "#/components/schemas/TakeObservation" }
+    OfflineSale:
+      description: >
+        Optional fixed seller offer. The amount remains spendable before matching.
+        The coordinator adds operation only when the approved sale is used.
+      type: object
+      additionalProperties: false
+      required: [limitSats]
+      properties:
+        limitSats: { $ref: "#/components/schemas/Decimal" }
+        operation: { type: string, pattern: "^[0-9a-f]{64}$", x-go-type-skip-optional-pointer: true }
+    OfflineGrant:
+      description: Private part of the funding reservation. Never included in public offers.
+      type: object
+      additionalProperties: false
+      required: [consent, pendingProof, publication]
+      properties:
+        consent: { $ref: "#/components/schemas/SignedTradeCommand" }
+        pendingProof: { type: string, maxLength: 128000, description: Signed lookup proof for the two original outputs. }
+        publication: { type: string, format: byte, maxLength: 13336, description: Base64 unsigned publication transaction. }
+    TakeReturnPermissions:
+      description: Optional signed fields in match. All refer to the exact taker return already included in the command.
+      type: object
+      additionalProperties: false
+      properties:
+        returnIfOutbid: { type: boolean, x-go-type-skip-optional-pointer: true }
+        returnIfCancelled: { type: boolean, x-go-type-skip-optional-pointer: true }
+        timeoutReturn: { $ref: "#/components/schemas/TimeoutReturnApproval" }
+    TimeoutReturnApproval:
+      type: object
+      additionalProperties: false
+      required: [id, signature]
+      properties:
+        id: { type: string, x-go-name: ID }
+        signature: { type: string, pattern: "^[0-9a-f]{128}$" }
+        conflictSignature:
+          type: string
+          pattern: "^[0-9a-f]{128}$"
+          x-go-type-skip-optional-pointer: true
+          description: Same taker timeout at listing revision plus two, only after a verified automatic sale input conflict.
     DirectFundingTerms:
       description: Signed terms required on every new draft and funded take.
       type: object
@@ -737,7 +787,12 @@ components:
       properties:
         seq: { $ref: "#/components/schemas/Decimal" }
         trade_id: { type: string }
-        action: { type: string }
+        action:
+          type: string
+          description: >
+            Includes platform events. fund_manually asks the seller to fund before
+            the original deadline. contribution_returned reports the taker's observed
+            return. return_follow_up signals that the wallet must check recovery.
         state: { type: string }
         occurred_at: { type: string }
         source: { type: string, enum: [you, peer, platform] }

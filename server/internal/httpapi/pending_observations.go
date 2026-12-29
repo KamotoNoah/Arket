@@ -15,6 +15,9 @@ func (a *API) checkPendingObservation(ctx context.Context) (bool, error) {
 		if _, ok := a.tradeAuthorization(authSession{Actors: []string{c.Actor}}, job.Signed); !ok {
 			return true, errors.New("invalid stored observation consent")
 		}
+		if job.OtherWinner {
+			return a.observeOutbidTake(ctx, job)
+		}
 		var admission tradeAdmission
 		if c.Action == "complete" {
 			if c.Payload != completionPayload(job.Generation, job.Operation) {

@@ -6,7 +6,6 @@ import {
   classifyContractSigner,
   type OperatorInfo,
   collectContracts,
-  isWalletContract,
   type ExtendedVirtualCoin,
   contractSigner,
   identityDescriptor,
@@ -53,6 +52,7 @@ import {
   verifyTradePayment,
 } from "../trade/model";
 import {walletContractSigner} from "./contract-signing";
+import {isOwnedContract} from "./sale-coin";
 import {MAX_ARK_INPUTS, MAX_ARK_PSBT_CHARS, psbtString, withholdCheckpoints, financialPSBT} from "./psbt";
 import {escrowKey,tradeKeys,tradeActor,type WalletKeys} from "./keys";
 import {rotationTarget,hasPayoutPreparation,sameEscrowLocks} from "../trade/lifecycle";
@@ -154,7 +154,7 @@ export async function signSellerPairing(wallet:Wallet,plan:SettlementPlan,maker:
   const scripts=[...new Set(coins.map(c=>c.script))];
   const contracts=await collectContracts(wallet.contractRepository,{script:scripts});
   const byScript=new Map(await Promise.all(contracts.map(async contract=>
-    [contract.script,isWalletContract(contract)?await walletContractSigner(wallet,contract):undefined] as const)));
+    [contract.script,isOwnedContract(contract)?await walletContractSigner(wallet,contract):undefined] as const)));
   const funding=coins.map(coin=>{
     const signer=byScript.get(coin.script);
     if(!signer||coin.assets?.length)

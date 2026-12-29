@@ -108,6 +108,7 @@ function content({op,value,args,query}:View,width:number):Row[]{
   const choices=strings(actions).filter(name=>/^(trade|offer)\./.test(name));
   if(["trade.chat","trade.case"].includes(op)&&Array.isArray(result.messages)){
     const rows=menu([...choices,"trade.show"],{id});
+    if(result.warning)rows.unshift(...wrap(result.warning,width).map(label=>({label})));
     if(result.frozen||result.closed)rows.push({label:"Conversation closed"});
     if(!result.messages.length)rows.push({label:args.after?"No newer messages":"No messages"});
     for(const message of result.messages){
@@ -126,7 +127,9 @@ function content({op,value,args,query}:View,width:number):Row[]{
     return [...links,...detailRows(value,width)];
   }
   const body=actions?{next:details.next,...details}:value;
-  return [...menu([...new Set(choices)],id?{id}:{}),...detailRows(body,width)];
+  const preset:Args=id?{id}:{};
+  if(choices.includes("offer.publish")&&!result.automaticFundingAvailable)preset.automatic="false";
+  return [...menu([...new Set(choices)],preset),...detailRows(body,width)];
 }
 
 

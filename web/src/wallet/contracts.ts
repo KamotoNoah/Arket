@@ -1,3 +1,5 @@
+import {VtxoScript} from "@arkade-os/sdk";
+import {saleTree,type SaleBinding} from "./offline-sale-contract";
 import {schnorr} from "@noble/curves/secp256k1.js";
 import { escrowTree, offerTree } from "./contracts.gen";
 import {DEFAULT_ECONOMICS,depositSats,validEconomics,lockRoles,contributionOwner,type LockRole,type TradeEconomics} from "../trade/terms";
@@ -6,6 +8,7 @@ import {TradeValidationError,hex,unhex} from "../protocol";
 export type EscrowBinding = {
   economics?: TradeEconomics;
   paired?: true;
+  sale?: SaleBinding;
   penaltyAt?: number;
   tradeID: string;
   generation: string;
@@ -50,13 +53,18 @@ function contract(binding: EscrowBinding,reuse:boolean) {
     throw new TradeValidationError("Unexpected escrow pairing or timelock.");
   const signers=[keys.buyer,keys.seller,keys.arbiter,keys.operator];
   const key=reuse&&signers.every(k=>typeof k==="string"&&k.length<=64)
-    ?JSON.stringify([binding.tradeID,binding.generation,binding.role,binding.maker,binding.owner,binding.delaySeconds,paired,penaltyAt,...signers]):undefined;
+    ?JSON.stringify([binding.tradeID,binding.generation,binding.role,binding.maker,binding.owner,binding.delaySeconds,paired,penaltyAt,binding.sale,...signers]):undefined;
   const saved=key&&trees.get(key);
   if(saved)return saved;
   const operator=contractKey(keys.operator),arbiter=contractKey(keys.arbiter,keys.operator);
-  const tree=unpaired
+  let tree=unpaired
     ?offerTree(contractKey(keys[binding.maker],keys.arbiter,keys.operator),arbiter,operator,delay,BigInt(penaltyAt!))
     :escrowTree(contractKey(keys.buyer,keys.arbiter,keys.operator),contractKey(keys.seller,keys.buyer,keys.arbiter,keys.operator),arbiter,operator,delay);
+  if(binding.sale){
+    if(!unpaired||binding.maker!=="seller")throw new TradeValidationError("This deposit is not a sale.");
+    const sale=saleTree(binding.sale,keys,binding.delaySeconds,penaltyAt!);
+    tree=new VtxoScript([...tree.scripts,sale.functionByName("fill")!.leafScript]);
+  }
   if(key){
     if(trees.size===16)trees.delete(trees.keys().next().value!);
     trees.set(key,tree);

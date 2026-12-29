@@ -16,7 +16,7 @@ import {FinancialJournal,localFinancialReservations,validateFunding} from "./fin
 import {reservedInputs} from "./input-exclusions";
 import {deriveKeys,newPhrase} from "./keys";
 import {psbtString,financialPSBT,parseSubmit,withholdCheckpoints} from "./psbt";
-import {reserveSpentBy,retireSale,salePublication,saleReserveUntil} from "./sale-reserve";
+import {reserveSpentBy,retireSale,salePublication,saleApprovalUntil} from "./sale-reserve";
 import {escrowSigner} from "./trade";
 import {PublishRefusal,WalletRefusal} from "./types";
 
@@ -73,12 +73,12 @@ async function fixture(observed=true){
     getSpendableVtxos:async()=>{selected++;return [extra];},
     getOperatorInfo:async()=>({vtxoMinAmount:330n,vtxoMaxAmount:-1n}),
     async getContractManager(){return {annotateVtxos:async()=>[coin]};},
-    indexerProvider:{async getVtxos(){return {vtxos:[coin]};}},
+    indexerProvider:{async getVtxos(){return {vtxos:[coin,...d.locks]};}},
   } as unknown as Wallet;
   return {seller,trade,plan,journal,provider,txid,request,funding,coin,member,restored,repo,swaps,draft,selected:()=>selected,
     reload:()=>localFinancialReservations(seller.accountID,seller.recovery),
-    pair:(automaticSale=true,current=plan,authorize:()=>Promise<void>=async()=>{})=>provider.pairSale(member,current,actor.signer,{automaticSale,async authorize(){
-      await authorize();
+    pair:(automaticSale=true,current=plan,authorize:(batch?:import("./sale-reserve").SaleObservation)=>Promise<void>=async()=>{})=>provider.pairSale(member,current,actor.signer,{automaticSale,async authorize(batch){
+      await authorize(batch);
       return [{...current.locks[0],isSpent:false,isUnrolled:false,createdAt:new Date(),status:{confirmed:true}}];
     }}),
     close(){actor.raw.fill(0);f.close();}};
@@ -106,13 +106,23 @@ test("publication selects enough for both recipients and sends the sale to the s
   }finally{f.close();}
 });
 
-test("publication reserves the precise wallet output across reload and pairs only it with the offer deposit",async()=>{
+test("legacy publication checks both deposits and only its reserved sale in one request after reload",async t=>{
   const f=await fixture();
   try{
     const expected=[{txid:f.txid,vout:1}];
     assert.deepEqual(reservedInputs(f.journal.operations.values()),expected);
     assert.deepEqual(await f.repo.getLockedVtxoOutpoints(),expected);
-    const {payout,operation}=await f.pair();
+    const reads=t.mock.method(f.provider.wallet!.indexerProvider,"getVtxos");
+    const {payout,operation}=await f.pair(true,f.plan,async batch=>{
+      assert.ok(batch);
+      const result=await batch;
+      assert.deepEqual(result.escrow.vtxos,details(f.trade).locks);
+      assert.deepEqual(result.sale.vtxos,[f.coin]);
+    });
+    assert.equal(reads.mock.callCount(),1);
+    assert.deepEqual(reads.mock.calls[0].arguments[0],{outpoints:[
+      ...details(f.trade).locks.map(({txid,vout})=>({txid,vout})),...expected,
+    ]});
     assert.equal(operation,financialPSBT(payout.signedArkTx).id);
     assert.deepEqual(parseSubmit(payout).inputs.map(({txid,vout})=>({txid,vout})),[{txid:f.txid,vout:0},...expected]);
     assert.equal(financialPSBT(payout.signedArkTx).getOutput(0).amount,105000n);
@@ -222,9 +232,9 @@ test("automatic funding cannot use another publication, changed mandate, short-l
   const f=await fixture();
   try{
     const original=details(f.trade);
-    assert.equal(saleReserveUntil(f.funding),original.latestMatchAt+original.directFunding.fundingWindow);
+    assert.equal(saleApprovalUntil(f.funding),original.latestMatchAt+original.directFunding.fundingWindow);
     const invalid={...f.draft,details:JSON.stringify({...details(f.draft),latestMatchAt:0})};
-    assert.throws(()=>saleReserveUntil({...f.funding,snapshot:invalid}),/signed deadline/);
+    assert.throws(()=>saleApprovalUntil({...f.funding,snapshot:invalid}),/signed deadline/);
     const unsigned={...original,directFunding:{fundingWindow:original.directFunding.fundingWindow}};
     assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify(unsigned)}),/signed funding/);
     const operation=f.restored.operations.get(f.txid)!;
