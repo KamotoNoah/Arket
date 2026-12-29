@@ -144,9 +144,12 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         await fundTake(second.page);
         await expect.poll(()=>f.coins.some(c=>c.outpoint.txid===attempts.get(loser)?.operation),{timeout:30000}).toBe(true);
         expect(f.calls.finalizeArk).toBe(before+1);
+        const contribution=attempts.get(loser)!;
+        const payout=financialPSBT(contribution.payout.signedArkTx);
+        for(const lock of contribution.locks)expect(f.coins.find(c=>c.outpoint.txid===contribution.operation&&c.outpoint.vout===lock.vout)).toMatchObject({script:lock.script,amount:String(lock.value),isSpent:false});
         // Simulate delayed visibility of the first funding output. A fresh
         // order book must still show the offer to the other wallet.
-        const losingCoin=f.coins.find(c=>c.outpoint.txid===attempts.get(loser)!.operation)!;
+        const losingCoin=f.coins.find(c=>c.outpoint.txid===contribution.operation&&c.outpoint.vout===contribution.locks[0].vout)!;
         losingCoin.isSpent=true;
         makerCoin.isSpent=false;
         await first.page.reload();await unlockWallet(first.page);await navigate(first.page,"Market");
@@ -157,7 +160,6 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         await expect.poll(()=>attempts.size,{timeout:30000}).toBe(2);
         await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(before+2);
         await expect.poll(async()=>(await f.trade(id)).taker,{timeout:30000}).toBe(winner);
-        losingCoin.isSpent=false;
         await expect.poll(()=>[attempts.size,winningReplies.size],{timeout:90000}).toEqual([2,1]);
         dropWinner=false;
         const accepted=await f.trade(id);
@@ -175,19 +177,21 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         expect(paired.locks.find((lock:{role:string})=>lock.role==="maker_bond")).toMatchObject({txid:approved,vout:0,value:original.value+Number(securePrincipal)});
         expect(f.coins.find(c=>c.outpoint.txid===original.txid&&c.outpoint.vout===original.vout)).toMatchObject({isSpent:true,arkTxid:approved});
         expect(f.calls.finalizeArk).toBe(before+3);
-        const contribution=attempts.get(loser)!;
-        const payout=financialPSBT(contribution.payout.signedArkTx);
-        for(const lock of contribution.locks)expect(f.coins.find(c=>c.outpoint.txid===contribution.operation&&c.outpoint.vout===lock.vout)).toMatchObject({script:lock.script,amount:String(lock.value),isSpent:false});
         if(interrupted){
           // No retry button, reload or further approval from the losing taker.
           await navigate(second.page,"Home");
           await expect(second.page.getByText(/Checking your (saved contribution|refund)/)).toBeVisible({timeout:45000});
         }else{
           await second.context.close();
-          // The restored device may claim the return only after the old device's lease expires.
+          // Let the restored device take over the old device's lease.
           await f.expireWriter(second.keys.coordinationPublicKey,{trade_id:id,generation:paired.generation});
           await Promise.all([maker,first].map(({page})=>page.goto("about:blank")));
         }
+        // Reveal the contribution while the losing wallet still cannot act.
+        // The coordinator must return it without waiting for a status request.
+        losingCoin.isSpent=false;
+        await expect.poll(()=>f.coins.find(c=>c.outpoint.txid===payout.id&&c.outpoint.vout===0),{timeout:45000}).toMatchObject({script:hex(payout.getOutput(0).script!),amount:String(contribution.locks.reduce((sum,lock)=>sum+lock.value,0)),isSpent:false});
+        expect(f.calls.finalizeArk).toBe(before+4);
         holdLoser=false;
         const restored=interrupted?undefined:await browser.newContext({viewport});
         try{
@@ -196,13 +200,12 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
           const callStart=f.serviceCalls.length;
           if(restored){await page.goto(f.url);await restoreWallet(page,second.phrase);}
           try{
-            await expect.poll(()=>f.coins.find(c=>c.outpoint.txid===payout.id&&c.outpoint.vout===0),{timeout:45000}).toMatchObject({script:hex(payout.getOutput(0).script!),amount:String(contribution.locks.reduce((sum,lock)=>sum+lock.value,0)),isSpent:false});
+            await expect.poll(()=>restoredChecks,{timeout:45000}).toBeGreaterThanOrEqual(2);
           }catch(error){
             const state=await walletState(page);
             const activity=f.serviceCalls.slice(callStart).map(c=>c.takePhase??c.action??c.operation).join(",");
-            throw new Error(`Refund pending after ${restoredChecks} checks. Restoring ${!!state.marketRecoveryRequired}, stage ${state.tradeProgress?.stage}, calls ${activity}`,{cause:error});
+            throw new Error(`Refund status pending after ${restoredChecks} checks. Restoring ${!!state.marketRecoveryRequired}, stage ${state.tradeProgress?.stage}, calls ${activity}`,{cause:error});
           }
-          expect(restoredChecks).toBeGreaterThanOrEqual(2);
           if(!restored){
             await expect(page.getByText(/Your 5,000 sats have been returned/)).toBeVisible({timeout:30000});
             await expect(page.locator("[data-wallet-balance]")).toContainText("400,000");

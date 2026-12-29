@@ -2,7 +2,7 @@
 
 Once a trade is secure, two of three signatures can move the Bitcoin. The buyer and seller normally sign. Arket’s arbitrator can sign with either trader in a dispute or with the seller for a release the buyer already approved. The Ark provider also co-signs transfers on Ark.
 
-Tap the lock between the portraits to see the amounts and signing rules. Once your wallet checks both deposits, open **Ark outputs** to see the transaction references, earliest expiry and any renewals.
+Tap the lock between the portraits to see the amounts and signing rules.
 
 ## What am I signing?
 
@@ -13,6 +13,10 @@ Sofa Owl offers to sell 100,000 sats for $100 by bank transfer. Herb Rabbit want
 3. Tap **2 of 3** beside the deposit to see who can spend it later.
 
 ![The 2 of 3 popup lists buyer and seller, buyer and Arket, or seller and Arket.](../../../../public/assets/help/screens/escrow-spend-permission.webp "Under this multisignature contract, neither Owl nor Arket can spend Rabbit’s deposit alone.")
+
+### Inspect: How can I check the locked funds?
+
+Once both deposits are verified, tap the lock and open **Ark outputs** to see the transaction references, earliest expiry and any renewals.
 
 ### Inspect: Why is my first deposit different when I post an offer?
 

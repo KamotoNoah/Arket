@@ -8,6 +8,7 @@ import {
   arkade, buildOffchainTx, CSVMultisigTapscript, DefaultVtxo, EmulatorPacket, Extension,
   PrevArkTxField, Proof, setArkPsbtField, SingleKey, Transaction, VtxoScript,
 } from "@arkade-os/sdk";
+import {hex} from "../../web/src/protocol.ts";
 import {escrowTree, offerTree} from "../../web/src/wallet/contracts.gen.ts";
 import {offlinePairing} from "../../web/src/wallet/offline-pairing.gen.ts";
 import {offlineOperation, permissionHash, pairingInputs, pairingTree} from "../../web/src/wallet/offline-pairing-contract.ts";
@@ -30,13 +31,13 @@ async function publication(value, cutoff = future, buyerOffer = false) {
   const wallet = new DefaultVtxo.Script({pubKey:owner,serverPubKey:provider,csvTimelock:timelock});
   const scope = createHash("sha256").update(["test",cutoff,limit,delay].join("|")).digest();
   const change = wallet.pkScript.slice(2);
-  const bound = {owner:owner.toHex(),scope:scope.toHex(),change:change.toHex(),bond:String(bond),maximum:String(limit)};
+  const bound = {owner:hex(owner),scope:hex(scope),change:hex(change),bond:String(bond),maximum:String(limit)};
   const sale = new arkade.ArkadeProgramScript(program, {
     maker:seller,owner,arbiter,provider,scope,cutoff,bond,maximum:limit,balance,delay,
     "change.program":change,"change.version":1n,operatorKey:provider,OPERATOR_EXIT_DELAY:delay,
   }, {operatorKey:provider});
   if (timelock.type === "seconds") {
-    const keys = {buyer:buyerOffer?seller.toHex():"",seller:buyerOffer?"":seller.toHex(),operator:provider.toHex(),arbiter:arbiter.toHex()};
+    const keys = {buyer:buyerOffer?hex(seller):"",seller:buyerOffer?"":hex(seller),operator:hex(provider),arbiter:hex(arbiter)};
     assert.deepEqual(sale.pkScript, pairingTree(bound,keys,Number(value),Number(cutoff)).pkScript);
   }
   assert.deepEqual(sale.scripts.slice(0,2),wallet.scripts);
@@ -73,7 +74,7 @@ async function publication(value, cutoff = future, buyerOffer = false) {
     const tx = buildOffchainTx(coins,outputs,serverUnrollScript);
     if (valid) {
       assert.equal(tx.arkTx.id,offlineOperation({serverUnrollScript},bound,sale,deposit,escrow,
-        original.id,key.toHex(),String(price),permit.toHex()));
+        original.id,hex(key),String(price),hex(permit)));
     }
     parents.forEach((parent,i)=>setArkPsbtField(tx.arkTx,i,PrevArkTxField,parent.toBytes()));
     cases.push({name,valid,proof,tx:psbt(await platform.sign(tx.arkTx,inputs.map((_,i)=>i))),
@@ -116,4 +117,4 @@ await pair("buyer extra output",false,{edit:o=>{o[0].amount-=330n;o.splice(1,0,{
 await pair("buyer extra principal",false,{price:1n,edit:o=>o[0].amount--});
 await (await publication(86016n,1400000000n,true))("buyer expired",false);
 secret.fill(0);
-process.stdout.write(JSON.stringify({provider,cases},(k,v)=>v instanceof Uint8Array?v.toHex():v));
+process.stdout.write(JSON.stringify({provider,cases},(k,v)=>v instanceof Uint8Array?hex(v):v));

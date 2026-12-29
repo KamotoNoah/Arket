@@ -223,7 +223,8 @@ for(const width of [1440,390])test(`direct offer actions at ${width}px`,async({p
   await page.getByRole("button",{name:/accept offer/i}).click();
   const review=page.getByRole("dialog");
   await review.getByText("Trade terms",{exact:true}).click();
-  await expect(review.getByText("Your wallet locks these funds before the match.",{exact:false})).toBeVisible();
+  await expect(review.getByText("Your funds lock before the match.")).toBeVisible();
+  await expect(review.getByText("You authorize a full automatic return to your wallet if someone else accepts first, or if the maker cancels early or misses the funding deadline.")).toBeVisible();
 });
 
 test("every trade lab scene renders the product screen without wallet, API or database access",async({browser,baseURL})=>{
