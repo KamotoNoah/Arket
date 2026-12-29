@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"arket/server/internal/wire"
+	btcwire "github.com/btcsuite/btcd/wire"
 )
 
 // ClearCancellation restores the prior state after a decline, retraction or
@@ -243,28 +244,28 @@ func FullySecuredMatch(t wire.Trade, d TradeDetails) bool {
 	return t.State == "matched" && d.MakerBondPaired && escrowPair(d.Locks) && d.Outcome == "" && len(d.Funding) == 0
 }
 
-// ArkPayoutCompletion derives the terminal projection of the exact authorized
-// payout. The caller must independently observe the operation before using it.
+// ArkPayoutCompletion returns the terminal projection and the exact authorized
+// payout. The caller must independently observe it before committing the state.
 // Pairing and independent returns do not use this whole-trade transition.
-func ArkPayoutCompletion(t wire.Trade, d TradeDetails, c wire.TradeCommand, operation string) (wire.TradeState, error) {
+func ArkPayoutCompletion(t wire.Trade, d TradeDetails, c wire.TradeCommand, operation string) (wire.TradeState, *btcwire.MsgTx, error) {
 	withdrawal := t.State == "withdrawing" && d.Outcome == "withdrawal" && c.Actor == t.Maker
 	solo := d.Outcome == "dispute" && d.MakerBondPaired && t.State == "adjudicating" && Role(t, c.Actor) == Executor(d) && RulingConsent(t, d, Executor(d)) && !RulingUsesBitcoin(t, d)
 	if !withdrawal && (t.State != "releasing" && t.State != "refunding" && !solo || d.Preparation == nil) || d.Released == nil {
-		return "", errors.New("payout is not ready for completion.")
+		return "", nil, errors.New("payout is not ready for completion.")
 	}
 	tx, err := ParsePSBT(d.Released.SignedArkTx)
 	if err != nil || operation != tx.UnsignedTx.TxHash().String() {
-		return "", errors.New("completion refers to another payout.")
+		return "", nil, errors.New("completion refers to another payout.")
 	}
 	switch {
 	case withdrawal:
-		return "withdrawn", nil
+		return "withdrawn", tx.UnsignedTx, nil
 	case d.Outcome == "dispute":
-		return "resolved", nil
+		return "resolved", tx.UnsignedTx, nil
 	case d.Outcome == "refund":
-		return "refunded", nil
+		return "refunded", tx.UnsignedTx, nil
 	default:
-		return "completed", nil
+		return "completed", tx.UnsignedTx, nil
 	}
 }
 

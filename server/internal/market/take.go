@@ -334,28 +334,28 @@ func (a *Authority) SignLosingTakeReturn(ctx context.Context, current wire.Trade
 // A retained return must still pay only the taker who lost this exact offer.
 // The winning pair can move on without changing the losing taker's original
 // transaction id or giving the coordinator a choice of destination.
-func (a *Authority) CheckOutbidReturn(winner, candidate wire.Trade, d TradeDetails, p TradePayload, saved Submission) (string, error) {
+func (a *Authority) CheckOutbidReturn(winner, candidate wire.Trade, d TradeDetails, p TradePayload, saved Submission) (*btcwire.MsgTx, error) {
 	current, err := ReadDetails(winner)
 	if err != nil || current.Arbiter != a.PublicKey || current.Generation != d.Generation ||
 		!differentWinningTake(winner, current, p.Operation) || d.Taker == nil || *winner.Taker == d.Taker.Actor ||
 		!p.ReturnIfOutbid || p.Payout == nil || p.Take == nil {
-		return "", errors.New("missing authorized outbid take")
+		return nil, errors.New("missing authorized outbid take")
 	}
 	d.Outcome = "take_return"
 	outputs, err := takeReturnOutputs(candidate, d)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if err = validatePayout(candidate, d, saved, a.CheckpointScript, outputs, string(p.Take.Role), d.Taker.Key, a.PublicKey); err != nil {
-		return "", err
+		return nil, err
 	}
 	expected, err := ParsePSBT(p.Payout.SignedArkTx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	tx, err := ParsePSBT(saved.SignedArkTx)
 	if err != nil || expected.UnsignedTx.TxID() != tx.UnsignedTx.TxID() {
-		return "", errors.New("outbid return differs from the taker's original transaction")
+		return nil, errors.New("outbid return differs from the taker's original transaction")
 	}
-	return tx.UnsignedTx.TxID(), nil
+	return tx.UnsignedTx, nil
 }

@@ -936,7 +936,7 @@ export function tradeSession(s:Session){
     if(!active||active!==reviewing||trade&&(trade.state!=="listed"||trade.taker))return;
     // An open market session can fetch the empty challenge during data entry.
     // No grant, trade persona or offer terms leave the wallet here.
-    if(!trade)active.discardChallenge??=channel?.prepareGrant(member.actor);
+    active.discardChallenge??=channel?.prepareGrant(member.actor);
     // Reuse only the selected wallet's public identity. Appearance, amount,
     // observed locks and the actual transaction are resolved at approval.
     const profile=await (active.profile??=person(member).catch(error=>{active.profile=undefined;throw error;}));
@@ -1002,16 +1002,15 @@ export function tradeSession(s:Session){
       chat:tradeChatPublicKey(keys,member.id),address:member.address,payoutKey:member.params.pubKey,
       bitcoinAddress:await onchainAddress(wallet.identity),...(appearance?{appearance}:{})};}finally{identity.raw.fill(0);}});
   }
-  async function prepareParticipant(member:TradeMember,appearance:string,profile?:ReturnType<typeof person>,listing?:Trade){
+  async function prepareParticipant(member:TradeMember,appearance:string,profile?:ReturnType<typeof person>){
     // Keep membership persistence inside this approval even if deriving the
-    // public profile or checking the maker's deposit fails first.
-    const [saved,identity,locks]=await Promise.allSettled([
-      remember(member),profile??person(member),listing&&observedLocks(listing),
+    // public profile fails first.
+    const [saved,identity]=await Promise.allSettled([
+      remember(member),profile??person(member),
     ]);
     guard();
     if(saved.status==="rejected")throw saved.reason;
     if(identity.status==="rejected")throw identity.reason;
-    if(locks.status==="rejected")throw locks.reason;
     return {...identity.value,appearance};
   }
   async function observedLocks(trade:TradeInput,allowRecoverable=false,batch?:SaleObservation){
@@ -2192,9 +2191,12 @@ export function tradeSession(s:Session){
     let attempt:SavedTake|undefined,created=false;
     try{
       const execution=takeExecution((take,fresh)=>{attempt=take;created=fresh;},choice);
-      // Only a confirmed take can grant the persona. prepareTakeContribution also
-      // checks the live session before saving or resuming the exact take.
-      const id=await connection.fundTrade(member,prospect,()=>admitStanding(trade.id),{...execution,authorize:()=>grant(trade.id)});
+      // Check the maker's deposit alongside our fresh coin read. Standing,
+      // the persona grant and any spending still require a valid deposit.
+      const id=await connection.fundTrade(member,prospect,async()=>{
+        await observedLocks(trade);guard();
+        return admitStanding(trade.id);
+      },{...execution,authorize:()=>grant(trade.id)});
       if(!attempt||attempt.operation!==id)
         throw new TradeValidationError("The exact take is saved. Continue it to verify the winning match.");
       return await finishTake(attempt,trade,created);
@@ -2238,13 +2240,13 @@ export function tradeSession(s:Session){
       throw new TradeValidationError("Read and accept the maker’s instructions before locking funds.");
     verifyTerms(trade);
     const channel=await s.access();guard();
-    const discard=channel.prepareGrant(actor);
+    const discard=channel.prepareGrant(actor)??reviewing?.discardChallenge;
     try{
       await fees.confirm(trade,d,()=>call<Trade>("listing",{id:trade.id}));guard();
       const selected=selectTradeAmount(trade,fiat??trade.fiat_minor,rate,d);
       const candidate=reviewMember(trade),review=reviewing;
       const member=await candidate;
-      const takerPerson=await prepareParticipant(member,appearance,review?.profile,trade);
+      const takerPerson=await prepareParticipant(member,appearance,review?.profile);
       const prospect={...selected,taker:member.actor,details:JSON.stringify({...details(selected),taker:takerPerson,paymentMethod:method})};
       if(reviewing===review)reviewing=undefined;
       accepting.add(trade.id);

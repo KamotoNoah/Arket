@@ -550,11 +550,21 @@ func TestPublishWithWriter(t *testing.T) {
 					transport.fail = true
 					maker.call(t, "execute", final, 409, nil)
 					maker.call(t, "execute", final, 409, nil)
+					var fallback bool
+					if err := api.Store.Pool.QueryRow(t.Context(), `SELECT due=expires_at-interval '10 minutes'+interval '8 seconds'
+ FROM arket_v1.pending_observations WHERE operation=$1`, id).Scan(&fallback); err != nil || !fallback {
+						t.Fatal("uncertain finalization moved the crash fallback", err)
+					}
 				} else {
 					var reply wire.WriterReceipts
 					maker.call(t, "execute", final, 200, &reply)
 					if reply.Completion != nil {
 						t.Fatal("wrong amount accepted as publication evidence")
+					}
+					var prompt bool
+					if err := api.Store.Pool.QueryRow(t.Context(), `SELECT due<=now()+interval '250 milliseconds'
+ FROM arket_v1.pending_observations WHERE operation=$1`, id).Scan(&prompt); err != nil || !prompt {
+						t.Fatal("acknowledged publication left waiting for the crash fallback", err)
 					}
 				}
 				before, err := api.Store.PublicTrade(t.Context(), draft.Id)

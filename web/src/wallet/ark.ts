@@ -364,7 +364,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       journal,
       async (id,phase,saved) => {
         if(saved.funding) {
-          const {target:{binding}}=validateFunding(saved.request,saved.funding);
+          const binding=journal.fundingBinding(id,saved.request,saved.funding);
           const [destination,owner]=await Promise.all([onchainAddress(wallet.identity),session.escrowOwner(binding)]);
           if(saved.funding.destination!==destination) throw new TradeValidationError("Escrow recovery wallet destination differs.");
           if(binding.keys.operator!==walletNetwork.signer.slice(2)||binding.keys[binding.owner]!==owner)
@@ -913,7 +913,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
     if(saved.payment&&details(saved.payment.snapshot).outcome==="pairing")
       throw new FinancialPending("The coordinator is securing this trade. Waiting for the confirmed escrow.");
     if(saved.funding){
-      validateFunding(saved.request,saved.funding);
+      journal.fundingBinding(id,saved.request,saved.funding);
       await installFundingContracts(wallet,saved.funding);
     }
     if(saved.payment&&!saved.payment.takeFunding&&details(saved.payment.snapshot).outcome!=="withdrawal"&&roleOf(saved.payment.snapshot,saved.payment.member.actor)===payoutPeer(saved.payment.snapshot)){

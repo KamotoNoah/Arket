@@ -1425,11 +1425,17 @@ test("review prepares the maker bond and selected taker identity without admitti
  try{
   await maker.review(draft);assert.equal(allocations,0);
   await assert.rejects(maker.review({...draft,details:JSON.stringify({...terms,locks:[],latestMatchAt:0})}),/deadline/);
-  await Promise.all([buyer.review(listing),buyer.review(listing)]);await buyer.review(listing);
+  const warmed:string[]=[],discarded:string[]=[];
+  const channel={prepareGrant(actor:string){warmed.push(actor);return ()=>{discarded.push(actor);};}};
+  await Promise.all([buyer.review(listing,channel),buyer.review(listing,channel)]);await buyer.review(listing,channel);
   assert.equal(allocations,1);
+  assert.deepEqual(warmed,[member.actor]);
+  assert.deepEqual(discarded,[]);
   assert.equal((await recordedTimings(f.buyer.accountID,listing.id)).filter(row=>row.step==="trade persona").length,1);
   assert.equal(await read("members",listing.id),undefined);
   assert.equal((await all<SavedCommand>("commands")).some(row=>row.signed.command.trade_id===listing.id),false);
+  buyer.close();
+  assert.deepEqual(discarded,[member.actor]);
  }finally{maker.close();buyer.close();walletNetwork.arbiter=prior;f.close();}
 });
 

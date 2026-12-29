@@ -108,7 +108,7 @@ func checkWriterCompletion(trade wire.Trade, d market.TradeDetails, c wire.Write
 	// Withdrawals do not use a prepared command. Bind the exact checkpoint
 	// set even when the wallet will submit completion separately.
 	if c.Phase == "finalize" && d.Outcome == "withdrawal" {
-		if _, err := market.ArkPayoutCompletion(trade, d, wire.TradeCommand{Actor: c.Scope.Actor}, c.OperationId); err != nil ||
+		if _, _, err := market.ArkPayoutCompletion(trade, d, wire.TradeCommand{Actor: c.Scope.Actor}, c.OperationId); err != nil ||
 			market.VerifyFinalCheckpoints(finalCheckpoints, d.Released.CheckpointTxs) != nil {
 			return errors.New("withdrawal finalization requires the approved checkpoints")
 		}

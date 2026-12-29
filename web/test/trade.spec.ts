@@ -199,12 +199,16 @@ IDBObjectStore.prototype.put=function(value,...args){
       await snapshots("taker-persona-review");
       await maker.goto("about:blank");
       await confirmFundedTake(taker);
-      await expect.poll(async()=>!!JSON.parse((await f.trade(id)).details!).takerConsent,{timeout:30000}).toBe(true);
+    }else await takeOffer(taker);
+    // Measure wallet delivery from the committed take. Clicking alone only
+    // starts funding, which may still be checking the deposit or signing.
+    await expect.poll(async()=>!!JSON.parse((await f.trade(id)).details!).takerConsent,{timeout:30000}).toBe(true);
+    if(outcome==="release"){
       const payload=JSON.parse(JSON.parse((await f.trade(id)).details!).takerConsent.command.payload);
       expect(createPersona(payload.person.appearance).name).toBe(selectedName);
       expect(JSON.parse((await f.trade(id)).details!).makerBondPaired).toBeFalsy();
       await maker.goto(f.url);await unlockWallet(maker);await openSavedTrade(maker,id);
-    }else await takeOffer(taker);
+    }
     await expect(room).toHaveAttribute("data-trade-state",/^(matched|funded)$/);
     await snapshots("matched");
     if(makerRole==="seller"){
@@ -520,7 +524,8 @@ IDBObjectStore.prototype.put=function(value,...args){
             await buyer.getByRole("button",{name:backups?"Approve dispute payment":"Check escrow renewal",exact:true}).click();
             await expect(review.getByRole("button",{name:"Pay 3 sats",exact:true})).toBeEnabled();
             await review.getByRole("button",{name:"Pay 3 sats",exact:true}).click();
-            await expect.poll(async()=>JSON.parse((await f.trade(id)).details!).refreshProof,{timeout:30000}).toBeTruthy();
+            await expect.poll(()=>f.calls.register,{timeout:30000,message:"Register the approved renewal exactly once"}).toBe(1);
+            await expect.poll(async()=>JSON.parse((await f.trade(id)).details!).refreshProof,{timeout:30000,message:"Verify the registered renewal"}).toBeTruthy();
             const refreshed=JSON.parse((await f.trade(id)).details!);
             expect(refreshed.locks.map(({script,value}:{script:string;value:number})=>({script,value})))
               .toEqual(original.locks.map(({script,value}:{script:string;value:number})=>({script,value})));

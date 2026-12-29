@@ -1029,7 +1029,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 				reject("completion refers to another early return.")
 				return
 			}
-			observed, err := a.Ark.Completed(ctx, p.Operation)
+			observed, err := a.Ark.CompletedPayout(ctx, p.Operation, tx.UnsignedTx)
 			if err != nil || !observed {
 				reject("early return awaits exact Ark observation.")
 				return
@@ -1071,13 +1071,13 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			market.RecordPairing(&d, lock)
 			break
 		}
-		next, err := market.ArkPayoutCompletion(t, d, c, p.Operation)
+		next, payout, err := market.ArkPayoutCompletion(t, d, c, p.Operation)
 		if err != nil {
 			reject(err.Error())
 			return
 		}
 		begin := time.Now()
-		ok, err := a.Ark.Completed(ctx, p.Operation)
+		ok, err := a.Ark.CompletedPayout(ctx, p.Operation, payout)
 		sdkTime += time.Since(begin)
 		if err != nil || !ok {
 			reject("payout is awaiting exact output observation.")

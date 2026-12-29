@@ -42,6 +42,33 @@ func (f *fixtureIndexer) GetVirtualTxs(context.Context, []string, ...indexer.Pag
 	return &indexer.VirtualTxsResponse{Txs: f.txs}, nil
 }
 
+// Neither read can finish until both have started. The observer's own
+// deadline bounds a regression without relying on a latency threshold.
+type payoutIndexer struct {
+	*fixtureIndexer
+	virtual, outputs chan struct{}
+}
+
+func (f *payoutIndexer) GetVirtualTxs(ctx context.Context, ids []string, opts ...indexer.PageOption) (*indexer.VirtualTxsResponse, error) {
+	close(f.virtual)
+	select {
+	case <-f.outputs:
+		return f.fixtureIndexer.GetVirtualTxs(ctx, ids, opts...)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (f *payoutIndexer) GetVtxos(ctx context.Context, opts ...indexer.GetVtxosOption) (*indexer.VtxosResponse, error) {
+	close(f.outputs)
+	select {
+	case <-f.virtual:
+		return f.fixtureIndexer.GetVtxos(ctx, opts...)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func TestFundingObservationCoversSellerPairingInputs(t *testing.T) {
 	const size = 100
 	reader := &fixtureIndexer{result: &indexer.VtxosResponse{}}
@@ -101,12 +128,22 @@ func TestCompletionRequiresEveryExactArkOutput(t *testing.T) {
 		if err != nil || got != want {
 			t.Fatal(got, err)
 		}
+		parallel := Observer{Indexer: &payoutIndexer{f, make(chan struct{}), make(chan struct{})}}
+		if got, err := parallel.CompletedPayout(t.Context(), id, tx); err != nil || got != want {
+			t.Fatal("approved payout", got, err)
+		}
 	}
 	check(false)
 	f.result.Vtxos = []types.Vtxo{coin(0, 12000)}
 	check(false)
 	f.result.Vtxos = append(f.result.Vtxos, coin(1, 24000))
 	check(true)
+	for _, evidence := range [][]string{nil, {rawCheckpoint}} {
+		f.txs = evidence
+		if got, err := o.CompletedPayout(t.Context(), id, tx); got || err == nil {
+			t.Fatal("outputs alone completed the payout")
+		}
+	}
 	spent := types.Vtxo{Outpoint: types.Outpoint{Txid: cp.TxIn[0].PreviousOutPoint.Hash.String(), VOut: 3}, Spent: true, SpentBy: cp.TxID(), ArkTxid: id}
 	f.txs = []string{rawCheckpoint, encoded}
 	if ok, err := o.CompletedSpend(t.Context(), spent); !ok || err != nil {
@@ -128,6 +165,9 @@ func TestCompletionRequiresEveryExactArkOutput(t *testing.T) {
 	f.result.Vtxos[0].Spent = true
 	check(true) // Terminal evidence survives a later spend.
 	f.result.Vtxos[1].Amount--
+	if got, err := o.CompletedPayout(t.Context(), id, tx); got || err == nil {
+		t.Fatal("virtual transaction alone completed the payout")
+	}
 	if _, err := o.Completed(context.Background(), id); err == nil {
 		t.Fatal("altered amount accepted")
 	}
@@ -143,6 +183,9 @@ func TestCompletionRequiresEveryExactArkOutput(t *testing.T) {
 	before := f.calls
 	if _, err := o.Completed(context.Background(), "00"); err == nil || f.calls != before {
 		t.Fatal("wrong transaction identity reached reader")
+	}
+	if _, err := o.CompletedPayout(t.Context(), id, cp); err == nil || f.calls != before {
+		t.Fatal("wrong approved transaction reached reader")
 	}
 }
 

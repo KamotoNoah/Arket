@@ -225,6 +225,15 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 			// The writer has persisted its result and released the dispatch locks.
 			// A delayed observation cannot change or erase an accepted Ark effect.
 			receipts.Completion = a.applyWriterCompletion(ctx, c, request.Completion)
+			if receipts.Completion == nil && !out.Replayed && c.Phase == "finalize" {
+				// The wallet may have disconnected after the accepted effect.
+				wake, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				err := a.Store.AdvanceWriterObservation(wake, request.Completion.Command, c.OperationId)
+				cancel()
+				if err != nil {
+					slog.Warn("could not advance pending trade observation", "error", err)
+				}
+			}
 		} else if c.Phase == "finalize" && a.Service != nil {
 			if pending, err := a.Store.WakePendingObservation(ctx, c.OperationId); err != nil {
 				slog.Warn("could not advance pending trade observation", "error", err)

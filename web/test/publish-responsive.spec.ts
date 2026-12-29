@@ -11,19 +11,15 @@ import {uiCapture} from "./ui-review";
 import {details} from '../src/trade/model';
 import {observeWallet,walletState} from '../../scripts/live-lightning';
 
-async function lockApprovedTake(taker:Page){
- await taker.evaluate(()=>document.addEventListener('click',()=>Object.assign(window,{approvalAt:Date.now()}),{once:true,capture:true}));
- await confirmFundedTake(taker);
- return taker.evaluate(()=>(window as any).approvalAt as number);
+async function clickAt(page:Page,click:()=>Promise<void>){
+ await page.evaluate(()=>document.addEventListener('click',()=>Object.assign(window,{approvalAt:Date.now()}),{once:true,capture:true}));
+ await click();
+ return page.evaluate(()=>(window as any).approvalAt as number);
 }
 async function approve(page:Page,name:string|RegExp){
  await page.getByRole('button',{name,exact:typeof name==='string'}).click();
  const dialog=page.getByRole('dialog');await expect(dialog).toBeVisible();
- await page.evaluate(()=>{
-  document.addEventListener('click',()=>Object.assign(window,{approvalAt:Date.now()}),{once:true,capture:true});
- });
- await dialog.getByRole('button',{name:/^(Lock [\d,]+ sats to escrow|Confirm and secure trade)$/}).click();
- return page.evaluate(()=>(window as any).approvalAt as number);
+ return clickAt(page,()=>dialog.getByRole('button',{name:/^(Lock [\d,]+ sats to escrow|Confirm and secure trade)$/}).click());
 }
 async function recording(page:Page){await page.evaluate(()=>(window as any).arketDiagnostics.stop());await page.evaluate(()=>(window as any).arketDiagnostics.start({seconds:180}));}
 async function report(page:Page){const r=await page.evaluate(()=>(window as any).arketDiagnostics.stop());return {spans:r.workers.flatMap((w:any)=>w.spans??[]),timings:r.workers.map((w:any)=>w.timings)};}
@@ -62,7 +58,7 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   expect(publishMs).toBeLessThanOrEqual(Date.now()-publishedAt+1);
   await taker.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(taker);
-  await recording(maker);await recording(taker);phase='accept';const acceptedAt=await lockApprovedTake(taker);
+  await recording(maker);await recording(taker);phase='accept';const acceptedAt=await clickAt(taker,()=>confirmFundedTake(taker));
   // Measure from the taker's approval, including for a seller maker who
   // has yet to approve the sale. Never attribute that wait to chat.
   const [contributionMs,chatReadyMs]=await Promise.all([
@@ -71,13 +67,14 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   ]);
   const accept=await report(taker),makerAccept=await report(maker);
   expect(accept.timings.reduce((n:number,t:any)=>n+(t.tradeMemberAllocations??0),0)).toBeLessThanOrEqual(1);
-  if(role==='seller'){phase='secure trade';await approve(maker,/^Lock [\d,]+ sats$/);}
-  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
-  expect(details(await f.trade(id)).locks).toHaveLength(2);
+  let lockedAt:number|undefined;
+  if(role==='seller'){phase='secure trade';lockedAt=await approve(maker,/^Lock [\d,]+ sats$/);}
   const buyer=role==='buyer'?maker:taker,seller=role==='seller'?maker:taker;
   const paid=buyer.getByRole('button',{name:/^I've sent /});
   await expect(paid).toBeEnabled({timeout:30000});
-  const paymentReadyMs=Date.now()-acceptedAt;
+  const readyAt=Date.now(),paymentReadyMs=readyAt-acceptedAt,lockToPaymentMs=lockedAt===undefined?undefined:readyAt-lockedAt;
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
+  expect(details(await f.trade(id)).locks).toHaveLength(2);
   // Measure the first visible command feedback separately from funding.
   // A pending action never stands in for a confirmed match or usable escrow.
   const feedback=async(page:Page)=>Number(await page.locator("[data-trade-state]").getAttribute("data-feedback-ms"));
@@ -85,17 +82,16 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   const matchRequests=trace.filter(t=>(t.phase==='accept'||t.phase==='secure trade')&&t.event==='request').length;
   phase='payment and release';
   await paid.click();
-  await buyer.getByRole('button',{name:'Confirm payment sent',exact:true}).click();
-  await seller.getByRole('button',{name:'Release Bitcoin',exact:true}).click();
+  const sentAt=await clickAt(buyer,()=>buyer.getByRole('button',{name:'Confirm payment sent',exact:true}).click());
+  const reviewAt=await clickAt(seller,()=>seller.getByRole('button',{name:'Release Bitcoin',exact:true}).click());
+  const sentToReleaseReviewMs=reviewAt-sentAt;
   const release=seller.getByRole('dialog').getByRole('button',{name:'Confirm payment and release'});
-  await release.evaluate(el=>el.addEventListener('click',()=>Object.assign(window,{releaseAt:Date.now()}),{once:true}));
-  await release.click();
-  const releaseAt=await seller.evaluate(()=>(window as any).releaseAt as number);
+  const releaseAt=await clickAt(seller,()=>release.click());
   await expect.poll(async()=>Number((await walletState(buyer))?.availableSats),{timeout:30000}).toBeGreaterThan(300000);
   const releaseToBuyerBalanceMs=Date.now()-releaseAt;
   expect(f.calls.submitArk).toBe(4);
   expect(f.calls.finalizeArk).toBe(f.calls.submitArk);
-  console.info(JSON.stringify({fixture:'publish responsiveness',role,acceptFeedbackMs,lockFeedbackMs,paymentReadyMs,matchRequests,releaseToBuyerBalanceMs,publishMs,contributionMs,chatReadyMs,publishedAt,acceptedAt,trace:trace.filter(t=>t.phase!=='setup'),publish,accept,makerAccept,submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
+  console.info(JSON.stringify({fixture:'publish responsiveness',role,acceptFeedbackMs,lockFeedbackMs,paymentReadyMs,lockToPaymentMs,sentToReleaseReviewMs,matchRequests,releaseToBuyerBalanceMs,publishMs,contributionMs,chatReadyMs,publishedAt,acceptedAt,trace:trace.filter(t=>t.phase!=='setup'),publish,accept,makerAccept,submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
  }finally{await Promise.all(contexts.map(c=>c.close()));await f.close();await Promise.all(relays.map(r=>r.close()));}
 });
 
@@ -150,7 +146,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   });
   await taker.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(taker);
-  funding=f.holdArkSubmit();await lockApprovedTake(taker);
+  funding=f.holdArkSubmit();await confirmFundedTake(taker);
   await funding.entered;await expect(actions).toHaveAttribute('data-trade-state','listed');
   expect((await f.trade(id)).taker).toBeUndefined();
   const chat=maker.getByRole('region',{name:'Chat',exact:true});
@@ -220,10 +216,11 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
 for(const mode of ['navigation','lost acceptance','offer paused','offer closed after refusal','withdrawal and lost refund reply'] as const)test(`approved contribution continues through ${mode} without a replacement`,async({browser})=>{
  test.setTimeout(120000);
  const role=mode==='navigation'||mode==='withdrawal and lost refund reply'?'buyer':'seller';
- const finalize=holdRequest(),reply=holdRequest(),outputs=holdRequest();
+ const finalize=holdRequest(),reply=holdRequest(),outputs=holdRequest(),bond=holdRequest();
  const laggingIndex=mode==='lost acceptance';
- let confirming="",awaitingReply=false,proofReads=0;
+ let confirming="",awaitingReply=false,proofReads=0,checkingBond="";
  const f=await boardingFixture({beforeVtxoRead:async points=>{
+   if(checkingBond&&points.includes(checkingBond))await bond.hold();
    if(!confirming)return;
    const exact=points.some(p=>p.startsWith(confirming+":"));
    if(exact)proofReads++;
@@ -238,10 +235,13 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
  let droppedReceipt=false,takerSession:string|undefined;
  let releaseReply!:()=>void,releaseStarted!:()=>void;
  const holdRelease=new Promise<void>(resolve=>{releaseReply=resolve;}),releaseEntered=new Promise<void>(resolve=>{releaseStarted=resolve;});
- let takerPhrase="",makerAddress="";
+ let takerPhrase="",makerAddress="",takerScript="";
  try{
   for(const page of pages){await page.goto(f.url);const phrase=await createWallet(page);if(page===pages[1])takerPhrase=phrase;await navigate(page,'Home');await connectWallet(page);
-   await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);if(page===pages[0])makerAddress=address;await page.keyboard.press('Escape');await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');await page.locator('.splash-layer').waitFor({state:'hidden'});await navigate(page,'Market');}
+   await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);
+   const script=ArkAddress.decode(address).pkScript;
+   if(page===pages[0])makerAddress=address;else takerScript=Buffer.from(script).toString("hex");
+   await page.keyboard.press('Escape');await f.fundVirtual(script,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');await page.locator('.splash-layer').waitFor({state:'hidden'});await navigate(page,'Market');}
   const [maker,taker]=pages;await maker.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(maker,{role});await confirmOffer(maker);
   const stopPublish=mode==='navigation'||laggingIndex?f.serviceHook(async(request,phase)=>{
    const execution=request.operation==="execute"&&JSON.parse(request.payload).authorization.command;
@@ -297,7 +297,19 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
   expect(f.serviceCalls.filter(c=>c.operation==='command'&&c.action==='match')).toHaveLength(0);
   await reviewFundedTake(taker);
   if(mode==='offer closed after refusal'){
-   await confirmFundedTake(taker);
+   // Both reads must start before either finishes. Checking the wallet
+   // balance cannot authorize the persona or bypass the maker bond.
+   const [lock]=details(await f.trade(id)).locks;
+   checkingBond=lock.txid+":"+lock.vout;
+   const coins=f.holdVtxoReadAfter(0,takerScript),start=f.serviceCalls.length;
+   try{
+    await confirmFundedTake(taker);
+    await test.step("Read the maker bond and taker funds together",async()=>{
+     await Promise.all([bond.entered,coins.entered]);
+    },{timeout:15000});
+    expect(f.serviceCalls.slice(start).filter(c=>c.operation==="authorize"||c.operation==="take")).toEqual([]);
+    expect(f.calls.submitArk).toBe(1);
+   }finally{checkingBond="";bond.release();coins.release();}
    const room=taker.locator('[data-trade-panel]');
    await expect(room.getByText(/No funds were sent/)).toBeVisible();
    expect(f.calls.submitArk).toBe(1);
@@ -347,7 +359,7 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
    expect(f.calls.submitArk).toBe(4);
    return;
   }
-  if(mode!=='lost acceptance')held=f.holdArkSubmit();await lockApprovedTake(taker);
+  if(mode!=='lost acceptance')held=f.holdArkSubmit();await confirmFundedTake(taker);
   if(mode==='offer paused'){
    await held!.entered;
    await navigate(maker,'Trades');

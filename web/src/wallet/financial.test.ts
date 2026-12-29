@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateSecretKey } from "nostr-tools/pure";
-import { Proof, P2A, signAndSubmitOffchainTx, type VirtualCoin } from "@arkade-os/sdk";
+import { Proof, P2A, Transaction, signAndSubmitOffchainTx, type VirtualCoin } from "@arkade-os/sdk";
 import { hex, toBase64 } from "../protocol";
 import {timings} from "./timings";
 import { relayFixture } from "../../test/relay-fixture";
@@ -380,6 +380,26 @@ test("explicit recovery uses a durable saved submit reply when pending has disap
     await resumeFinancial(await journal.phase(f.id,"submit"),provider,hex(f.sdk.operatorKey),tx=>f.sdk.identity.sign(tx));
     assert.equal(recoveries,1);assert.equal(f.sdk.calls.submit.length,1);assert.equal(f.sdk.calls.finalize.length,1);
   } finally {await f.close();}
+});
+
+test("a release reuses only the exact payout this journal verified",async t=>{
+  const f=await paidTradeFixture();
+  t.after(()=>f.close());
+  const journal=new FinancialJournal(f.seller.accountID,f.seller.recovery);
+  const payout=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,f.early);
+  const request=withholdCheckpoints(payout),id=financialPSBT(payout.signedArkTx).id;
+  const payment={member:f.sellerMember,snapshot:checkpointTrade(f.trade),destination:"fixture",
+    pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs};
+  await journal.preparePayment(request,payment);
+  const decode=t.mock.method(Transaction,"fromPSBT");
+  assert.equal(journal.verifyPayment(request,structuredClone(payment)),id);
+  assert.equal(decode.mock.callCount(),0);
+  assert.throws(()=>journal.verifyPayment(request,{...payment,checkpointTxs:payment.checkpointTxs.slice(1)}),/checkpoint/);
+  assert.throws(()=>journal.verifyPayment(request,{...payment,member:{...payment.member,generation:crypto.randomUUID()}}),/payout consent/);
+  decode.mock.resetCalls();
+  const reopened=new FinancialJournal(f.seller.accountID,f.seller.recovery);
+  assert.equal(reopened.verifyPayment(request,payment),id);
+  assert.ok(decode.mock.callCount()>0);
 });
 
 test("an interrupted escrow payout recovers in the approving call with checkpoint shares still withheld until finalize",async t=>{

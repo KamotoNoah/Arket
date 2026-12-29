@@ -3,7 +3,7 @@ import {
   chooseReceiveFormat,reviewFundedTake,confirmFundedTake,takeOffer,navigate,openSavedTrade,
   prepareOfferReview,confirmOffer,confirmTradeAction,reviewRuling,
 } from "../../scripts/live-browser";
-import {receiveArkAddress,submitStatementWithoutChat,createWallet,connectWallet,restoreWallet,unlockWallet,observeMarketMessages} from "./helpers";
+import {expectPublished,receiveArkAddress,submitStatementWithoutChat,createWallet,connectWallet,restoreWallet,unlockWallet,observeMarketMessages} from "./helpers";
 import {test,expect,type Page,type BrowserContext} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
 import {arkOnly} from "../src/wallet/ark";
@@ -352,11 +352,16 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   if(executor==="buyer")for(let i=0;i<10;i++){
    await navigate(maker,"Market");await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
    await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
-   await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");newer.push((await maker.locator("[data-trade-id]").getAttribute("data-trade-id"))!);
-   await confirmTradeAction(maker,"Close offer");await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","withdrawn");
+   const offer=await expectPublished(maker,f);
+   newer.push(offer);
+   await confirmTradeAction(maker,"Close offer");
+   // Separate the coordinator accepting this close from the wallet seeing
+   // the deposit return. A fast return may already have passed withdrawing.
+   await expect.poll(async()=>(await f.trade(offer)).state).toMatch(/^(withdrawing|withdrawn)$/);
+   await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","withdrawn");
   }
   await navigate(maker,"Market");await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
-  await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");const id=(await maker.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
+  const id=await expectPublished(maker,f);
   await taker.locator(`[data-offer-id="${id}"]`).click();await takeOffer(taker);
   await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
   try{await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});}
@@ -373,6 +378,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   await arbiter.goto(f.adminURL);await loginFixtureAdmin(arbiter,f.arbiterKey);
   await arbiter.getByLabel("Trade ID",{exact:true}).fill(id);await arbiter.getByRole("button",{name:"Review submissions",exact:true}).click();
   await reviewRuling(arbiter,{buyer:45,seller:50,arbiter:5},"either");await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
+  await expect(arbiter.getByRole("heading",{name:"Exact ruling saved.",exact:true})).toBeVisible();
   const executing=executor==="seller"?maker:taker;
   await expect(executing.getByRole("button",{name:"Approve dispute payment",exact:true})).toBeEnabled();await executing.getByRole("button",{name:"Approve dispute payment",exact:true}).click();await executing.getByRole("dialog").getByRole("button",{name:"Confirm dispute payment",exact:true}).click();
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("resolved");await executing.close();
@@ -392,9 +398,15 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   });
   fresh=await browser.newContext();
   const recipient=await fresh.newPage();await recipient.goto(f.url);await restoreWallet(recipient,phrase);
+  // Outside recent history, measure discovery separately from validating
+  // and saving the payout. A missing full read cannot produce a receipt.
+  const restored=Date.now();
+  if(newer.length)await expect.poll(()=>fullReads,{timeout:30000,message:"Discover the ruling outside recent history"}).toBe(1);
+  const discovered=Date.now();
   const retained=await recipientRecovered(recipient,phrase,operation),preparation=details(final).preparation!;
   expect(sameRecoveryValue(retained.payload.request,{arkTxid:operation,finalCheckpointTxs:preparation.checkpoints})&&sameRecoveryValue(retained.payload.response,preparation.response)).toBe(true);
   if(newer.length){
+   console.info(JSON.stringify({fixture:"recipient recovery",discoveryMs:discovered-restored,receiptMs:Date.now()-discovered}));
    expect(fullReads,`recipient restore read counts ${JSON.stringify({fullReads,summaryReads,standingReads})}`).toBe(1);
    // An authenticated full reply can win the race against summary discovery.
    // The read-owner fixture forces summary discovery without pending work.
@@ -402,7 +414,12 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   }
   const summariesBeforeReopen=summaryReads;
   await recipient.reload();await unlockWallet(recipient);const reopened=await recipientRecovered(recipient,phrase,operation);expect(reopened.event).toBe(retained.event);
-  if(newer.length){await expect.poll(()=>summaryReads).toBe(summariesBeforeReopen+1);expect(fullReads).toBe(1);}
+  if(newer.length){
+   // The existing local receipt is available before history discovery on
+   // reopen. Give the summary the same budget as the initial discovery.
+   await expect.poll(()=>summaryReads,{timeout:30000,message:"Rediscover the settled trade from its summary"}).toBe(summariesBeforeReopen+1);
+   expect(fullReads).toBe(1);
+  }
   expect(effects).toBe(0);await openSavedTrade(recipient,id,true);
   await expect(recipient.locator(".trade-actions .receipt")).toContainText(executor==="buyer"?"55,000 sats":"49,500 sats");
   expect({submit:f.calls.submitArk,finalize:f.calls.finalizeArk}).toEqual(before);await uiCapture(recipient,"async-trades/ruling","fresh-recipient",true);

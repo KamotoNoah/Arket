@@ -49,12 +49,13 @@ func (a *API) observeOutbidTake(ctx context.Context, job store.PendingObservatio
 	if !saved.Automatic || saved.Observed {
 		return true, nil
 	}
-	id, err := a.TradeAuthority.CheckOutbidReturn(current, candidate, plan, p, saved.Submission)
+	payout, err := a.TradeAuthority.CheckOutbidReturn(current, candidate, plan, p, saved.Submission)
 	if err != nil {
 		return false, err
 	}
 	plan.Released, plan.Preparation = &saved.Submission, saved.Preparation
+	id := payout.TxID()
 	return a.Store.ResumeOutbidTake(ctx, current, c, plan, id, *saved, func(finalized bool, retain func(*market.PayoutPreparation) error) (bool, bool, error) {
-		return a.executeAutomaticReturn(ctx, id, plan, finalized, retain)
+		return a.executeAutomaticReturn(ctx, id, payout, plan, finalized, retain)
 	})
 }

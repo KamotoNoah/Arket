@@ -14,6 +14,8 @@ import (
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"github.com/btcsuite/btcd/btcutil/psbt"
 	"github.com/btcsuite/btcd/txscript"
+	"github.com/btcsuite/btcd/wire"
+	"golang.org/x/sync/errgroup"
 )
 
 // One fixed Ark reader, never a client-selected provider or a Bitcoin reader.
@@ -151,6 +153,32 @@ func (o *Observer) Completed(ctx context.Context, id string) (bool, error) {
 	return o.completed(ctx, id, nil)
 }
 
+// CompletedPayout knows the approved transaction before either indexer read.
+// Its txid commits to the exact outputs, so we can check them concurrently.
+// Neither the saved payout nor its outputs alone prove completion.
+func (o *Observer) CompletedPayout(ctx context.Context, id string, tx *wire.MsgTx) (bool, error) {
+	if tx == nil || len(tx.TxOut) > 100 || tx.TxID() != id {
+		return false, errors.New("payout differs from operation")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	group, request := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		_, err := o.virtualPayment(request, id, nil)
+		return err
+	})
+	var seen bool
+	group.Go(func() error {
+		var err error
+		seen, err = o.paymentOutputs(request, id, tx)
+		return err
+	})
+	if err := group.Wait(); err != nil {
+		return false, err
+	}
+	return seen, nil
+}
+
 // CompletedSpend also binds a reported conflicting spend to the checkpoint
 // listed on the spent VTXO. An unrelated completed payment cannot retire it.
 func (o *Observer) CompletedSpend(ctx context.Context, v types.Vtxo) (bool, error) {
@@ -163,6 +191,14 @@ func (o *Observer) CompletedSpend(ctx context.Context, v types.Vtxo) (bool, erro
 func (o *Observer) completed(ctx context.Context, id string, spent *types.Vtxo) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	tx, err := o.virtualPayment(ctx, id, spent)
+	if err != nil {
+		return false, err
+	}
+	return o.paymentOutputs(ctx, id, tx)
+}
+
+func (o *Observer) virtualPayment(ctx context.Context, id string, spent *types.Vtxo) (*wire.MsgTx, error) {
 	// The txid commits to every input/output. Reconstruct the accepted
 	// transaction through the SDK instead of uploading a wallet recovery record.
 	ids := []string{id}
@@ -171,19 +207,19 @@ func (o *Observer) completed(ctx context.Context, id string, spent *types.Vtxo) 
 	}
 	virtual, err := o.Indexer.GetVirtualTxs(ctx, ids)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if len(virtual.Txs) != len(ids) || virtual.Page != nil && virtual.Page.Current < virtual.Page.Total {
-		return false, errors.New("transaction is not independently available")
+		return nil, errors.New("transaction is not independently available")
 	}
 	var tx, checkpoint *psbt.Packet
 	for _, raw := range virtual.Txs {
 		if len(raw) > MaxFinancialPSBTChars {
-			return false, errors.New("transaction exceeds observation limit")
+			return nil, errors.New("transaction exceeds observation limit")
 		}
 		packet, err := psbt.NewFromRawBytes(strings.NewReader(raw), true)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		txid := packet.UnsignedTx.TxID()
 		if txid == id {
@@ -193,15 +229,15 @@ func (o *Observer) completed(ctx context.Context, id string, spent *types.Vtxo) 
 		}
 	}
 	if tx == nil || len(tx.UnsignedTx.TxOut) > 100 {
-		return false, errors.New("submission evidence does not match operation")
+		return nil, errors.New("submission evidence does not match operation")
 	}
 	if spent != nil {
 		if checkpoint == nil || len(checkpoint.Inputs) != 1 {
-			return false, errors.New("missing spending checkpoint")
+			return nil, errors.New("missing spending checkpoint")
 		}
 		point := checkpoint.UnsignedTx.TxIn[0].PreviousOutPoint
 		if point.Hash.String() != spent.Txid || point.Index != spent.VOut {
-			return false, errors.New("checkpoint spends a different input")
+			return nil, errors.New("checkpoint spends a different input")
 		}
 		found := false
 		for _, in := range tx.UnsignedTx.TxIn {
@@ -211,12 +247,16 @@ func (o *Observer) completed(ctx context.Context, id string, spent *types.Vtxo) 
 			}
 		}
 		if !found {
-			return false, errors.New("payment does not spend the reported checkpoint")
+			return nil, errors.New("payment does not spend the reported checkpoint")
 		}
 	}
+	return tx.UnsignedTx, nil
+}
+
+func (o *Observer) paymentOutputs(ctx context.Context, id string, tx *wire.MsgTx) (bool, error) {
 	expected := make(map[types.Outpoint]int)
 	var points []types.Outpoint
-	for vout, output := range tx.UnsignedTx.TxOut {
+	for vout, output := range tx.TxOut {
 		if output.Value == 0 && (bytes.Equal(output.PkScript, []byte{0x51, 0x02, 0x4e, 0x73}) ||
 			len(output.PkScript) > 0 && output.PkScript[0] == txscript.OP_RETURN) {
 			continue
@@ -251,7 +291,7 @@ func (o *Observer) completed(ctx context.Context, id string, spent *types.Vtxo) 
 		if !ok || seen[coin.Outpoint] {
 			return false, errors.New("unexpected observed output")
 		}
-		output := tx.UnsignedTx.TxOut[vout]
+		output := tx.TxOut[vout]
 		if coin.Amount != uint64(output.Value) || coin.Script != hex.EncodeToString(output.PkScript) {
 			return false, errors.New("observed output differs")
 		}

@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {InMemoryBatchRegistrationRepository,DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
+import {InMemoryBatchRegistrationRepository,DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,Transaction,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
 import {offchainFixture,fixtureStanding} from "../../test/offchain-fixture";
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {takeFundingFixture} from "../../test/trade-fixture";
@@ -191,6 +191,32 @@ for(const type of ["default","delegate","executor"] as const)test(`${action} jou
       index===0?error=>error===stop:/couldn’t verify where your change would return/);
   }
   assert.equal(writes,1);
+});
+
+test("submit and finalize reuse only this journal's exact funding verification",async t=>{
+  const {request,funding,built}=await takeFundingFixture();
+  const key=crypto.getRandomValues(new Uint8Array(32)),account=crypto.randomUUID(),id=built.arkTx.id;
+  const journal=new FinancialJournal(account,key);
+  await journal.prepareFunding(request,funding);
+  const saved=await journal.saved(id,"submit");
+  assert.ok(saved?.stage==="submit"&&saved.funding);
+  const expected=fundingTarget(funding.snapshot,funding.member.actor).binding;
+  const decode=t.mock.method(Transaction,"fromPSBT");
+  const first=journal.fundingBinding(id,saved.request,saved.funding);
+  first.keys.operator="";
+  assert.deepEqual(journal.fundingBinding(id,request,funding),expected);
+  assert.equal(decode.mock.callCount(),0);
+  // Neither the transaction ID nor the account alone proves what was checked.
+  const reopened=new FinancialJournal(account,key);
+  assert.deepEqual(reopened.fundingBinding(id,saved.request,saved.funding),expected);
+  assert.ok(decode.mock.callCount()>0);
+  assert.throws(()=>journal.fundingBinding("other",request,funding),/approved contribution/);
+  assert.throws(()=>journal.fundingBinding(id,{...request,checkpointTxs:[]},funding),/checkpoint set/);
+  assert.throws(()=>journal.fundingBinding(id,{...request,signedArkTx:""},funding),/transaction encoding/);
+  assert.throws(()=>journal.fundingBinding(id,request,{...funding,contracts:{}}),/input locators/);
+  assert.throws(()=>journal.fundingBinding(id,request,{...funding,member:{...funding.member,generation:crypto.randomUUID()}}),/signed publication or take/);
+  const extra={...funding,owned:undefined};
+  assert.throws(()=>journal.fundingBinding(id,request,extra),/exact wallet contracts/);
 });
 
 test("observes and retries an 80-input contribution with the larger SDK-signed response", async()=>{

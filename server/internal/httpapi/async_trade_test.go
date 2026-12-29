@@ -224,9 +224,9 @@ func TestPayoutPreparationIsImmutableAndReceiptSurvivesRestart(t *testing.T) {
 			seller.call(t, "receipt", completion, 404, nil)
 			var pending wire.SignedTradeCommand
 			if err = db.Pool.QueryRow(t.Context(), `SELECT signed FROM arket_v1.pending_observations
- WHERE account=$1 AND recovery_id=$2 AND operation=$3 AND expires_at>due`,
+ WHERE account=$1 AND recovery_id=$2 AND operation=$3 AND expires_at>due AND due<=now()+interval '250 milliseconds'`,
 				finalCommand.Recovery.Account, market.RecoveryID(finalCommand.Recovery), response.ArkTxid).Scan(&pending); err != nil || pending != completion {
-				t.Fatal("finalization lost the exact signed command or archive locator", err)
+				t.Fatal("finalization did not promptly schedule the exact signed command and archive locator", err)
 			}
 			stored, _ := market.ReadDetails(receipt.Trade)
 			if !market.SamePreparation(stored.Preparation, &fixture.Preparation) {
@@ -277,6 +277,20 @@ func TestPayoutPreparationIsImmutableAndReceiptSurvivesRestart(t *testing.T) {
 					if i == 0 {
 						if worked, err := restarted.checkPendingObservation(t.Context()); err != nil || worked {
 							t.Fatal("incomplete observation retried before it was due", err)
+						}
+						// Neither a late first acknowledgement nor a replay may
+						// override an observation the worker has already claimed.
+						const schedule = `SELECT due::text FROM arket_v1.pending_observations WHERE operation=$1`
+						var before, after string
+						if err := db.Pool.QueryRow(t.Context(), schedule, response.ArkTxid).Scan(&before); err != nil {
+							t.Fatal(err)
+						}
+						if err := db.AdvanceWriterObservation(t.Context(), completion.Command, response.ArkTxid); err != nil {
+							t.Fatal(err)
+						}
+						executeCall(t, next, finalCommand, 200)
+						if err := db.Pool.QueryRow(t.Context(), schedule, response.ArkTxid).Scan(&after); err != nil || before != after || transport.finalizes != 1 {
+							t.Fatal("replay changed observation backoff or repeated finalization", err)
 						}
 						seller.call(t, "receipt", completion, 404, nil)
 						reader.coins = outputs

@@ -551,23 +551,37 @@ export class FinancialJournal {
   }
   // Funding consent is saved before submit; phrase/SDK discovery cannot recover
   // trade/generation terms. The caller checks its generation key and operator.
+  private verifiedFunding?:string;
   async prepareFunding(request: Submit, funding: EscrowFunding) {
-    const {tx}=validateFunding(request,funding);
-    return this.prepare(tx.id,{stage:"submit",protocol:"arket.market.v1",request,funding});
+    const id=validateFunding(request,funding).tx.id;
+    this.verifiedFunding=recoveryDigest({id,request,funding});
+    return this.prepare(id,{stage:"submit",protocol:"arket.market.v1",request,funding});
   }
-  // Submit and finalize reopen the same seller pairing. Only its immutable
-  // signatures and terms can be reused. A new journal starts without proof.
-  private verifiedPairing?:{digest:string;id:string};
-  verifyPayment(request:Submit,payment:TradePayment){
-    if(payment?.snapshot?.maker_role!=="seller"||payment.takeFunding||details(payment.snapshot).outcome!=="pairing")
-      return verifyTradePayment(request,payment).tx.id;
-    const digest=recoveryDigest({request,payment});
-    if(this.verifiedPairing?.digest===digest){
-      checkPaymentFields(payment);
-      return this.verifiedPairing.id;
+  // Submit and finalize reopen the exact journal record. Reuse only immutable
+  // PSBT and script checks. Rebuild the binding for the live ownership checks.
+  fundingBinding(id:string,request:Submit,funding:EscrowFunding){
+    const digest=recoveryDigest({id,request,funding});
+    if(this.verifiedFunding===digest){
+      checkFundingFields(funding);
+      return fundingTarget(funding.snapshot,funding.member.actor).binding;
     }
+    const {tx,target}=validateFunding(request,funding);
+    if(tx.id!==id)throw new TradeValidationError("The saved transaction differs from the approved contribution.");
+    this.verifiedFunding=digest;
+    return target.binding;
+  }
+  // An ordinary release and a seller pairing reopen the same signed bundle
+  // at submit and finalize. Never cache a ruling or a time-dependent check.
+  private verifiedPayment?:{digest:string;id:string};
+  verifyPayment(request:Submit,payment:TradePayment){
+    checkPaymentFields(payment);
+    const outcome=details(payment.snapshot).outcome;
+    const reusable=outcome===undefined||outcome==="pairing"&&payment.snapshot.maker_role==="seller";
+    if(!reusable||payment.takeFunding)return verifyTradePayment(request,payment).tx.id;
+    const digest=recoveryDigest({request,payment});
+    if(this.verifiedPayment?.digest===digest)return this.verifiedPayment.id;
     const id=verifyTradePayment(request,payment).tx.id;
-    this.verifiedPairing={digest,id};
+    this.verifiedPayment={digest,id};
     return id;
   }
   async preparePayment(request:Submit,payment:TradePayment,current:()=>void=()=>{},source?:"observation") {

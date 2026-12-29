@@ -14,6 +14,7 @@ import (
 	"arket/server/internal/wire"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"github.com/btcsuite/btcd/btcutil/psbt"
+	btcwire "github.com/btcsuite/btcd/wire"
 )
 
 func pendingAutomaticReturn(t wire.Trade, d market.TradeDetails) bool {
@@ -75,11 +76,11 @@ func (a *API) advanceAutomaticReturn(ctx context.Context, t wire.Trade, d market
 	}
 	operation := tx.UnsignedTx.TxID()
 	return a.Store.ResumeAutomaticReturn(ctx, t, d, operation, func(finalized bool, retain func(*market.PayoutPreparation) error) (bool, bool, error) {
-		return a.executeAutomaticReturn(ctx, operation, plan, finalized, retain)
+		return a.executeAutomaticReturn(ctx, operation, tx.UnsignedTx, plan, finalized, retain)
 	})
 }
 
-func (a *API) executeAutomaticReturn(ctx context.Context, operation string, plan market.TradeDetails, finalized bool, retain func(*market.PayoutPreparation) error) (seen, acknowledged bool, err error) {
+func (a *API) executeAutomaticReturn(ctx context.Context, operation string, payout *btcwire.MsgTx, plan market.TradeDetails, finalized bool, retain func(*market.PayoutPreparation) error) (seen, acknowledged bool, err error) {
 	prep := plan.Preparation
 	if prep != nil {
 		if err := market.ValidatePreparation(plan, prep); err != nil {
@@ -104,7 +105,7 @@ func (a *API) executeAutomaticReturn(ctx context.Context, operation string, plan
 		prep = pending
 	}
 	finalErr := a.Offchain.FinalizeTx(ctx, operation, prep.Checkpoints)
-	seen, err = a.Ark.Completed(ctx, operation)
+	seen, err = a.Ark.CompletedPayout(ctx, operation, payout)
 	if seen {
 		return true, finalErr == nil, nil
 	}

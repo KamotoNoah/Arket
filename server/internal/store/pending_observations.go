@@ -34,6 +34,11 @@ func queueMatch(ctx context.Context, tx pgx.Tx, signed wire.SignedTradeCommand, 
 	return err
 }
 
+const (
+	writerObservationLifetime = "interval '10 minutes'"
+	writerObservationFallback = "interval '8 seconds'"
+)
+
 func armWriter(ctx context.Context, conn *pgxpool.Conn, key string, c wire.WriterCommand, dispatch TradeDispatch) error {
 	// Autocommit before transport. The operation remains fenced even if this
 	// process disappears immediately after the write or during the SDK call.
@@ -42,7 +47,8 @@ func armWriter(ctx context.Context, conn *pgxpool.Conn, key string, c wire.Write
 	if signed := dispatch.Completion; signed != nil {
 		// Arm observation and finalization together. Never retry the financial
 		// effect, even when the provider reply or this process is lost.
-		start = `WITH armed AS (` + start + ` RETURNING operation_id) ` + insertObservation + ` SELECT $4,$5,$6,$7,operation_id,$8,$9,$10,now()+interval '10 minutes',now()+interval '8 seconds' FROM armed`
+		start = `WITH armed AS (` + start + ` RETURNING operation_id) ` + insertObservation +
+			` SELECT $4,$5,$6,$7,operation_id,$8,$9,$10,now()+` + writerObservationLifetime + `,now()+` + writerObservationFallback + ` FROM armed`
 		cmd := signed.Command
 		recovery := dispatch.Recovery
 		if cmd.Action == "publish" {
@@ -69,6 +75,16 @@ func armWriter(ctx context.Context, conn *pgxpool.Conn, key string, c wire.Write
 func (s *Store) WakePendingObservation(ctx context.Context, operation string) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, `UPDATE arket_v1.pending_observations SET due=now() WHERE operation=$1`, operation)
 	return tag.RowsAffected() > 0, err
+}
+
+// AdvanceWriterObservation shortens only the original crash fallback. A
+// slow finalization can outlive it, in which case the worker owns the retry.
+func (s *Store) AdvanceWriterObservation(ctx context.Context, c wire.TradeCommand, operation string) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE arket_v1.pending_observations SET due=now()+interval '250 milliseconds'
+ WHERE actor=$1 AND command_id=$2 AND operation=$3 AND due>now()+interval '250 milliseconds'
+ AND due=expires_at-`+writerObservationLifetime+`+`+writerObservationFallback,
+		c.Actor, c.CommandId, operation)
+	return err
 }
 
 // PendingObservation is bound to the original command and its stored archive.
