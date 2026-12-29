@@ -92,18 +92,19 @@ See [escrow contract binding](web/src/wallet/contracts.ts),
 ## 3. Why the maker's first deposit has a different contract
 
 At publication, the taker does not exist yet. The maker's deposit therefore
-has three spending paths.
+has three standard spending paths.
 
 | Path | Required signatures |
 | --- | --- |
 | Normal online spend | Maker + A + P |
 | Online spend after the signed latest match time plus funding window | A + P |
 | Direct Bitcoin spend after its CSV delay | Maker + A |
+| Optional automatic pairing before the cutoff | A + P using the maker’s permit and the operator-checked program |
 
 After a funded match, `pair_bond` moves the deposit into the paired contract.
 A buyer-maker moves the same amount. A seller-maker adds wallet inputs for
 the sale and receives any spendable change at the agreed address. The wallet
-owner and provider sign the added inputs.
+owner and provider sign the added inputs for manual funding.
 
 **The publication deposit is the exception to the trader-signature rule.**
 After its fixed timeout, A and P can spend that output without a new maker
@@ -192,7 +193,7 @@ The approval applies to the two exact publication outputs and allows up
 to 110,000 sats, within the market maximum. The second output includes
 330 extra sats to ensure spendable change. The seller can spend that
 output first, which leaves the sale for manual funding. See the
-[offline funding policy](api/signing.md#automatic-seller-funding).
+[offline funding policy](api/signing.md#automatic-maker-pairing).
 
 The browser and coordinator check the exact Ark funding output. The coordinator
 lists the offer only if the deposit has enough lifetime. Otherwise it stays
@@ -241,7 +242,14 @@ deadline. **Wait for payment readiness before sending fiat.**
 
 ### Step 3. Secure the matched trade
 
-The seller-taker’s single output already contains the deposit and principal. A buyer-maker can authorize the same-value deposit move at publication. Their wallet signs after unlock and verification of the winning take.
+The seller-taker’s single output already contains the deposit and principal. By default the buyer’s wallet verifies the winning take and pairs the deposit after unlock.
+
+A buyer who checks **Automatic pairing** at publication authorizes the
+same-value deposit move while offline. The buyer must still approve the
+payout before the funding deadline. If they miss it, the seller’s signed
+return covers their full contribution. A separate seller signature covers
+the agreed penalty on the paired deposit. Arket enforces the deadline on
+that spend because the paired escrow has no publication timelock.
 
 For an eligible automatic sale, the coordinator uses the maker's signed
 permission to pair the deposit and exact principal at match. The Ark operator

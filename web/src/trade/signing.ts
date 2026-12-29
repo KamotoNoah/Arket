@@ -48,8 +48,8 @@ function captureEarlyReturn(trade:Trade,actor:string,action:TraderReviewAction,d
  const ownReturn=amounts[role];
  if(action==="return_cancelled")return {kind:"independent" as const,plan,ownReturn};
  if(closure){
-  // The taker's return and the later claim on the maker's deposit settle separately.
-  const unlockAt=makerBondMaturity(d);
+  // Only the original, unpaired deposit carries the no-show timelock.
+  const unlockAt=d.makerBondPaired?undefined:makerBondMaturity(d);
   return {kind:"closure" as const,plan,ownReturn,compensation:makerTimeoutSplit(trade).compensation,unlockAt};
  }
  const compensation=amounts[role==="buyer"?"seller":"buyer"],platformFee=amounts.coordinator;
@@ -120,7 +120,7 @@ export type SigningReview=TradeReview
  | {trade:Trade;actor:string;action:"ruling";allocation:Allocation;approvers?:RulingApprovers;saved?:boolean}
  | {trade:Trade;actor:string;action:"bitcoin_ruling"};
 
-export function tradeSigningDiagram(review:SigningReview):SigningDiagram|undefined{
+export function tradeSigningDiagram(review:SigningReview,automaticLimit?:string):SigningDiagram|undefined{
  const {trade,action,actor}=review;
  if(action==="paid")return;
  const d="terms" in review?review.terms:details(trade),taking=action==="match";
@@ -143,15 +143,26 @@ export function tradeSigningDiagram(review:SigningReview):SigningDiagram|undefin
   const total=review.amount;
   const publicationDeposit=action==="publish";
   const reserved=publicationDeposit?d.directFunding.autoPairSellerMaxSats:undefined;
+  const automatic=publicationDeposit&&automaticLimit!==undefined;
+  const buyerPairing=trade.maker_role==="buyer"&&(automatic||taking&&!!d.offlinePairing);
+  const penalty=buyerPairing?"After pairing, Arket enforces the deadline using the seller’s advance approval. The penalty has no timelock. ":"";
+  const spendable=automatic&&role==="seller"?BigInt(automaticLimit)+330n:0n;
+  const signs=automatic?role==="buyer"?"Lock and pair only your deposit on match":"Lock the deposit and authorize the sale on match":
+   taking&&role==="seller"&&d.offlinePairing?"Lock your contribution and approve the buyer’s deposit split if they miss the deadline":"Fund your contribution";
   const source=action==="lock"&&role==="seller"&&!d.makerBondPaired?d.locks.find(l=>l.role==="maker_bond"):undefined;
-  return {inputs:[...(source?[input(source)]:[]),{label:"Your wallet VTXOs",person:own,detail:"Selected after approval",amount:String(total+BigInt(reserved??0))}],
+  return {inputs:[...(source?[input(source)]:[]),{label:"Your wallet VTXOs",person:own,detail:"Selected after approval",amount:String(total+BigInt(reserved??0)+spendable)}],
    outputs:[{label:publicationDeposit?"Locked deposit":role==="seller"?"Your sale and deposit":"Your deposit",amount:String(total+BigInt(source?.value??0)),
-     spendApproval:publicationDeposit?{parties:[own,platform],help:"Normally, you and Arket both sign (2-of-2). After the timelock, Arket and the Ark provider can settle a no-show claim."}:pairedApproval},
+     spendApproval:publicationDeposit?{parties:[own,platform],help:buyerPairing?
+       "Arket and the Ark provider can move only this deposit into the matched trade’s escrow.":
+       automatic?
+       "Arket and the Ark provider can move the approved funds into this trade’s escrow when matched. After the timelock they can settle a no-show claim.":
+       "Normally, you and Arket both sign (2-of-2). After the timelock, Arket and the Ark provider can settle a no-show claim."}:pairedApproval},
+     ...(spendable?[{label:"Spendable in your wallet",person:own,amount:String(spendable),detail:"Spending this output disables automatic funding."}]:[]),
      ...(reserved?[{label:"Set aside in your wallet",person:own,amount:reserved}]:[])],
-   signers:[{...own,signs:"Fund your contribution",when:"now"},...(source?[{...platform,signs:"Move the publication deposit",when:"later" as const}]:[])],effect:`Lock ${total.toLocaleString()} sats`,
-   note:role==="buyer"
+   signers:[{...own,signs,when:"now"},...(source||automatic?[{...platform,signs:"Move the publication deposit",when:"later" as const}]:[])],effect:`Lock ${total.toLocaleString()} sats`,
+   note:penalty+(role==="buyer"
      ?"Your wallet approves one free escrow renewal when payment opens. Either unlocked wallet can approve later free renewals. Any fee needs your approval."
-     :"Either unlocked wallet can approve free escrow renewals. Any fee needs your approval."};
+     :"Either unlocked wallet can approve free escrow renewals. Any fee needs your approval.")};
  }
  const statement=action==="dispute",request=action==="cancel";
  if(statement)return {inputs:d.locks.map(input),
@@ -182,7 +193,8 @@ export function tradeSigningDiagram(review:SigningReview):SigningDiagram|undefin
  else if(action==="bitcoin_ruling")signers.push({...platform,signs:"Unilateral exit payout",when:"later"});
  else if(early?.kind==="closure"){
   signers.push({...platform,signs:"Return the taker’s contribution",when:"later"});
-  note="Your share of the maker’s deposit is paid separately after its timeout.";
+  note=early.unlockAt?"Your share of the maker’s deposit is paid separately after its timeout.":
+   "Your share of the buyer’s deposit is paid separately using the approval you gave when accepting.";
  }
  else if(action==="withdraw"||early)signers.push({...platform,signs:"Exact payout",when:"later"});
  else if(action==="cancel"||action==="refund"){

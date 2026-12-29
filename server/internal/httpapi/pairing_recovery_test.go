@@ -74,12 +74,12 @@ func TestOfflineTimeoutRequiresObservedBondSpend(t *testing.T) {
 	out := tx.UnsignedTx.TxOut[0]
 	reader.coins = []types.Vtxo{{Outpoint: types.Outpoint{Txid: p.Operation}, Amount: uint64(out.Value), Script: hex.EncodeToString(out.PkScript)}}
 	api.Ark.Indexer = returnedBondIndexer{reader, p.ArkTx}
-	if err := api.resolveOfflineTimeout(ctx, proof, p); err != (store.OfflineSaleClosed{TimeoutSpend: p.Operation}) || transport.submits != 1 {
+	if err := api.resolveOfflineTimeout(ctx, proof, p); err != (store.OfflinePairingClosed{TimeoutSpend: p.Operation}) || transport.submits != 1 {
 		t.Fatal("the indexed bond spend must displace only its own sale", err)
 	}
 }
 
-func TestOfflineSaleConflictNeedsFinalSpendIntactBondAndEmptyLookup(t *testing.T) {
+func TestOfflinePairingConflictNeedsFinalSpendIntactBondAndEmptyLookup(t *testing.T) {
 	id, _, _ := executionPayload(t, 0)
 	saved := market.Submission{PendingProof: "both inputs"}
 	reader := &tradeIndexer{filterPoints: true}
@@ -105,7 +105,7 @@ func TestOfflineSaleConflictNeedsFinalSpendIntactBondAndEmptyLookup(t *testing.T
 		saved.CheckpointTxs = append(saved.CheckpointTxs, encoded)
 		reader.coins = append(reader.coins, types.Vtxo{Outpoint: point.Outpoint, Script: point.Script, Amount: point.Amount})
 	}
-	d := market.TradeDetails{OfflineSale: &market.OfflineSale{Operation: id}, Released: &saved}
+	d := market.TradeDetails{OfflinePairing: &market.OfflinePairing{Operation: id}, Released: &saved}
 	transport := &pendingExecutionTransport{proof: saved.PendingProof}
 	api := &API{Offchain: transport, Ark: &ark.Observer{Indexer: reader}}
 	check := func(want bool) {

@@ -23,8 +23,18 @@ func PairingLock(t wire.Trade, d TradeDetails) (Lock, error) {
 	d.MakerBondPaired = true
 	pk, err := ContractScript(t, d, "maker_bond")
 	outputs := tx.UnsignedTx.TxOut
-	if err != nil || (d.OfflinePaired() && len(outputs) != 4 || !d.OfflinePaired() && len(outputs) != 2 && (t.MakerRole != "seller" || len(outputs) != 3)) ||
-		!bytes.Equal(outputs[0].PkScript, pk) || outputs[0].Value != LockValue(t, d, "maker_bond") {
+	// Every pairing has an escrow output and an anchor. An offline fill
+	// also has the program packet, and only a seller can have change.
+	count := 2
+	if d.OfflinePaired() {
+		count++
+		if t.MakerRole == "seller" {
+			count++
+		}
+	} else if t.MakerRole == "seller" && len(outputs) == 3 {
+		count++
+	}
+	if err != nil || len(outputs) != count || !bytes.Equal(outputs[0].PkScript, pk) || outputs[0].Value != LockValue(t, d, "maker_bond") {
 		return Lock{}, errors.New("paired deposit differs")
 	}
 	return Lock{Role: "maker_bond", Txid: tx.UnsignedTx.TxID(), Value: outputs[0].Value, Script: hex.EncodeToString(pk)}, nil

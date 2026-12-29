@@ -8,7 +8,7 @@ import {personaGrants} from "../web/src/trade/persona-grants";
 import {savedOfferChange,type AvailabilityState} from "../web/src/trade/offer-actions";
 import {freshRate,takeRateUsable,verifyRate} from "../web/src/trade/rates";
 import {captureTradeReview,depositTerms,tradeReviewIsCurrent} from "../web/src/trade/signing";
-import {automaticSaleLimit,contributionOwner,depositSats,makerFeeSats} from "../web/src/trade/terms";
+import {automaticPairingLimit,contributionOwner,depositSats,makerFeeSats} from "../web/src/trade/terms";
 import {closedTrade} from "../web/src/trade/view";
 import {hasBothEscrowLocks,paymentConflict,rotationTarget} from "../web/src/trade/lifecycle";
 import {freshPersonaAppearance} from "../web/src/ui/animals/identity.mjs";
@@ -234,10 +234,10 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
   const captured=captureTradeReview(trade,actor,session,{action});
   if(!tradeReviewIsCurrent(captured,trade,actor,session))throw new Error("Trade changed. Review it again.");
   const paymentInstructions=sellerNote(args,action==="lock"&&roleOf(trade,actor)==="seller");
-  const autoSaleLimitSats=args.automatic==="true"&&action==="publish"?automaticSaleLimit(trade,d):undefined;
-  if(args.automatic==="true"&&!autoSaleLimitSats)throw new Error("Automatic funding requires a new fixed-amount seller offer.");
+  const autoPairLimitSats=args.automatic==="true"&&action==="publish"?automaticPairingLimit(trade,d):undefined;
+  if(args.automatic==="true"&&!autoPairLimitSats)throw new Error("Automatic approval requires a new buy offer or a fixed-amount sell offer.");
   const review=approval(op,args,session,{
-    ...base,...signing(captured,autoSaleLimitSats),...noteReview(paymentInstructions),paymentOptions:d.paymentOptions,fundingWindow:d.directFunding.fundingWindow,
+    ...base,...signing(captured,autoPairLimitSats),...noteReview(paymentInstructions),paymentOptions:d.paymentOptions,fundingWindow:d.directFunding.fundingWindow,
     duration:d.publicDuration,deadline:d.deadline,
     check:action==="paid"?"Only confirm after actually sending the fiat payment.":
       action==="release"?"Only confirm after independently verifying full receipt of fiat.":
@@ -245,7 +245,7 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
   },trade);
   if(review)return review;
   return act({trade,action,fundingClosure:captured.earlyReturn?.kind==="closure",
-    ...(autoSaleLimitSats&&{autoSaleLimitSats}),...(paymentInstructions&&{paymentInstructions})},actor,availability);
+    ...(autoPairLimitSats&&{autoPairLimitSats}),...(paymentInstructions&&{paymentInstructions})},actor,availability);
 }
 
 // Use the chat admission check alone. Never fetch or return chat content

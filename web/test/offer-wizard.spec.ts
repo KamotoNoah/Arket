@@ -95,7 +95,7 @@ test("the fixed premium prices both ends of the reviewed range and signs the mix
   expect(signed).toMatchObject({currency:"EUR",minimumFiat:"5125",fiat:"10250",minimum:"50000",principal:"100000",premiumBps:250,
     directFunding:{fundingWindow:9000},paymentOptions:[{method:"sepa-instant",seconds:21600},{method:"sepa",seconds:172800}]});
   expect(signed.directFunding).not.toHaveProperty("autoPairSellerMaxSats");
-  expect(signed).not.toHaveProperty("offlineSale");
+  expect(signed).not.toHaveProperty("offlinePairing");
   expect(f.calls.submitArk).toBe(0);
  }finally{await f.close();}
 });
@@ -130,7 +130,7 @@ test("editing a sale quote never grants funding permission in the draft",async({
   const signed=JSON.parse(JSON.parse((await draft).payload).command.payload);
   expect(signed).toMatchObject({principal:"150000",fiat:"15000",minimumFiat:"15000"});
   expect(signed.directFunding).not.toHaveProperty("autoPairSellerMaxSats");
-  expect(signed).not.toHaveProperty("offlineSale");
+  expect(signed).not.toHaveProperty("offlinePairing");
   expect(f.calls.submitArk).toBe(0);
  }finally{await f.close();}
 });

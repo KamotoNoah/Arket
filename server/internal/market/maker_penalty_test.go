@@ -107,7 +107,7 @@ func TestMakerPenaltySplitAndOperatorReply(t *testing.T) {
 		listing, terms := trade, d
 		listing.MinimumSats, listing.FiatMinor = &max, fiatMax
 		terms.MinimumFiat, terms.Maker.PayoutKey = fiatMax, platform.Key
-		terms.OfflineSale = &OfflineSale{LimitSats: "220000"}
+		terms.OfflinePairing = &OfflinePairing{LimitSats: "220000"}
 		terms.Locks = []Lock{d.Locks[0]}
 		terms.Locks[0].Vout = 0
 		sign(listing, &terms)

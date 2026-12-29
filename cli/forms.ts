@@ -13,7 +13,7 @@ const idleMs=30*60_000;
 const labels:Args={
   name:"Wallet name",address:"Address",invoice:"Invoice or address",currency:"Currency",
   minimum:"Minimum",premium:"Premium %",duration:"Listing seconds",funding:"Funding seconds",
-  description:"Public terms",history:"Show trades",disclosure:"Share chat",automatic:"Sale funding",instructions:"Payment note",
+  description:"Public terms",history:"Show trades",disclosure:"Share chat",automatic:"On match",instructions:"Payment note",
 };
 
 function fieldLabel(op:string,name:string){

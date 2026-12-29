@@ -546,6 +546,9 @@ func (a *API) MonitorEscrow(ctx context.Context) {
 		if a.TradeAuthority == nil || a.Ark == nil || a.Offchain == nil {
 			return
 		}
+		// A timeout can persist both spends in this pass. Discover penalties
+		// afterwards so an already-due second leg needn't wait another tick.
+		after = a.advanceDueEscrows(ctx, after)
 		penalties, err := a.Store.DueMakerPenalties(ctx, penaltyAfter, a.now())
 		if err != nil {
 			slog.Warn("Could not list maker bond operations", "error", err)
@@ -562,7 +565,6 @@ func (a *API) MonitorEscrow(ctx context.Context) {
 		if err == nil && len(penalties) < store.EscrowMonitorPageSize {
 			penaltyAfter = ""
 		}
-		after = a.advanceDueEscrows(ctx, after)
 	})
 }
 

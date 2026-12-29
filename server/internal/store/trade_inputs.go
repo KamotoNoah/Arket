@@ -76,21 +76,21 @@ func readInputClaims(ctx context.Context, q rowQuerier, points []string, dispatc
 	return claims, err
 }
 
-// Recovery can finish pairing while the seller is offline. Reserve the
+// Recovery can finish pairing while the maker is offline. Reserve the
 // publication bond and wallet inputs spent by the signed checkpoints.
-func reserveSellerPairing(ctx context.Context, tx pgx.Tx, trade string, next wire.Trade) (bool, error) {
+func reservePairingInputs(ctx context.Context, tx pgx.Tx, trade string, next wire.Trade) (bool, error) {
 	d, err := market.ReadDetails(next)
 	if err != nil {
 		return false, err
 	}
 	if d.Released == nil {
-		return false, errors.New("missing seller pairing")
+		return false, errors.New("missing maker pairing")
 	}
 	points := make([]string, 0, len(d.Released.CheckpointTxs))
 	for _, encoded := range d.Released.CheckpointTxs {
 		cp, err := market.ParsePSBT(encoded)
 		if err != nil || len(cp.Inputs) != 1 {
-			return false, errors.New("invalid seller input")
+			return false, errors.New("invalid pairing input")
 		}
 		points = append(points, cp.UnsignedTx.TxIn[0].PreviousOutPoint.String())
 	}
@@ -160,13 +160,13 @@ func reserveTradeInputs(ctx context.Context, tx pgx.Tx, trade, generation, opera
 
 // An offline approval was admitted by the winning match. There is no
 // pair_bond command to refuse. Keep the match, original outpoints and cap.
-func retireOfflineSale(ctx context.Context, conn *pgxpool.Conn, t wire.Trade, operation, timeoutSpend string) error {
+func retireOfflinePairing(ctx context.Context, conn *pgxpool.Conn, t wire.Trade, operation, timeoutSpend string) error {
 	d, err := market.ReadDetails(t)
-	if err != nil || t.MakerRole != "seller" || t.State != "matched" || !d.OfflinePaired() ||
-		d.OfflineSale.Operation != operation || d.Outcome != "pairing" || d.MakerBondPaired ||
-		d.Released == nil || len(d.Released.CheckpointTxs) != 2 || d.PairingConsent == nil ||
+	if err != nil || t.State != "matched" || !d.OfflinePaired() ||
+		d.OfflinePairing.Operation != operation || d.Outcome != "pairing" || d.MakerBondPaired ||
+		d.Released == nil || d.PairingConsent == nil ||
 		len(d.Locks) != market.EscrowLockCount || d.Locks[0].Role != "maker_bond" || d.Locks[0].Vout != 0 {
-		return errors.New("invalid offline sale retirement")
+		return errors.New("invalid offline pairing retirement")
 	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -175,7 +175,15 @@ func retireOfflineSale(ctx context.Context, conn *pgxpool.Conn, t wire.Trade, op
 	defer tx.Rollback(ctx)
 	// withApprovedSpend still holds the operation and bond. Back off if
 	// there is a writer using the seller's other publication output.
-	points := []string{d.Locks[0].Txid + ":0", d.Locks[0].Txid + ":1"}
+	points := []string{d.Locks[0].Txid + ":0"}
+	if t.MakerRole == "seller" {
+		points = append(points, d.Locks[0].Txid+":1")
+	} else if t.MakerRole != "buyer" || timeoutSpend == "" {
+		return errors.New("buyer pairing requires a confirmed timeout")
+	}
+	if len(d.Released.CheckpointTxs) != len(points) {
+		return errors.New("offline pairing inputs differ")
+	}
 	if ok, err := tryLockInputs(ctx, tx, points); err != nil || !ok {
 		return err
 	}
@@ -183,7 +191,7 @@ func retireOfflineSale(ctx context.Context, conn *pgxpool.Conn, t wire.Trade, op
 	if timeoutSpend != "" {
 		if !market.ValidKey(timeoutSpend) || timeoutSpend == operation ||
 			time.Now().Unix() < max(d.FundingDeadline, d.LatestMatchAt+d.DirectFunding.FundingWindow) {
-			return errors.New("invalid automatic sale timeout")
+			return errors.New("invalid automatic pairing timeout")
 		}
 		action, message = "review", "The maker deposit has settled under the funding deadline."
 	}
@@ -195,11 +203,11 @@ func retireOfflineSale(ctx context.Context, conn *pgxpool.Conn, t wire.Trade, op
 	tag, err := tx.Exec(ctx, `DELETE FROM arket_v1.trade_bitcoin_inputs
 		WHERE trade_id=$1 AND generation=$2 AND operation_id=$3 AND point=ANY($4::text[])`,
 		t.Id, d.Generation, operation, points)
-	if err != nil || tag.RowsAffected() != 2 {
-		return errors.New("offline sale reservations differ")
+	if err != nil || tag.RowsAffected() != int64(len(points)) {
+		return errors.New("offline pairing reservations differ")
 	}
 	before := t.Details
-	d.Outcome, d.Released, d.PairingConsent, d.OfflineSale.Operation = "", nil, nil, ""
+	d.Outcome, d.Released, d.PairingConsent, d.OfflinePairing.Operation = "", nil, nil, ""
 	market.PutDetails(&t, d)
 	err = tx.QueryRow(ctx, `UPDATE arket_v1.trades SET details=$4,revision=revision+1
 		WHERE id=$1 AND revision=$2 AND details=$3 AND state='matched'

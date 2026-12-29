@@ -79,11 +79,13 @@ export function saleReserveIssue(reserved:bigint,principal:bigint){
   if(change<0n)return "overLimit";
   if(change>0n&&change<330n)return "smallChange";
 }
-// A fixed fiat price can buy a different number of sats by the time it
-// matches. Round the seller's optional 10% allowance down, never up.
-export function automaticSaleLimit(trade:Trade,d:TradeDetails){
-  if(trade.state!=="draft"||trade.maker_role!=="seller"||trade.taker||d.taker||d.locks.length||
-    d.rollover||Object.keys(d.funding??{}).length||!d.directFunding||d.directFunding.autoPairSellerMaxSats||
+// The limit is the amount *in addition* to the maker deposit. A buyer can
+// pair the deposit at any fill size without authorizing another wallet input.
+export function automaticPairingLimit(trade:Trade,d:TradeDetails){
+  if(trade.state!=="draft"||trade.taker||d.taker||d.locks.length||
+    d.rollover||Object.keys(d.funding??{}).length||!d.directFunding||d.directFunding.autoPairSellerMaxSats)return;
+  if(trade.maker_role==="buyer")return d.directFunding.autoPairBuyer?"0":undefined;
+  if(trade.maker_role!=="seller"||
     d.directFunding.autoPairBuyer||trade.minimum_sats!==trade.principal_sats||trade.maximum_sats!==trade.principal_sats||
     d.minimumFiat!==trade.fiat_minor||trade.maximum_fiat_minor!==trade.fiat_minor)return;
   return publishedSaleLimit(trade);

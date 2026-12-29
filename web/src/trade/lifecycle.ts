@@ -70,9 +70,15 @@ export function makerBondMaturity({latestMatchAt,directFunding}:Pick<TradeDetail
     return latestMatchAt+directFunding.fundingWindow;
 }
 
+// Pairing a buyer's deposit while offline doesn't approve the payout. The
+// seller's separately signed timeout protects that interval until approval.
+export function offlineBuyerPaired(trade:Trade,d:TradeDetails){
+  return trade.maker_role==="buyer"&&!!d.makerBondPaired&&d.offlinePairing?.limitSats==="0"&&!!d.offlinePairing.operation;
+}
+
 // An outstanding funding attempt must resolve before either side acts on the clock.
 export function makerFundingDeadline(trade:Trade,d:TradeDetails){
-  if(!d.makerBondPaired&&makerBondMaturity(d)&&d.takerConsent&&d.matchedAt&&d.fundingDeadline&&
+  if((!d.makerBondPaired||offlineBuyerPaired(trade,d))&&makerBondMaturity(d)&&d.takerConsent&&d.matchedAt&&d.fundingDeadline&&
      d.fundingDeadline===d.matchedAt+d.directFunding.fundingWindow&&earlyCancellationOpen(trade,d))
     return d.fundingDeadline;
 }

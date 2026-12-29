@@ -62,7 +62,7 @@ If Arket accepted the maker’s signed transfer before they went offline, it can
 
 When you take an offer, you approve a full return if another trader gets the offer, the maker cancels early or the maker misses the funding deadline. Arket can return your contribution while your wallet is closed if the funds are still spendable on Ark. If the maker already signed a transfer, Arket first checks whether it can finish securing the trade.
 
-If your funds are still locked, choose **Recover locked funds** when available. Check the amounts and choose **Return my funds**. Request the return promptly. Your contribution can come back even if the penalty is still pending. The review shows when the [maker’s deposit unlocks](../how/behind-a-trade.md#what-am-i-signing), which can be later. If the Ark provider has already swept the expired deposit, your share of the penalty may remain unpaid.
+If your funds are still locked, choose **Recover locked funds** when available. Check the amounts and choose **Return my funds**. Request the return promptly. Your contribution can come back even if the penalty is still pending. If the [maker’s deposit has a timelock](../how/behind-a-trade.md#what-am-i-signing), the review shows when it unlocks. If the Ark provider has already swept the expired deposit, your share of the penalty may remain unpaid.
 
 Open **Activity** to check the return. **Compensation pending** means that part hasn’t arrived. Only received funds count toward the total. If a return needs an Ark batch, it can take longer.
 

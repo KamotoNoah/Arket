@@ -16,8 +16,10 @@ type Wait = Trade & { changed: boolean; cursor: string; revision: string; update
 
 // Same disposable PostgreSQL, local relay and synthetic Ark provider as the
 // browser suite. Both wallets use temporary Chromium profiles and the real CLI.
-for (const [role, outcome] of [["buyer", "completed"], ["seller", "refunded"], ["seller", "offline"]] as const)
-test(outcome === "offline" ? "MCP publication funds a CLI buyer's match while the seller is offline" :
+for (const [role, outcome] of [["buyer", "completed"], ["seller", "refunded"], ["seller", "offline"], ["buyer", "offline"]] as const)
+test(outcome === "offline" ? (role==="buyer"
+  ? "MCP publication pairs the offline buyer's deposit and waits for CLI payout approval"
+  : "MCP publication funds a CLI buyer's match while the seller is offline") :
   `terminal trade with the ${role} as maker ends in ${outcome === "completed" ? "release" : "a cooperative refund"}`, {
   skip: !process.env.ARKET_TEST_DATABASE_URL, timeout: 180_000,
 }, async t => {
@@ -51,8 +53,11 @@ test(outcome === "offline" ? "MCP publication funds a CLI buyer's match while th
       });
       try{
         const args={id,automatic:"true"};
-        const {review,approval}=await agent.run("offer.publish",args) as {review:{details:{autoSaleLimitSats:string}};approval:string};
-        assert.equal(review.details.autoSaleLimitSats,"110000");
+        const {review,approval}=await agent.run("offer.publish",args) as {review:{details:{autoPairLimitSats?:string;automaticPairing?:boolean}};approval:string};
+        if(role==="buyer"){
+          assert.equal(review.details.automaticPairing,true);
+          assert.equal(review.details.autoPairLimitSats,undefined);
+        }else assert.equal(review.details.autoPairLimitSats,"110000");
         const published=await agent.run("offer.publish",{...args,approval}) as Trade;
         assert.equal(published.state,"listed");
       }finally{await agent.close();}
@@ -91,9 +96,13 @@ test(outcome === "offline" ? "MCP publication funds a CLI buyer's match while th
   assert.equal(validate("trade.wait", ref).effect, false);
   const transfers = () => [fixture.calls.submitArk, fixture.calls.finalizeArk, fixture.calls.bitcoinBroadcast];
   if (outcome === "offline") {
-    // No seller process exists to answer the match. Drive the fixture's
-    // coordinator task once, then use only the buyer's normal sync below.
+    // Both wallets are closed. Only the coordinator can pair the deposit.
     await fixture.monitorEscrow();
+    if(role==="buyer"){
+      await expect.poll(async()=>readTradeDetails(await fixture.trade(ref.id)).makerBondPaired,{timeout:30_000}).toBe(true);
+      assert.equal((await fixture.trade(ref.id)).state,"matched");
+      assert.equal(fixture.serviceCalls.some(c=>c.trade===ref.id&&c.action==="payout"),false);
+    }
   } else if (role === "seller") {
     // The seller still owes the sale funds. Reading the latest event must
     // leave that transfer for the separately approved lock command.
@@ -119,7 +128,7 @@ test(outcome === "offline" ? "MCP publication funds a CLI buyer's match while th
   if (outcome === "offline") {
     const funded=readTradeDetails(await fixture.trade(ref.id));
     assert.ok(funded.makerBondPaired);
-    assert.deepEqual(funded.offlineSale,{limitSats:"110000",operation:funded.locks[0].txid});
+    assert.deepEqual(funded.offlinePairing,{limitSats:role==="buyer"?"0":"110000",operation:funded.locks[0].txid});
     assert.equal(fixture.serviceCalls.some(c=>c.trade===ref.id&&c.operation==="command"&&c.action==="pair_bond"),false);
     assert.equal(fixture.calls.submitArk,beforeTake+2);
     assert.deepEqual(fixture.calls.errors,[]);

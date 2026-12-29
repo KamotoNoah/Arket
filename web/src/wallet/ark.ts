@@ -245,9 +245,9 @@ async function installFundingContracts(wallet:Wallet,funding:EscrowFunding){
 export async function restoreSaleCoins(wallet:Wallet,operations:Iterable<FinancialOperation>,guard:()=>void){
   for(const op of operations){
     const saved=op.stages.get("submit");
-    if(op.status==="refused"||saved?.stage!=="submit"||!saved.funding?.automaticSale)continue;
+    if(op.status==="refused"||saved?.stage!=="submit"||!saved.funding?.offlinePairing)continue;
     const {snapshot,member}=saved.funding;
-    if(snapshot.state!=="draft"||!details(snapshot).offlineSale)continue;
+    if(snapshot.state!=="draft"||snapshot.maker_role!=="seller"||!details(snapshot).offlinePairing)continue;
     if(validateFunding(saved.request,saved.funding).tx.id!==op.id)
       throw new TradeValidationError("The sale record differs from its original publication.");
     await installSaleCoin(wallet,snapshot,member,true);
@@ -793,7 +793,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       return {payout,operation:parsed.tx.id};
     }finally{this.finishPreparation();}
   }
-  async fundTrade(member:TradeMember,snapshot:Trade,admit:()=>Promise<FundingApproval["standing"]>,execution:ContributionExecution&{autoSaleLimitSats?:string}) {
+  async fundTrade(member:TradeMember,snapshot:Trade,admit:()=>Promise<FundingApproval["standing"]>,execution:ContributionExecution&{autoPairLimitSats?:string}) {
     const wallet=this.wallet,action=snapshot.state==="draft"?"publish":"take";
     if(!wallet||!this.spending?.tradeWriter||this.preparation||
       this.spending.reservationsKnown?.()===false||
@@ -802,15 +802,15 @@ export class PinnedArkProvider extends RestOperatorProvider {
     if(wallet.isTransactionBusy())throw new FinancialPending("A wallet operation is finishing. No new payment has started; retry once it completes.");
     this.preparation={kind:"loading"};
     try{
-      if(action==="publish"&&details(snapshot).offlineSale)throw new TradeValidationError("Resume the original deposit for this sale.");
-      if(execution.autoSaleLimitSats){
+      if(action==="publish"&&details(snapshot).offlinePairing)throw new TradeValidationError("Resume the original deposit for this offer.");
+      if(execution.autoPairLimitSats){
         const terms=details(snapshot);
         if(action!=="publish")throw new TradeValidationError("Only a new offer can enable automatic funding.");
-        snapshot={...snapshot,details:JSON.stringify({...terms,offlineSale:{limitSats:execution.autoSaleLimitSats}})};
+        snapshot={...snapshot,details:JSON.stringify({...terms,offlinePairing:{limitSats:execution.autoPairLimitSats}})};
       }
       const terms=details(snapshot),target=fundingTarget(snapshot,member.actor,terms);
-      const sale=terms.offlineSale&&action==="publish"?Number(terms.offlineSale.limitSats)+330:
-        action==="publish"?Number(terms.directFunding?.autoPairSellerMaxSats??0):0;
+      const sale=action!=="publish"||snapshot.maker_role!=="seller"?0:
+        terms.offlinePairing?Number(terms.offlinePairing.limitSats)+330:Number(terms.directFunding?.autoPairSellerMaxSats??0);
       // The fresh wallet read can run through standing admission as well as
       // the grant. Keep the grant behind a valid proof and a live session.
       const selection=await this.selectTradeCoins(wallet,member,snapshot,action,target.value+sale,{
@@ -846,13 +846,13 @@ export class PinnedArkProvider extends RestOperatorProvider {
         return reservation;
       });
       const trade={member,snapshot:checkpointTrade(snapshot),standing:selection.admission,...(retryTag?{retryTag}:{}),
-        ...(execution.autoSaleLimitSats&&{automaticSale:{limitSats:execution.autoSaleLimitSats}})};
+        ...(execution.autoPairLimitSats&&{offlinePairing:{limitSats:execution.autoPairLimitSats}})};
       this.preparation={kind:"funding",trade,selection,execution:{funding,finalizing:execution.finalizing},
         observed:id=>{if(id===authorized)execution.observed?.(id);}};
       this.sdkSince=performance.now();
       const retry=fundingRetryPacket(trade);
       const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];
-      if(terms.offlineSale&&action==="publish"){
+      if(sale&&terms.offlinePairing){
         const coin=await installSaleCoin(wallet,snapshot,member);
         this.checkSession();
         recipients.push({address:coin.address,amount:sale,tapTree:coin.tapTree});

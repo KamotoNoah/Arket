@@ -13,15 +13,18 @@ import {signDirectFixture,tradeCryptoFixture} from "../../test/trade-fixture";
 import {hex, paymentAmount} from "../protocol";
 import {arkOnly, arkSnapshot,fundingOwnership,onchainAddress,restoreSaleCoins} from "./ark";
 import {newPhrase} from "./keys";
-import {escrowSigner,installOwnedContract,newTradeMember,signSellerPairing} from "./trade";
+import {escrowSigner,installOwnedContract,newTradeMember,signPairedPenalty,signSellerPairing,signTakeReturn} from "./trade";
+import {approveOfflinePairing} from "./offline-pairing-approval";
 import {installSaleCoin,isOwnedContract} from "./sale-coin";
+import {saleApprovalUntil} from "./sale-reserve";
 import {walletContractSigner} from "./contract-signing";
 import {escrowContract} from "./contracts";
-import {FinancialJournal,validateFunding} from "./financial";
+import {contributionLocks,FinancialJournal,validateFunding} from "./financial";
 import {prepareSavedOwnedExit,verifyExitGraph} from "./exit";
 import {startExitVerifier} from "../../test/owned-exit-fixture";
-import {details,fundingTarget,settlementPlan,verifyMixedPayment} from "../trade/model";
-import {automaticSaleLimit} from "../trade/terms";
+import {details,fundingTarget,pairedPenaltyTemplate,settlementPlan,validatePayoutBundle,verifyMixedPayment} from "../trade/model";
+import {canCloseMakerTimeout} from "../trade/lifecycle";
+import {automaticPairingLimit} from "../trade/terms";
 import {paymentAddress} from "./destination";
 import {requireFreshInputs} from "./payment";
 import {psbtString,financialPSBT,parseSubmit} from "./psbt";
@@ -127,6 +130,57 @@ async function fixture() {
   }
 }
 
+test("offline buyer pairing authorizes just the deposit and gives the seller an independent timeout",async t=>{
+  const f=await fixture();
+  t.after(f.close);
+  const market=await tradeCryptoFixture("buyer",undefined,undefined,undefined,false,f.operator);
+  t.after(market.close);
+  const {sender}=f,{trade,data:d,buyer,seller,sellerMember}=market;
+  const member=await newTradeMember(sender,buyer,trade.id,d.generation,d.arbiter);
+  d.maker={...d.maker,payoutKey:member.params.pubKey,address:member.address};
+  d.directFunding.autoPairBuyer=true;
+  await signDirectFixture(market);
+  const offlinePairing={limitSats:"0"};
+  const draft={...trade,state:"draft" as const,taker:undefined,details:JSON.stringify({...d,offlinePairing,locks:[],
+    taker:undefined,takerConsent:undefined,matchedAt:undefined,fundingDeadline:undefined,matchProof:undefined,
+    acceptedRate:undefined,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined})};
+  assert.equal(automaticPairingLimit(draft,details(draft)),"0");
+  const fundingKey=await sender.signerForDescriptor(member.descriptor);
+  const input=DefaultContractHandler.createScript(member.params);
+  const {arkTx,checkpoints}=buildOffchainTx([{txid:"ab".repeat(32),vout:0,value:5000,
+    tapTree:input.encode(),tapLeafScript:input.forfeit()}],[
+    {script:escrowContract(fundingTarget(draft,member.actor).binding).pkScript,amount:5000n}],sender.serverUnrollScript);
+  const request={signedArkTx:psbtString(await fundingKey.sign(arkTx)),checkpointTxs:checkpoints.map(psbtString)};
+  const funding={member,snapshot:draft,standing:fixtureStanding(draft.id,member.actor),destination:await onchainAddress(sender.identity),
+    offlinePairing:offlinePairing,...await fundingOwnership(sender,parseSubmit(request))};
+  validateFunding(request,funding);
+  assert.equal(saleApprovalUntil(funding),undefined,"no sale output to monitor on unlock");
+  assert.throws(()=>validateFunding(request,{...funding,offlinePairing:undefined}),/Missing buyer/);
+  const record={stage:"submit",protocol:"arket.market.v1",request,funding} as const;
+  const locks=contributionLocks(arkTx.id,record);
+  const grant=await approveOfflinePairing(sender,buyer,record,locks);
+  assert.equal(financialPSBT(grant.pendingProof).inputsLength,2,"one dummy and only the original bond");
+  const buyerPermit=JSON.parse(grant.consent.command.payload).permit;
+  const terms={...d,locks,offlinePairing,buyerPermit,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined};
+  const candidate={...trade,state:"listed" as const,details:JSON.stringify(terms)};
+  const take=d.locks.slice(1);
+  const refund=await signTakeReturn(sender,seller,sellerMember,candidate,take);
+  const {bond,penalty}=await signPairedPenalty(sender,seller,sellerMember,candidate,take);
+  assert.equal(bond.value,5000);
+  assert.equal(bond.script,take[0].script);
+  assert.notEqual(bond.txid,arkTx.id);
+  const {plan,template}=pairedPenaltyTemplate(sender,candidate,terms,bond);
+  validatePayoutBundle(plan,penalty,template,[d.taker!.key]);
+  assert.deepEqual(parseSubmit(penalty).inputs.map(i=>i.txid),[bond.txid]);
+  assert.deepEqual(parseSubmit(refund).inputs.map(i=>i.txid),[take[0].txid]);
+  const matched={...trade,state:"matched" as const,details:JSON.stringify({...terms,locks:[bond,...take],
+    offlinePairing:{...offlinePairing,operation:bond.txid},makerBondPaired:true,pairingConsent:grant.consent})};
+  assert.equal(canCloseMakerTimeout(matched,sellerMember.actor,d.fundingDeadline!*1000-1),false);
+  assert.equal(canCloseMakerTimeout(matched,sellerMember.actor,d.fundingDeadline!*1000),true);
+  const other={...candidate,details:JSON.stringify({...terms,locks:[{...locks[0],txid:"cd".repeat(32)}]})};
+  await assert.rejects(signPairedPenalty(sender,seller,sellerMember,other,take),/another deposit/);
+});
+
 test("an approved offline sale survives restore, can exit and spends with its HD owner while listed",async t=>{
   const f=await fixture();
   t.after(f.close);
@@ -138,13 +192,13 @@ test("an approved offline sale survives restore, can exit and spends with its HD
   assert.notEqual(owner,hex(await sender.identity.xOnlyPublicKey()));
   d.maker={...d.maker,payoutKey:owner,address:member.address};
   await signDirectFixture(market);
-  const asDraft=({trade,data}:typeof market,offlineSale?:{limitSats:string})=>({...trade,state:"draft" as const,taker:undefined,
-    details:JSON.stringify({...data,offlineSale,locks:[],taker:undefined,takerConsent:undefined,matchedAt:undefined,
+  const asDraft=({trade,data}:typeof market,offlinePairing?:{limitSats:string})=>({...trade,state:"draft" as const,taker:undefined,
+    details:JSON.stringify({...data,offlinePairing,locks:[],taker:undefined,takerConsent:undefined,matchedAt:undefined,
       matchProof:undefined,fundingDeadline:undefined,acceptedRate:undefined,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined})});
   const terms={limitSats:"110000"},draft=asDraft(market,terms),approved=details(draft);
-  assert.equal(automaticSaleLimit(draft,approved),terms.limitSats);
-  assert.equal(automaticSaleLimit(draft,{...approved,minimumFiat:"9000"}),undefined);
-  assert.equal(automaticSaleLimit({...draft,maker_role:"buyer"},approved),undefined);
+  assert.equal(automaticPairingLimit(draft,approved),terms.limitSats);
+  assert.equal(automaticPairingLimit(draft,{...approved,minimumFiat:"9000"}),undefined);
+  assert.equal(automaticPairingLimit({...draft,maker_role:"buyer"},approved),undefined);
   await assert.rejects(installSaleCoin(f.receiver,draft,member));
   await assert.rejects(installSaleCoin(sender,asDraft(market),member));
   const info=t.mock.method(sender,"getOperatorInfo");
@@ -158,13 +212,13 @@ test("an approved offline sale survives restore, can exit and spends with its HD
     {script:sale.pkScript,amount:110330n}],sender.serverUnrollScript);
   const request={signedArkTx:psbtString(await fundingKey.sign(arkTx)),checkpointTxs:checkpoints.map(psbtString)};
   const funding={member,snapshot:draft,standing:fixtureStanding(draft.id,member.actor),destination:await onchainAddress(sender.identity),
-    automaticSale:terms,...await fundingOwnership(sender,parseSubmit(request))};
+    offlinePairing:terms,...await fundingOwnership(sender,parseSubmit(request))};
   assert.equal(funding.contracts[script].params.program,undefined);
   const journal=new FinancialJournal(seller.accountID,seller.recovery);
   await journal.prepareFunding(request,funding);
   assert.equal(journal.operations.get(arkTx.id)!.saleUntil,undefined,"the sale output remains spendable");
-  assert.throws(()=>validateFunding(request,{...funding,automaticSale:undefined}),/Missing automatic sale/);
-  assert.throws(()=>validateFunding(request,{...funding,automaticSale:{limitSats:"110001"}}),/approved fixed sale/);
+  assert.throws(()=>validateFunding(request,{...funding,offlinePairing:undefined}),/Missing automatic sale/);
+  assert.throws(()=>validateFunding(request,{...funding,offlinePairing:{limitSats:"110001"}}),/approved fixed sale/);
   const wrong={...draft,details:JSON.stringify({...approved,latestMatchAt:d.latestMatchAt+1})};
   assert.throws(()=>validateFunding(request,{...funding,snapshot:wrong}));
   await manager.deleteContract(script);
@@ -194,7 +248,7 @@ test("an approved offline sale survives restore, can exit and spends with its HD
   assert.equal(tweaks.length,1);
   await t.test("manual pairing can spend the original special bond and sale",async()=>{
     const bond={...d.locks[0],txid:arkTx.id,script:hex(arkTx.getOutput(0).script!)};
-    const matched={...trade,state:"matched" as const,details:JSON.stringify({...d,offlineSale:terms,
+    const matched={...trade,state:"matched" as const,details:JSON.stringify({...d,offlinePairing:terms,
       locks:[bond,d.locks[1]],paymentReadyAt:undefined,deadline:undefined,timingProof:undefined})};
     const plan=settlementPlan(matched,{outcome:"pairing"}),maker=escrowSigner(seller,member);
     try{
@@ -221,7 +275,7 @@ test("an approved offline sale survives restore, can exit and spends with its HD
           ...await fundingOwnership(sender,parseSubmit(submit))};
         if(hex(change)===hex(input.pkScript)){
           validateFunding(submit,saved);
-          assert.throws(()=>validateFunding(submit,{...saved,automaticSale:terms}),/approved fixed sale/);
+          assert.throws(()=>validateFunding(submit,{...saved,offlinePairing:terms}),/approved fixed sale/);
         }
         else assert.throws(()=>validateFunding(submit,saved),/unbound output/);
       }

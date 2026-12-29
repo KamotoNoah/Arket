@@ -35,7 +35,7 @@ Once the trade matches, Owl has a deadline to secure the Bitcoin.
 
 If Owl [turned on automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically) when locking the deposit for this fixed-amount offer, the sale can fund even while Owl is offline. Check that funding completes in time. [Missing the deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you your deposit.
 
-**What if the buyer posted the offer?** The seller locks the deposit and the Bitcoin for sale together when accepting. The buyer needs to open Arket before the deadline and leave it unlocked until the wallet secures the deposit automatically.
+**What if the buyer posted the offer?** The seller locks the deposit and the Bitcoin for sale together when accepting. With [automatic pairing](../market/create-offer.md#can-i-pair-my-deposit-while-offline), the buyer’s deposit can move into escrow while they’re offline. The buyer still needs to unlock Arket before the funding deadline so the wallet can verify both contributions and sign the payout.
 
 ## Pay the seller
 

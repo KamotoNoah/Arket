@@ -391,11 +391,12 @@ test("trade.message distinguishes refusal and delivery from pending 20 seconds a
   assert.equal(notify,undefined);
 });
 
-async function listedOffer(t:TestContext,maker:"buyer"|"seller",economics?:TradeEconomics){
+async function listedOffer(t:TestContext,maker:"buyer"|"seller",economics?:TradeEconomics,autoPairBuyer=false){
   const f=await tradeCryptoFixture(maker,undefined,undefined,undefined,false);
   t.after(()=>f.close());
   const {trade,data}=f;
   trade.economics=economics;
+  if(autoPairBuyer)data.directFunding.autoPairBuyer=true;
   await signDirectFixture(f);
   delete trade.taker;
   for(const key of ["matchProof","taker","acceptedRate","takerConsent","fundingDeadline","matchedAt","paymentReadyAt","deadline","timingProof"] as const)
@@ -408,7 +409,7 @@ async function listedOffer(t:TestContext,maker:"buyer"|"seller",economics?:Trade
 }
 
 for(const maker of ["seller","buyer"] as const)test(`publication binds the exact funding mode and limit for a ${maker} maker`,async t=>{
-  const {trade,data}=await listedOffer(t,maker);
+  const {trade,data}=await listedOffer(t,maker,undefined,maker==="buyer");
   trade.state="draft";
   data.locks=[];
   delete data.publicUntil;
@@ -417,25 +418,31 @@ for(const maker of ["seller","buyer"] as const)test(`publication binds the exact
   const action=t.mock.method(wallet,"tradeAction",async (command:Parameters<typeof wallet.tradeAction>[0])=>({trade:command.trade}));
   const args={id:trade.id},automatic={...args,automatic:"true"};
   const manual=await market("offer.publish",args,state) as {review:object;bind:Record<string,string>};
-  assert.ok(!("autoSaleLimitSats" in manual.review));
+  assert.ok(!("autoPairLimitSats" in manual.review));
+  assert.ok(!("automaticPairing" in manual.review));
+  const {review,bind}=await market("offer.publish",automatic,state) as {
+    review:{lockSats:string;autoPairLimitSats?:string;automaticPairing?:boolean;authorization:string;next:string;inputs:{sats:string}[];outputs:{sats:string}[]};bind:Record<string,string>};
+  assert.equal(review.lockSats,"5000");
   if(maker==="buyer"){
-    await assert.rejects(market("offer.publish",automatic,state),/fixed-amount seller/);
+    assert.equal(review.automaticPairing,true);
+    assert.equal(review.autoPairLimitSats,undefined);
+    assert.deepEqual(review.inputs.map(i=>i.sats),["5000"]);
+    assert.deepEqual(review.outputs.map(o=>o.sats),["5000"]);
+    assert.match(review.authorization,/only your deposit.*offline/);
+    assert.match(review.next,/trade sync.*deadline/);
   }else{
-    const {review,bind}=await market("offer.publish",automatic,state) as {
-      review:{lockSats:string;autoSaleLimitSats:string;authorization:string;inputs:{sats:string}[];outputs:{sats:string}[]};bind:Record<string,string>};
-    assert.equal(review.lockSats,"5000");
-    assert.equal(review.autoSaleLimitSats,"110000");
+    assert.equal(review.autoPairLimitSats,"110000");
     assert.deepEqual(review.inputs.map(i=>i.sats),["115330"]);
     assert.deepEqual(review.outputs.map(o=>o.sats),["5000","110330"]);
     assert.match(review.authorization,/offline.*Release stays manual/);
-    await assert.rejects(market("offer.publish",{...automatic,...manual.bind,confirm:"true"},state),/changed/);
-    await assert.rejects(market("offer.publish",{...args,...bind,confirm:"true"},state),/changed/);
-    assert.equal(action.mock.callCount(),0);
-    await market("offer.publish",{...automatic,...bind,confirm:"true"},state);
-    assert.equal(action.mock.calls[0].arguments[0].autoSaleLimitSats,"110000");
   }
+  await assert.rejects(market("offer.publish",{...automatic,...manual.bind,confirm:"true"},state),/changed/);
+  await assert.rejects(market("offer.publish",{...args,...bind,confirm:"true"},state),/changed/);
+  assert.equal(action.mock.callCount(),0);
+  await market("offer.publish",{...automatic,...bind,confirm:"true"},state);
+  assert.equal(action.mock.calls[0].arguments[0].autoPairLimitSats,maker==="buyer"?"0":"110000");
   await market("offer.publish",{...args,...manual.bind,confirm:"true"},state);
-  assert.equal(action.mock.calls.at(-1)!.arguments[0].autoSaleLimitSats,undefined);
+  assert.equal(action.mock.calls.at(-1)!.arguments[0].autoPairLimitSats,undefined);
 });
 
 test("an automatic sale over its limit retains the manual funding action and keeps seller chat read-only",()=>{
@@ -444,9 +451,9 @@ test("an automatic sale over its limit retains the manual funding action and kee
   // Posted at 80,000 sats and taken at 100,000 sats after a price move.
   d.rate=labRate("USD",LAB_TIME-3600000,"125000");
   d.locks[0].value=4000;
-  trade.details=JSON.stringify({...d,offlineSale:{limitSats:"88000"}});
+  trade.details=JSON.stringify({...d,offlinePairing:{limitSats:"88000"}});
   const view=room({...trade,minimum_sats:"80000",maximum_sats:"80000",maker_bond_sats:"4000"},actor,LAB_TIME);
-  assert.equal(view.autoSaleLimitSats,"88000");
+  assert.equal(view.autoPairLimitSats,"88000");
   assert.match(view.next!,/exceeds your automatic limit.*trade lock/);
   assert.ok(view.actions.includes("trade.lock"));
   assert.ok(!view.actions.includes("trade.message"));

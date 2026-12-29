@@ -16,9 +16,9 @@ var ErrObservedPairing = errors.New("paired deposit already observed")
 
 // A competing sale spend restores manual funding. An observed timeout
 // of the original bond instead permits only the signed timeout refund.
-type OfflineSaleClosed struct{ TimeoutSpend string }
+type OfflinePairingClosed struct{ TimeoutSpend string }
 
-func (OfflineSaleClosed) Error() string { return "automatic sale inputs already spent" }
+func (OfflinePairingClosed) Error() string { return "automatic pairing inputs already spent" }
 
 func finalizedPairing(operation string) string { return "pairing-finalized:" + operation }
 
@@ -41,8 +41,8 @@ func (s *Store) ResumePairing(ctx context.Context, t wire.Trade, d market.TradeD
 			return err
 		}
 		seen, acknowledged, err := observe(finalized, retain)
-		if closed, ok := err.(OfflineSaleClosed); ok && monitor && !seen && !acknowledged && !finalized && d.OfflinePaired() {
-			return false, false, retireOfflineSale(ctx, conn, t, lock.Txid, closed.TimeoutSpend)
+		if closed, ok := err.(OfflinePairingClosed); ok && monitor && !seen && !acknowledged && !finalized && d.OfflinePaired() {
+			return false, false, retireOfflinePairing(ctx, conn, t, lock.Txid, closed.TimeoutSpend)
 		}
 		if err != nil || !seen || !monitor {
 			// A taker request commits through the ordinary signed command path.

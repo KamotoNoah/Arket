@@ -38,12 +38,12 @@ import {knownSigner} from "../deployment";
 import {escrowSigner,sameEscrowLocks} from "../trade/lifecycle";
 import {sha256} from "@noble/hashes/sha2.js";
 import {ownedLocator,type OwnedType} from "./sale-coin";
-import {offlineSaleContract} from "./offline-sale-contract";
+import {saleCoinContract} from "./offline-pairing-contract";
 
 export type FundingApproval = {
   member:TradeMember;snapshot:Trade;standing:StandingWindowEnvelope;retryTag?:string;
-  // The offline grant is bound to this publication's two exact outputs.
-  automaticSale?:{limitSats:string};
+  // The offline grant binds the deposit and, for a seller, the sale output.
+  offlinePairing?:{limitSats:string};
 };
 export type EscrowFunding = FundingApproval & {
   destination:string;
@@ -155,7 +155,7 @@ function checkFundingFields(funding:EscrowFunding){
   if(!validStandingEnvelope(funding.standing))throw new Error("Financial funding requires the signed standing authorization.");
   if(!funding.contracts||typeof funding.contracts!=="object"||Array.isArray(funding.contracts)||
     funding.subdust!==undefined&&(!funding.subdust||typeof funding.subdust!=="object"||Array.isArray(funding.subdust))||
-    Object.keys(funding).some(key=>!["destination","contracts","subdust","snapshot","member","standing","retryTag","automaticSale"].includes(key)))
+    Object.keys(funding).some(key=>!["destination","contracts","subdust","snapshot","member","standing","retryTag","offlinePairing"].includes(key)))
     throw new Error("Financial funding requires exact wallet contracts and change.");
 }
 
@@ -172,9 +172,9 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
     throw new TradeValidationError("Escrow funding output, trade or generation differs from the exact terms.");
   checkSaleOutput(funding,tx);
   const {contracts,subdust}=funding;
-  const sale=snapshot.state==="draft"&&details(snapshot).offlineSale;
+  const sale=snapshot.state==="draft"&&snapshot.maker_role==="seller"&&details(snapshot).offlinePairing;
   if(sale){
-    const value=tx.getOutput(1),expected=hex(offlineSaleContract(snapshot,member).pkScript);
+    const value=tx.getOutput(1),expected=hex(saleCoinContract(snapshot,member).pkScript);
     if(!value.script||hex(value.script)!==expected||contracts[expected]?.type!=="arkade"||
       contracts[expected].descriptor!==member.descriptor)
       throw new TradeValidationError("The automatic sale differs from the approved offer.");
@@ -479,7 +479,7 @@ function financialOperation(id: string, stages: Map<string, FinancialRecord>,ver
   }
   if (observed?.stage === "observed" && (!finalize || observed.arkTxid !== id))
     throw new Error("Financial observation has no exact finalization.");
-  const retired=stages.get("sale-retired"),saleUntil=submit.funding?.automaticSale?undefined:saleApprovalUntil(submit.funding);
+  const retired=stages.get("sale-retired"),saleUntil=submit.funding?.offlinePairing?undefined:saleApprovalUntil(submit.funding);
   if(retired&&(retired.stage!=="sale-retired"||retired.arkTxid!==id||!saleUntil))
     throw new TradeValidationError("Sale reserve retirement needs its exact publication.");
   return {

@@ -128,7 +128,7 @@ function content({op,value,args,query}:View,width:number):Row[]{
   }
   const body=actions?{next:details.next,...details}:value;
   const preset:Args=id?{id}:{};
-  if(choices.includes("offer.publish")&&!result.automaticFundingAvailable)preset.automatic="false";
+  if(choices.includes("offer.publish")&&!result.automaticFundingAvailable&&!result.automaticPairingAvailable)preset.automatic="false";
   return [...menu([...new Set(choices)],preset),...detailRows(body,width)];
 }
 

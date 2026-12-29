@@ -51,7 +51,7 @@ func (a *API) advanceAutomaticReturn(ctx context.Context, t wire.Trade, d market
 		return errors.New("automatic return differs from the cancelled match")
 	}
 	if c.MakerTimeout {
-		if c.Penalty == nil || d.PairingConsent != nil || c.Consent.Signature != leg.Consent.Signature ||
+		if c.Penalty == nil || c.Consent.Signature != leg.Consent.Signature ||
 			!market.CanCloseMakerTimeout(matched, original, *t.Taker, time.Now().Unix()) {
 			return errors.New("automatic return differs from the expired match")
 		}

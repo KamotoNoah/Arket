@@ -42,7 +42,7 @@ test("only a publication can opt in to automatic funding, without supplying its 
   assert.deepEqual({...args},{id:"draft",automatic:"true"});
   assert.equal(parse(["offer","publish","draft"]).args.automatic,undefined);
   invalid(()=>validate("offer.publish",{...args,automatic:"yes"}),/true or false/);
-  invalid(()=>validate("offer.publish",{...args,autoSaleLimitSats:"42"}),/Unexpected argument/);
+  invalid(()=>validate("offer.publish",{...args,autoPairLimitSats:"42"}),/Unexpected argument/);
   invalid(()=>validate("trade.lock",args),/Unexpected argument/);
   invalid(()=>validate("offer.publish",{id:"draft",instructions:"private"}),/Unexpected argument/);
 });

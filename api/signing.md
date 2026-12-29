@@ -401,33 +401,42 @@ checks the full return to the maker. A recoverable swept bond instead needs
 A buyer-maker’s signed `directFunding.autoPairBuyer` authorizes the same-value
 deposit move after unlock and verification of the winning take.
 
-### Automatic seller funding
+### Automatic maker pairing
 
-For a fixed sale the maker can add `offlineSale: {limitSats}` to the
+A buyer can separately opt into pairing while offline. The signed
+`funding` and `publish` commands include `offlinePairing: {limitSats: "0"}`.
+This authorizes one input and one escrow output of the same value, even
+for a partial fill. No sale input, fee or change is allowed. The listing
+includes the scoped signature in `buyerPermit` so an accepting seller
+can reconstruct the future deposit outpoint before signing the timeout.
+The buyer must still verify the locks and approve the payout before
+payment opens.
+
+For a fixed sale the maker can add `offlinePairing: {limitSats}` to the
 signed `funding` reservation and repeat it on `publish`. The limit is
 the smaller of the market maximum and 110% of the quoted sats, rounded
 down. Output 0 is the deposit. Output 1 holds the limit plus 330 sats
 to ensure spendable change. The owner can spend or exit output 1.
 
 Only `funding` carries the private `offlineGrant`. It contains the
-unsigned publication bytes, an owner-signed pending lookup on both
-ordinary leaves and a signed maker `pair_bond` consent at the draft
+unsigned publication bytes, an owner-signed pending lookup on the
+ordinary input leaves and a signed maker `pair_bond` consent at the draft
 revision. Its exact payload fields in order are `generation`, `locks`
 (the publication deposit), `limitSats` and `permit`. The permit is the
-owner's Schnorr signature over SHA256 of the scope digest and the two
+owner's Schnorr signature over SHA256 of the scope digest and the one or two
 fill checkpoint txids in wire order. The scope is SHA256 of the UTF-8
-pipe-separated sequence `arket.offline-sale.v1`, network, coordinator,
+pipe-separated sequence `arket.offline-pairing.v1`, network, coordinator,
 trade ID, generation, draft signature, latest match time plus the
 funding window, and limit. Decimal fields use their canonical strings.
 
-The winning match consumes the permission once. Arket checks the buyer
-deposit, rate, amount, unspent inputs and deadlines. The Ark operator
-checks the [spending program](../contracts/OfflineSale.ark). Both inputs
-require the arbiter and the tweaked operator. Together these signers
+The winning match consumes the permission once. Arket checks the taker
+contribution, rate, amount, unspent inputs and deadlines. The Ark operator
+checks the [spending program](../contracts/OfflinePairing.ark). Each input
+requires the arbiter and the tweaked operator. Together these signers
 could bypass the program. The transfer places only the deposit plus
 agreed price into the original two-of-three escrow, with all change
 to the signed maker address. Wallets reconstruct the operation in
-`offlineSale.operation` from that approval and the winning buyer key.
+`offlinePairing.operation` from that approval and the winning taker key.
 An ineligible match leaves the maker to fund manually. No approval
 covers fiat confirmation, release or dispute.
 
@@ -536,14 +545,28 @@ using that ID and the listing revision plus one. The payload fields in order
 are `makerTimeout` (true), `generation`, `previousState` ("matched"), `locks`
 (original maker then taker, each in role, txid, vout, value, script order),
 and the exact take `payout` (signedArkTx, checkpointTxs, pendingProof).
-Only an offer with `offlineSale` may include a second `conflictSignature` in
+Only an offer with `offlinePairing` may include a second `conflictSignature` in
 `timeoutReturn`. It covers the identical command at listing revision plus two.
 Both timeout signatures must verify before the coordinator can start
-automatic seller funding. Otherwise funding stays manual. The extra revision
+automatic pairing. Otherwise the maker wallet handles pairing. The extra revision
 is eligible after a proven spend of the sale output with both deposits intact,
 or after independently observing the exact maker timeout spend.
 
-After the funding deadline an automatic sale may recover an existing
+For a delegated buyer deposit the seller also signs `pairedSignature` at
+listing revision plus two with the **paired** maker lock in place of the
+publication lock. The match carries `pairedPenalty`, a separate seller-signed
+submission spending only that paired deposit to the exact agreed penalty
+outputs. Arket verifies the return and penalty before delegating. A missing
+or invalid optional seller approval leaves the ordinary funded match intact.
+
+At the cutoff, the coordinator rechecks the match under the trade lock.
+Once payment opens, this timeout is ineligible. Until then, only early
+cancellation can close the trade without payment. The paired penalty uses
+the seller and arbitrator escrow branch. **Arket enforces this deadline.**
+That branch has no Bitcoin timelock. The seller's pre-signature fixes the
+destinations and amounts but cannot force Arket to wait.
+
+After the funding deadline an automatic pairing may recover an existing
 registration but cannot start a new one. If no registration is found, the
 coordinator waits for the original publication timelock. It can then use
 the same signed penalty and destinations as an ordinary missed deadline,
@@ -552,7 +575,7 @@ same maker bond. A failed lookup, an empty response or a finalization reply
 alone cannot resolve this race. An observed pairing wins normally. An
 observed penalty displaces the pairing and permits the signed taker return.
 The signed match already retains the return transaction. The coordinator
-reconstructs and verifies both commands, requires the unpaired match at
+reconstructs and verifies both commands, requires the exact eligible match at
 the signed cutoff and rechecks it under the trade lock. A committed automatic
 return belongs to the coordinator until independently observed. An older
 take without this approval or a swept contribution requires the wallet.

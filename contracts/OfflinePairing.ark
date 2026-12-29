@@ -1,0 +1,96 @@
+pragma arkade ^0.3.0;
+
+// The owner's normal spend or exit consumes this permission. The operator
+// checks verifyFill before co-signing the extra leaf on each publication input.
+contract OfflinePairing(
+    pubkey maker, pubkey owner, pubkey arbiter, pubkey provider, bytes32 scope,
+    int cutoff, int bond, int maximum, int balance, ScriptPubKey change, int delay
+) {
+    function spend(signature s, signature op) tapscript {
+        require(checkMultisig([owner, operator], [s, op]));
+    }
+
+    function exit(signature s) tapscript {
+        require(older(operatorExitDelay));
+        require(checkSig(s, owner));
+    }
+
+    private function branch(bytes32 left, bytes32 right) bytes32 {
+        return merkleRoot("", "TapBranch", right, left);
+    }
+
+    private function online(pubkey first, pubkey second) bytes32 {
+        let leaf = 0xc06620 + first + 0xad20 + second + 0xad20 + provider + 0xac;
+        return merkleRoot("TapLeaf", "TapBranch", "", leaf);
+    }
+
+    private function delayed(bytes prefix, pubkey first, pubkey second) bytes32 {
+        let leaf = prefix + first + 0xad20 + second + 0xac;
+        return merkleRoot("TapLeaf", "TapBranch", "", leaf);
+    }
+
+    // The taker is unknown at publication. Rebuild Escrow.ark in the same
+    // six-leaf order as the SDK. A CSV delay uses its minimal BIP68 push.
+    private function destination(pubkey peer, bytes point) bytes {
+        pubkey buy = peer;
+        pubkey sell = maker;
+        if (maximum == 0) {
+            buy = maker;
+            sell = peer;
+        }
+        require((delay > 0 && delay <= 65535) || (delay > 4194304 && delay <= 4259839));
+        let encoded = bytes(delay);
+        bytes push = bytes(size(encoded)) + encoded;
+        if (delay <= 16) {
+            push = bytes(80 + delay);
+        }
+        let prefix = 0xc0 + bytes(70 + size(push)) + push + 0xb27520;
+        let rulings = branch(online(sell, arbiter), online(buy, arbiter));
+        let middle = branch(online(buy, sell), delayed(prefix, sell, arbiter));
+        let exits = branch(delayed(prefix, buy, arbiter), delayed(prefix, buy, sell));
+        let root = branch(exits, branch(rulings, middle));
+        let nums = 0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
+        let adjustment = merkleRoot("TapTweak", "TapBranch", "", nums + root);
+        require(size(point) == 33);
+        require(tweakVerify(nums, adjustment, point));
+        return substr(point, 1, 32);
+    }
+
+    private function verifyFill(pubkey peer, int price, signature permit, bytes point) {
+        require(!checkTime(cutoff));
+        require(peer != maker && peer != owner && peer != arbiter && peer != provider);
+        require(tweakVerify(bytes32(peer), 0x0000000000000000000000000000000000000000000000000000000000000000, 0x02 + peer));
+        require(tx.version == 3 && tx.inputs[0].value == bond);
+        let deposit = tx.inputs[0].outpoint;
+        require(deposit.vout == 0);
+        int packetIndex = 1;
+        bytes approval = scope + deposit.txid;
+        // The buyer pairs one exact deposit. No additional input, fee or change.
+        if (maximum == 0) {
+            require(price == 0 && balance == 0 && tx.inputs.length == 1 && tx.outputs.length == 3);
+        } else {
+            require(price >= 990 && price <= maximum && balance == maximum + 330);
+            require(tx.inputs.length == 2 && tx.outputs.length == 4 && tx.inputs[1].value == balance);
+            require(tx.inputs[0].arkadeScriptHash == tx.inputs[1].arkadeScriptHash);
+            require(tx.inputs[0].arkadeWitnessHash == tx.inputs[1].arkadeWitnessHash);
+            let funds = tx.inputs[1].outpoint;
+            require(funds.vout == 0);
+            approval = approval + funds.txid;
+            require(tx.outputs[1].script == change && tx.outputs[1].value == balance - price);
+            packetIndex = 2;
+        }
+        require(checkSigFromStack(permit, owner, sha256(approval)));
+
+        let escrow = tx.outputs[0].script;
+        require(escrow.version == 1 && escrow.program == destination(peer, point));
+        require(tx.outputs[0].value == bond + price);
+        let packet = tx.outputs[packetIndex].script;
+        let anchor = tx.outputs[packetIndex + 1].script;
+        require(tx.outputs[packetIndex].value == 0 && packet.version == -1);
+        require(tx.outputs[packetIndex + 1].value == 0 && anchor.version == 1 && anchor.program == 0x4e73);
+    }
+
+    function fill(signature a, signature op) tapscript {
+        require(checkMultisig([arbiter, tweak(operator, verifyFill)], [a, op]));
+    }
+}

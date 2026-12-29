@@ -87,13 +87,21 @@ func ProposeContribution(t wire.Trade, d TradeDetails, c wire.TradeCommand, p Tr
 	if len(p.Locks) != 1 || p.Locks[0].Role != "maker_bond" {
 		return refuse("publication requires only the maker deposit.")
 	}
-	if c.Action == "funding" && p.OfflineSale != nil {
-		if d.OfflineSale != nil || p.OfflineGrant == nil || p.OfflineSale.Operation != "" || d.Rollover != nil {
-			return refuse("automatic funding needs a fresh sale.")
+	if c.Action == "funding" && p.OfflinePairing != nil {
+		if d.OfflinePairing != nil || p.OfflineGrant == nil || p.OfflinePairing.Operation != "" || d.Rollover != nil {
+			return refuse("automatic pairing needs a fresh offer.")
 		}
-		d.OfflineSale = p.OfflineSale
-	} else if p.OfflineGrant != nil || (p.OfflineSale == nil) != (d.OfflineSale == nil) ||
-		p.OfflineSale != nil && (*p.OfflineSale != *d.OfflineSale || len(d.Funding) != 1) {
+		d.OfflinePairing = p.OfflinePairing
+		if t.MakerRole == "buyer" {
+			// The taker needs only this scoped permit to reconstruct the
+			// future deposit outpoint and sign its timeout before matching.
+			d.BuyerPermit = BuyerPermit(p)
+			if d.BuyerPermit == "" {
+				return refuse("missing automatic deposit approval.")
+			}
+		}
+	} else if p.OfflineGrant != nil || (p.OfflinePairing == nil) != (d.OfflinePairing == nil) ||
+		p.OfflinePairing != nil && (*p.OfflinePairing != *d.OfflinePairing || len(d.Funding) != 1) {
 		return refuse("automatic funding differs from the saved deposit.")
 	}
 	l := p.Locks[0]
@@ -305,6 +313,19 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 		}
 	}
 
+	// At the deadline the seller's signed timeout wins over a late approval,
+	// including one verified just before waiting for the trade lock.
+	if current.State == "matched" && currentDetails.pairedBuyer(current) && !chat {
+		if lockedAt >= currentDetails.FundingDeadline {
+			p, err := DecodeTradePayload(c.Payload)
+			if c.Action != "cancel_early" || err != nil || !p.MakerTimeout {
+				return wire.Failure{Code: "funding_expired", Message: "The buyer approval window ended. Check the deposit return."}
+			}
+		} else if c.Action == "cancel" {
+			// Propose/retract would invalidate the signed timeout revision.
+			return wire.Failure{Code: "trade_state", Message: "Use early cancellation before payment opens."}
+		}
+	}
 	if c.Action == "dispute" && !DisputeWindowOpen(currentDetails, lockedAt) {
 		return wire.Failure{Code: "dispute_too_early", Message: "A dispute can open after the maker funding window ends."}
 	} else if (c.Action == "funding" || c.Action == "publish") && DraftInactive(current, currentDetails, lockedAt) {

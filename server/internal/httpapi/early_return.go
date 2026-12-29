@@ -85,7 +85,7 @@ func (a *API) startAutomaticReturn(ctx context.Context, t wire.Trade, d market.T
 	// A newly delegated claim needs a live execution path. A retired
 	// contract or swept output can still use the wallet's reviewed return.
 	if a.TradeAuthority == nil || a.Ark == nil || a.Offchain == nil || d.Arbiter != a.TradeAuthority.PublicKey ||
-		d.Operator != operator || d.EscrowSigner() != operator || d.Bitcoin != nil || d.Dispute != nil || d.PairingConsent != nil {
+		d.Operator != operator || d.EscrowSigner() != operator || d.Bitcoin != nil || d.Dispute != nil {
 		return nil
 	}
 	signed, ok := market.AutomaticTimeout(t, d, time.Now().Unix())

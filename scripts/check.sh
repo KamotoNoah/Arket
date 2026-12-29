@@ -13,7 +13,7 @@ if [[ ${1:-} != --ci-go ]]; then
   node scripts/run-tests.mjs scripts/run-tests.test.mjs scripts/qualify.test.mjs scripts/native-*.test.mjs
   node scripts/check-chain-profiles.mjs
   npm run generate
-  # Run the seller's program in the operator VM without shipping that VM.
+  # Run the pairing program in the operator VM without shipping that VM.
   (cd contracts/test && go test -mod=readonly -count=1 .)
   build_boarding_fixture
   npm test

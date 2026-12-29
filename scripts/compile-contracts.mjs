@@ -200,9 +200,9 @@ export const releasePolicy = {
 } as const;
 `;
 
-// Only the opt-in sale adds a programmable leaf. The compiler groups
+// Only opt-in pairing adds a programmable leaf. The compiler groups
 // covenants first. Keep the ordinary spend and exit at their SDK indexes.
-const offline = arkade.programFromArtifact(await compilePolicy("OfflineSale"), { singleOperatorKey: true });
+const offline = arkade.programFromArtifact(await compilePolicy("OfflinePairing"), { singleOperatorKey: true });
 const { spend, exit, fill } = offline.functions;
 assert.deepEqual(Object.keys(offline.functions).sort(), ["exit", "fill", "spend"]);
 assert.deepEqual(fill.tapscript.signers, ["$arbiter", { tweak: "$operatorKey", fn: "verifyFill" }]);
@@ -225,12 +225,12 @@ for (const token of fill.arkadeScript.asm) {
 }
 encodeRun();
 go += `
-var offlineSaleTemplate = []string{
+var offlinePairingTemplate = []string{
 ${chunks.map(part => "\t" + JSON.stringify(part) + ",").join("\n")}
 }
 `;
 for (const [path, source] of [
-  ["web/src/wallet/offline-sale.gen.ts", `${header}\nexport const offlineSale = ${program} as const;\n`],
+  ["web/src/wallet/offline-pairing.gen.ts", `${header}\nexport const offlinePairing = ${program} as const;\n`],
   ["web/src/wallet/contracts.gen.ts", ts],
   ["server/internal/market/contracts.gen.go", go],
 ]) {

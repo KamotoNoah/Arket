@@ -31,6 +31,23 @@ function project(scene:SceneID,{maker="seller",viewer="seller",feedback,terms:ch
 const lock={action:"lock",phase:"matched"} as const;
 const securing={stage:tradeProgressText.secure,intent:"secure",pending:true} as const;
 
+test("an offline buyer's paired deposit keeps the seller read-only and recoverable until payout approval",()=>{
+  const terms={offlinePairing:{limitSats:"0",operation:"ab".repeat(32)},buyerPermit:"ab".repeat(64)};
+  const setup={maker:"buyer",viewer:"seller",terms} as const;
+  const waiting=project("seller-funded",setup).guide;
+  assert.equal(waiting.next,"securing");
+  assert.equal(waiting.chat,"locked");
+  assert.equal(waiting.dispute,undefined);
+  const {trade}=labFixture({scene:"seller-funded",maker:"buyer",viewer:"seller"});
+  const now=details(trade).fundingDeadline!*1000;
+  const expired=project("seller-funded",{...setup,now}).guide;
+  assert.equal(expired.next,"recover");
+  assert.equal(expired.closure,true);
+  assert.equal(expired.dispute,undefined);
+  assert.equal(expired.cancelEarly,false);
+  assert.equal(project("seller-funded",{...setup,viewer:"buyer",now}).guide.next,"funding-ended");
+});
+
 test("publication progress follows the reservation, checked submission and observed deposit, then yields to the listing",()=>{
   const command={action:"publish",phase:"draft"} as const;
   assert.equal(project("draft").stage,0);

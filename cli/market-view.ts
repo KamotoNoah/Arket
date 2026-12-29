@@ -8,7 +8,7 @@ import type {AvailabilityState} from "../web/src/trade/offer-actions";
 import {tradeGuidance} from "../web/src/trade/trade-guidance";
 import {paymentConflict} from "../web/src/trade/lifecycle";
 import {allowed,type OfferTimingPolicy} from "../web/src/trade/offer-limits";
-import {allocateContributions,automaticSaleLimit} from "../web/src/trade/terms";
+import {allocateContributions,automaticPairingLimit} from "../web/src/trade/terms";
 import {fundingReviewState,tradeSigningDiagram,type TradeReview} from "../web/src/trade/signing";
 
 export function policyView(policy:OfferTimingPolicy,currency?:string){
@@ -77,8 +77,8 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
   switch(guide.next){
     case "lock":
       actions.push("trade.lock");
-      next=d.offlineSale
-        ?(BigInt(t.principal_sats)>BigInt(d.offlineSale.limitSats)?"The amount exceeds your automatic limit. ":"")+
+      next=d.offlinePairing
+        ?(BigInt(t.principal_sats)>BigInt(d.offlinePairing.limitSats)?"The amount exceeds your automatic limit. ":"")+
           "The sale is still unfunded. Review trade lock before the funding deadline."
         :"Fund the sale before the maker deadline. Then run trade sync to check escrow.";
       break;
@@ -166,16 +166,19 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
 
 export function room(t:Trade,actor="",now=Date.now(),availability?:AvailabilityState,conflicts?:Record<string,string>) {
   const d=details(t),award=d.allocation&&allocateContributions(t,d.allocation);
-  const automatic=actor===t.maker?d.offlineSale:undefined;
+  const automatic=actor===t.maker?d.offlinePairing:undefined;
   return {...summary(t,actor,d),...guidance(t,d,actor,now,availability,conflicts),description:d.contractDescription,
     paymentOptions:d.paymentOptions.map(({method,seconds,chatSeconds})=>({method,seconds,chatSeconds})),
     swiftRoute:d.swift?.route,fundingWindow:d.directFunding.fundingWindow,
-    automaticFundingAvailable:actor===t.maker&&!!automaticSaleLimit(t,d)||undefined,
-    autoSaleLimitSats:automatic?.limitSats??d.directFunding.autoPairSellerMaxSats,
-    automaticFunding:automatic&&(
+    automaticPairingAvailable:t.maker_role==="buyer"&&actor===t.maker&&!!automaticPairingLimit(t,d)||undefined,
+    automaticFundingAvailable:t.maker_role==="seller"&&actor===t.maker&&!!automaticPairingLimit(t,d)||undefined,
+    autoPairLimitSats:t.maker_role==="seller"?automatic?.limitSats??d.directFunding.autoPairSellerMaxSats:undefined,
+    automaticPairing:t.maker_role==="buyer"&&automatic?(
+      d.makerBondPaired?"paired":automatic.operation?"pairing":t.state==="listed"?"enabled":t.state==="paused"?"paused":"inactive"):undefined,
+    automaticFunding:t.maker_role==="seller"&&automatic?(
       automatic.operation?(d.makerBondPaired?"funded":"securing"):
       d.makerBondPaired?"funded manually":t.state==="listed"?"enabled":t.state==="paused"?"paused":
-      t.state==="matched"?"not funded":"inactive"),
+      t.state==="matched"?"not funded":"inactive"):undefined,
     duration:d.publicDuration,draftExpiresAt:d.draftExpiresAt,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,
     deadline:d.deadline,escrowExpiresAt:d.escrowExpiresAt,statementDeadline:d.statementDeadline,
     statementSubmitted:d.dispute?!!d.evidence?.[actor]:undefined,
@@ -183,11 +186,10 @@ export function room(t:Trade,actor="",now=Date.now(),availability?:AvailabilityS
   };
 }
 
-export function signing(review:TradeReview,autoSaleLimitSats?:string){
+export function signing(review:TradeReview,autoPairLimitSats?:string){
   if(review.paymentReport)return review.paymentReport;
-  const plan=tradeSigningDiagram(review);
+  const plan=tradeSigningDiagram(review,autoPairLimitSats);
   const early=review.earlyReturn;
-  const spendable=autoSaleLimitSats?BigInt(autoSaleLimitSats)+330n:undefined;
   return {
     effect:plan?.effect,note:plan?.note,authorization:plan?.signers.find(s=>s.when==="now")?.signs,
     depositTerms:review.depositTerms,
@@ -196,10 +198,12 @@ export function signing(review:TradeReview,autoSaleLimitSats?:string){
     compensationSats:early?.kind==="closure"?String(early.compensation):undefined,
     compensationUnlockAt:early?.kind==="closure"?early.unlockAt:undefined,
     returnSats:early?.ownReturn.toString(),
-    inputs:plan?.inputs.map(({label,amount})=>({label,sats:spendable?String(review.amount+spendable):amount})),
-    outputs:plan?.outputs.map(({label,amount,detail})=>({label,sats:amount,detail})).concat(
-      spendable?[{label:"Spendable in your wallet",sats:String(spendable),detail:"Spending this output disables automatic funding."}]:[]),
-    ...(spendable&&{autoSaleLimitSats,
+    inputs:plan?.inputs.map(({label,amount})=>({label,sats:amount})),
+    outputs:plan?.outputs.map(({label,amount,detail})=>({label,sats:amount,detail})),
+    ...(autoPairLimitSats==="0"?{automaticPairing:true,
+      authorization:"Arket and the Ark provider can move only your deposit into escrow on match, even offline.",
+      next:"Run trade sync before the funding deadline to verify escrow and approve the payout. Missing the deadline costs a deposit penalty."}:
+    autoPairLimitSats&&{autoPairLimitSats,
       authorization:"Lock the deposit and let Arket and the Ark provider fund this sale on match, even offline, up to the limit. Release stays manual.",
       fallback:"If the amount exceeds the limit or you spend these funds, use trade lock before the funding deadline. The usual deadline penalty also applies during outages."}),
   };

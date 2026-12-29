@@ -459,7 +459,7 @@ export interface components {
             /** @description Time of the latest committed trade transition */
             event_at?: string;
             event_seq?: components["schemas"]["Decimal"];
-            /** @description Exact JSON trade terms and applicable signed proofs, including prior ruling authority after renewal. Optional offlineSale uses OfflineSale. Excludes the private OfflineGrant, plaintext chat and wallet backups. */
+            /** @description Exact JSON trade terms and applicable signed proofs, including prior ruling authority after renewal. Optional offlinePairing uses OfflinePairing. For a buyer, buyerPermit carries the scoped signature for that deposit. Excludes the private OfflineGrant, plaintext chat and wallet backups. */
             details?: string;
             listing_display?: components["schemas"]["ListingDisplay"];
             recipient_recovery?: components["schemas"]["RecipientRecovery"];
@@ -478,7 +478,7 @@ export interface components {
             expected_revision: components["schemas"]["Decimal"];
             /** @enum {string} */
             action: "draft" | "discard" | "publish" | "pause" | "resume" | "match" | "pair_bond" | "funding" | "payout" | "replace_payout" | "paid" | "release" | "withdraw" | "cancel_early" | "return_cancelled" | "cancel" | "decline" | "retract" | "refund" | "prepared" | "complete" | "chat" | "dispute" | "renew_escrow" | "evidence" | "accept_ruling" | "bitcoin" | "handoff_bitcoin" | "review" | "ruling" | "standing" | "admin";
-            /** @description Exact signed JSON bytes. The funding and publish actions may include offlineSale. Only the original funding reservation carries offlineGrant. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments. */
+            /** @description Exact signed JSON bytes. The funding and publish actions may include offlinePairing. Only the original funding reservation carries offlineGrant. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments. */
             payload: string;
             network: components["schemas"]["DeploymentNetwork"];
             coordinator: string;
@@ -489,15 +489,15 @@ export interface components {
             recovery?: components["schemas"]["CoordinatorRecovery"];
             take_observation?: components["schemas"]["TakeObservation"];
         };
-        /** @description Optional fixed seller offer. The amount remains spendable before matching. The coordinator adds operation only when the approved sale is used. */
-        OfflineSale: {
+        /** @description Optional offline maker approval. A buyer authorizes only the unchanged deposit (limitSats "0"). A fixed sale has a positive spendable limit. The coordinator adds operation only when the grant is exercised. */
+        OfflinePairing: {
             limitSats: components["schemas"]["Decimal"];
             operation?: string;
         };
         /** @description Private part of the funding reservation. Never included in public offers. */
         OfflineGrant: {
             consent: components["schemas"]["SignedTradeCommand"];
-            /** @description Signed lookup proof for the two original outputs. */
+            /** @description Signed lookup proof for the exact publication inputs. */
             pendingProof: string;
             /**
              * Format: byte
@@ -505,17 +505,20 @@ export interface components {
              */
             publication: string;
         };
-        /** @description Optional signed fields in match. All refer to the exact taker return already included in the command. */
+        /** @description Optional signed fields in match. The taker return and paired buyer penalty are separate spends. */
         TakeReturnPermissions: {
             returnIfOutbid?: boolean;
             returnIfCancelled?: boolean;
             timeoutReturn?: components["schemas"]["TimeoutReturnApproval"];
+            pairedPenalty?: components["schemas"]["TakeReturnPayout"];
         };
         TimeoutReturnApproval: {
             id: string;
             signature: string;
-            /** @description Same taker timeout at listing revision plus two, only after a verified automatic sale input conflict. */
+            /** @description Original taker timeout at listing revision plus two, only after a verified conflicting spend. */
             conflictSignature?: string;
+            /** @description Seller's timeout at listing revision plus two for the exact paired buyer deposit. */
+            pairedSignature?: string;
         };
         /** @description Signed terms required on every new draft and funded take. */
         DirectFundingTerms: {

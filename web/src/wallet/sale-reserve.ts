@@ -2,16 +2,16 @@ import {ArkAddress,canSpendOffchain,type Wallet} from "@arkade-os/sdk";
 import {TradeValidationError,hex,type Trade} from "../protocol";
 import {makerBondMaturity} from "../trade/lifecycle";
 import {details,type SettlementPlan,type TradeDetails,type TradeMember} from "../trade/model";
-import {automaticSaleLimit} from "../trade/terms";
+import {automaticPairingLimit} from "../trade/terms";
 import type {EscrowFunding,FinancialJournal,FinancialOperation,SubmitRecord} from "./financial";
 import {financialPSBT,parseSubmit} from "./psbt";
 
 // Keep the signed publication available across unlock until its last possible
 // match. Only earlier offers with an explicit output 1 reserve hold any sats.
 export function saleApprovalUntil(funding?:EscrowFunding){
-  if(funding?.snapshot.state!=="draft")return;
+  if(funding?.snapshot.state!=="draft"||funding.snapshot.maker_role!=="seller")return;
   const d=details(funding.snapshot);
-  if(!d.directFunding.autoPairSellerMaxSats&&!funding.automaticSale)return;
+  if(!d.directFunding.autoPairSellerMaxSats&&!funding.offlinePairing)return;
   const maturity=makerBondMaturity(d);
   if(!maturity)throw new TradeValidationError("The sale has no valid signed deadline.");
   return maturity;
@@ -60,19 +60,21 @@ export async function retireSale(journal:FinancialJournal,d:TradeDetails,current
 
 export function checkSaleOutput(funding:EscrowFunding,tx:ReturnType<typeof financialPSBT>){
   const d=details(funding.snapshot);
-  if(funding.automaticSale!==undefined){
-    const approval=funding.automaticSale;
-    if(!approval||!d.offlineSale||Object.keys(approval).length!==1||typeof approval.limitSats!=="string"||
+  if(funding.offlinePairing!==undefined){
+    const approval=funding.offlinePairing;
+    if(!approval||!d.offlinePairing||Object.keys(approval).length!==1||typeof approval.limitSats!=="string"||
       funding.member.actor!==funding.snapshot.maker||
-      funding.member.address!==d.maker.address||approval.limitSats!==automaticSaleLimit(funding.snapshot,d))
-      throw new TradeValidationError("Automatic funding differs from the approved fixed sale.");
-    if(d.offlineSale.operation!==undefined||approval.limitSats!==d.offlineSale.limitSats||
-       tx.getOutput(1)?.amount!==BigInt(approval.limitSats)+330n)
-      throw new TradeValidationError("The sale output differs from the approved limit.");
+      funding.member.address!==d.maker.address||approval.limitSats!==automaticPairingLimit(funding.snapshot,d))
+      throw new TradeValidationError(funding.snapshot.maker_role==="seller"?
+        "Automatic funding differs from the approved fixed sale.":"Automatic funding differs from the approved buyer deposit.");
+    if(d.offlinePairing.operation!==undefined||approval.limitSats!==d.offlinePairing.limitSats||
+       funding.snapshot.maker_role==="seller"&&tx.getOutput(1)?.amount!==BigInt(approval.limitSats)+330n)
+      throw new TradeValidationError("The funding output differs from the approved limit.");
     return;
   }
   if(funding.snapshot.state!=="draft")return;
-  if(d.offlineSale)throw new TradeValidationError("Missing automatic sale approval.");
+  if(d.offlinePairing)throw new TradeValidationError(funding.snapshot.maker_role==="seller"?
+    "Missing automatic sale approval.":"Missing buyer deposit approval.");
   const cap=d.directFunding?.autoPairSellerMaxSats;
   if(!cap)return;
   const output=tx.getOutput(1);
@@ -87,7 +89,7 @@ export function checkSaleOutput(funding:EscrowFunding,tx:ReturnType<typeof finan
 export function salePublication(plan:SettlementPlan,member:TradeMember,operation?:FinancialOperation){
   const {trade,details:d}=plan,cap=d.directFunding?.autoPairSellerMaxSats;
   const bond=d.locks.find(l=>l.role==="maker_bond");
-  if(!cap||d.offlineSale||trade.id!==member.id||trade.maker_role!=="seller"||trade.maker!==member.actor||trade.state!=="matched"||
+  if(!cap||d.offlinePairing||trade.id!==member.id||trade.maker_role!=="seller"||trade.maker!==member.actor||trade.state!=="matched"||
     d.generation!==member.generation||d.makerBondPaired||!d.taker||!bond||bond.vout!==0||
     !d.fundingDeadline||Date.now()>=d.fundingDeadline*1000||operation?.status!=="observed"||operation.id!==bond.txid||
     !operation.saleUntil||operation.saleUntil<d.fundingDeadline)return;

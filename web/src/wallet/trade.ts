@@ -36,6 +36,8 @@ import {
   rulingSigner,
   rulingUsesBitcoin,
   settlementPlan,
+  pairedDeposit,
+  pairedPenaltyTemplate,
   takeReturnTemplate,
   validateDisputeRefresh,
   validatePayoutBundle,
@@ -271,11 +273,27 @@ async function buyerApprovalCandidate(wallet:Wallet,keys:WalletKeys,member:Trade
 }
 
 export async function signTakeReturn(wallet:Wallet,keys:WalletKeys,member:TradeMember,candidate:Trade,locks:LockedOutput[]):Promise<Payout>{
+  return signTakeTemplate(keys,member,candidate,takeReturnTemplate(wallet,candidate,member.actor,locks));
+}
+
+// The seller's timeout signature covers only the prospective buyer deposit.
+// The seller's own return spends a different output.
+export async function signPairedPenalty(wallet:Wallet,keys:WalletKeys,member:TradeMember,candidate:Trade,locks:LockedOutput[]){
+  const d=details(candidate);
+  if(candidate.state!=="listed"||candidate.maker_role!=="buyer"||candidate.taker!==member.actor||
+    !d.buyerPermit||d.offlinePairing?.operation||d.makerBondPaired||d.locks.length!==1)
+    throw new TradeValidationError("The buyer’s deposit approval is missing.");
+  const bond=pairedDeposit(wallet,candidate,d,d.locks[0],d.buyerPermit);
+  if(bond.script!==locks[0]?.script)throw new TradeValidationError("The paired deposit differs from the approved escrow.");
+  const {template}=pairedPenaltyTemplate(wallet,candidate,d,bond);
+  return {bond,penalty:await signTakeTemplate(keys,member,candidate,template)};
+}
+
+async function signTakeTemplate(keys:WalletKeys,member:TradeMember,candidate:Trade,payout:ReturnType<typeof takeReturnTemplate>):Promise<Payout>{
   const terms=details(candidate);
   if(member.id!==candidate.id||member.generation!==terms.generation||member.actor!==terms.taker?.actor||
     member.actor!==tradeActor(keys,candidate.id)||member.address!==terms.taker.address||member.coordinator.authority!==terms.arbiter)
     throw new TradeValidationError("The saved trade identity differs from the take return.");
-  const payout=takeReturnTemplate(wallet,candidate,member.actor,locks);
   const {signer,raw}=escrowSigner(keys,member);
   try{
     if(hex(await signer.xOnlyPublicKey())!==terms.taker.key)throw new TradeValidationError("The payer's escrow key differs from the approved take.");

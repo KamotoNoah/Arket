@@ -46,52 +46,52 @@ func verifyOfflineTweaks(t wire.Trade, d TradeDetails, tx, proof *psbt.Packet) e
 	}
 	hash := offlineScriptHash(policy.program)
 	for i, l := range d.Locks {
-		if i == 0 || l.Txid == d.Locks[0].Txid && l.Vout == 1 {
+		if i == 0 || policy.sale != nil && l.Txid == d.Locks[0].Txid && l.Vout == 1 {
 			if !hasOfflineTweak(tx.Inputs[i], hash) || !hasOfflineTweak(proof.Inputs[i+1], hash) {
-				return errors.New("missing automatic sale operator tweak")
+				return errors.New("missing automatic pairing operator tweak")
 			}
 		}
 	}
 	return nil
 }
 
-// A seller can sign the pending-transaction lookup at publication. Its
-// ordinary owner leaves identify the two original outpoints independently
-// of the eventual buyer, fill witness and tweaked operator signature.
-func verifyOfflineLookup(bond, sale *script.TapscriptsVtxoScript, points []Lock, pendingProof string, program []byte) error {
+// The owner signs a pending-transaction lookup at publication. Its ordinary
+// leaves identify the deposit and, for a seller, the sale coin independently
+// of the eventual taker, fill witness and tweaked operator signature.
+func verifyOfflineLookup(trees []*script.TapscriptsVtxoScript, points []Lock, pendingProof string, program []byte) error {
 	proof, err := ParsePSBT(pendingProof)
-	if err != nil || len(points) != 2 || points[0].Txid != points[1].Txid ||
-		!matchesIntentProof(proof, 2, 1) || proof.UnsignedTx.TxOut[0].Value != 0 ||
+	if err != nil || len(points) != len(trees) || len(points) < 1 || len(points) > 2 ||
+		!matchesIntentProof(proof, len(points), 1) || proof.UnsignedTx.TxOut[0].Value != 0 ||
 		!bytes.Equal(proof.UnsignedTx.TxOut[0].PkScript, []byte{txscript.OP_RETURN}) {
-		return errors.New("invalid offline sale lookup")
+		return errors.New("invalid offline pairing lookup")
 	}
 	hash := offlineScriptHash(program)
 	var skip []*btcec.PublicKey
-	for i, tree := range []*script.TapscriptsVtxoScript{bond, sale} {
+	for i, tree := range trees {
 		if tree == nil || len(tree.Closures) < 2 {
-			return errors.New("missing offline sale paths")
+			return errors.New("missing offline pairing paths")
 		}
 		owner, ok := tree.Closures[0].(*script.MultisigClosure)
 		if !ok || len(owner.PubKeys) != 3-i {
-			return errors.New("invalid offline sale owner path")
+			return errors.New("invalid offline pairing owner path")
 		}
 		if i == 0 {
 			skip = owner.PubKeys[1:] // arbiter and operator
 		} else if !owner.PubKeys[1].IsEqual(skip[1]) {
-			return errors.New("offline sale operators differ")
+			return errors.New("offline pairing operators differ")
 		}
 		in := proof.Inputs[i+1]
 		point := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint
 		leaf, err := owner.Script()
 		if err != nil || !bytes.Equal(in.TaprootLeafScript[0].Script, leaf) || !hasOfflineTweak(in, hash) ||
-			point.Hash.String() != points[i].Txid || point.Index != uint32(i) || points[i].Vout != point.Index ||
+			points[i].Txid != points[0].Txid || point.Hash.String() != points[i].Txid || point.Index != uint32(i) || points[i].Vout != point.Index ||
 			!matchesPayoutInput(in.WitnessUtxo, points[i], true) || points[i].Value < dust || points[i].Value > 21e14 {
-			return errors.New("offline sale lookup differs from publication")
+			return errors.New("offline pairing lookup differs from publication")
 		}
 	}
 	for _, in := range proof.Inputs {
 		if len(in.TaprootScriptSpendSig) != 1 {
-			return errors.New("missing seller lookup authorization")
+			return errors.New("missing maker lookup authorization")
 		}
 	}
 	return intent.Verify(pendingProof, offlineLookupMessage, skip)
@@ -99,13 +99,13 @@ func verifyOfflineLookup(bond, sale *script.TapscriptsVtxoScript, points []Lock,
 
 // Arkade SDK EmulatorPacket (type 1). Each entry carries a little-endian
 // uint16 input index, the program and the Bitcoin-serialized witness stack.
-func offlineExtension(program []byte, witness [][]byte) (*btcwire.TxOut, error) {
+func offlineExtension(program []byte, witness [][]byte, count int) (*btcwire.TxOut, error) {
 	var stack, entries bytes.Buffer
 	if err := psbt.WriteTxWitness(&stack, witness); err != nil {
 		return nil, err
 	}
-	entries.WriteByte(2)
-	for i := range byte(2) {
+	entries.WriteByte(byte(count))
+	for i := range byte(count) {
 		entries.Write([]byte{i, 0})
 		if err := btcwire.WriteVarBytes(&entries, 0, program); err != nil {
 			return nil, err
@@ -117,20 +117,32 @@ func offlineExtension(program []byte, witness [][]byte) (*btcwire.TxOut, error) 
 	return extension.Extension{extension.UnknownPacket{PacketType: 1, Data: entries.Bytes()}}.TxOut()
 }
 
-// The caller derives the two trees, policy, witness and destinations from
+// The caller derives the trees, policy, witness and destinations from
 // the authorized offer and winning match. Never sign a peer-supplied fill.
 func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsVtxoScript, points []Lock, outputs []*btcwire.TxOut, program []byte, witness [][]byte, publication []byte, pendingProof string) (Submission, error) {
 	var empty Submission
-	if err := verifyOfflineLookup(bond, sale, points, pendingProof, program); err != nil {
+	trees := []*script.TapscriptsVtxoScript{bond}
+	if sale != nil {
+		trees = append(trees, sale)
+	}
+	if err := verifyOfflineLookup(trees, points, pendingProof, program); err != nil {
 		return empty, err
 	}
 	var source btcwire.MsgTx
 	raw := bytes.NewReader(publication)
-	if source.DeserializeNoWitness(raw) != nil || raw.Len() != 0 || len(source.TxOut) < 2 || source.TxID() != points[0].Txid ||
-		len(program) == 0 || len(witness) == 0 || len(outputs) != 2 || outputs[0] == nil || outputs[1] == nil ||
-		!txscript.IsPayToTaproot(outputs[0].PkScript) || !txscript.IsPayToTaproot(outputs[1].PkScript) ||
-		outputs[0].Value <= points[0].Value || outputs[0].Value > 21e14 || outputs[1].Value < dust || outputs[1].Value > 21e14 {
-		return empty, errors.New("invalid offline sale publication or outputs")
+	if source.DeserializeNoWitness(raw) != nil || raw.Len() != 0 || len(source.TxOut) < len(points) || source.TxID() != points[0].Txid ||
+		len(program) == 0 || len(witness) == 0 || len(outputs) != len(points) {
+		return empty, errors.New("invalid offline pairing publication or outputs")
+	}
+	var remaining int64
+	for i, output := range outputs {
+		if output == nil || !txscript.IsPayToTaproot(output.PkScript) || output.Value < dust || output.Value > 21e14 {
+			return empty, errors.New("invalid offline pairing output")
+		}
+		remaining += points[i].Value - output.Value
+	}
+	if remaining != 0 || sale != nil && outputs[0].Value <= points[0].Value {
+		return empty, errors.New("offline pairing changes the approved value")
 	}
 	owner := bond.Closures[0].(*script.MultisigClosure)
 	operator, err := offlineOperatorKey(hex.EncodeToString(schnorr.SerializePubKey(owner.PubKeys[2])), program)
@@ -142,20 +154,20 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 	if err != nil {
 		return empty, err
 	}
-	inputs := make([]offchain.VtxoInput, 2)
+	inputs := make([]offchain.VtxoInput, len(points))
 	hash := source.TxHash()
-	for i, contract := range []*script.TapscriptsVtxoScript{bond, sale} {
+	for i, contract := range trees {
 		tapKey, tree, err := contract.TapTree()
 		if err != nil {
 			return empty, err
 		}
 		pk, err := script.P2TRScript(tapKey)
 		if err != nil || !matchesPayoutInput(source.TxOut[i], points[i], true) || !bytes.Equal(source.TxOut[i].PkScript, pk) {
-			return empty, errors.New("offline sale input differs from contract")
+			return empty, errors.New("offline pairing input differs from contract")
 		}
 		scripts, err := contract.Encode()
 		if err != nil || scripts[len(scripts)-1] != hex.EncodeToString(leaf) {
-			return empty, errors.New("offline sale fill path differs")
+			return empty, errors.New("offline pairing fill path differs")
 		}
 		proof, err := tree.GetTaprootMerkleProof(txscript.NewBaseTapLeaf(leaf).TapHash())
 		if err != nil {
@@ -168,7 +180,7 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 		inputs[i] = offchain.VtxoInput{Outpoint: btcwire.NewOutPoint(&hash, uint32(i)), Amount: points[i].Value,
 			Tapscript: &waddrmgr.Tapscript{ControlBlock: ctrl, RevealedScript: leaf}, RevealedTapscripts: scripts}
 	}
-	packet, err := offlineExtension(program, witness)
+	packet, err := offlineExtension(program, witness, len(inputs))
 	if err != nil {
 		return empty, err
 	}
@@ -195,7 +207,7 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 	}
 	s.SignedArkTx, err = tx.B64Encode()
 	if err != nil || len(s.SignedArkTx) > 128_000-704 {
-		return empty, errors.New("offline sale exceeds signed transaction size")
+		return empty, errors.New("offline pairing exceeds signed transaction size")
 	}
 	return s, nil
 }
@@ -203,27 +215,30 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 // Reconstruct the unsigned request before resuming. Signatures do not
 // commit to PSBT metadata such as the previous Ark transaction.
 func verifyOfflinePairing(approved, signed Submission, tweakedOperator string) error {
-	if len(approved.CheckpointTxs) != 2 || len(signed.CheckpointTxs) != 2 {
-		return errors.New("missing offline sale checkpoints")
+	count := len(approved.CheckpointTxs)
+	if count < 1 || count > 2 || len(signed.CheckpointTxs) != count {
+		return errors.New("missing offline pairing checkpoints")
 	}
-	for i, expected := range []string{approved.SignedArkTx, approved.CheckpointTxs[0], approved.CheckpointTxs[1], approved.PendingProof} {
-		actual := []string{signed.SignedArkTx, signed.CheckpointTxs[0], signed.CheckpointTxs[1], signed.PendingProof}[i]
+	expectedPackets := append([]string{approved.PendingProof, approved.SignedArkTx}, approved.CheckpointTxs...)
+	actualPackets := append([]string{signed.PendingProof, signed.SignedArkTx}, signed.CheckpointTxs...)
+	for i, expected := range expectedPackets {
+		actual := actualPackets[i]
 		p, err := ParsePSBT(actual)
 		if err != nil {
 			return err
 		}
 		q, err := ParsePSBT(expected)
 		if err != nil || len(p.Inputs) != len(q.Inputs) {
-			return errors.New("offline sale inputs differ")
+			return errors.New("offline pairing inputs differ")
 		}
-		if i == 3 {
+		if i == 0 {
 			var owner script.MultisigClosure
-			if !matchesIntentProof(p, 2, 1) {
-				return errors.New("invalid signed sale lookup")
+			if !matchesIntentProof(p, count, 1) {
+				return errors.New("invalid signed pairing lookup")
 			}
 			ok, err := owner.Decode(p.Inputs[1].TaprootLeafScript[0].Script)
 			if err != nil || !ok || len(owner.PubKeys) != 3 {
-				return errors.New("invalid signed sale lookup path")
+				return errors.New("invalid signed pairing lookup path")
 			}
 			if err := intent.Verify(actual, offlineLookupMessage, owner.PubKeys[2:]); err != nil {
 				return err
@@ -241,7 +256,7 @@ func verifyOfflinePairing(approved, signed Submission, tweakedOperator string) e
 		}
 		b, err := q.B64Encode()
 		if err != nil || a != b {
-			return errors.New("offline sale signing material differs")
+			return errors.New("offline pairing signing material differs")
 		}
 	}
 	return nil

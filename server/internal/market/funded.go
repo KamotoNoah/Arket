@@ -231,7 +231,8 @@ type PaymentOption struct {
 }
 
 type TradeDetails struct {
-	OfflineSale             *OfflineSale                       `json:"offlineSale,omitempty"`
+	OfflinePairing          *OfflinePairing                    `json:"offlinePairing,omitempty"`
+	BuyerPermit             string                             `json:"buyerPermit,omitempty"`
 	PaymentReport           *wire.SignedTradeCommand           `json:"paymentReport,omitempty"`
 	RenewedRelease          bool                               `json:"renewedRelease,omitempty"`
 	Rollover                *MakerPenalty                      `json:"rollover,omitempty"`
@@ -313,8 +314,9 @@ type TradeDetails struct {
 	MatchProof        *MatchProof  `json:"matchProof,omitempty"`
 }
 type TradePayload struct {
-	OfflineSale       *OfflineSale             `json:"offlineSale,omitempty"`
+	OfflinePairing    *OfflinePairing          `json:"offlinePairing,omitempty"`
 	OfflineGrant      *OfflineGrant            `json:"offlineGrant,omitempty"`
+	PairedPenalty     *Submission              `json:"pairedPenalty,omitempty"`
 	ReturnIfOutbid    bool                     `json:"returnIfOutbid,omitempty"`
 	ReturnIfCancelled bool                     `json:"returnIfCancelled,omitempty"`
 	TimeoutReturn     *TimeoutReturnApproval   `json:"timeoutReturn,omitempty"`
@@ -555,7 +557,7 @@ func Contract(t wire.Trade, d TradeDetails, role string) (*script.TapscriptsVtxo
 		}
 		penaltyAt := arklib.AbsoluteLocktime(d.LatestMatchAt + d.DirectFunding.FundingWindow)
 		contract := offerTree(maker, arb, op, delay, penaltyAt)
-		if d.OfflineSale != nil {
+		if d.OfflinePairing != nil {
 			policy, err := offlinePolicy(t, d)
 			if err != nil {
 				return nil, err
@@ -912,7 +914,7 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 		!bytes.Equal(proof.UnsignedTx.TxOut[0].PkScript, []byte{txscript.OP_RETURN}) {
 		return errors.New("missing exact pending proof")
 	}
-	if d.OfflineSale != nil && !d.MakerBondPaired && d.Locks[0].Role == "maker_bond" {
+	if d.OfflinePairing != nil && !d.MakerBondPaired && d.Locks[0].Role == "maker_bond" {
 		if err := verifyOfflineTweaks(t, d, tx, proof); err != nil {
 			return err
 		}

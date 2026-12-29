@@ -181,7 +181,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	}
 
 	p, payloadErr := market.DecodeTradePayload(c.Payload)
-	if payloadErr != nil || p.OfflineGrant != nil && c.Action != "funding" || p.OfflineSale != nil && c.Action != "funding" && c.Action != "publish" {
+	if payloadErr != nil || p.PairedPenalty != nil && c.Action != "match" || p.OfflineGrant != nil && c.Action != "funding" || p.OfflinePairing != nil && c.Action != "funding" && c.Action != "publish" {
 		failure = &applicationError{400, "trade_payload", "Invalid exact trade payload."}
 		return
 	}
@@ -418,9 +418,9 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		outputs := append(slices.Clone(maker), taker...)
 		var sale []ark.FundingOutput
-		if d.OfflineSale != nil && a.Offchain != nil {
+		if t.MakerRole == "seller" && d.OfflinePairing != nil && a.Offchain != nil {
 			principal, priceErr := market.Decimal(candidate.PrincipalSats)
-			coin, coinErr := a.TradeAuthority.OfflineSaleCoin(t, d)
+			coin, coinErr := a.TradeAuthority.ApprovedSaleCoin(t, d)
 			if priceErr == nil && coinErr == nil && principal <= coin.Value-330 && terms.Taker.Key != d.Maker.PayoutKey {
 				sale = []ark.FundingOutput{{Outpoint: types.Outpoint{Txid: coin.Txid, VOut: 1}, Script: coin.Script, Amount: uint64(coin.Value)}}
 				outputs = append(outputs, sale...)
@@ -459,7 +459,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		// Reuse the take observation. Spending the sale coin is always
 		// allowed before match and merely leaves this sale for the seller.
-		var eligible bool
+		eligible := t.MakerRole == "buyer" && d.OfflinePairing != nil && a.Offchain != nil && terms.Taker.Key != d.Maker.PayoutKey
 		if len(sale) > 0 {
 			if coins, err := ark.ExactFundingGroup(observed, sale); err == nil {
 				_, err = fundingExpiry(coins, requiredUntil, false)
@@ -550,7 +550,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			reject(err.Error())
 			return
 		}
-		if c.Action == "funding" && p.OfflineSale != nil {
+		if c.Action == "funding" && p.OfflinePairing != nil {
 			if admission.writer == nil || a.TradeAuthority.ValidateOfflineGrant(t, proposed, p) != nil {
 				reject("Automatic funding could not be verified. Review the deposit again.")
 				return

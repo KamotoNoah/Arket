@@ -907,7 +907,16 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 	// The regtest miner confirms on demand. Recheck those real blocks promptly.
 	go api.MonitorBitcoinHandoffs(ctx, 250*time.Millisecond, time.Second)
 	authority.CheckpointScript = checkpointScript
-	startEscrowMonitor = sync.OnceFunc(func() { go api.MonitorEscrow(ctx) })
+	startEscrowMonitor = sync.OnceFunc(func() {
+		monitor := api
+		if clockOffset < 0 {
+			// Backdate the signed match, not the watcher. The timeout and
+			// its two independent spends must all see the same current time.
+			monitor = &httpapi.API{Store: db, Hub: api.Hub, Fixture: true, Offchain: transport,
+				Ark: api.Ark, TradeAuthority: authority, WalletNetwork: api.WalletNetwork, Service: api.Service}
+		}
+		go monitor.MonitorEscrow(ctx)
+	})
 	go api.Hub.Listen(ctx, fixtureDatabaseURL)
 	mux := http.NewServeMux()
 	for _, prefix := range []string{"/ark", "/bitcoin"} {

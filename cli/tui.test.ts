@@ -77,11 +77,12 @@ test("trade actions keep the selected ID, require a form for messages and ignore
   assert.equal(options[1].form,true);
 });
 
-test("only an eligible sale offers automatic funding and a wallet warning precedes chat",()=>{
-  const offer=(available?:boolean)=>rows("trade.show",{id:"a",actions:["offer.publish","offer.discard"],automaticFundingAvailable:available});
+test("only eligible offers prompt for offline approval and a wallet warning precedes chat",()=>{
+  const offer=(available?:boolean,pairing?:boolean)=>rows("trade.show",{id:"a",actions:["offer.publish","offer.discard"],automaticFundingAvailable:available,automaticPairingAvailable:pairing});
   assert.deepEqual(offer()[0].link?.args,{id:"a",automatic:"false"});
   assert.deepEqual(offer()[1].link?.args,{id:"a"});
   assert.deepEqual(offer(true)[0].link?.args,{id:"a"});
+  assert.deepEqual(offer(false,true)[0].link?.args,{id:"a"});
   const chat=rows("trade.chat",{id:"a",messages:[{text:"A message"}],warning:"A conflict."});
   assert.equal(chat[0].label,"A conflict.");
 });

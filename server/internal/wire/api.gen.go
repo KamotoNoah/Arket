@@ -450,15 +450,15 @@ type OfferLimits struct {
 type OfflineGrant struct {
 	Consent SignedTradeCommand `json:"consent"`
 
-	// PendingProof Signed lookup proof for the two original outputs.
+	// PendingProof Signed lookup proof for the exact publication inputs.
 	PendingProof string `json:"pendingProof"`
 
 	// Publication Base64 unsigned publication transaction.
 	Publication []byte `json:"publication"`
 }
 
-// OfflineSale Optional fixed seller offer. The amount remains spendable before matching. The coordinator adds operation only when the approved sale is used.
-type OfflineSale struct {
+// OfflinePairing Optional offline maker approval. A buyer authorizes only the unchanged deposit (limitSats "0"). A fixed sale has a positive spendable limit. The coordinator adds operation only when the grant is exercised.
+type OfflinePairing struct {
 	LimitSats Decimal `json:"limitSats"`
 	Operation string  `json:"operation,omitempty"`
 }
@@ -656,8 +656,9 @@ type TakeReturnPayout struct {
 	SignedArkTx   string   `json:"signedArkTx"`
 }
 
-// TakeReturnPermissions Optional signed fields in match. All refer to the exact taker return already included in the command.
+// TakeReturnPermissions Optional signed fields in match. The taker return and paired buyer penalty are separate spends.
 type TakeReturnPermissions struct {
+	PairedPenalty     *TakeReturnPayout      `json:"pairedPenalty,omitempty"`
 	ReturnIfCancelled bool                   `json:"returnIfCancelled,omitempty"`
 	ReturnIfOutbid    bool                   `json:"returnIfOutbid,omitempty"`
 	TimeoutReturn     *TimeoutReturnApproval `json:"timeoutReturn,omitempty"`
@@ -693,15 +694,18 @@ type TakeTermsRole string
 
 // TimeoutReturnApproval defines model for TimeoutReturnApproval.
 type TimeoutReturnApproval struct {
-	// ConflictSignature Same taker timeout at listing revision plus two, only after a verified automatic sale input conflict.
+	// ConflictSignature Original taker timeout at listing revision plus two, only after a verified conflicting spend.
 	ConflictSignature string `json:"conflictSignature,omitempty"`
 	ID                string `json:"id"`
-	Signature         string `json:"signature"`
+
+	// PairedSignature Seller's timeout at listing revision plus two for the exact paired buyer deposit.
+	PairedSignature string `json:"pairedSignature,omitempty"`
+	Signature       string `json:"signature"`
 }
 
 // Trade defines model for Trade.
 type Trade struct {
-	// Details Exact JSON trade terms and applicable signed proofs, including prior ruling authority after renewal. Optional offlineSale uses OfflineSale. Excludes the private OfflineGrant, plaintext chat and wallet backups.
+	// Details Exact JSON trade terms and applicable signed proofs, including prior ruling authority after renewal. Optional offlinePairing uses OfflinePairing. For a buyer, buyerPermit carries the scoped signature for that deposit. Excludes the private OfflineGrant, plaintext chat and wallet backups.
 	Details *string `json:"details,omitempty"`
 
 	// Economics Maker and taker sign these integer terms. Omission selects the fixed protocol defaults.
@@ -752,7 +756,7 @@ type TradeCommand struct {
 	ExpectedRevision Decimal            `json:"expected_revision"`
 	Network          DeploymentNetwork  `json:"network"`
 
-	// Payload Exact signed JSON bytes. The funding and publish actions may include offlineSale. Only the original funding reservation carries offlineGrant. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments.
+	// Payload Exact signed JSON bytes. The funding and publish actions may include offlinePairing. Only the original funding reservation carries offlineGrant. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments.
 	Payload string `json:"payload"`
 	TradeId string `json:"trade_id"`
 }

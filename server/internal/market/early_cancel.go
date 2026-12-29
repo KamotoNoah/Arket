@@ -34,8 +34,8 @@ type EarlyReturn struct {
 // retains the exact payout, and the two original contributions fix the inputs.
 type TimeoutReturnApproval = wire.TimeoutReturnApproval
 
-// Both consents bind the same payout. Retiring an approved pairing advances
-// the revision once, so that case needs its own detached signature.
+// The seller's return is unchanged. A retired or completed delegation advances
+// the revision once, but only a completed pairing replaces the deposit outpoint.
 func timeoutConsents(t wire.Trade, d TradeDetails, original []Lock) (ordinary, retired wire.SignedTradeCommand) {
 	if d.TakerConsent == nil || t.Taker == nil || len(original) != 2 {
 		return
@@ -63,8 +63,14 @@ func timeoutConsents(t wire.Trade, d TradeDetails, original []Lock) (ordinary, r
 	c := match
 	c.Action, c.ExpectedRevision, c.CommandId, c.Payload = "cancel_early", strconv.FormatInt(rev+1, 10), p.TimeoutReturn.ID, string(payload)
 	ordinary = wire.SignedTradeCommand{Command: c, Signature: p.TimeoutReturn.Signature}
-	if t.MakerRole == "seller" && d.OfflineSale != nil && !d.MakerBondPaired {
+	if d.OfflinePairing != nil {
 		c.ExpectedRevision = strconv.FormatInt(rev+2, 10)
+		if d.pairedBuyer(t) {
+			if original[0].Txid != d.OfflinePairing.Operation || original[0].Vout != 0 {
+				return wire.SignedTradeCommand{}, wire.SignedTradeCommand{}
+			}
+			return wire.SignedTradeCommand{Command: c, Signature: p.TimeoutReturn.PairedSignature}, wire.SignedTradeCommand{}
+		}
 		retired = wire.SignedTradeCommand{Command: c, Signature: p.TimeoutReturn.ConflictSignature}
 	}
 	return ordinary, retired
@@ -75,9 +81,9 @@ func signedTimeout(s wire.SignedTradeCommand) bool {
 	return ValidateTradeCommand(c) && Verify(c.Actor, s.Signature, TradeCommandBytes(c))
 }
 
-// Verify at match admission, before authorizing either seller input. The
+// Verify at match admission, before authorizing the maker inputs. The
 // match may still have the listing revision until the store commits it.
-func CanRecoverOfflineSale(t wire.Trade, d TradeDetails) bool {
+func CanRecoverOfflinePairing(t wire.Trade, d TradeDetails) bool {
 	_, ok := offlineTimeout(t, d)
 	return ok
 }
@@ -98,8 +104,8 @@ func timeoutCommand(t wire.Trade, d TradeDetails, original []Lock, revision stri
 	return wire.SignedTradeCommand{}, false
 }
 
-// AutomaticTimeout only authorizes the original unpaired match. The store
-// checks the deadline and revision again under the same lock as pairing.
+// The store rechecks the deadline and revision under the same lock as
+// pairing and payment approval.
 func AutomaticTimeout(t wire.Trade, d TradeDetails, now int64) (wire.SignedTradeCommand, bool) {
 	if t.Taker == nil || !CanCloseMakerTimeout(t, d, *t.Taker, now) {
 		return wire.SignedTradeCommand{}, false
@@ -132,8 +138,14 @@ func CanCancelEarly(t wire.Trade, d TradeDetails, actor string) bool {
 		escrowPair(d.Locks)
 }
 
+// Only an explicitly delegated buyer deposit keeps the funding deadline
+// after pairing. The buyer has not yet authorized a payout or opened payment.
+func (d TradeDetails) pairedBuyer(t wire.Trade) bool {
+	return t.MakerRole == "buyer" && d.MakerBondPaired && d.OfflinePaired() && d.OfflinePairing.LimitSats == "0" && d.PairingConsent != nil
+}
+
 func CanCloseMakerTimeout(t wire.Trade, d TradeDetails, actor string, now int64) bool {
-	return !d.MakerBondPaired && t.Taker != nil && actor == *t.Taker && d.ValidFundingTerms() && d.TakerConsent != nil &&
+	return (!d.MakerBondPaired && d.PairingConsent == nil || d.pairedBuyer(t)) && t.Taker != nil && actor == *t.Taker && d.ValidFundingTerms() && d.TakerConsent != nil &&
 		d.FundingDeadline > 0 && now >= d.FundingDeadline && d.FundingDeadline == d.MatchedAt+d.DirectFunding.FundingWindow &&
 		CanCancelEarly(t, d, actor) && VerifyMatch(t.Id, d, d.Arbiter) == nil
 }

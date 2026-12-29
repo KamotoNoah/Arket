@@ -94,21 +94,21 @@ func commitFundedTake(ctx context.Context, tx pgx.Tx, current wire.Trade, d mark
 	if failure.Code != "" {
 		return current, failure, nil
 	}
-	if d.OfflineSale != nil {
+	if d.OfflinePairing != nil {
 		var grant []byte
 		// Claim at most once under the same lock as the winning match.
-		// Never put the seller's signing proof in the public listing.
+		// Never put the maker's signing proof in the public listing.
 		if err := tx.QueryRow(ctx, `DELETE FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND digest=$3 RETURNING result`,
-			escrowReservationOwner, "offline-sale:"+d.Locks[0].Txid, current.Id).Scan(&grant); err != nil {
+			escrowReservationOwner, "offline-pairing:"+d.Locks[0].Txid, current.Id).Scan(&grant); err != nil {
 			return current, wire.Failure{}, err
 		}
 		matched, err := market.ReadDetails(next)
 		if err != nil {
 			return current, wire.Failure{}, err
 		}
-		// A take without both recovery permissions can still match, but
-		// leaves the seller to fund manually.
-		if take.OfflineEligible && market.CanRecoverOfflineSale(next, matched) {
+		// Without all recovery permissions, keep the funded match and
+		// leave pairing to the maker's wallet.
+		if take.OfflineEligible && market.CanRecoverOfflinePairing(next, matched) {
 			var g market.OfflineGrant
 			if err := json.Unmarshal(grant, &g); err != nil {
 				return current, wire.Failure{}, err
@@ -117,14 +117,16 @@ func commitFundedTake(ctx context.Context, tx pgx.Tx, current wire.Trade, d mark
 			if err != nil {
 				return current, wire.Failure{}, err
 			}
-			reserved, err := reserveSellerPairing(ctx, tx, current.Id, proposed)
-			if err != nil {
-				return current, wire.Failure{}, err
-			}
-			if reserved {
-				next, err = sign(ctx)
+			if sign != nil {
+				reserved, err := reservePairingInputs(ctx, tx, current.Id, proposed)
 				if err != nil {
 					return current, wire.Failure{}, err
+				}
+				if reserved {
+					next, err = sign(ctx)
+					if err != nil {
+						return current, wire.Failure{}, err
+					}
 				}
 			}
 		}
@@ -384,7 +386,7 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				}
 			}
 			if c.Action == "pair_bond" && current.MakerRole == "seller" {
-				reserved, err := reserveSellerPairing(ctx, tx, current.Id, next)
+				reserved, err := reservePairingInputs(ctx, tx, current.Id, next)
 				if err != nil {
 					return Result{}, err
 				}
@@ -430,7 +432,7 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return Result{}, err
 				}
 				if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4)`,
-					escrowReservationOwner, "offline-sale:"+preparation.Command.OperationId, c.TradeId, data); err != nil {
+					escrowReservationOwner, "offline-pairing:"+preparation.Command.OperationId, c.TradeId, data); err != nil {
 					return Result{}, err
 				}
 			}

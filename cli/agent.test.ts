@@ -82,11 +82,11 @@ test("MCP wallet permissions, exact approval and a retained Ark receipt after re
   const offer={role:"seller",currency:"USD",amount:"100",method:"ach"};
   const draft=await agent.run("offer.create",offer) as {approval:string};
   const {id}=await agent.run("offer.create",{...offer,approval:draft.approval}) as {id:string};
-  const automatic=await agent.run("offer.publish",{id,automatic:"true"}) as {approval:string;review:{details:{autoSaleLimitSats:string}}};
-  assert.equal(automatic.review.details.autoSaleLimitSats,"110000");
+  const automatic=await agent.run("offer.publish",{id,automatic:"true"}) as {approval:string;review:{details:{autoPairLimitSats:string}}};
+  assert.equal(automatic.review.details.autoPairLimitSats,"110000");
   await assert.rejects(agent.run("offer.publish",{id,approval:automatic.approval}),/match/);
   const manual=await agent.run("offer.publish",{id}) as {approval:string;review:{details:object}};
-  assert.equal("autoSaleLimitSats" in manual.review.details,false);
+  assert.equal("autoPairLimitSats" in manual.review.details,false);
   await assert.rejects(agent.run("offer.publish",{id,automatic:"true",approval:manual.approval}),/match/);
   await agent.close();
   assert.equal(fixture.calls.submitArk,1);

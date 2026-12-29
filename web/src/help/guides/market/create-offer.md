@@ -32,6 +32,14 @@ Yes. Choose the currency you want to price the offer in, then select **USDT**, *
 
 Use **Instructions for the taker** to specify the network, how to calculate the amount and how many confirmations count as payment. If you use a conversion rate, include its source and when to read it. Share the receiving address in the private trade chat.
 
+## Can I pair my deposit while offline?
+
+When you lock the deposit for a buy offer, you can turn on **Automatic pairing**. When a seller accepts and funds the sale, Arket and the Ark operator can move that deposit into the trade’s 2-of-3 escrow. The approval covers one deposit, including for an amount range. The operator checks the escrow rules and you rely on Arket and the operator acting independently.
+
+Leave it off and your unlocked wallet handles this step instead. Either way, unlock Arket before the funding deadline so your wallet can check the escrow and sign the payout. Only then does the payment window open.
+
+If you miss the deadline, the seller gets their funds back and the [deposit penalty](deposits-fees.md) applies. After automatic pairing, Arket enforces the deadline using the seller’s advance approval. That penalty has no timelock.
+
 ## Can my wallet fund a sale automatically?
 
 You can turn on **Automatic funding** when you lock the deposit for a fixed sale. It applies to that offer alone. Leave it off to [fund the sale yourself](../start/first-trade.md#secure-the-trade).

@@ -1,7 +1,7 @@
 import type {Trade} from "../protocol";
 import type {TradeDetails} from "./model";
 import type {fundingReviewState} from "./signing";
-import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,fullySecuredMatch,participantRole,rotationTarget,sellerChatRestriction} from "./lifecycle";
+import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,fullySecuredMatch,offlineBuyerPaired,participantRole,rotationTarget,sellerChatRestriction} from "./lifecycle";
 import {chatDeadline} from "./payment-timing";
 import {closedTrade} from "./view";
 
@@ -57,7 +57,7 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
   const primary=primaryAction();
   const paired=!!d.makerBondPaired&&d.locks.length===2;
   const canCancel=participant&&paying&&d.locks.length===2&&!d.outcome&&!rotating&&!pendingFunding;
-  const dispute=participant&&(matched||paying||trade.state==="cancelling")&&paired&&!d.outcome
+  const dispute=participant&&(matched&&!offlineBuyerPaired(trade,d)||paying||trade.state==="cancelling")&&paired&&!d.outcome
     ? !disputeWindowOpen(d,now)?"waiting":pendingFunding?"pending":"open" : undefined;
   const caseOpen=participant&&!!d.dispute&&trade.state==="disputed"&&!d.ruling&&!d.priorRuling;
   const statementExpired=!d.statementDeadline||now>=d.statementDeadline*1000;
@@ -66,8 +66,9 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
     if(!participant)return;
     if(matched){
       if(pendingFunding)return fundingWindowClosed?"check-overdue-funding":"check-funding";
-      if(d.outcome==="pairing"||approvingPayment||autoSecuring)return "securing";
       if(closure)return "recover";
+      if(timedOut)return "funding-ended";
+      if(d.outcome==="pairing"||approvingPayment||autoSecuring)return "securing";
       if(fundingWindowClosed&&!d.makerBondPaired)return "funding-ended";
       if(funding.action==="lock")return "lock";
       if(waitingForMakerPairing)return actor===trade.taker?"wait-maker":"secure";

@@ -213,8 +213,8 @@ func (a *API) resumePairing(ctx context.Context, t wire.Trade, d market.TradeDet
 		// A wallet spend can win the race after the match snapshot.
 		// Return to manual funding without waiting for the deadline.
 		if monitor && d.OfflinePaired() {
-			if a.sellerPairingConflicted(ctx, lock.Txid, d) {
-				return false, false, store.OfflineSaleClosed{}
+			if t.MakerRole == "seller" && a.sellerPairingConflicted(ctx, lock.Txid, d) {
+				return false, false, store.OfflinePairingClosed{}
 			}
 			// An outage may have covered the whole funding window. At
 			// maturity the same approved timeout can consume the original
@@ -250,7 +250,7 @@ func (a *API) resumePairing(ctx context.Context, t wire.Trade, d market.TradeDet
 // the shared input is busy, but never start a competing pending spend.
 func (a *API) resolveOfflineTimeout(ctx context.Context, proof string, p *market.MakerPenalty) error {
 	if done, _ := a.Ark.Completed(ctx, p.Operation); done {
-		return store.OfflineSaleClosed{TimeoutSpend: p.Operation}
+		return store.OfflinePairingClosed{TimeoutSpend: p.Operation}
 	}
 	cp, err := market.ParsePSBT(p.Checkpoint)
 	if err != nil {

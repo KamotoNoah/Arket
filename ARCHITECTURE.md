@@ -554,7 +554,7 @@ remains usable when they leave:
 | Stage | Required participation |
 | --- | --- |
 | Publish and accept | Maker publishes their bond, then can leave. Takers can fund competing takes while the listing remains visible. Only one wins. Each losing taker can recover their contribution. |
-| Finish funding | An approved offline sale pairs at match. Otherwise the maker’s wallet pairs the deposit and a seller adds principal after review. A seller-taker already funded the combined output. The traders can connect separately. |
+| Finish funding | A buyer can authorize offline deposit pairing. A seller can include principal in that approval for a fixed sale. Otherwise the maker’s wallet handles pairing. A seller-taker already funded the combined output. |
 | Authorize payout | After verified funding/pairing, buyer saves the exact payout authorization through the existing journal and command owner; seller need not be online. |
 | Chat and payment report | After sending fiat, the buyer signs a payment report. Both release paths require this report. It also authorizes the same distribution after verified renewal. |
 | Release | The seller checks their account and approves the exact payout. The buyer can be offline. The wallet saves the signed transaction and checkpoints before finalization. Full Bitcoin ancestry is collected separately. |
@@ -1169,7 +1169,7 @@ verify the exact outpoints, amounts and signed terms.
 
 | Output | Ark spend | Bitcoin spend after the relative exit delay |
 | --- | --- | --- |
-| Unpaired [maker deposit](contracts/Offer.ark) | Maker, arbiter and provider | Maker and arbiter |
+| Unpaired [maker deposit](contracts/Offer.ark) | Maker, arbiter and provider. With [automatic pairing](api/signing.md#automatic-maker-pairing), the arbiter and provider can also execute the approved move. | Maker and arbiter |
 | Each paired escrow output | Provider plus any two of buyer, seller and arbiter | Any two of buyer, seller and arbiter |
 
 The maker deposit also has an [absolute timeout](#funding-deadline-and-returns).
@@ -1220,6 +1220,13 @@ the outputs. Saving or sending approval requires verified locks and a current
 wallet session. Fiat instructions require verified pairing, all three
 contributions and the buyer's payout authorization.
 
+**Automatic pairing** is a separate, optional publication approval for
+buyers. The deposit moves at match even with the wallet closed. The seller
+pre-signs a return of their own contribution and a separate penalty on
+the buyer’s paired deposit.
+The buyer still verifies both locks and approves the payout before payment
+opens. Arket enforces the approval deadline on the paired escrow branch.
+
 **Automatic funding** is off by default. A seller can authorize a fixed
 sale at publication. The wallet creates an owner-spendable sale output
 and adds the same constrained spend to the deposit. A signed permit
@@ -1229,18 +1236,18 @@ for the winning match. A spent output or out-of-range price leaves
 manual funding available. The seller does not need an online device
 for an eligible match.
 
-The [program](contracts/OfflineSale.ark) constrains the provider's
+The [program](contracts/OfflinePairing.ark) constrains the provider's
 signature. The arbiter and Ark operator acting together could bypass
-its checks on both publication outputs. The ordinary escrow, payment,
+its checks on the approved publication outputs. The ordinary escrow, payment,
 release and dispute rules remain unchanged. See the [signed fields
-and recovery proof](api/signing.md#automatic-seller-funding).
+and recovery proof](api/signing.md#automatic-maker-pairing).
 
 #### Funding deadline and returns
 
 The coordinator includes maker funding-window choices and defaults in the existing wallet-network configuration. The offer wizard and worker use that policy for new drafts, and draft admission checks the selected duration. The fastest category in a mixed offer sets the funding choices. By default instant methods allow 2, 2.5 or 3 hours (default 2.5). Regular and slow methods each allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both traders can read chat at match. The buyer can write immediately. The seller can write once the coordinator verifies the buyer’s payout and opens the payment window.
 
 A new take includes a [detached approval](api/signing.md#early-cancellation-and-independent-returns)
-for the exact full return if the maker misses pairing. The escrow monitor
+for the exact full return if the maker misses pairing or the buyer misses approval after delegated pairing. The escrow monitor
 can submit it at `matchedAt + fundingWindow` even while both wallets are
 offline. A stale revision or pending pairing prevents this timeout claim.
 A maker's signed early cancellation can also commit the taker's exact

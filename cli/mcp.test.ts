@@ -213,8 +213,9 @@ test("public, locked, preview and action sessions only advertise usable tools an
   const preview = await list(privateAccess);
   const publish = preview.find((t: {name: string}) => t.name === "arket_offer_publish");
   assert.deepEqual(publish.inputSchema.properties.automatic.enum,["true","false"]);
+  assert.match(publish.inputSchema.properties.automatic.description,/pair a buyer’s deposit.*fund a fixed sale.*offline/);
   assert.deepEqual(publish.inputSchema.required,["id"]);
-  assert.equal("autoSaleLimitSats" in publish.inputSchema.properties,false);
+  assert.equal("autoPairLimitSats" in publish.inputSchema.properties,false);
   const escrow = preview.find((t: {name: string}) => t.name === "arket_trade_escrow");
   assert.equal(escrow.annotations.readOnlyHint,true);
   assert.equal("approval" in escrow.inputSchema.properties,false);

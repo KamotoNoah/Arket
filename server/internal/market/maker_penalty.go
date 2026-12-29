@@ -69,11 +69,11 @@ func authorizedPenalty(t wire.Trade, d TradeDetails) bool {
 func (a *Authority) PrepareOfflineTimeout(ctx context.Context, t wire.Trade, d TradeDetails, now int64) (*MakerPenalty, error) {
 	if !d.OfflinePaired() || now < d.LatestMatchAt+d.DirectFunding.FundingWindow || d.EarlyCancellation != nil ||
 		d.PaymentReadyAt != 0 || d.Deadline != 0 || d.TimingProof != nil || d.Payout != nil {
-		return nil, errors.New("automatic sale is not awaiting a mature bond timeout")
+		return nil, errors.New("automatic pairing is not awaiting a mature bond timeout")
 	}
 	claim, ok := offlineTimeout(t, d)
 	if !ok || claim.Command.ExpectedRevision != t.Revision {
-		return nil, errors.New("missing signed automatic sale timeout")
+		return nil, errors.New("missing signed automatic pairing timeout")
 	}
 	lock, err := PairingLock(t, d)
 	if err != nil {
@@ -89,7 +89,7 @@ func (a *Authority) PrepareOfflineTimeout(ctx context.Context, t wire.Trade, d T
 
 func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d TradeDetails) (*MakerPenalty, error) {
 	if d.Arbiter != a.PublicKey || t.State != "refunding" || d.Outcome != "early_refund" || d.EarlyCancellation == nil ||
-		!d.EarlyCancellation.MakerTimeout || d.MakerBondPaired || !authorizedPenalty(t, d) {
+		!d.EarlyCancellation.MakerTimeout || !authorizedPenalty(t, d) {
 		return nil, errors.New("no authorized maker timeout")
 	}
 	signed := d.EarlyCancellation.Consent
@@ -101,6 +101,64 @@ func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d Tra
 		!slices.Equal(claim.Locks, d.Locks) {
 		return nil, errors.New("maker timeout differs from the taker's signed claim")
 	}
+	if d.MakerBondPaired {
+		if len(d.Locks) != 2 {
+			return nil, errors.New("missing paired maker deposit")
+		}
+		spend, err := a.pairedPenalty(t, d, d.Locks[0])
+		if err != nil {
+			return nil, err
+		}
+		return a.signBondSpend(ctx, *spend, d.FundingDeadline)
+	}
+	outs, err := penaltyOutputs(t, d)
+	if err != nil {
+		return nil, err
+	}
+	return a.prepareTimedBond(ctx, t, d, outs)
+}
+
+var errPairedApproval = errors.New("missing or invalid seller authorization for paired timeout")
+
+// A paired deposit has no offer timeout leaf. Before moving a buyer's
+// deposit, require the seller's signatures for BOTH the unchanged taker
+// return and the exact penalty on the replacement deposit.
+func (a *Authority) ValidatePairedTimeout(t wire.Trade, d TradeDetails, lock Lock) error {
+	_, err := a.pairedPenalty(t, d, lock)
+	return err
+}
+
+func (a *Authority) pairedPenalty(t wire.Trade, d TradeDetails, lock Lock) (*Submission, error) {
+	if d.Arbiter != a.PublicKey || len(d.Locks) != EscrowLockCount || !authorizedPenalty(t, d) {
+		return nil, errors.New("invalid paired timeout terms")
+	}
+	RecordPairing(&d, lock)
+	if !d.pairedBuyer(t) || lock.Txid != d.OfflinePairing.Operation || lock.Vout != 0 || !validEscrows(t, d, d.Locks) {
+		return nil, errors.New("paired timeout deposit differs")
+	}
+	consent, _ := timeoutConsents(t, d, d.Locks)
+	if !signedTimeout(consent) {
+		return nil, errPairedApproval
+	}
+	p, err := DecodeTradePayload(d.TakerConsent.Command.Payload)
+	if err != nil {
+		return nil, err
+	}
+	if p.PairedPenalty == nil {
+		return nil, errPairedApproval
+	}
+	outs, err := penaltyOutputs(t, d)
+	if err != nil {
+		return nil, err
+	}
+	d.Outcome, d.Locks = "early_refund", d.Locks[:1]
+	if err := validatePayout(t, d, *p.PairedPenalty, a.CheckpointScript, outs, "seller", d.Taker.Key); err != nil {
+		return nil, errors.Join(errPairedApproval, err)
+	}
+	return p.PairedPenalty, nil
+}
+
+func penaltyOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 	compensation, platform, change, err := makerPenaltyAmounts(t)
 	if err != nil {
 		return nil, err
@@ -119,7 +177,7 @@ func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d Tra
 		}
 		outs = append(outs, btcwire.NewTxOut(part.amount, script))
 	}
-	return a.prepareTimedBond(ctx, t, d, outs)
+	return outs, nil
 }
 
 func (a *Authority) CheckExpiredReturn(t wire.Trade, d TradeDetails, now int64) error {
@@ -207,7 +265,7 @@ func (a *Authority) prepareTimedBond(ctx context.Context, t wire.Trade, d TradeD
 		query.Inputs[i].TaprootLeafScript = cps[0].Inputs[0].TaprootLeafScript
 	}
 	query.Inputs[1].Unknowns = cps[0].Inputs[0].Unknowns
-	if d.OfflineSale != nil {
+	if d.OfflinePairing != nil {
 		policy, err := offlinePolicy(t, d)
 		if err != nil {
 			return nil, err
@@ -306,6 +364,11 @@ func (a *Authority) PrepareRollover(ctx context.Context, old wire.Trade, d Trade
 	if err = validatePayout(old, d, p, a.CheckpointScript, []*btcwire.TxOut{btcwire.NewTxOut(d.Locks[0].Value, script)}, "", d.Maker.Key); err != nil {
 		return nil, err
 	}
+	return a.signBondSpend(ctx, p, 0)
+}
+
+// Keep the checkpoint share back until the operator's response is verified.
+func (a *Authority) signBondSpend(ctx context.Context, p Submission, at int64) (*MakerPenalty, error) {
 	tx, err := ParsePSBT(p.SignedArkTx)
 	if err != nil {
 		return nil, err
@@ -318,5 +381,5 @@ func (a *Authority) PrepareRollover(ctx context.Context, old wire.Trade, d Trade
 	if err != nil {
 		return nil, err
 	}
-	return &MakerPenalty{Operation: tx.UnsignedTx.TxHash().String(), ArkTx: signed, Checkpoint: p.CheckpointTxs[0], Proof: proof}, nil
+	return &MakerPenalty{At: at, Operation: tx.UnsignedTx.TxHash().String(), ArkTx: signed, Checkpoint: p.CheckpointTxs[0], Proof: proof}, nil
 }

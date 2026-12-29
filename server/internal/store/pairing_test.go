@@ -10,7 +10,7 @@ import (
 	"arket/server/internal/wire"
 )
 
-func TestConflictedOfflineSaleRestoresManualFundingAndTimeout(t *testing.T) {
+func TestConflictedOfflinePairingRestoresManualFundingAndTimeout(t *testing.T) {
 	t.Run("spent during funding", func(t *testing.T) { checkOfflineRetirement(t, false) })
 	t.Run("observed timeout after outage", func(t *testing.T) { checkOfflineRetirement(t, true) })
 }
@@ -21,9 +21,9 @@ func checkOfflineRetirement(t *testing.T, expired bool) {
 	s, trade, d, op := automaticReturnFixture(t, ctx)
 	trade.State, trade.Revision = "matched", "8"
 	d.EarlyCancellation, d.Outcome, d.Generation = nil, "pairing", trade.Id
-	d.OfflineSale = &market.OfflineSale{Operation: op, LimitSats: "110000"}
+	d.OfflinePairing = &market.OfflinePairing{Operation: op, LimitSats: "110000"}
 	d.FundingDeadline = time.Now().Unix() + 600
-	var closed OfflineSaleClosed
+	var closed OfflinePairingClosed
 	if expired {
 		d.FundingDeadline -= 601
 		closed.TimeoutSpend = d.Locks[1].Txid
@@ -90,7 +90,7 @@ func checkOfflineRetirement(t *testing.T, expired bool) {
 	must(err)
 	if current.Revision != "9" || current.State != "matched" || after.Outcome != "" || after.MakerBondPaired ||
 		after.Released != nil || after.PairingConsent != nil || !slices.Equal(d.Locks, after.Locks) ||
-		after.OfflineSale == nil || after.OfflineSale.LimitSats != d.OfflineSale.LimitSats || after.OfflinePaired() {
+		after.OfflinePairing == nil || after.OfflinePairing.LimitSats != d.OfflinePairing.LimitSats || after.OfflinePaired() {
 		t.Fatal("lost the original unpaired sale or its manual funding option")
 	}
 	var retired, reserved bool

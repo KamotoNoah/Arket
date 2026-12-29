@@ -10,7 +10,7 @@ import (
 	"arket/server/internal/wire"
 )
 
-func TestAutomaticTimeoutBindsTheOriginalUnpairedMatch(t *testing.T) {
+func TestAutomaticTimeoutBindsTheExactMatchAndDeposit(t *testing.T) {
 	authority, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)
@@ -58,11 +58,65 @@ func TestAutomaticTimeoutBindsTheOriginalUnpairedMatch(t *testing.T) {
 	if got, ok := AutomaticTimeout(trade, d, d.FundingDeadline); !ok || got.Signature != consent.Signature || got.Command != consent.Command {
 		t.Fatal("missing exact signed return at cutoff")
 	}
+	t.Run("paired buyer cutoff", func(t *testing.T) {
+		next, details := trade, d
+		next.MakerRole, next.Revision = "buyer", "9"
+		details.DirectFunding.AutoPairBuyer = true
+		details.OfflinePairing = &OfflinePairing{LimitSats: "0", Operation: "paired"}
+		details.PairingConsent = &wire.SignedTradeCommand{}
+		RecordPairing(&details, Lock{Role: "maker_bond", Txid: "paired"})
+		claim := consent.Command
+		claim.ExpectedRevision = next.Revision
+		claim.Payload = strings.Replace(claim.Payload, `"txid":"deposit"`, `"txid":"paired"`, 1)
+		paired := sign(claim)
+		payload, approval := p, *p.TimeoutReturn
+		approval.PairedSignature = paired.Signature
+		payload.TimeoutReturn = &approval
+		details.TakerConsent = match(payload)
+		cutoff := details.FundingDeadline
+		check := func(action wire.TradeCommandAction, at int64, code string) {
+			t.Helper()
+			cmd := claim
+			cmd.Action = action
+			if action != "cancel_early" {
+				cmd.Payload = "{}"
+			}
+			if got := CheckLockedTrade(next, next, details, cmd, false, at); got.Code != code {
+				t.Fatalf("%s at %d: got %q, want %q", action, at, got.Code, code)
+			}
+		}
+		check("payout", cutoff-1, "")
+		check("cancel", cutoff-1, "trade_state")
+		check("payout", cutoff, "funding_expired")
+		check("dispute", cutoff+1, "funding_expired")
+		check("cancel_early", cutoff, "")
+		if _, ok := AutomaticTimeout(next, details, cutoff-1); ok {
+			t.Fatal("accepted premature paired timeout")
+		}
+		if got, ok := AutomaticTimeout(next, details, cutoff); !ok || got.Command != claim || got.Signature != paired.Signature {
+			t.Fatal("missing exact paired timeout")
+		}
+		for name, change := range map[string]func(*wire.Trade, *TradeDetails){
+			"revision": func(t *wire.Trade, _ *TradeDetails) { t.Revision = "10" },
+			"other deposit": func(_ *wire.Trade, d *TradeDetails) {
+				d.OfflinePairing = &OfflinePairing{LimitSats: "0", Operation: "other"}
+			},
+			"seller":                 func(t *wire.Trade, _ *TradeDetails) { t.MakerRole = "seller" },
+			"payment":                func(_ *wire.Trade, d *TradeDetails) { d.PaymentReadyAt = cutoff - 1 },
+			"original authorization": func(_ *wire.Trade, d *TradeDetails) { d.TakerConsent = match(p) },
+		} {
+			invalid, changed := next, details
+			change(&invalid, &changed)
+			if _, ok := AutomaticTimeout(invalid, changed, cutoff); ok {
+				t.Fatalf("accepted paired timeout with changed %s", name)
+			}
+		}
+	})
 	t.Run("conflicted offline approval", func(t *testing.T) {
 		next, details := trade, d
 		next.Revision = "9"
-		details.OfflineSale = &OfflineSale{LimitSats: "110000"}
-		if CanRecoverOfflineSale(trade, details) {
+		details.OfflinePairing = &OfflinePairing{LimitSats: "110000"}
+		if CanRecoverOfflinePairing(trade, details) {
 			t.Fatal("admitted automatic sale without an alternate signature")
 		}
 		if _, ok := AutomaticTimeout(next, details, d.FundingDeadline); ok {
@@ -78,7 +132,7 @@ func TestAutomaticTimeoutBindsTheOriginalUnpairedMatch(t *testing.T) {
 		details.TakerConsent = match(payload)
 		listing := trade
 		listing.Revision = c.ExpectedRevision
-		if !CanRecoverOfflineSale(listing, details) {
+		if !CanRecoverOfflinePairing(listing, details) {
 			t.Fatal("failed to verify both return signatures before committing the match")
 		}
 		// Signing the match envelope again must not legitimize a missing
@@ -91,14 +145,14 @@ func TestAutomaticTimeoutBindsTheOriginalUnpairedMatch(t *testing.T) {
 			changed, invalid := payload, details
 			changed.TimeoutReturn = &wrong
 			invalid.TakerConsent = match(changed)
-			if CanRecoverOfflineSale(listing, invalid) {
+			if CanRecoverOfflinePairing(listing, invalid) {
 				t.Fatal("accepted missing or replayed timeout authorization")
 			}
 		}
 		if got, ok := AutomaticTimeout(next, details, d.FundingDeadline); !ok || got.Command != alternate || got.Signature != fallback.Signature {
 			t.Fatal("missing separately signed return after manual fallback")
 		}
-		details.OfflineSale.Operation = "still active"
+		details.OfflinePairing.Operation = "still active"
 		if got, ok := offlineTimeout(trade, details); !ok || got.Command != consent.Command || got.Signature != consent.Signature {
 			t.Fatal("timeout spend must use the original matched revision")
 		}
@@ -112,8 +166,8 @@ func TestAutomaticTimeoutBindsTheOriginalUnpairedMatch(t *testing.T) {
 		if _, ok := AutomaticTimeout(next, details, d.FundingDeadline); ok {
 			t.Fatal("active sale approval accepted a conflict return")
 		}
-		details.OfflineSale = nil
-		if CanRecoverOfflineSale(trade, details) {
+		details.OfflinePairing = nil
+		if CanRecoverOfflinePairing(trade, details) {
 			t.Fatal("admitted automatic funding on an ordinary listing")
 		}
 		if _, ok := AutomaticTimeout(next, details, d.FundingDeadline); ok {

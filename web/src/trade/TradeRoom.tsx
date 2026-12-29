@@ -43,7 +43,7 @@ import {useTradeSync} from "./useTradeSync";
 import {useBankingReturn} from "./useBankingReturn";
 import { feedbackCue, feedbackHaptic } from "../ui/feedback";
 import {DisputePayouts} from "./DisputeAllocation";
-import {automaticSaleLimit,depositSats,allocateContributions,DEFAULT_ECONOMICS,percentText} from "./terms";
+import {automaticPairingLimit,depositSats,allocateContributions,DEFAULT_ECONOMICS,percentText} from "./terms";
 import {OfferAvailabilityControls,type OfferAvailability} from "./TradeLists";
 import {TradeSigningReview} from "./SigningReview";
 import {PaymentTerms,MethodChoices} from "./PaymentMethod";
@@ -254,8 +254,9 @@ function ReadyTradeRoom({
   const [openedReview,setConfirmation]=useState<TradeReview>();
   const [automaticReview,setAutomaticReview]=useState<TradeReview>();
   const confirmation=useMemo(()=>reviewAfterRenewalApproval(openedReview,trade),[openedReview,trade]);
-  const saleLimit=confirmation?.action==="publish"?automaticSaleLimit(confirmation.trade,confirmation.terms):undefined;
-  const saleMinimum=saleLimit&&confirmation?BigInt(confirmation.trade.maker_bond_sats)+BigInt(saleLimit)+330n:0n;
+  const saleLimit=confirmation?.action==="publish"?automaticPairingLimit(confirmation.trade,confirmation.terms):undefined;
+  const buyerPairing=saleLimit==="0";
+  const saleMinimum=saleLimit&&!buyerPairing&&confirmation?BigInt(confirmation.trade.maker_bond_sats)+BigInt(saleLimit)+330n:0n;
   const saleShort=saleMinimum>BigInt(state.availableSats??"0");
   const [acceptedReview,setAcceptedReview]=useState<TradeReview>();
   const [submittedMatch,setSubmittedMatch]=useState<Extract<TradeReview,{action:"match"}>>();
@@ -483,7 +484,7 @@ function ReadyTradeRoom({
             rate:review.terms.acceptedRate,paymentMethod:review.choice.method,...(paymentInstructions&&{paymentInstructions}),
             acceptedDescription:acceptedReview===review&&review.terms.contractDescription?review.terms.makerConsent.signature:undefined})
         : await wallet.tradeAction({trade:before,action,fundingClosure:review?.earlyReturn?.kind==="closure",...(paymentInstructions&&{paymentInstructions}),
-          ...(action==="publish"&&saleLimit&&review===automaticReview&&{autoSaleLimitSats:saleLimit})});
+          ...(action==="publish"&&saleLimit&&review===automaticReview&&{autoPairLimitSats:saleLimit})});
       if (reply.trade&&recovery.current.sessionActor===session) onTrade(reply.trade);
     } catch (e) {
       if(action==="publish")delete journey.current.publish;
@@ -756,7 +757,9 @@ function ReadyTradeRoom({
           </dt>
           <dd>{taking&&!quote?"—":`${sats(String(terminalOutcome ? lockedDeposit : deposit))} sats`}</dd>
         </div>
-        {(saleReserve||d.offlineSale)&&actor===trade.maker&&["draft","listed","paused"].includes(trade.state)&&<div><dt>Automatic funding limit</dt><dd>{sats(saleReserve??d.offlineSale!.limitSats)} sats</dd></div>}
+        {(saleReserve||d.offlinePairing)&&actor===trade.maker&&["draft","listed","paused"].includes(trade.state)&&(
+          trade.maker_role==="buyer"?<div><dt>Automatic pairing</dt><dd>On</dd></div>:
+          <div><dt>Automatic funding limit</dt><dd>{sats(saleReserve??d.offlinePairing!.limitSats)} sats</dd></div>)}
         <div>
           <dt>{d.dispute?"Platform dispute fee":trade.state==="cancelling"?"Platform fee if the sale completes":rangeOffer&&["draft","listed","paused"].includes(trade.state)&&role?"Platform fee at the maximum amount":"Platform fee"}</dt>
           <dd>{taking&&!quote?"—":d.dispute?(awarded?`${awarded.arbiter.toLocaleString()} sats`:"Set by the ruling"):`${estimatedAmount?"≈ ":""}${sats(String(myFee))} sats`}</dd>
@@ -1528,16 +1531,19 @@ function ReadyTradeRoom({
         </div>}>
         <div className="form-stack trade-signing-review">
           {priceChanged&&<p role="status">{rateError||"This price has expired. Review the current amount before locking funds."}</p>}
-          {confirmation&&<TradeSigningReview {...confirmation}/>}
+          {confirmation&&<TradeSigningReview {...confirmation} automaticLimit={automaticReview===confirmation?saleLimit:undefined}/>}
           {financialReview?<>
             {financialReview.action==="publish"&&saleReserve&&<p>Your unlocked wallet can fund up to {sats(saleReserve)} sats for this listing only. You approve any increase and confirm payment before release.</p>}
             {saleLimit&&<div>
               <label className="contract-description-consent">
                 <input type="checkbox" checked={automaticReview===confirmation} disabled={busy||reviewChanged}
                   onChange={event=>setAutomaticReview(event.target.checked?confirmation:undefined)}/>
-                Automatic funding
+                {buyerPairing?"Automatic pairing":"Automatic funding"}
               </label>
-              {automaticReview===confirmation&&<p className="caption">{saleShort?<>{sats(String(saleMinimum))} sats needed for automatic funding. Uncheck to fund manually.</>:<>Arket and the Ark operator can fund up to {sats(saleLimit)} sats while you’re offline. Spend them first and you’ll fund manually. The deadline still applies during outages.</>}</p>}
+              {automaticReview===confirmation&&<p className="caption">{buyerPairing?
+                <>Arket and the Ark operator can move only your deposit into escrow while you’re offline. Unlock within {formatWindow(financialReview.terms.directFunding.fundingWindow)} of a match so your wallet can verify the trade.</>:
+                saleShort?<>{sats(String(saleMinimum))} sats needed for automatic funding. Uncheck to fund manually.</>:
+                <>Arket and the Ark operator can fund up to {sats(saleLimit)} sats while you’re offline. Spend them first and you’ll fund manually. The deadline still applies during outages.</>}</p>}
             </div>}
             {reviewedSecure&&<p>Lock {sats(String(reviewedAmount))} sats from your wallet together with your existing {sats(String(financialReview.lockedDeposit))}-sat deposit in escrow.</p>}
             {financialReview.action==="match"&&financialReview.trade.maker_role==="buyer"&&<p>You lock {sats(financialReview.trade.principal_sats)} sats for the sale and a {sats(financialReview.trade.taker_bond_sats)}-sat deposit together in escrow.</p>}

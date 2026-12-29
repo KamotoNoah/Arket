@@ -21,8 +21,8 @@ import (
 	"github.com/btcsuite/btcd/psbt/v2"
 )
 
-func TestOfflineSale(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "node", "--import", "tsx", "offline-sale.mjs")
+func TestOfflinePairing(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "node", "--import", "tsx", "offline-pairing.mjs")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -37,7 +37,7 @@ func TestOfflineSale(t *testing.T) {
 		}
 	}
 	if err := json.Unmarshal(out, &fixtures); err != nil || len(fixtures.Cases) == 0 {
-		t.Fatalf("invalid sale fixtures: %v", err)
+		t.Fatalf("invalid pairing fixtures: %v", err)
 	}
 	raw, err := hex.DecodeString(fixtures.Provider)
 	if err != nil {
@@ -69,8 +69,8 @@ func TestOfflineSale(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(sign) != 4 {
-				t.Fatalf("expected authorization of two inputs and both checkpoints, got %d: %v", len(sign), err)
+			if err != nil || len(sign) != 2*len(f.Checkpoints) || len(sign) == 0 {
+				t.Fatalf("expected authorization of all inputs and checkpoints, got %d: %v", len(sign), err)
 			}
 			const lookup = `{"type":"get-pending-tx","expire_at":0}`
 			if err := intent.Verify(f.Proof, lookup, []*btcec.PublicKey{operator}); err != nil {

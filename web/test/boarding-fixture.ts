@@ -32,13 +32,14 @@ type Reply={result?:Record<string,any>;trade?:import("../src/protocol").Trade;er
 const decode=(s:string)=>Transaction.fromPSBT(Uint8Array.from(Buffer.from(s,"base64")));
 const encode=(tx:Transaction)=>Buffer.from(tx.toPSBT()).toString("base64");
 
-// The operator signs the two fill leaves with the same script tweak. The
+// The operator signs all pairing inputs with the same script tweak. The
 // independent contracts/test suite exercises the actual Arkade emulator.
 async function fixtureSigner(operator:SingleKey,arbiter:string,tx:Transaction,checkpoints:Transaction[]){
-  if(tx.outputsLength!==4||!Extension.isExtension(tx.getOutput(2).script!))return operator;
+  if(tx.outputsLength<3||!Extension.isExtension(tx.getOutput(tx.outputsLength-2).script!))return operator;
   const entries=Extension.fromTx(tx).getEmulatorPacket()?.entries;
   if(!entries)return operator;
-  if(entries.length!==2||tx.inputsLength!==2||checkpoints.length!==2)throw new Error("Unexpected sale input count");
+  if(![1,2].includes(entries.length)||tx.inputsLength!==entries.length||checkpoints.length!==entries.length||
+    tx.outputsLength!==entries.length+2)throw new Error("Unexpected pairing input count");
   const script=entries[0].script,tweaked=arkade.computeArkadeScriptPublicKey(await operator.xOnlyPublicKey(),script);
   const leaf=MultisigTapscript.encode({pubkeys:[unhex(arbiter),tweaked]}).script;
   for(const [i,entry] of entries.entries()){

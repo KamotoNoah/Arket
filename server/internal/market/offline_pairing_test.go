@@ -2,22 +2,64 @@ package market
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"testing"
 
+	"arket/server/internal/deployment"
+	"arket/server/internal/wire"
 	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
 	"github.com/arkade-os/arkd/pkg/ark-lib/intent"
 	"github.com/arkade-os/arkd/pkg/ark-lib/script"
 	"github.com/arkade-os/arkd/pkg/ark-lib/txutils"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/btcutil/psbt"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/txscript"
 	btcwire "github.com/btcsuite/btcd/wire"
 )
+
+func pairingLookup(t *testing.T, pub *btcwire.MsgTx, program []byte, trees ...*script.TapscriptsVtxoScript) ([]Lock, *psbt.Packet) {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	points := []Lock{{Role: "maker_bond"}, {Role: "wallet:0"}}[:len(trees)]
+	var inputs []intent.Input
+	for i, source := range pub.TxOut[:len(trees)] {
+		p := &points[i]
+		p.Txid, p.Vout, p.Value, p.Script = pub.TxID(), uint32(i), source.Value, hex.EncodeToString(source.PkScript)
+		inputs = append(inputs, intent.Input{OutPoint: &btcwire.OutPoint{Hash: pub.TxHash(), Index: p.Vout},
+			Sequence: btcwire.MaxTxInSequenceNum, WitnessUtxo: source})
+	}
+	lookup, err := intent.New(offlineLookupMessage, inputs, nil)
+	check(err)
+	for i, contract := range trees {
+		_, tree, err := contract.TapTree()
+		check(err)
+		leaf, err := contract.Closures[0].Script()
+		check(err)
+		proof, err := tree.GetTaprootMerkleProof(txscript.NewBaseTapLeaf(leaf).TapHash())
+		check(err)
+		lookup.Inputs[i+1].TaprootLeafScript = []*psbt.TaprootTapLeafScript{{
+			LeafVersion: txscript.BaseLeafVersion, Script: leaf, ControlBlock: proof.ControlBlock,
+		}}
+		scripts, err := contract.Encode()
+		check(err)
+		check(txutils.SetArkPsbtField(&lookup.Packet, i+1, txutils.VtxoTaprootTreeField, txutils.TapTree(scripts)))
+		lookup.Inputs[i+1].Unknowns = append(lookup.Inputs[i+1].Unknowns, &psbt.Unknown{Key: offlineTweakKey, Value: offlineScriptHash(program)})
+	}
+	lookup.Inputs[0].TaprootLeafScript = lookup.Inputs[1].TaprootLeafScript
+	return points, &lookup.Packet
+}
 
 func TestOfflinePairing(t *testing.T) {
 	check := func(err error) {
@@ -69,32 +111,7 @@ func TestOfflinePairing(t *testing.T) {
 	pub.AddTxOut(out(sale, 110330))
 	var publication bytes.Buffer
 	check(pub.SerializeNoWitness(&publication))
-	points := []Lock{{Role: "maker_bond"}, {Role: "wallet:0"}}
-	var inputs []intent.Input
-	for i, source := range pub.TxOut {
-		p := &points[i]
-		p.Txid, p.Vout, p.Value, p.Script = pub.TxID(), uint32(i), source.Value, hex.EncodeToString(source.PkScript)
-		inputs = append(inputs, intent.Input{OutPoint: &btcwire.OutPoint{Hash: pub.TxHash(), Index: p.Vout},
-			Sequence: btcwire.MaxTxInSequenceNum, WitnessUtxo: source})
-	}
-	lookup, err := intent.New(offlineLookupMessage, inputs, nil)
-	check(err)
-	for i, contract := range []*script.TapscriptsVtxoScript{bond, sale} {
-		_, tree, err := contract.TapTree()
-		check(err)
-		leaf, err := contract.Closures[0].Script()
-		check(err)
-		proof, err := tree.GetTaprootMerkleProof(txscript.NewBaseTapLeaf(leaf).TapHash())
-		check(err)
-		lookup.Inputs[i+1].TaprootLeafScript = []*psbt.TaprootTapLeafScript{{
-			LeafVersion: txscript.BaseLeafVersion, Script: leaf, ControlBlock: proof.ControlBlock,
-		}}
-		scripts, err := contract.Encode()
-		check(err)
-		check(txutils.SetArkPsbtField(&lookup.Packet, i+1, txutils.VtxoTaprootTreeField, txutils.TapTree(scripts)))
-		lookup.Inputs[i+1].Unknowns = append(lookup.Inputs[i+1].Unknowns, &psbt.Unknown{Key: offlineTweakKey, Value: offlineScriptHash(program)})
-	}
-	lookup.Inputs[0].TaprootLeafScript = lookup.Inputs[1].TaprootLeafScript
+	points, lookup := pairingLookup(t, pub, program, bond, sale)
 	raw, err := lookup.B64Encode()
 	check(err)
 	partial, err := authority(1).Identity.SignTransaction(t.Context(), raw, nil)
@@ -180,5 +197,207 @@ func TestOfflinePairing(t *testing.T) {
 			t.Fatal("accepted a modified sale")
 		}
 		mutate()
+	}
+}
+
+func TestOfflineBuyerPairing(t *testing.T) {
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	key := func(n byte) *btcec.PrivateKey {
+		k, _ := btcec.PrivKeyFromBytes(bytes.Repeat([]byte{n}, 32))
+		return k
+	}
+	public := func(n byte) string { return hex.EncodeToString(schnorr.SerializePubKey(key(n).PubKey())) }
+	arb, err := AuthorityFromKey(key(2).Serialize())
+	check(err)
+	op, err := Key(public(3))
+	check(err)
+	unroll, err := (&script.CSVMultisigClosure{MultisigClosure: script.MultisigClosure{PubKeys: []*btcec.PublicKey{op}}, Locktime: arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: 512}}).Script()
+	check(err)
+	arb.CheckpointScript = hex.EncodeToString(unroll)
+	actor := func(k ed25519.PrivateKey) string { return hex.EncodeToString(k.Public().(ed25519.PublicKey)) }
+	buyer, seller := ed25519.NewKeyFromSeed(key(7).Serialize()), ed25519.NewKeyFromSeed(key(8).Serialize())
+	minimum, maximum, fiat := "50000", "200000", "20000"
+	trade := wire.Trade{Id: "821f691a-3964-42f0-862e-f424d3f0b9ec", Revision: "1", PolicyId: PolicyID, State: "draft", Maker: actor(buyer), MakerRole: "buyer",
+		MinimumSats: &minimum, MaximumSats: &maximum, MaximumFiatMinor: &fiat, PrincipalSats: maximum, FiatMinor: fiat, FiatCurrency: "USD"}
+	sign := func(k ed25519.PrivateKey, action wire.TradeCommandAction, value any) wire.SignedTradeCommand {
+		payload, err := json.Marshal(value)
+		check(err)
+		command := wire.TradeCommand{Actor: actor(k), TradeId: trade.Id, Action: action, CommandId: "bfe28a96-bfe7-49b9-9ccb-b25501f61158", Coordinator: Coordinator, Network: Network, ExpectedRevision: trade.Revision, Payload: string(payload)}
+		return wire.SignedTradeCommand{Command: command, Signature: hex.EncodeToString(ed25519.Sign(k, TradeCommandBytes(command)))}
+	}
+	d := TradeDetails{Generation: "421f691a-3964-42f0-862e-f424d3f0b9ec", MinimumFiat: "5000", Delay: 512, Operator: public(3),
+		Arbiter: arb.PublicKey, Reserve: EscrowReserve, LatestMatchAt: 1800003600,
+		PaymentMethod: "wise", PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: MinWindow}},
+		DirectFunding: wire.DirectFundingTerms{AutoPairBuyer: true, FundingWindow: DefaultFundingWindow}}
+	d.Maker = Participant{Actor: trade.Maker, Key: public(1), PayoutKey: public(4)}
+	d.Maker.Address, err = ReceivingAddress(d.Maker.PayoutKey, d.Operator)
+	check(err)
+	d.OfflinePairing = &OfflinePairing{LimitSats: "0"}
+	d.MakerConsent = sign(buyer, "draft", TradePayload{Person: &d.Maker, MakerRole: "buyer", Generation: d.Generation,
+		Principal: maximum, Fiat: fiat, MinimumFiat: d.MinimumFiat, Currency: trade.FiatCurrency, Policy: trade.PolicyId,
+		LatestMatchAt: d.LatestMatchAt, DirectFunding: &d.DirectFunding})
+	policy, err := offlinePolicy(trade, d)
+	check(err)
+	if _, err := policy.coin(""); err == nil {
+		t.Fatal("buyer policy created an additional sale input")
+	}
+	bond, err := Contract(trade, d, "maker_bond")
+	check(err)
+	pk, err := ContractScript(trade, d, "maker_bond")
+	check(err)
+	pub := btcwire.NewMsgTx(3)
+	pub.AddTxIn(btcwire.NewTxIn(&btcwire.OutPoint{Hash: chainhash.Hash{1}}, nil, nil))
+	pub.AddTxOut(btcwire.NewTxOut(Bond(trade, "maker_bond"), pk))
+	pub.AddTxOut(btcwire.NewTxOut(80000, policy.change)) // ordinary change is outside this grant
+	var source bytes.Buffer
+	check(pub.SerializeNoWitness(&source))
+	points, proof := pairingLookup(t, pub, policy.program, bond)
+	raw, err := proof.B64Encode()
+	check(err)
+	maker, err := AuthorityFromKey(key(1).Serialize())
+	check(err)
+	lookup, err := maker.Identity.SignTransaction(ctx, raw, nil)
+	check(err)
+	outs := []*btcwire.TxOut{btcwire.NewTxOut(points[0].Value, pk)}
+	build := func(inputs []Lock, outputs []*btcwire.TxOut) (Submission, error) {
+		return buildOfflinePairing(arb.CheckpointScript, bond, nil, inputs, outputs, policy.program, [][]byte{{1}}, source.Bytes(), lookup)
+	}
+	unsigned, err := build(points, outs)
+	check(err)
+	if _, err := build(points, append(outs, pub.TxOut[1])); err == nil {
+		t.Fatal("accepted buyer change")
+	}
+	if _, err := build(append(points, Lock{Vout: 1}), outs); err == nil {
+		t.Fatal("accepted extra buyer input")
+	}
+	if _, err := build(points, []*btcwire.TxOut{btcwire.NewTxOut(points[0].Value-1, pk)}); err == nil {
+		t.Fatal("accepted reduced buyer deposit")
+	}
+
+	cp, err := ParsePSBT(unsigned.CheckpointTxs[0])
+	check(err)
+	hash := cp.UnsignedTx.TxHash()
+	digest := sha256.Sum256(append(policy.scope[:], hash[:]...))
+	permit, err := schnorr.Sign(key(4), digest[:])
+	check(err)
+	consent := sign(buyer, "pair_bond", pairingApproval{Generation: d.Generation, Locks: points, LimitSats: "0", Permit: hex.EncodeToString(permit.Serialize())})
+	g := OfflineGrant{Consent: consent, Publication: source.Bytes(), PendingProof: lookup}
+	p := TradePayload{OfflineGrant: &g, OfflinePairing: d.OfflinePairing, Locks: points}
+	d.BuyerPermit = BuyerPermit(p)
+	check(arb.ValidateOfflineGrant(trade, d, p))
+	bad := d
+	bad.BuyerPermit = ""
+	if arb.ValidateOfflineGrant(trade, bad, p) == nil {
+		t.Fatal("accepted a missing buyer permit")
+	}
+	bad = d
+	bad.OfflinePairing = &OfflinePairing{LimitSats: "1"}
+	if _, err := offlinePolicy(trade, bad); err == nil {
+		t.Fatal("accepted a nonzero buyer limit")
+	}
+	bad = d
+	bad.DirectFunding.AutoPairBuyer = false
+	if _, err := offlinePolicy(trade, bad); err == nil {
+		t.Fatal("accepted a disabled buyer permission")
+	}
+
+	// A smaller match keeps the full maker deposit, and the seller contributes
+	// principal plus their own deposit. The payout must still wait for the buyer.
+	network, _ := deployment.BitcoinNetwork(Network)
+	address, err := btcutil.NewAddressTaproot(mustKeyBytes(public(6)), network)
+	check(err)
+	d.Taker = &Participant{Actor: actor(seller), Key: public(5), PayoutKey: public(6), Chat: public(9), BitcoinAddress: address.EncodeAddress()}
+	d.Taker.Address, err = ReceivingAddress(d.Taker.PayoutKey, d.Operator)
+	check(err)
+	d.FeeAddress, err = ReceivingAddress(public(11), d.Operator)
+	check(err)
+	trade.Taker, trade.State = &d.Taker.Actor, "matched"
+	d.MatchedAt = 1800000000
+	d.FundingDeadline = d.MatchedAt + d.DirectFunding.FundingWindow
+	match, err := arb.SignMatch(ctx, trade.Id, d)
+	check(err)
+	d.MatchProof = &match
+	rate, err := arb.SignRate(ctx, wire.ExchangeRate{Currency: "USD", Rate: "100000", Source: wire.MarketRateSource, AsOf: "2026-01-01T00:00:00Z"})
+	check(err)
+	d.AcceptedRate = &rate
+	PutDetails(&trade, d)
+	trade, err = SelectAmount(trade, "10000")
+	check(err)
+	target, err := takeContributionTarget(trade, d)
+	check(err)
+	target.Txid = public(10)
+	d.Locks = []Lock{points[0], target}
+	payload := TradePayload{Person: d.Taker, Generation: d.Generation, Principal: trade.PrincipalSats, Fiat: trade.FiatMinor, Currency: trade.FiatCurrency,
+		Policy: trade.PolicyId, DirectFunding: &d.DirectFunding, Rate: d.AcceptedRate, PaymentOptions: d.PaymentOptions, PaymentMethod: d.PaymentMethod,
+		LatestMatchAt: d.LatestMatchAt, Reserve: d.Reserve, Locks: d.Locks[1:], Payout: &Submission{},
+		TimeoutReturn: &TimeoutReturnApproval{ID: "e9c7b5be-33a2-4b01-b286-30b11573491b"}}
+	take := sign(seller, "match", payload)
+	d.TakerConsent = &take
+	PutDetails(&trade, d)
+	pair, operator, err := arb.offlineBundle(trade, d, g)
+	check(err)
+	tx, err := ParsePSBT(pair.SignedArkTx)
+	check(err)
+	if len(pair.CheckpointTxs) != 1 || len(tx.Inputs) != 1 || len(tx.Outputs) != 3 || tx.UnsignedTx.TxOut[0].Value != points[0].Value || hex.EncodeToString(tx.UnsignedTx.TxOut[0].PkScript) != target.Script {
+		t.Fatal("buyer pairing differs from the exact original deposit and seller escrow")
+	}
+	signed, err := arb.signPayout(ctx, pair)
+	check(err)
+	check(verifyOfflinePairing(pair, signed, operator))
+	pending := d
+	pending.OfflinePairing = &OfflinePairing{LimitSats: "0", Operation: tx.UnsignedTx.TxID()}
+	pending.PairingConsent, pending.Released, pending.Outcome = &consent, &signed, "pairing"
+	replacement, err := PairingLock(trade, pending)
+	check(err)
+	if err := arb.VerifySavedPairing(trade, pending, replacement); err != errPairedApproval {
+		t.Fatalf("expected missing seller timeout on recovery, got %v", err)
+	}
+
+	// The ordinary and conflict returns are authorized. A third approval
+	// covers the new bond only. Its absence must never undo the match.
+	ordinary, conflict := timeoutConsents(trade, d, d.Locks)
+	RecordPairing(&pending, replacement)
+	paired, _ := timeoutConsents(trade, pending, pending.Locks)
+	approve := func(c wire.SignedTradeCommand) string {
+		return hex.EncodeToString(ed25519.Sign(seller, TradeCommandBytes(c.Command)))
+	}
+	payload.TimeoutReturn.Signature = approve(ordinary)
+	payload.TimeoutReturn.ConflictSignature = approve(conflict)
+	for _, tc := range []struct {
+		name, signature string
+		penalty         *Submission
+	}{
+		{"missing consent", "", nil},
+		{"replayed consent", approve(conflict), nil},
+		{"missing penalty", approve(paired), nil},
+		{"wrong penalty", approve(paired), &signed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload.TimeoutReturn.PairedSignature, payload.PairedPenalty = tc.signature, tc.penalty
+			take = sign(seller, "match", payload)
+			PutDetails(&trade, d)
+			if !CanRecoverOfflinePairing(trade, d) {
+				t.Fatal("missing unpaired timeout approvals")
+			}
+			got, signer, err := arb.PrepareOfflinePairing(trade, d, g)
+			if err != nil || signer != nil || got.Details != trade.Details || got.State != "matched" {
+				t.Fatalf("did not preserve the original funded match: %v", err)
+			}
+			got.Revision = ordinary.Command.ExpectedRevision
+			if _, ok := AutomaticTimeout(got, d, d.FundingDeadline); !ok {
+				t.Fatal("lost the ordinary seller timeout")
+			}
+		})
+	}
+	broken := g
+	broken.PendingProof = ""
+	if _, signer, err := arb.PrepareOfflinePairing(trade, d, broken); err == nil || signer != nil {
+		t.Fatal("suppressed invalid grant")
 	}
 }

@@ -57,9 +57,9 @@ func recordTradeChange(ctx context.Context, tx pgx.Tx, previous wire.TradeState,
 		if err != nil {
 			return err
 		}
-		if d.OfflineSale != nil && len(d.Locks) == 1 {
+		if d.OfflinePairing != nil && len(d.Locks) == 1 {
 			if _, err := tx.Exec(ctx, `DELETE FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND digest=$3`,
-				escrowReservationOwner, "offline-sale:"+d.Locks[0].Txid, trade.Id); err != nil {
+				escrowReservationOwner, "offline-pairing:"+d.Locks[0].Txid, trade.Id); err != nil {
 				return err
 			}
 		}

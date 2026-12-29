@@ -58,7 +58,9 @@ func TestAutomaticTimeoutUsesMatchArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.MatchProof = &proof
-	match := wire.TradeCommand{CommandId: "take", TradeId: trade.Id, Actor: actor, Action: "match"}
+	// Repeated runs can share a database. Command IDs are scoped to the
+	// actor, so both commands and the recovery archive need a fresh identity.
+	match := wire.TradeCommand{CommandId: "take-" + trade.Id, TradeId: trade.Id, Actor: actor, Action: "match"}
 	d.TakerConsent = &wire.SignedTradeCommand{Command: match}
 	market.PutDetails(&trade, d)
 	before := d
@@ -71,15 +73,15 @@ func TestAutomaticTimeoutUsesMatchArchive(t *testing.T) {
 		SELECT 'trade_changed',id,revision,taker,'match',$3,'matched' FROM matched`, trade.Id, current.Details, match.CommandId); err != nil {
 		t.Fatal(err)
 	}
-	recovery := wire.CoordinatorRecovery{Account: "account", Actor: actor, TradeId: trade.Id, OperationId: match.CommandId, Phase: "match"}
+	recovery := wire.CoordinatorRecovery{Account: "account-" + trade.Id, Actor: actor, TradeId: trade.Id, OperationId: match.CommandId, Phase: "match"}
 	if _, err := s.SaveCoordinatorRecovery(ctx, wire.StoredCoordinatorRecovery{Recovery: recovery}); err != nil {
 		t.Fatal(err)
 	}
-	timeout := wire.TradeCommand{CommandId: "timeout", TradeId: trade.Id, Actor: actor, ExpectedRevision: trade.Revision,
+	timeout := wire.TradeCommand{CommandId: "timeout-" + trade.Id, TradeId: trade.Id, Actor: actor, ExpectedRevision: trade.Revision,
 		Action: "cancel_early", Payload: `{"makerTimeout":true}`}
 	result, err := s.ApplyTrade(ctx, timeout, trade, nil, time.Time{}, nil)
 	if err != nil || result.Status != 200 {
-		t.Fatalf("timeout failed: %d %v", result.Status, err)
+		t.Fatalf("timeout failed: %d %s %v", result.Status, result.Body, err)
 	}
 	check := func(want bool) {
 		t.Helper()
