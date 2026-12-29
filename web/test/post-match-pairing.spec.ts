@@ -56,20 +56,20 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
     const review=maker.getByRole("dialog",{name:"Create an offer"});
     await expect(review.getByRole("checkbox",{name:/Automatic (funding|pairing)/i})).toHaveCount(0);
     await confirmOffer(maker);
-    if(optIn){
+    if(optIn&&!automaticBuyer){
       const open=maker.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true});
       await open.click();
       const dialog=maker.getByRole("dialog");
-      const automatic=dialog.getByRole("checkbox",{name:automaticBuyer?"Automatic pairing":"Automatic funding",exact:true});
+      const automatic=dialog.getByRole("checkbox",{name:"Automatic funding",exact:true});
       await expect(automatic).not.toBeChecked();
       await automatic.check();
-      await expect(dialog).toContainText(automaticBuyer?"only your deposit into escrow":"110,000 sats");
+      await expect(dialog).toContainText("110,000 sats");
       await maker.keyboard.press("Escape");
       await open.click();
       await expect(automatic).not.toBeChecked();
       await automatic.check();
       await dialog.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true}).click();
-    }else await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+    }else await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:makerRole==="buyer"&&!automaticBuyer});
     const room=maker.locator("[data-trade-state]");
     await expect(room).toHaveAttribute("data-trade-id",/\S/);
     const id=(await room.getAttribute("data-trade-id"))!;

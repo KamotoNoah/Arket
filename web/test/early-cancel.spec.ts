@@ -13,10 +13,10 @@ import {details,checkpointTrade,verifyTradeConsent} from "../src/trade/model";
 import {deriveKeys} from "../src/wallet/keys";
 import {uiCapture,uiReflow} from "./ui-review";
 
-async function publishDraft(page:Page){
+async function publishDraft(page:Page,manualPairing=false){
  const id=await page.locator('[data-trade-state="draft"]').getAttribute("data-trade-id");
  if(!id)throw new Error("Missing draft trade ID");
- await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+ await confirmTradeAction(page,"Lock 5,000 sats and publish offer",{manualPairing});
  // The dialog closes before funding and publication finish. Follow this draft
  // through both steps, even when another trade is still refunding.
  const room=page.locator(`[data-trade-id="${id}"][data-trade-state]`);
@@ -70,7 +70,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   });
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(maker,{role:makerRole});await confirmOffer(maker);
-  const {id}=await publishDraft(maker);
+  const {id}=await publishDraft(maker,makerRole==="buyer");
   await taker.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(taker);
   if(canceller==="taker")await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();

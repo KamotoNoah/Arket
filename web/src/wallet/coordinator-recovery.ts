@@ -94,6 +94,24 @@ export function verifyCoordinatorReceipt(record: CoordinatorRecovery, signature:
   return message;
 }
 
+// Both an archived command and an interrupted local reservation must still
+// match the exact signed bytes, even when another command used the same trade.
+function matchesCommand(record:CoordinatorRecovery,signed:SignedTradeCommand){
+  const command=signed?.command;
+  const bytes=command&&verifiedTraderCommandBytes(record.trade_id,signed);
+  return !!bytes&&command.command_id===record.operation_id&&command.actor===record.actor&&
+    command.action===record.phase&&(command.action!=="draft"||JSON.parse(command.payload).generation===record.generation)&&
+    hex(sha256(bytes))===record.request_digest;
+}
+
+export function matchesPendingRecovery(member:TradeMember,signed:SignedTradeCommand){
+  const record=signed.recovery;
+  return !!record&&record.network===NETWORK&&record.coordinator===COORDINATOR&&record.authority===member.coordinator.authority&&
+    record.trade_id===member.id&&record.generation===member.generation&&record.actor===member.actor&&
+    matchesCommand(record,signed)&&record.digest===payloadDigest(record.payload)&&
+    verifyActorMessage(member.actor,record.actor_signature,coordinatorRecoveryBytes(record));
+}
+
 export function openCoordinatorRecovery(keys: WalletKeys, authority: string, stored: StoredCoordinatorRecovery) {
   const record = stored.recovery;
   if (record.network !== NETWORK || record.coordinator !== COORDINATOR || record.authority !== authority ||
@@ -120,12 +138,9 @@ export function openCoordinatorRecovery(keys: WalletKeys, authority: string, sto
     throw new Error("The encrypted request differs from its authorized phase.");
   if(decoded.payload.kind==="trade-command"){
     const signed=decoded.payload.signed as SignedTradeCommand;
-    const command=signed?.command;
-    const commandBytes=command&&verifiedTraderCommandBytes(record.trade_id,signed);
-    if(!commandBytes||command.command_id!==record.operation_id||command.actor!==record.actor||
-      command.action!==record.phase||command.action==="draft"&&JSON.parse(command.payload).generation!==record.generation||
-      hex(sha256(commandBytes))!==record.request_digest)
+    if(!matchesCommand(record,signed))
       throw new Error("The encrypted consent differs from its storage binding.");
+    const {command}=signed;
     if(command.action==="match"){
       const take=JSON.parse(command.payload).take;
       if(take!==undefined&&take?.accountBinding!==takeAccountBinding(record.account,record.trade_id,record.generation))

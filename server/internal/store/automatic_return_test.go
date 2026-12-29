@@ -4,12 +4,56 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
 )
+
+func TestReturnRecoveryRequiresDurablePreparationAndExclusiveSweep(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		prepared, finalized, retain bool
+		seen, acknowledged, swept   bool
+		want                        []returnStep
+	}{
+		{name: "observation without preparation", seen: true},
+		{name: "cannot replace preparation", prepared: true, retain: true},
+		{name: "sweep after retaining", retain: true, swept: true, want: []returnStep{returnPrepared}},
+		{name: "sweep after acknowledgement", prepared: true, acknowledged: true, swept: true},
+		{name: "sweep after restart with acknowledgement", prepared: true, finalized: true, swept: true},
+		{name: "sweep after restart without acknowledgement", prepared: true, swept: true, want: []returnStep{returnSwept}},
+		{name: "observation after restart", prepared: true, finalized: true, seen: true, want: []returnStep{returnObserved}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var run returnExecution = func(_ bool, retain func(*market.PayoutPreparation) error) (bool, bool, error) {
+				if tc.retain {
+					if err := retain(&market.PayoutPreparation{}); err != nil {
+						return false, false, err
+					}
+				}
+				if tc.swept {
+					return tc.seen, tc.acknowledged, ErrAutomaticReturnSwept
+				}
+				return tc.seen, tc.acknowledged, nil
+			}
+			var got []returnStep
+			done, ack, err := run.resume(tc.finalized, tc.prepared, func(step returnStep, p *market.PayoutPreparation) error {
+				if (step == returnPrepared) != (p != nil) {
+					t.Fatal("preparation must be persisted separately")
+				}
+				got = append(got, step)
+				return nil
+			})
+			wantDone := slices.Contains(tc.want, returnSwept) || slices.Contains(tc.want, returnObserved)
+			if !slices.Equal(got, tc.want) || done != wantDone || ack != tc.acknowledged || (err == nil) != wantDone {
+				t.Fatalf("steps=%v done=%v ack=%v err=%v", got, done, ack, err)
+			}
+		})
+	}
+}
 
 func automaticReturnFixture(t *testing.T, ctx context.Context) (*Store, wire.Trade, market.TradeDetails, string) {
 	t.Helper()

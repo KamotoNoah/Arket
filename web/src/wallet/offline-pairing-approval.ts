@@ -2,6 +2,7 @@ import {buildOffchainTx,contractSigner,Proof,type Wallet} from "@arkade-os/sdk";
 import type {components} from "../api.gen";
 import {COORDINATOR,NETWORK,TradeValidationError,hex,toBase64} from "../protocol";
 import {binding,details,tradeCommandBytes,type TradeCommand,type LockedOutput} from "../trade/model";
+import {spendableSaleSats} from "../trade/terms";
 import {escrowContract} from "./contracts";
 import type {SubmitRecord} from "./financial";
 import {signTrade,type WalletKeys} from "./keys";
@@ -21,7 +22,7 @@ export async function approveOfflinePairing(wallet:Wallet,keys:WalletKeys,record
   if(!funding.offlinePairing||funding.offlinePairing.limitSats!==terms.maximum||member.actor!==snapshot.maker||
     tx.id!==locks[0]?.txid||locks.length!==1||hex(bond.pkScript)!==locks[0].script||
     tx.getOutput(0).amount!==BigInt(terms.bond)||hex(tx.getOutput(0).script!)!==locks[0].script||
-    terms.maximum!=="0"&&(tx.getOutput(1).amount!==BigInt(terms.maximum)+330n||hex(tx.getOutput(1).script!)!==hex(sale.pkScript)))
+    terms.maximum!=="0"&&(tx.getOutput(1).amount!==spendableSaleSats(terms.maximum)||hex(tx.getOutput(1).script!)!==hex(sale.pkScript)))
     throw new TradeValidationError("The approval differs from the saved deposit.");
   const {inputs,lookup}=pairingInputs(terms,sale,bond,tx.id);
   const {checkpoints}=buildOffchainTx(inputs,[{script:bond.pkScript,amount:inputs.reduce((n,i)=>n+BigInt(i.value),0n)}],wallet.serverUnrollScript);

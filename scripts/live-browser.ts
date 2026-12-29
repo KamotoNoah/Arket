@@ -102,7 +102,7 @@ export async function openSavedTrade(page:Page,id:string,history=false){
   await navigate(page,history?"Activity":"Trades");
   const screen=page.getByRole("main",{name:history?"Activity":"Your trades",exact:true});
   const open=screen.locator(`[data-activity-trade="${id}"]:visible`).or(
-    screen.locator(`[data-owned-offer="${id}"]:visible`).getByRole("button",{name:/^(Continue|Open offer)$/}),
+    screen.locator(`[data-owned-offer="${id}"]:visible`).getByRole("button",{name:/^(Continue|View progress|Open offer)$/}),
   );
   const back=screen.getByRole("button",{name:"Back to your trades",exact:true});
   if(history)await screen.getByRole("tab",{name:"Trade history",exact:true}).click();
@@ -145,7 +145,7 @@ export async function openPayment(page:Page,rail:"ark"|"bitcoin"|"lightning"){
 
 // Financial confirmation stays in the normal UI. Reopen only an explicitly
 // invalidated, still-disabled review; never retry a dispatched financial action.
-export async function confirmTradeAction(page:Page,name:string|RegExp){
+export async function confirmTradeAction(page:Page,name:string|RegExp,{manualPairing=false}={}){
   for(let attempt=0;attempt<2;attempt++){
     if(typeof name==="string"&&["Ask to cancel","Open dispute"].includes(name))
       await openDisclosure(page,/Resolve this trade|More trade options/);
@@ -154,6 +154,10 @@ export async function confirmTradeAction(page:Page,name:string|RegExp){
     await action.click();
     const dialog=page.getByRole("dialog");
     await expect(dialog).toBeVisible();
+    if(manualPairing){
+      await openDisclosure(page,"Advanced");
+      await dialog.getByRole("checkbox",{name:"Manual pairing",exact:true}).check();
+    }
     const confirm=dialog.getByRole("button",{name:/^(Lock [\d,]+ sats to escrow|Ask to cancel|Confirm payment and release|Close offer|Agree and return funds|Open dispute|Confirm and secure trade)$/});
     try{await confirm.click();await expect(dialog).not.toBeVisible();return;}
     catch(error){

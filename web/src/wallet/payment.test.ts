@@ -10,9 +10,14 @@ import {
 import {arkFixtureInfo} from "../../test/ark-fixture";
 import {fixtureStanding,offchainFixture} from "../../test/offchain-fixture";
 import {signDirectFixture,tradeCryptoFixture} from "../../test/trade-fixture";
-import {hex, paymentAmount} from "../protocol";
+import {sha256} from "@noble/hashes/sha2.js";
+import {NETWORK,hex, paymentAmount} from "../protocol";
 import {arkOnly, arkSnapshot,fundingOwnership,onchainAddress,restoreSaleCoins} from "./ark";
-import {newPhrase} from "./keys";
+import {newPhrase,signTrade} from "./keys";
+import {coordinatorRecovery} from "./coordinator-recovery";
+import {recoveryBundle} from "./recovery";
+import {makerDeposit,savedMakerDeposit} from "./maker-deposit";
+import {writeCommand} from "../trade/storage";
 import {escrowSigner,installOwnedContract,newTradeMember,signPairedPenalty,signSellerPairing,signTakeReturn} from "./trade";
 import {approveOfflinePairing} from "./offline-pairing-approval";
 import {installSaleCoin,isOwnedContract} from "./sale-coin";
@@ -22,7 +27,7 @@ import {escrowContract} from "./contracts";
 import {contributionLocks,FinancialJournal,validateFunding} from "./financial";
 import {prepareSavedOwnedExit,verifyExitGraph} from "./exit";
 import {startExitVerifier} from "../../test/owned-exit-fixture";
-import {details,fundingTarget,pairedPenaltyTemplate,settlementPlan,validatePayoutBundle,verifyMixedPayment} from "../trade/model";
+import {tradeCommandSlot,tradeCommandPayload,tradeCommandBytes,details,fundingTarget,pairedPenaltyTemplate,settlementPlan,validatePayoutBundle,verifyMixedPayment} from "../trade/model";
 import {canCloseMakerTimeout} from "../trade/lifecycle";
 import {automaticPairingLimit} from "../trade/terms";
 import {paymentAddress} from "./destination";
@@ -147,12 +152,24 @@ test("offline buyer pairing authorizes just the deposit and gives the seller an 
   assert.equal(automaticPairingLimit(draft,details(draft)),"0");
   const fundingKey=await sender.signerForDescriptor(member.descriptor);
   const input=DefaultContractHandler.createScript(member.params);
-  const {arkTx,checkpoints}=buildOffchainTx([{txid:"ab".repeat(32),vout:0,value:5000,
-    tapTree:input.encode(),tapLeafScript:input.forfeit()}],[
-    {script:escrowContract(fundingTarget(draft,member.actor).binding).pkScript,amount:5000n}],sender.serverUnrollScript);
-  const request={signedArkTx:psbtString(await fundingKey.sign(arkTx)),checkpointTxs:checkpoints.map(psbtString)};
-  const funding={member,snapshot:draft,standing:fixtureStanding(draft.id,member.actor),destination:await onchainAddress(sender.identity),
-    offlinePairing:offlinePairing,...await fundingOwnership(sender,parseSubmit(request))};
+  async function deposit(automatic:boolean){
+    const snapshot=automatic?draft:{...draft,details:JSON.stringify({...details(draft),offlinePairing:undefined})};
+    const {arkTx,checkpoints}=buildOffchainTx([{txid:(automatic?"ab":"cd").repeat(32),vout:0,value:5000,
+      tapTree:input.encode(),tapLeafScript:input.forfeit()}],[
+      {script:escrowContract(fundingTarget(snapshot,member.actor).binding).pkScript,amount:5000n}],sender.serverUnrollScript);
+    const request={signedArkTx:psbtString(await fundingKey.sign(arkTx)),checkpointTxs:checkpoints.map(psbtString)};
+    const funding={member,snapshot,standing:fixtureStanding(draft.id,member.actor),destination:await onchainAddress(sender.identity),
+      ...(automatic&&{offlinePairing}),...await fundingOwnership(sender,parseSubmit(request))};
+    return {request,funding,arkTx};
+  }
+  await t.test("the new default never upgrades an existing manual approval",async()=>{
+    const manual=await deposit(false),journal=new FinancialJournal(buyer.accountID,buyer.recovery);
+    await journal.prepareFunding(manual.request,manual.funding);
+    assert.throws(()=>savedMakerDeposit(journal,member,{autoPairLimitSats:"0"}),/resume this deposit with manual pairing/i);
+    assert.equal(savedMakerDeposit(journal,member,{})?.id,manual.arkTx.id);
+    assert.equal(savedMakerDeposit(journal,member)?.id,manual.arkTx.id);
+  });
+  const {request,funding,arkTx}=await deposit(true);
   validateFunding(request,funding);
   assert.equal(saleApprovalUntil(funding),undefined,"no sale output to monitor on unlock");
   assert.throws(()=>validateFunding(request,{...funding,offlinePairing:undefined}),/Missing buyer/);
@@ -160,6 +177,32 @@ test("offline buyer pairing authorizes just the deposit and gives the seller an 
   const locks=contributionLocks(arkTx.id,record);
   const grant=await approveOfflinePairing(sender,buyer,record,locks);
   assert.equal(financialPSBT(grant.pendingProof).inputsLength,2,"one dummy and only the original bond");
+  await t.test("a restart reuses the signed reservation and its exact pairing permit",async()=>{
+    const journal=new FinancialJournal(buyer.accountID,buyer.recovery);
+    await journal.prepareFunding(request,funding);
+    assert.throws(()=>savedMakerDeposit(journal,member,{}),/resume this deposit with automatic pairing/i);
+    const operation=savedMakerDeposit(journal,member,{autoPairLimitSats:"0"})!;
+    const approved=makerDeposit(member,operation.id,record);
+    const guard=()=>{};
+    assert.equal(await approved.pendingCommand("funding",guard),undefined);
+    const command={...grant.consent.command,command_id:crypto.randomUUID(),action:"funding" as const,
+      payload:tradeCommandPayload({...approved.payload,offlineGrant:grant})};
+    const bytes=tradeCommandBytes(command),signature=signTrade(bytes,buyer,trade.id);
+    const bundle=recoveryBundle(buyer.recovery,{domain:"arket.recovery.v2",network:NETWORK,entity:"command:"+command.command_id,
+      revision:1,parent:null,payload:{protocol:"arket.market.v1",kind:"trade-command",member,signed:{command,signature}}});
+    const recovery=coordinatorRecovery(buyer,d.arbiter,{trade_id:trade.id,generation:d.generation,operation_id:command.command_id,
+      phase:"funding",request_digest:hex(sha256(bytes))},bundle);
+    const row={id:tradeCommandSlot(command),status:"pending" as const,signed:{command,signature,recovery}};
+    await writeCommand(row,guard);
+    const resumed=makerDeposit(member,operation.id,structuredClone(record));
+    assert.deepEqual(await resumed.pendingCommand("funding",guard),row);
+    assert.equal(await resumed.pendingCommand("publish",guard),undefined);
+    for(const change of [{signature:"00".repeat(64)},{recovery:{...recovery,phase:"publish"}},
+      {recovery:{...recovery,request_digest:"00".repeat(32)}}]){
+      await writeCommand({...row,signed:{...row.signed,...change}},guard);
+      await assert.rejects(resumed.pendingCommand("funding",guard),/reservation differs/);
+    }
+  });
   const buyerPermit=JSON.parse(grant.consent.command.payload).permit;
   const terms={...d,locks,offlinePairing,buyerPermit,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined};
   const candidate={...trade,state:"listed" as const,details:JSON.stringify(terms)};
@@ -216,6 +259,8 @@ test("an approved offline sale survives restore, can exit and spends with its HD
   assert.equal(funding.contracts[script].params.program,undefined);
   const journal=new FinancialJournal(seller.accountID,seller.recovery);
   await journal.prepareFunding(request,funding);
+  assert.equal(savedMakerDeposit(journal,member,{autoPairLimitSats:terms.limitSats})?.id,arkTx.id);
+  assert.throws(()=>savedMakerDeposit(journal,member,{}),/resume this deposit with automatic funding/i);
   assert.equal(journal.operations.get(arkTx.id)!.saleUntil,undefined,"the sale output remains spendable");
   assert.throws(()=>validateFunding(request,{...funding,offlinePairing:undefined}),/Missing automatic sale/);
   assert.throws(()=>validateFunding(request,{...funding,offlinePairing:{limitSats:"110001"}}),/approved fixed sale/);

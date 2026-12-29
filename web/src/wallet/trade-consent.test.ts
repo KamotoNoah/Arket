@@ -5,7 +5,8 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR, NETWORK, POLICY, hex} from "../protocol";
 import {signTrade} from "./keys";
 import {DefaultVtxo,SingleKey} from "@arkade-os/sdk";
-import {checkpointTrade, details, receivingAddress, settlementPlan, tradeCommandBytes, timingProofBytes, verifyReleaseConsent, verifyTradeConsent} from "../trade/model";
+import {checkpointTrade, details, pairingEvidence, receivingAddress, settlementPlan, tradeCommandBytes, timingProofBytes, verifyReleaseConsent, verifyTradeConsent} from "../trade/model";
+import {tradeActivityBindings} from "../trade/activity";
 import {paidTradeFixture,renewalConsent,tradeCryptoFixture,signDirectFixture,ruleFixture} from "../../test/trade-fixture";
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {signDisputeRefresh,signPayout} from "./trade";
@@ -143,6 +144,12 @@ test("a compact seller authorization binds the publication deposit and the funde
   const verifiedPairings=new Set<string>(),options={wallet:f.wallet,verifiedPairings};
   verifyTradeConsent(trade,{...pending,released},options);
   verifyTradeConsent(trade,pending,options);
+  for(const view of [pending,{...pending,released}]){
+   assert.equal(pairingEvidence(trade,view)?.operation,operation);
+   const activity=tradeActivityBindings([{...trade,details:JSON.stringify(view)}]);
+   assert.ok(activity.covered.has(operation));
+   assert.deepEqual(activity.txids,[],"a pairing does not settle the trade");
+  }
   verifyReleaseConsent(trade,released,pending);
   assert.throws(()=>verifyTradeConsent(trade,{...pending,released:f.early},options),/authorized output/);
   assert.throws(()=>verifyReleaseConsent(trade,f.early,pending),/exact authorized/);
@@ -167,6 +174,29 @@ test("a compact seller authorization binds the publication deposit and the funde
   }
   assert.throws(()=>verifyTradeConsent(trade,{...paired,pairingConsent:{...pairingConsent,signature:"ff".repeat(64)}},options),/authorization/);
  }finally{f.close();}
+});
+
+test("the buyer’s signed spend identifies the original pairing even when later locks replace it",async t=>{
+ const f=await tradeCryptoFixture("buyer",undefined,undefined,undefined,false);
+ t.after(()=>f.close());
+ const {trade,data:d}=f;
+ trade.state="matched";
+ delete d.paymentReadyAt;delete d.deadline;delete d.timingProof;
+ await signDirectFixture(f);
+ const plan=settlementPlan(trade,{outcome:"pairing"});
+ const payout=await signPayout(f.wallet,f.buyer,f.buyerMember,plan);
+ const pairingConsent=renewalConsent(f,"buyer","pair_bond",{generation:d.generation,locks:plan.locks,payout});
+ const pending={...d,outcome:"pairing" as const,pairingConsent};
+ verifyTradeConsent(trade,pending,{wallet:f.wallet});
+ const operation=financialPSBT(payout.signedArkTx).id;
+ assert.equal(pairingEvidence(trade,pending)?.operation,operation);
+ const replacement={...d,pairingConsent,makerBondPaired:true as const,locks:d.locks.map(l=>({...l,txid:"cd".repeat(32)}))};
+ const activity=tradeActivityBindings([{...trade,details:JSON.stringify(replacement)}]);
+ assert.ok(activity.covered.has(plan.locks[0].txid));
+ assert.ok(activity.covered.has(operation));
+ assert.deepEqual(activity.txids,[]);
+ // Display can group these transactions. A changed lock needs verified renewal evidence.
+ assert.throws(()=>verifyTradeConsent(trade,replacement,{wallet:f.wallet}));
 });
 
 for(const previousState of ["matched","cancelling"] as const)

@@ -63,7 +63,10 @@ for(const maker of ["buyer","seller"] as const){
    const limit=automaticPairingLimit(draft,review.terms);
    assert.equal(limit,maker==="buyer"?"0":"110000");
    assert.equal(automaticPairingLimit({...draft,minimum_sats:"50000"},{...review.terms,minimumFiat:"5000"}),maker==="buyer"?"0":undefined);
-   const automatic=tradeSigningDiagram(review,limit)!;
+   const approved=captureTradeReview(draft,draft.maker,"session",{action:"publish",automatic:true});
+   assert.equal(approved.autoPairLimitSats,limit);
+   assert.equal(review.autoPairLimitSats,undefined,"a separate review cannot change the original approval");
+   const automatic=tradeSigningDiagram(approved)!;
    assert.deepEqual(automatic.inputs.map(i=>i.amount),maker==="buyer"?["5000"]:["115330"]);
    assert.deepEqual(automatic.outputs.map(o=>o.amount),maker==="buyer"?["5000"]:["5000","110330"]);
    assert.equal(automatic.signers[1].when,"later");

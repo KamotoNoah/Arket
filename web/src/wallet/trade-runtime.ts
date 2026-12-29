@@ -25,6 +25,7 @@ import {
   escrowRenewalPolicy,
   lockValue,
   escrowLockHistory, originalDisputeLocks, releaseApproval, renewedReleaseDigest, sameReleaseAfterRenewalApproval, verifyRenewedRelease,
+  pairingEvidence,
   participant,
   payoutExecutor,
   payoutTemplate,
@@ -310,11 +311,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
     }
     let created=false;
     const saved=await saveCommand(trade,action,payload,packed,slot,()=>{created=true;});
-    if(!saved.inputsRefused&&saved.receipt){
-      if(action==="funding"||action==="publish")await verifyDepositReceipt(saved.signed,saved.receipt,journal,verifyTerms,guard);
-      if(action==="pair_bond")await verifyPairingReceipt(saved,saved.receipt);
-      return action==="match"?verifyMatchReceipt(saved,saved.receipt).receipt:saved.receipt;
-    }
+    if(!saved.inputsRefused&&saved.receipt)return acceptReceipt(saved,saved.receipt,"cached");
     try{return await sendReceipt(saved,created);}catch(error){
       if(!retryRevision||!commandConflict(error,"revision_changed"))throw error;
       if(action==="release"&&JSON.parse(packed).renewedRelease){
@@ -461,23 +458,46 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
     await onPairing(trade,verifyTerms(trade,d));
     guard();
   }
-  async function saveReceipt(saved:SavedCommand,receipt:Receipt){
-    if(payoutPhase(saved))await verifyPayoutReceipt(saved,receipt);
+  // Dispatch, replay and writer handoffs must agree on what a receipt
+  // proves. Only a direct reply advances foreground progress. Reusing a
+  // retained receipt never rewrites the command or announces it again.
+  async function acceptReceipt(saved:SavedCommand,receipt:Receipt,source:"dispatch"|"recovery"|"cached"){
     const command=saved.signed.command;
-    if(command.action==="funding"||command.action==="publish")await verifyDepositReceipt(saved.signed,receipt,journal,verifyTerms,guard);
-    if(command.action==="pair_bond")await verifyPairingReceipt(saved,receipt);
-    if(command.action==="draft"&&receipt.trade?.details){
-      if(receipt.command_id!==command.command_id||receipt.trade.id!==command.trade_id||
-        details(receipt.trade).generation!==JSON.parse(command.payload).generation)
-        throw new TradeValidationError("The draft receipt differs from the approved offer.");
-      fees.observe(receipt.trade);
+    let progress=source==="dispatch"?onReceipt:undefined;
+    switch(command.action){
+      case "match":
+        // A live event or archive can win this same command slot.
+        if(source==="cached")return verifyMatchReceipt(saved,receipt).receipt;
+        await retainMatchReceipt(saved,receipt,guard);
+        progress?.(receipt.trade);
+        return receipt;
+      case "prepared":case "complete":
+        await verifyPayoutReceipt(saved,receipt);
+        break;
+      case "funding":case "publish":
+        await verifyDepositReceipt(saved.signed,receipt,journal,verifyTerms,guard);
+        break;
+      case "pair_bond":
+        await verifyPairingReceipt(saved,receipt);
+        break;
+      default:
+        if(command.action==="draft"&&receipt.trade?.details){
+          if(receipt.command_id!==command.command_id||receipt.trade.id!==command.trade_id||
+            details(receipt.trade).generation!==JSON.parse(command.payload).generation)
+            throw new TradeValidationError("The draft receipt differs from the approved offer.");
+          if(source!=="cached")fees.observe(receipt.trade);
+        }
+        // Ordinary approvals can update the room while the local write runs.
+        if(command.action!=="chat"&&receipt?.trade)progress?.(receipt.trade);
+        progress=undefined;
     }
-    // The recovery signature authenticates storage of the encrypted command.
-    // Matching also requires the exact accepted consent and signed trade.
-    if(saved.signed.command.action==="match")return retainMatchReceipt(saved,receipt,guard);
-    await writeCommand({...saved,status:"done",receipt},guard);
+    if(source!=="cached")await writeCommand({...saved,status:"done",receipt},guard);
     guard();
+    progress?.(receipt.trade);
     return receipt;
+  }
+  function saveReceipt(saved:SavedCommand,receipt:Receipt){
+    return acceptReceipt(saved,receipt,"recovery");
   }
   async function lookupReceipt(saved:SavedCommand){
     const c=saved.signed.command;
@@ -567,10 +587,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
     const sent=await dispatchSaved(saved);
     saved=sent.saved;
     const receipt=await resultOf<Receipt>(sent.response,saved);
-    const verifyFirst=["match","pair_bond","publish","funding"].includes(saved.signed.command.action)||!!payoutPhase(saved);
-    if(!verifyFirst&&saved.signed.command.action!=="chat"&&receipt?.trade)onReceipt?.(receipt.trade);
-    await saveReceipt(saved,receipt);
-    if(verifyFirst)onReceipt?.(receipt.trade);
+    await acceptReceipt(saved,receipt,"dispatch");
     if(first&&receipt?.trade&&onReceipt){
       const {action,actor,command_id}=saved.signed.command;
       // A late approval can succeed as a no-op after another branch won.
@@ -793,10 +810,7 @@ export function pendingMakerPairing(journal:FinancialJournal|undefined,trade:Tra
   const d=parsed??details(trade);
   if(!d.makerBondPaired||!d.pairingConsent||d.offlinePairing?.operation)return;
   let id=d.locks.find(lock=>lock.role==="maker_bond")?.txid;
-  if(!id||d.readinessProof||d.refreshProof){
-    const payload=JSON.parse(d.pairingConsent.command.payload);
-    id=trade.maker_role==="seller"?payload.operation:financialPSBT(payload.payout.signedArkTx).id;
-  }
+  if(!id||d.readinessProof||d.refreshProof)id=pairingEvidence(trade,d)?.operation;
   const op=id&&journal.operations.get(id);
   if(!op||op.status!=="uncertain"||op.stages.has("finalize"))return;
   const submit=op.stages.get("submit"),member=submit?.stage==="submit"?submit.payment?.member:undefined;
@@ -892,7 +906,7 @@ export function tradeSession(s:Session){
     const buyer=trade.maker_role==="buyer"?d.maker:d.taker;
     if(!member||member.actor!==buyer?.actor||member.generation!==d.generation||member.address!==buyer.address)return;
     verifyTerms(trade,d);
-    buyerPreview=previewPayout(trade,d,member,d.offlinePairing?.operation??JSON.parse(d.pairingConsent.command.payload).operation);
+    buyerPreview=previewPayout(trade,d,member,pairingEvidence(trade,d)!.operation);
   }
   // One selected, unadmitted review. SDK allocation stays with its wallet;
   // no participant, command, standing use or reservation is created here.
@@ -1254,12 +1268,7 @@ export function tradeSession(s:Session){
   }
   async function publish(trade:Trade,member:TradeMember,autoPairLimitSats?:string){
     const submit=()=>{
-      const saved=savedMakerDeposit(journal,member),record=saved?.stages.get("submit");
-      // A retry can only replay the approval already saved with this deposit.
-      if(record?.stage==="submit"&&record.funding?.offlinePairing?.limitSats!==autoPairLimitSats){
-        const label=trade.maker_role==="buyer"?"Automatic pairing":"Automatic funding";
-        throw new WalletRefusal(`${record.funding?.offlinePairing?"Select":"Uncheck"} ${label} to resume this deposit.`);
-      }
+      const saved=savedMakerDeposit(journal,member,{autoPairLimitSats});
       return funding(trade,member,saved,autoPairLimitSats);
     };
     try{return await submit();}
@@ -1319,11 +1328,15 @@ export function tradeSession(s:Session){
         }
         if(state!=="draft")
           throw new FinancialPending("Check the saved deposit before continuing this offer.");
-        const offlineGrant=approved.payload.offlinePairing
-          ?await (await import("./offline-pairing-approval")).approveOfflinePairing(wallet,keys,saved,approved.payload.locks)
-          :undefined;
-        guard();
-        const command=await stageWriterCommand(current,"funding",offlineGrant?{...approved.payload,offlineGrant}:approved.payload);
+        let command=savedOperation&&approved.payload.offlinePairing?await approved.pendingCommand("funding",guard):undefined;
+        if(!command){
+          guard();
+          const offlineGrant=approved.payload.offlinePairing
+            ?await (await import("./offline-pairing-approval")).approveOfflinePairing(wallet,keys,saved,approved.payload.locks)
+            :undefined;
+          guard();
+          command=await stageWriterCommand(current,"funding",offlineGrant?{...approved.payload,offlineGrant}:approved.payload);
+        }
         guard();
         emitProgress("publish",trade.id,{stage:"Locking your deposit…",milestone:"prepared",depositID:id,funding:true});
         return {
@@ -1386,7 +1399,7 @@ export function tradeSession(s:Session){
       return measured(keys.accountID,trade.id,"notify exact funding",async()=>{
         if(listing&&receipt)return (await saveReceipt(listing,receipt)).trade;
         // A lost reply can only resume the original signed notification.
-        const saved=listing??await approved.pendingListing(guard);
+        const saved=listing??await approved.pendingCommand("publish",guard);
         guard();
         if(saved){
           await grant(trade.id);
@@ -1513,7 +1526,7 @@ export function tradeSession(s:Session){
     guard();
   }
   async function settleFunding(trade:Trade,member:TradeMember,d=details(trade)){
-    const activeLocks=originalDisputeLocks(trade,d),pairedSource=d.makerBondPaired&&d.pairingConsent?JSON.parse(d.pairingConsent.command.payload).locks:undefined;
+    const activeLocks=originalDisputeLocks(trade,d);
     const pending=d.funding?.[member.actor]?.operation;
     if(pending&&!journal.operations.has(pending)){
       // An observed contribution no longer needs an input reservation, but its
@@ -1526,9 +1539,10 @@ export function tradeSession(s:Session){
       await journal.prepareFunding(saved.request,saved.funding);guard();
     }
     const deposit=savedMakerDeposit(journal,member);
-    if(deposit&&!activeLocks.some(l=>l.role==="maker_bond"&&l.txid===deposit.id&&l.vout===0)&&
-      !(Array.isArray(pairedSource)&&pairedSource.some(l=>l.txid===deposit.id&&l.vout===0)))
-      return funding(trade,member,deposit);
+    if(deposit&&!activeLocks.some(l=>l.role==="maker_bond"&&l.txid===deposit.id&&l.vout===0)){
+      const source=d.makerBondPaired?pairingEvidence(trade,d)?.publication:undefined;
+      if(source?.txid!==deposit.id||source.vout!==0)return funding(trade,member,deposit);
+    }
     return trade;
   }
   async function* stillPending(ids:string[]){
@@ -2459,7 +2473,7 @@ export function tradeSession(s:Session){
     if(action==="sync"&&member.actor===trade.taker&&trade.state==="matched"){
       const d=terms;
       if(d.outcome==="pairing"&&d.pairingConsent){
-        const operation=d.offlinePairing?.operation??(d.released?financialPSBT(d.released.signedArkTx).id:JSON.parse(d.pairingConsent.command.payload).operation);
+        const {operation}=pairingEvidence(trade,d)!;
         const paired=await completeArk(trade,operation,s.pendingTrade);
         guard();
         verifyTerms(paired);

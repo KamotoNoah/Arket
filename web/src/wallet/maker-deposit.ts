@@ -1,11 +1,12 @@
 import {TradeValidationError, type Receipt, type Trade} from "../protocol";
-import {details, type SignedTradeCommand, type TradeDetails, type TradeMember} from "../trade/model";
+import {matchesPendingRecovery} from "./coordinator-recovery";
+import {details,tradeCommandSlot, type SignedTradeCommand, type TradeDetails, type TradeMember} from "../trade/model";
 import {pendingCommands} from "../trade/storage";
 import {observeArkFinalization} from "./ark";
 import {contributionLocks, type FinancialJournal, type SubmitRecord} from "./financial";
 import {sameRecoveryValue} from "./recovery-store";
 import type {SavedCommand} from "./trade-runtime";
-import {FinancialPending} from "./types";
+import {FinancialPending,WalletRefusal} from "./types";
 
 function belongsTo(member:TradeMember,submit:SubmitRecord){
   const approval=submit.funding;
@@ -13,10 +14,18 @@ function belongsTo(member:TradeMember,submit:SubmitRecord){
     approval.member.actor===member.actor&&approval.member.generation===member.generation;
 }
 
-export function savedMakerDeposit(journal:FinancialJournal,member:TradeMember){
+export function savedMakerDeposit(journal:FinancialJournal,member:TradeMember,review?:{autoPairLimitSats?:string}){
   for(const operation of journal.operations.values()){
     const submit=operation.stages.get("submit");
-    if(operation.status!=="refused"&&submit?.stage==="submit"&&belongsTo(member,submit))return operation;
+    if(operation.status==="refused"||submit?.stage!=="submit"||!belongsTo(member,submit))continue;
+    // A background resume uses the original approval. A new review must agree.
+    const saved=submit.funding!;
+    if(review&&saved.offlinePairing?.limitSats!==review.autoPairLimitSats){
+      const mode=saved.offlinePairing?"automatic":"manual";
+      const step=saved.snapshot.maker_role==="buyer"?"pairing":"funding";
+      throw new WalletRefusal(`Resume this deposit with ${mode} ${step}.`);
+    }
+    return operation;
   }
 }
 
@@ -41,18 +50,29 @@ export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
       if(!pending&&trade.revision===snapshot.revision)return "draft";
     }
   }
-  async function pendingListing(guard:()=>void){
-    for await(const saved of pendingCommands<SavedCommand>({trade:member.id,actor:member.actor,action:"publish"})){
+  async function pendingCommand(action:"funding"|"publish",guard:()=>void){
+    for await(const saved of pendingCommands<SavedCommand>({trade:member.id,actor:member.actor,action})){
       guard();
       const signed=saved.signed,approved=JSON.parse(signed.command.payload);
-      if(!sameRecoveryValue(approved.locks,locks))continue;
-      if((approved.generation??signed.recovery?.generation)!==member.generation||!sameRecoveryValue(approved.offlinePairing??null,offlinePairing??null)||
+      if(approved.operation!==id&&!sameRecoveryValue(approved.locks,locks))continue;
+      if(action==="funding"){
+        // A grant includes a fresh command ID and signature. Reuse the signed
+        // reservation verbatim instead of creating another command slot.
+        const {offlineGrant,...reservation}=approved;
+        const {command}=signed;
+        if(!offlineGrant||!offlinePairing||!sameRecoveryValue(reservation,payload)||
+          command.expected_revision!==snapshot.revision||saved.id!==tradeCommandSlot(command)||
+          !matchesPendingRecovery(member,signed))
+          throw new TradeValidationError("The saved reservation differs from the approved deposit.");
+        return saved;
+      }
+      if(!sameRecoveryValue(approved.locks,locks)||(approved.generation??signed.recovery?.generation)!==member.generation||!sameRecoveryValue(approved.offlinePairing??null,offlinePairing??null)||
          approved.operation!==undefined&&approved.operation!==id)
         throw new TradeValidationError("The saved publication differs from the approved deposit.");
       return saved;
     }
   }
-  return {submit,payload,state,pendingListing};
+  return {submit,payload,state,pendingCommand};
 }
 
 // An archive receipt proves storage. Before retaining or using the command

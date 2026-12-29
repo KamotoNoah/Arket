@@ -133,12 +133,14 @@ The coordinator's atomic commitment of one take, which fixes the accepted terms.
 **Pairing**:
 The maker's transfer of the full publication bond into trade escrow after a match. A seller-maker adds the principal in the same transaction. A seller-taker already supplied it when taking the offer.
 
-**Automatic pairing**
+**Automatic pairing**:
+The buyer’s advance approval to move only their offer deposit into escrow when a seller accepts, even with the wallet closed. The buyer still needs to unlock before the funding deadline for payment to open.
 
-A buyer can approve moving their offer deposit into escrow when a seller accepts, even with the wallet closed. The buyer still needs to unlock before the funding deadline for payment to open.
+**Automatic funding**:
+A seller’s advance approval for Arket and the Ark operator to fund a matched sale up to a limit, even while the seller is offline. The seller can still spend those sats before a match and fund the sale manually.
 
 **Sale reserve**:
-An output set aside by an older sell offer. With **Automatic funding** on a new fixed offer, the sale sats stay spendable. Arket and the Ark operator can fund the match while the seller is offline. Spending those sats first leaves the sale for manual funding.
+An output set aside by an older sell offer to fund the principal.
 
 **Funding window**:
 The maker-chosen time, counted from matching, within which funding should be complete.

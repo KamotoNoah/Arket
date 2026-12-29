@@ -100,7 +100,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
     ?"Use the agreed account.\nLeave the payment reference blank.":undefined;
   await prepareOfferReview(maker,{role:makerRole,contractDescription});
   if(contractDescription)await expect(maker.getByRole("dialog").locator(".contract-description-text")).toHaveText(contractDescription);
-  await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+  await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:makerRole==="buyer"});
   await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
   const id=(await maker.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
   const published=details(await f.trade(id)).locks[0];

@@ -448,6 +448,10 @@ for(const maker of ["seller","buyer"] as const)test(`publication binds the exact
 test("an automatic sale over its limit retains the manual funding action and keeps seller chat read-only",()=>{
   const {trade,actor}=labFixture({scene:"matched",maker:"seller",viewer:"seller"});
   const d=readTradeDetails(trade);
+  const fallback=room({...trade,details:JSON.stringify({...d,offlinePairing:{limitSats:"110000"}})},actor,LAB_TIME);
+  assert.match(fallback.next!,/sale is still unfunded.*trade lock/);
+  assert.doesNotMatch(fallback.next!,/spent|exceeds/);
+  assert.ok(fallback.actions.includes("trade.lock"));
   // Posted at 80,000 sats and taken at 100,000 sats after a price move.
   d.rate=labRate("USD",LAB_TIME-3600000,"125000");
   d.locks[0].value=4000;

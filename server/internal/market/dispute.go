@@ -325,21 +325,10 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 			return err
 		}
 	} else if d.Outcome == "early_refund" {
-		early := d.EarlyCancellation
-		if early == nil || role != d.Executor || !slices.Equal(locks, d.Locks) {
-			return errors.New("batch return requires the independent contributor")
-		}
-		if early.MakerTimeout {
-			if d.MakerBondPaired || t.State != "refunding" || t.Taker == nil || actor != *t.Taker || actor != early.Consent.Command.Actor || !authorizedPenalty(t, d) {
-				return errors.New("timeout batch requires the original unpaired taker")
-			}
-		} else if actor == early.Consent.Command.Actor {
-			return errors.New("a cancellation penalty cannot be bypassed in a batch")
-		}
 		var err error
-		outputs, err = earlyReturnOutputs(t, d)
-		if err != nil || len(outputs) != 1 {
-			return errors.New("batch return requires one exact wallet output")
+		outputs, err = earlyBatchOutputs(t, d, locks, actor)
+		if err != nil {
+			return err
 		}
 	} else if !d.MakerBondPaired || (role != "buyer" && role != "seller") {
 		return errors.New("dispute refresh requires a paired participant and two locks")

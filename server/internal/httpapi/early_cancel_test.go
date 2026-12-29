@@ -407,6 +407,54 @@ func (resumeOnlyIdentity) SignTransaction(context.Context, string, map[string]st
 	return "", errors.New("resume must reuse the saved proof and forfeits")
 }
 
+func TestSweptTimeoutBatchAfterAutomaticBuyerPairing(t *testing.T) {
+	// The SDK signed a batch spending only the seller's bond and principal.
+	// Moving the buyer's deposit changes neither that input nor its return.
+	f := fundedCancellationFixture(t, "buyer", "matched", "seller", false, true)
+	trade := f.current()
+	d, err := market.ReadDetails(trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.DirectFunding.AutoPairBuyer = true
+	d.OfflinePairing = &market.OfflinePairing{LimitSats: "0", Operation: d.Locks[0].Txid}
+	pair := signFixtureTrade(f.buyer, trade, "pair_bond", market.TradePayload{Generation: d.Generation})
+	d.PairingConsent = &pair
+	terms := market.TradePayload{
+		Generation: d.Generation, Policy: trade.PolicyId, Economics: trade.Economics,
+		DirectFunding: &d.DirectFunding, LatestMatchAt: d.LatestMatchAt, Currency: trade.FiatCurrency,
+		Principal: trade.PrincipalSats, Fiat: trade.FiatMinor, Person: &d.Maker, MakerRole: "buyer", MinimumFiat: d.MinimumFiat,
+	}
+	d.MakerConsent = signFixtureTrade(f.buyer, trade, "draft", terms)
+	terms.Person, terms.MakerRole, terms.MinimumFiat = d.Taker, "", ""
+	match := signFixtureTrade(f.seller, trade, "match", terms)
+	d.TakerConsent = &match
+	if !market.CanCloseMakerTimeout(trade, d, f.seller.actor, d.FundingDeadline) {
+		t.Fatal("delegated buyer deposit lost the seller's deadline")
+	}
+	claim := signFixtureTrade(f.seller, trade, "cancel_early", market.TradePayload{
+		Generation: d.Generation, Locks: d.Locks, PreviousState: "matched", Refresh: f.refresh, MakerTimeout: true,
+	})
+	openCancellation(&trade, &d, claim, true)
+	plan, err := market.EarlyReturnPlan(trade, d, f.seller.actor)
+	if err != nil || !slices.Equal(plan.Locks, d.Locks[1:]) || plan.Locks[0].Value <= market.Bond(trade, "taker_bond") {
+		t.Fatal("batch must include exactly the seller's principal and deposit", err)
+	}
+	validate := func(plan market.TradeDetails, actor string) error {
+		return market.ValidateDisputeRefresh(trade, plan, plan.Locks, actor, *f.refresh)
+	}
+	if err := validate(plan, f.seller.actor); err != nil {
+		t.Fatal(err)
+	}
+	if validate(plan, f.buyer.actor) == nil {
+		t.Fatal("maker could claim a timeout batch")
+	}
+	plan.OfflinePairing = nil
+	if validate(plan, f.seller.actor) == nil {
+		t.Fatal("ordinary paired escrow admitted a timeout batch")
+	}
+}
+
 func TestSweptTimeoutRestoresOnlyTaker(t *testing.T) {
 	for _, scenario := range []string{"buyer", "seller", "seller after an approved return"} {
 		t.Run(scenario, func(t *testing.T) {

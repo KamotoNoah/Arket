@@ -13,8 +13,7 @@ import (
 
 // A losing contribution is not part of the winning trade. Its own command
 // retains preparation and observation without advancing the winner's revision.
-func (s *Store) ResumeOutbidTake(ctx context.Context, t wire.Trade, c wire.TradeCommand, plan market.TradeDetails, id string, saved TakeReturn,
-	run func(finalized bool, retain func(*market.PayoutPreparation) error) (seen, acknowledged bool, err error)) (bool, error) {
+func (s *Store) ResumeOutbidTake(ctx context.Context, t wire.Trade, c wire.TradeCommand, plan market.TradeDetails, id string, saved TakeReturn, run returnExecution) (bool, error) {
 	if !saved.Automatic || saved.Observed || saved.Refresh != nil || saved.Receipt != nil || t.Taker == nil || *t.Taker == c.Actor ||
 		c.TradeId != t.Id || len(plan.Locks) != 1 || plan.Locks[0].Role != "taker_bond" || !market.ValidKey(id) {
 		return false, errors.New("missing approved outbid take return")
@@ -25,7 +24,11 @@ func (s *Store) ResumeOutbidTake(ctx context.Context, t wire.Trade, c wire.Trade
 		if err != nil || current == nil || !reflect.DeepEqual(saved, *current) {
 			return false, false, err
 		}
-		save := func() error {
+		return run.resume(finalized, saved.Preparation != nil, func(step returnStep, p *market.PayoutPreparation) error {
+			// Only a proven sweep releases this command to the original wallet.
+			saved.Automatic = step != returnSwept
+			saved.Observed = step == returnObserved
+			saved.Preparation = p
 			raw, err := json.Marshal(saved)
 			if err != nil {
 				return err
@@ -36,29 +39,6 @@ func (s *Store) ResumeOutbidTake(ctx context.Context, t wire.Trade, c wire.Trade
 				return errors.New("missing approved outbid return")
 			}
 			return err
-		}
-		seen, acknowledged, err := run(finalized, func(p *market.PayoutPreparation) error {
-			if saved.Preparation != nil || p == nil {
-				return errors.New("outbid return preparation changed")
-			}
-			saved.Preparation = p
-			return save()
 		})
-		if err == ErrAutomaticReturnSwept && !finalized && !acknowledged && !seen && saved.Preparation == plan.Preparation {
-			// The same signed return remains available to the original wallet
-			// for its separately authorized recovery batch.
-			saved.Automatic, saved.Preparation = false, nil
-			err = save()
-			return err == nil, false, err
-		}
-		if err != nil || !seen {
-			return false, acknowledged, err
-		}
-		if saved.Preparation == nil {
-			return false, acknowledged, errors.New("outbid return is not prepared")
-		}
-		saved.Observed, saved.Preparation = true, nil
-		err = save()
-		return err == nil, acknowledged, err
 	})
 }

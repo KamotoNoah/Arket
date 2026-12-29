@@ -1,5 +1,5 @@
 import {expectPublished,receiveArkAddress,connectWallet,createWallet,password} from "./helpers";
-import {confirmFundedTake,confirmOffer,confirmTradeAction,prepareOfferReview,reviewFundedTake,navigate} from "../../scripts/live-browser";
+import {confirmFundedTake,confirmOffer,confirmTradeAction,prepareOfferReview,reviewFundedTake,navigate,openSavedTrade} from "../../scripts/live-browser";
 import { test, expect } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
@@ -151,7 +151,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     const tradesPage=page.getByRole("main",{name:"Your trades",exact:true});
     const draft=tradesPage.getByRole("region",{name:"Unpublished offers",exact:true}).locator("[data-owned-offer]");
     await expect(draft).toHaveCount(1);
-    const id=await draft.getAttribute("data-owned-offer");
+    const id=(await draft.getAttribute("data-owned-offer"))!;
     await draft.getByRole("button",{name:"Continue",exact:true}).click();
     if(width===390){
       const submit=f.holdArkSubmit();
@@ -204,6 +204,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
         await expect(status).toHaveText("Deposit locked. Publishing…");
         await expect(bar).toHaveAttribute("aria-valuetext","Step 4 of 4");
         await expect(page.locator('[data-trade-state]')).toHaveAttribute("data-trade-state","draft");
+        await expect(terms.getByText("Automatic pairing",{exact:true})).toHaveCount(0);
         expect(await original.evaluate(element=>element.isConnected)).toBe(true);
         expect(await bar.boundingBox()).toEqual(bounds);
         const current=status;
@@ -227,7 +228,8 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
         await expect(draft).toHaveCount(0);
         await expect(tradesPage.getByRole("region",{name:"Your public offers"})).toHaveCount(0);
         await uiCapture(page,"home/390","pending-offer",true);
-        await pending.getByRole("button",{name:"View progress"}).click();
+        await expect(pending.getByRole("button",{name:"View progress"})).toBeEnabled();
+        await openSavedTrade(page,id);
         await expect(status).toHaveText("Deposit locked. Publishing…");
       } finally {finishCheck();submit.release();finishDeposit();finishPublish();stop();f.coordinatorVtxoOutage(false);}
     } else {
@@ -236,6 +238,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     expect(await expectPublished(page,f)).toBe(id);
     await expect(page.getByText("Approved by you",{exact:true})).toHaveCount(0);
     await expect(page.locator('.progress-rail [aria-current="step"]')).toHaveText("Public");
+    await expect(terms.getByText("Automatic pairing",{exact:true})).toBeVisible();
     await navigate(page,"Home");
     const offerPreview=tradesSummary.getByRole("region",{name:"Your public offers",exact:true});
     await expect(offerPreview.locator(`[data-activity-trade="${id}"]`)).toContainText("Open offer");

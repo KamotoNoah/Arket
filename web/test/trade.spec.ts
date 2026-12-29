@@ -206,7 +206,10 @@ IDBObjectStore.prototype.put=function(value,...args){
     if(outcome==="release"){
       const payload=JSON.parse(JSON.parse((await f.trade(id)).details!).takerConsent.command.payload);
       expect(createPersona(payload.person.appearance).name).toBe(selectedName);
-      expect(JSON.parse((await f.trade(id)).details!).makerBondPaired).toBeFalsy();
+      if(makerRole==="buyer"){
+        await expect.poll(async()=>JSON.parse((await f.trade(id)).details!).offlinePairing?.operation,{timeout:30000}).toBeTruthy();
+        expect(JSON.parse((await f.trade(id)).details!).paymentReadyAt).toBeFalsy();
+      }else expect(JSON.parse((await f.trade(id)).details!).makerBondPaired).toBeFalsy();
       await maker.goto(f.url);await unlockWallet(maker);await openSavedTrade(maker,id);
     }
     await expect(room).toHaveAttribute("data-trade-state",/^(matched|funded)$/);
@@ -436,7 +439,11 @@ IDBObjectStore.prototype.put=function(value,...args){
       await expect(opening).not.toContainText("100%");
       await snapshots("dispute-confirmation");
       await buyer.getByRole("dialog").getByRole("button",{name:"Open dispute",exact:true}).click();
-      await expect(room).toHaveAttribute("data-trade-state","disputed");await snapshots("dispute-open");
+      // Separate the buyer's submission from delivery to the other wallet.
+      await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000,message:"Coordinator accepted the dispute"}).toBe("disputed");
+      for(const [role,page] of [["buyer",buyer],["seller",seller]] as const)
+        await expect(page.locator(`[data-trade-id="${id}"]`),`${role} received the dispute`).toHaveAttribute("data-trade-state","disputed");
+      await snapshots("dispute-open");
       await expect(buyer.getByLabel("Message",{exact:true})).toHaveCount(0);
       await expect(buyer.getByRole("heading",{name:"You opened this dispute",exact:true})).toBeVisible();
       await expect(buyer.getByRole("checkbox",{name:/Share message/})).toHaveCount(0);

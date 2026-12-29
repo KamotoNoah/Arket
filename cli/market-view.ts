@@ -77,9 +77,8 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
   switch(guide.next){
     case "lock":
       actions.push("trade.lock");
-      next=d.offlinePairing
-        ?(BigInt(t.principal_sats)>BigInt(d.offlinePairing.limitSats)?"The amount exceeds your automatic limit. ":"")+
-          "The sale is still unfunded. Review trade lock before the funding deadline."
+      next=guide.lockReason
+        ?`${guide.lockReason} Review trade lock before the funding deadline.`
         :"Fund the sale before the maker deadline. Then run trade sync to check escrow.";
       break;
     case "recover":
@@ -186,9 +185,10 @@ export function room(t:Trade,actor="",now=Date.now(),availability?:AvailabilityS
   };
 }
 
-export function signing(review:TradeReview,autoPairLimitSats?:string){
+export function signing(review:TradeReview){
   if(review.paymentReport)return review.paymentReport;
-  const plan=tradeSigningDiagram(review,autoPairLimitSats);
+  const {autoPairLimitSats}=review;
+  const plan=tradeSigningDiagram(review);
   const early=review.earlyReturn;
   return {
     effect:plan?.effect,note:plan?.note,authorization:plan?.signers.find(s=>s.when==="now")?.signs,

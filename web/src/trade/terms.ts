@@ -97,6 +97,22 @@ export function publishedSaleLimit(trade:Trade){
   const max=BigInt((trade.economics??DEFAULT_ECONOMICS).maxSats);
   return String(cap<max?cap:max);
 }
+
+// At the maximum sale price, output 1 must still leave spendable change.
+// A buyer's zero limit authorizes only the deposit.
+export function spendableSaleSats(limitSats:string){
+  return limitSats==="0"?0n:BigInt(limitSats)+330n;
+}
+
+// Only a selected approval creates a spendable sale output. Older offers
+// can instead require an exact reserve as part of the signed draft.
+export function publicationAmounts(trade:Trade,terms:TradeDetails,automaticLimit?:string){
+  const deposit=contributionAmount(trade,"maker_bond");
+  const spendable=automaticLimit===undefined?0n:spendableSaleSats(automaticLimit);
+  const reserved=BigInt(terms.directFunding?.autoPairSellerMaxSats??0);
+  return {deposit,spendable,reserved,required:deposit+spendable+reserved};
+}
+
 export type Shares = { buyerBps: number; sellerBps: number; arbiterBps: number };
 export const lockRoles=["maker_bond","taker_bond"] as const;
 export type LockRole=typeof lockRoles[number];

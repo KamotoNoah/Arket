@@ -1221,7 +1221,9 @@ wallet session. Fiat instructions require verified pairing, all three
 contributions and the buyer's payout authorization.
 
 **Automatic pairing** is a separate, optional publication approval for
-buyers. The deposit moves at match even with the wallet closed. The seller
+buyers. The app selects it for eligible deposits unless the buyer chooses
+**Advanced → Manual pairing**. The approved deposit moves at match even
+with the wallet closed. The seller
 pre-signs a return of their own contribution and a separate penalty on
 the buyer’s paired deposit.
 The buyer still verifies both locks and approves the payout before payment

@@ -1,8 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allocateContributions, allocateContribution, contributionRoles, returnContributions, depositSats, percentBps, percentText, saleReserveIssue } from "./terms";
+import {labFixture} from "../dev/trade-scenes";
+import {readTradeDetails} from "./lifecycle";
+import { allocateContributions, allocateContribution, contributionRoles, returnContributions, depositSats, percentBps, percentText, saleReserveIssue,
+  automaticPairingLimit,DEFAULT_ECONOMICS,publicationAmounts } from "./terms";
 
+test("publication counts the deposit and only the selected sale output",()=>{
+  const {trade}=labFixture({scene:"draft",maker:"seller",viewer:"seller"});
+  const d=readTradeDetails(trade),limit=automaticPairingLimit(trade,d);
+  const depositOnly={deposit:5000n,spendable:0n,reserved:0n,required:5000n};
+  assert.deepEqual(publicationAmounts(trade,d),depositOnly);
+  assert.equal(limit,"110000");
+  assert.deepEqual(publicationAmounts(trade,d,limit),{deposit:5000n,spendable:110330n,reserved:0n,required:115330n});
+  const capped={...trade,economics:{...DEFAULT_ECONOMICS,maxSats:105000}};
+  assert.deepEqual(publicationAmounts(capped,d,automaticPairingLimit(capped,d)),
+    {deposit:5000n,spendable:105330n,reserved:0n,required:110330n});
+  const legacy={...d,directFunding:{...d.directFunding,autoPairSellerMaxSats:"100000"}};
+  assert.equal(automaticPairingLimit(trade,legacy),undefined);
+  assert.deepEqual(publicationAmounts(trade,legacy),{deposit:5000n,spendable:0n,reserved:100000n,required:105000n});
+});
 
+test("only a buyer can approve automatic pairing for a range and it adds no wallet output",()=>{
+  for(const maker of ["buyer","seller"] as const){
+    const {trade}=labFixture({scene:"draft",maker,viewer:maker});
+    const range={...trade,minimum_sats:"50000"},terms={...readTradeDetails(trade),minimumFiat:"5000"};
+    const limit=automaticPairingLimit(range,terms);
+    assert.equal(limit,maker==="buyer"?"0":undefined);
+    assert.deepEqual(publicationAmounts(range,terms,limit),{deposit:5000n,spendable:0n,reserved:0n,required:5000n});
+  }
+});
 
 test("a seller reserve covers the exact quote or a lower quote with spendable change",()=>{
   assert.equal(saleReserveIssue(100000n,100001n),"overLimit");

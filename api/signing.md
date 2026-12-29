@@ -403,7 +403,8 @@ deposit move after unlock and verification of the winning take.
 
 ### Automatic maker pairing
 
-A buyer can separately opt into pairing while offline. The signed
+Offline pairing requires a separate signed approval. The app selects it by
+default for eligible buy offers. API clients must request it explicitly. The signed
 `funding` and `publish` commands include `offlinePairing: {limitSats: "0"}`.
 This authorizes one input and one escrow output of the same value, even
 for a partial fill. No sale input, fee or change is allowed. The listing

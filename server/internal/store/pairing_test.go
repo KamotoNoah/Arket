@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +10,53 @@ import (
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
 )
+
+func TestDueTimeoutPagesReadSignedJSONWithoutRequiringCompactEncoding(t *testing.T) {
+	s := standingTestStore(t)
+	ctx := t.Context()
+	prefix := fmt.Sprintf("timeout-%d-", time.Now().UnixNano())
+	var ids, details, want []string
+	add := func(revision string, payload string, paired, due bool) {
+		trade := wire.Trade{Id: fmt.Sprintf("%s%04d", prefix, len(ids))}
+		d := market.TradeDetails{FundingDeadline: time.Now().Unix() - 1, MakerBondPaired: paired,
+			TakerConsent: &wire.SignedTradeCommand{Command: wire.TradeCommand{ExpectedRevision: revision, Payload: payload}}}
+		if revision == "7" {
+			d.OfflinePairing = &market.OfflinePairing{LimitSats: "0"}
+			if paired {
+				d.OfflinePairing.Operation = "paired"
+			}
+		}
+		market.PutDetails(&trade, d)
+		ids, details = append(ids, trade.Id), append(details, *trade.Details)
+		if due {
+			want = append(want, trade.Id)
+		}
+	}
+	const ordinary = `{"timeoutReturn": {"signature": "saved"}}`
+	for range EscrowMonitorPageSize {
+		add("6", ordinary, false, false) // stale
+		add("8", `{}`, false, false)
+		add("8", ordinary, false, true)
+	}
+	add("7", `{"timeoutReturn" : {"conflictSignature" : "saved"}}`, false, true)
+	add("7", `{"timeoutReturn" : {"pairedSignature" : "saved"}}`, true, true)
+	add("8", `{"timeoutReturn":`, false, false)
+	_, err := s.Pool.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,revision,maker_role,maker,taker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details)
+		SELECT id,'matched',9,'buyer','maker','taker',100000,'USD',10000,$3,true,details
+		FROM unnest($1::text[], $2::text[]) AS fixture(id, details)`, ids, details, market.PolicyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Pool.Exec(ctx, "DELETE FROM arket_v1.trades WHERE id=ANY($1::text[])", ids)
+	first, err := s.DueEscrows(ctx, prefix, 0)
+	if err != nil || !slices.Equal(first, want[:EscrowMonitorPageSize]) {
+		t.Fatalf("first timeout page %v: %v", first, err)
+	}
+	second, err := s.DueEscrows(ctx, first[len(first)-1], 0)
+	if err != nil || len(second) < 2 || !slices.Equal(second[:2], want[EscrowMonitorPageSize:]) {
+		t.Fatalf("remaining timeout page %v: %v", second, err)
+	}
+}
 
 func TestConflictedOfflinePairingRestoresManualFundingAndTimeout(t *testing.T) {
 	t.Run("spent during funding", func(t *testing.T) { checkOfflineRetirement(t, false) })

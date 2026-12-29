@@ -4,7 +4,6 @@ import type {TradeDetails} from "./model";
 import type {fundingReviewState} from "./signing";
 import {fiat} from "./catalog";
 import {participantRole,sellerFunded,paymentConflict} from "./lifecycle";
-import {saleReserveIssue} from "./terms";
 import {tradeGuidance} from "./trade-guidance";
 import {closedTrade,currentFeedback,fundingWaiting,offerStage,tradeProgressText} from "./view";
 
@@ -28,7 +27,7 @@ type Room={
   command?:RoomCommand;failedAction?:RoomFailure;visible:boolean;offline?:boolean;connectionProblem?:boolean;
 };
 type Display={
-  funding:ReturnType<typeof fundingReviewState>;lockAmount:bigint;
+  funding:ReturnType<typeof fundingReviewState>;
   chatReady:boolean;failed:boolean;checking:boolean;
 };
 
@@ -55,7 +54,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
   const agreedReturn=trade.state==="refunding"&&d.outcome==="refund";
   const settling=agreedReturn||trade.state==="releasing";
 
-  function view({funding,lockAmount,chatReady,failed,checking}:Display){
+  function view({funding,chatReady,failed,checking}:Display){
     const guide=tradeGuidance(trade,actor,d,now,funding);
     const {matched,chat,approvingPayment,primary,next}=guide;
     const {action}=funding;
@@ -147,13 +146,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
         case "check-funding":return "Waiting for confirmation of the locked funds.";
         case "recover":
         case "funding-ended":return "The funding window has ended.";
-        case "lock":{
-          if(!saleReserve)return "Your offer was accepted.";
-          const issue=saleReserveIssue(BigInt(saleReserve),lockAmount);
-          if(issue==="overLimit")return "The new quote exceeds the amount set aside. Review the sale before funding.";
-          if(issue==="smallChange")return "The new quote would leave less than 330 sats in change. Review funding to continue.";
-          return "Your unlocked wallet will try to fund this sale. You can also review it now.";
-        }
+        case "lock":return guide.lockReason?`${guide.lockReason} Review funding before the deadline.`:"Your offer was accepted.";
         case "wait-maker":return; // Chat already explains what the buyer can do.
         case "secure":return "Your offer was accepted. Secure the trade to continue.";
         case "funding":return fundingWaiting(trade,d.locks,!!d.makerBondPaired);

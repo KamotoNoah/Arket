@@ -242,9 +242,9 @@ deadline. **Wait for payment readiness before sending fiat.**
 
 ### Step 3. Secure the matched trade
 
-The seller-taker’s single output already contains the deposit and principal. By default the buyer’s wallet verifies the winning take and pairs the deposit after unlock.
+The seller-taker’s single output already contains the deposit and principal. With manual pairing, the buyer’s wallet verifies the winning take and pairs the deposit after unlock.
 
-A buyer who checks **Automatic pairing** at publication authorizes the
+The app defaults to automatic pairing for eligible buy offers. The buyer authorizes the
 same-value deposit move while offline. The buyer must still approve the
 payout before the funding deadline. If they miss it, the seller’s signed
 return covers their full contribution. A separate seller signature covers

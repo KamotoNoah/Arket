@@ -2,7 +2,7 @@ import {ArkAddress,canSpendOffchain,type Wallet} from "@arkade-os/sdk";
 import {TradeValidationError,hex,type Trade} from "../protocol";
 import {makerBondMaturity} from "../trade/lifecycle";
 import {details,type SettlementPlan,type TradeDetails,type TradeMember} from "../trade/model";
-import {automaticPairingLimit} from "../trade/terms";
+import {automaticPairingLimit,spendableSaleSats} from "../trade/terms";
 import type {EscrowFunding,FinancialJournal,FinancialOperation,SubmitRecord} from "./financial";
 import {financialPSBT,parseSubmit} from "./psbt";
 
@@ -68,7 +68,7 @@ export function checkSaleOutput(funding:EscrowFunding,tx:ReturnType<typeof finan
       throw new TradeValidationError(funding.snapshot.maker_role==="seller"?
         "Automatic funding differs from the approved fixed sale.":"Automatic funding differs from the approved buyer deposit.");
     if(d.offlinePairing.operation!==undefined||approval.limitSats!==d.offlinePairing.limitSats||
-       funding.snapshot.maker_role==="seller"&&tx.getOutput(1)?.amount!==BigInt(approval.limitSats)+330n)
+       funding.snapshot.maker_role==="seller"&&tx.getOutput(1)?.amount!==spendableSaleSats(approval.limitSats))
       throw new TradeValidationError("The funding output differs from the approved limit.");
     return;
   }

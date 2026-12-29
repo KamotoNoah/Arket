@@ -1,6 +1,6 @@
 import {sellerFunded} from "./lifecycle";
 import {tradeEventTime} from "./view";
-import {makerPenalty,details,roleOf,validateTradePolicy,participant,rulingBundle,rulingUsesBitcoin} from "./model";
+import {makerPenalty,details,pairingEvidence,roleOf,validateTradePolicy,participant,rulingBundle,rulingUsesBitcoin} from "./model";
 import {hex,type Trade} from "../protocol";
 import {ArkAddress} from "@arkade-os/sdk";
 import type {Payout,TradeDetails} from "./model";
@@ -47,8 +47,8 @@ function inspectTradeBindings(trade:Trade):CachedTradeBinding|undefined{
  const entry:CachedTradeBinding={raw:trade.details,parsed,covered,ids,spends};
  try{
   for(const lock of parsed.locks)covered.push(lock.txid);
-  if(parsed.offlinePairing?.operation)covered.push(parsed.offlinePairing.operation);
-  if(parsed.pairingConsent){const saved=JSON.parse(parsed.pairingConsent.command.payload),p=saved.payout;if(saved.operation)covered.push(saved.operation);if(p)covered.push(financialPSBT(p.signedArkTx).id);for(const lock of saved.locks??[])covered.push(lock.txid);}
+  const pairing=pairingEvidence(trade,parsed);
+  if(pairing)covered.push(pairing.operation,pairing.publication.txid);
   const candidates:ActivityPayout[]=[];
   if(parsed.earlyCancellation){
     entry.returns=returnLegs(trade,parsed.earlyCancellation);

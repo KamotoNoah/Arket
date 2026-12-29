@@ -120,7 +120,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   }
   await maker.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();
   await prepareOfferReview(maker,{role:'buyer'});await confirmOffer(maker);
-  await confirmTradeAction(maker,'Lock 5,000 sats and publish offer');
+  await confirmTradeAction(maker,'Lock 5,000 sats and publish offer',{manualPairing:true});
   const actions=maker.locator('[data-trade-state]');
   const id=await expectPublished(maker,f);
   f.serviceHook(async(request,phase)=>{

@@ -3,11 +3,27 @@ import type {TradeDetails} from "./model";
 import type {fundingReviewState} from "./signing";
 import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,fullySecuredMatch,offlineBuyerPaired,participantRole,rotationTarget,sellerChatRestriction} from "./lifecycle";
 import {chatDeadline} from "./payment-timing";
+import {saleReserveIssue} from "./terms";
 import {closedTrade} from "./view";
 
 type Funding = ReturnType<typeof fundingReviewState>;
 type ChatAccess = "write"|"locked"|"expired"|"frozen";
 type PrimaryAction = {action:"paid"|"release"|"retract"|"refund";disabled:boolean};
+
+function saleFundingReason(trade:Trade,d:TradeDetails){
+  const principal=BigInt(trade.principal_sats);
+  // The accepted price can prove a limit was exceeded. A missing pairing
+  // alone cannot tell us whether the seller spent the sale output.
+  if(d.offlinePairing)return principal>BigInt(d.offlinePairing.limitSats)
+    ?"The amount exceeds your automatic limit.":"The sale is still unfunded.";
+  const reserve=d.directFunding?.autoPairSellerMaxSats;
+  if(!reserve)return;
+  switch(saleReserveIssue(BigInt(reserve),principal)){
+    case "overLimit":return "The new quote exceeds the amount set aside.";
+    case "smallChange":return "The new quote would leave less than 330 sats in change.";
+    default:return "Your unlocked wallet will try to fund this sale.";
+  }
+}
 
 // Project one trader's choices at one instant. These are display decisions.
 // The worker and coordinator independently verify every command.
@@ -90,7 +106,9 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
     }
   }
 
-  return {role,closed,matched,chat,chatRestriction,chatClosesAt,rotating,approvingPayment,primary,next:nextStep(),
+  const next=nextStep();
+  return {role,closed,matched,chat,chatRestriction,chatClosesAt,rotating,approvingPayment,primary,next,
+    lockReason:next==="lock"?saleFundingReason(trade,d):undefined,
     paymentEnded,cancellationRequester,canCancel,cancelEarly,closure,timedOut,dispute,
     caseOpen,statementExpired,canSubmitStatement:caseOpen&&!d.evidence?.[actor]&&!statementExpired};
 }

@@ -121,7 +121,7 @@ function TradePreview() {
       await pause();const d=details(current);
       return {trade:{...current,revision:String(BigInt(current.revision)+1n),details:JSON.stringify({...d,evidence:{...d.evidence,[actorFor(current)]:labCommand("evidence",actorFor(current),{statement,chatDisclosure})}})}};
     },
-    tradeAction:async({trade:current,action,appearance,fiat,rate,paymentMethod,fundingClosure})=>{
+    tradeAction:async({trade:current,action,appearance,fiat,rate,paymentMethod,fundingClosure,autoPairLimitSats})=>{
       if(action==="sync"){
         if(initial.scene==="service-outage")throw new Error("The trade service could not be reached. Your saved operation is retained.");
         return {};
@@ -144,6 +144,10 @@ function TradePreview() {
       const scene=next[action];if(!scene)return {};
       const base=action==="match"?selectTradeAmount(current,fiat!,rate):current;
       let projected=labMove(base,action==="cancel_early"&&fundingClosure?"bond-pending":scene,clock),d=details(projected);
+      if(action==="publish"&&autoPairLimitSats!==undefined){
+        d.offlinePairing={limitSats:autoPairLimitSats};
+        if(current.maker_role==="buyer")d.buyerPermit="00".repeat(64);
+      }
       if(action==="match"){
         projected.taker=actorFor(current);
         d.takerConsent=labCommand("match",projected.taker);

@@ -144,8 +144,14 @@ func (d TradeDetails) pairedBuyer(t wire.Trade) bool {
 	return t.MakerRole == "buyer" && d.MakerBondPaired && d.OfflinePaired() && d.OfflinePairing.LimitSats == "0" && d.PairingConsent != nil
 }
 
+// The taker's contribution is unchanged when an approved buyer deposit
+// pairs. The same trader may claim it on Ark or recover it in a batch.
+func (d TradeDetails) timeoutClaimant(t wire.Trade, actor string) bool {
+	return t.Taker != nil && actor == *t.Taker && (!d.MakerBondPaired && d.PairingConsent == nil || d.pairedBuyer(t))
+}
+
 func CanCloseMakerTimeout(t wire.Trade, d TradeDetails, actor string, now int64) bool {
-	return (!d.MakerBondPaired && d.PairingConsent == nil || d.pairedBuyer(t)) && t.Taker != nil && actor == *t.Taker && d.ValidFundingTerms() && d.TakerConsent != nil &&
+	return d.timeoutClaimant(t, actor) && d.ValidFundingTerms() && d.TakerConsent != nil &&
 		d.FundingDeadline > 0 && now >= d.FundingDeadline && d.FundingDeadline == d.MatchedAt+d.DirectFunding.FundingWindow &&
 		CanCancelEarly(t, d, actor) && VerifyMatch(t.Id, d, d.Arbiter) == nil
 }
@@ -224,6 +230,25 @@ func earlyReturnOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) 
 		out = append(out, btcwire.NewTxOut(amounts[owner], pk))
 	}
 	return out, nil
+}
+
+func earlyBatchOutputs(t wire.Trade, d TradeDetails, locks []Lock, actor string) ([]*btcwire.TxOut, error) {
+	early := d.EarlyCancellation
+	if early == nil || Role(t, actor) != d.Executor || !slices.Equal(locks, d.Locks) {
+		return nil, errors.New("batch return requires the independent contributor")
+	}
+	if early.MakerTimeout {
+		if t.State != "refunding" || !d.timeoutClaimant(t, actor) || actor != early.Consent.Command.Actor || !authorizedPenalty(t, d) {
+			return nil, errors.New("timeout batch requires the original eligible taker")
+		}
+	} else if actor == early.Consent.Command.Actor {
+		return nil, errors.New("a cancellation penalty cannot be bypassed in a batch")
+	}
+	outputs, err := earlyReturnOutputs(t, d)
+	if err != nil || len(outputs) != 1 {
+		return nil, errors.New("batch return requires one exact wallet output")
+	}
+	return outputs, nil
 }
 
 func EarlyReturnApproved(t wire.Trade, d TradeDetails, s Submission) error {

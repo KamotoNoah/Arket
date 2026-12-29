@@ -2,6 +2,7 @@ import {offerPolicy,type OfferTimingPolicy} from "../trade/offer-limits";
 import {observeSale,readReservedSale,salePublication,type SaleObservation} from "./sale-reserve";
 import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
 import {takeRateDeadline,takeRateUsable} from "../trade/rates";
+import {publicationAmounts} from "../trade/terms";
 import {contributionCoverage} from "./contribution-coverage";
 import {configuredRecoveryRelays} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
@@ -809,11 +810,10 @@ export class PinnedArkProvider extends RestOperatorProvider {
         snapshot={...snapshot,details:JSON.stringify({...terms,offlinePairing:{limitSats:execution.autoPairLimitSats}})};
       }
       const terms=details(snapshot),target=fundingTarget(snapshot,member.actor,terms);
-      const sale=action!=="publish"||snapshot.maker_role!=="seller"?0:
-        terms.offlinePairing?Number(terms.offlinePairing.limitSats)+330:Number(terms.directFunding?.autoPairSellerMaxSats??0);
+      const publication=action==="publish"?publicationAmounts(snapshot,terms,terms.offlinePairing?.limitSats):undefined;
       // The fresh wallet read can run through standing admission as well as
       // the grant. Keep the grant behind a valid proof and a live session.
-      const selection=await this.selectTradeCoins(wallet,member,snapshot,action,target.value+sale,{
+      const selection=await this.selectTradeCoins(wallet,member,snapshot,action,publication?Number(publication.required):target.value,{
         ...execution,authorize:async()=>{
           const proof=await admit();
           this.checkSession();
@@ -852,11 +852,11 @@ export class PinnedArkProvider extends RestOperatorProvider {
       this.sdkSince=performance.now();
       const retry=fundingRetryPacket(trade);
       const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];
-      if(sale&&terms.offlinePairing){
+      if(publication?.spendable){
         const coin=await installSaleCoin(wallet,snapshot,member);
         this.checkSession();
-        recipients.push({address:coin.address,amount:sale,tapTree:coin.tapTree});
-      }else if(sale)recipients.push({address:member.address,amount:sale,tapTree:DefaultContractHandler.createScript(member.params).encode()});
+        recipients.push({address:coin.address,amount:Number(publication.spendable),tapTree:coin.tapTree});
+      }else if(publication?.reserved)recipients.push({address:member.address,amount:Number(publication.reserved),tapTree:DefaultContractHandler.createScript(member.params).encode()});
       return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients,selectedVtxos:selection.coins,maxChangeFee:0,validUntil})).catch(error=>{
         // A local check can fail after the reservation request left this wallet.
         // Explain the check without treating an uncertain effect as a refusal.

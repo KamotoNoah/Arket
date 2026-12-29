@@ -5,12 +5,12 @@ import type {FundingRequest} from "./funding-request";
 import type {SigningDiagram,SigningPerson,SigningParty} from "../ui/SigningFlow";
 import {sameReleaseAfterRenewalApproval,contributionTotal,details,earlyReturnAmounts,fundingClosurePlan,fundingContributions,makerTimeoutSplit,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers,type TradeDetails} from "./model";
 import {canCancelEarly,canCloseMakerTimeout,makerBondMaturity,sameReviewTerms} from "./lifecycle";
-import {contributionLabel,contributionOwner,DEFAULT_ECONOMICS,percentText,type Allocation} from "./terms";
+import {automaticPairingLimit,publicationAmounts,contributionLabel,contributionOwner,DEFAULT_ECONOMICS,percentText,type Allocation} from "./terms";
 
 type SigningAction="publish"|"match"|"lock"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"refund"|"dispute"|"accept_ruling"|"ruling"|"bitcoin_ruling";
 type TraderReviewAction=Exclude<SigningAction,"ruling"|"bitcoin_ruling">|"paid";
 type MatchChoice={appearance:string;method:string};
-type ReviewAction={action:"match";choice:MatchChoice;offer:Trade}|{action:Exclude<TraderReviewAction,"match">};
+type ReviewAction={action:"match";choice:MatchChoice;offer:Trade}|{action:Exclude<TraderReviewAction,"match">;automatic?:boolean};
 
 export function isFundingAction(action:string):action is FundingRequest["action"]{
  return action==="publish"||action==="lock"||action==="match";
@@ -80,9 +80,12 @@ export function captureTradeReview(current:Trade, actor:string, session:string|u
  const trade=snapshot(current);
  const terms=details(trade);
  const funding=isFundingAction(requested.action);
+ const pairingLimit=requested.action==="publish"?automaticPairingLimit(trade,terms):undefined;
+ const autoPairLimitSats=requested.action==="publish"&&requested.automatic?pairingLimit:undefined;
  const feeSats=actor===trade.maker?trade.maker_fee_sats:trade.taker_fee_sats;
  return {
-  ...requested,trade,actor,session,terms,funding,
+  ...requested,trade,actor,session,terms,funding,pairingLimit,autoPairLimitSats,
+  publication:requested.action==="publish"?publicationAmounts(trade,terms,autoPairLimitSats):undefined,
   // The taker's priced selection differs from the original public offer.
   source:requested.action==="match"?snapshot(requested.offer):trade,
   paymentReport:requested.action==="paid"?paymentReportReview(trade,terms,feeSats):undefined,
@@ -120,7 +123,7 @@ export type SigningReview=TradeReview
  | {trade:Trade;actor:string;action:"ruling";allocation:Allocation;approvers?:RulingApprovers;saved?:boolean}
  | {trade:Trade;actor:string;action:"bitcoin_ruling"};
 
-export function tradeSigningDiagram(review:SigningReview,automaticLimit?:string):SigningDiagram|undefined{
+export function tradeSigningDiagram(review:SigningReview):SigningDiagram|undefined{
  const {trade,action,actor}=review;
  if(action==="paid")return;
  const d="terms" in review?review.terms:details(trade),taking=action==="match";
@@ -142,23 +145,22 @@ export function tradeSigningDiagram(review:SigningReview,automaticLimit?:string)
  if("funding" in review&&review.funding){
   const total=review.amount;
   const publicationDeposit=action==="publish";
-  const reserved=publicationDeposit?d.directFunding.autoPairSellerMaxSats:undefined;
-  const automatic=publicationDeposit&&automaticLimit!==undefined;
+  const amounts=review.publication;
+  const automatic=review.autoPairLimitSats!==undefined;
   const buyerPairing=trade.maker_role==="buyer"&&(automatic||taking&&!!d.offlinePairing);
   const penalty=buyerPairing?"After pairing, Arket enforces the deadline using the seller’s advance approval. The penalty has no timelock. ":"";
-  const spendable=automatic&&role==="seller"?BigInt(automaticLimit)+330n:0n;
   const signs=automatic?role==="buyer"?"Lock and pair only your deposit on match":"Lock the deposit and authorize the sale on match":
    taking&&role==="seller"&&d.offlinePairing?"Lock your contribution and approve the buyer’s deposit split if they miss the deadline":"Fund your contribution";
   const source=action==="lock"&&role==="seller"&&!d.makerBondPaired?d.locks.find(l=>l.role==="maker_bond"):undefined;
-  return {inputs:[...(source?[input(source)]:[]),{label:"Your wallet VTXOs",person:own,detail:"Selected after approval",amount:String(total+BigInt(reserved??0)+spendable)}],
+  return {inputs:[...(source?[input(source)]:[]),{label:"Your wallet VTXOs",person:own,detail:"Selected after approval",amount:String(amounts?.required??total)}],
    outputs:[{label:publicationDeposit?"Locked deposit":role==="seller"?"Your sale and deposit":"Your deposit",amount:String(total+BigInt(source?.value??0)),
      spendApproval:publicationDeposit?{parties:[own,platform],help:buyerPairing?
        "Arket and the Ark provider can move only this deposit into the matched trade’s escrow.":
        automatic?
        "Arket and the Ark provider can move the approved funds into this trade’s escrow when matched. After the timelock they can settle a no-show claim.":
        "Normally, you and Arket both sign (2-of-2). After the timelock, Arket and the Ark provider can settle a no-show claim."}:pairedApproval},
-     ...(spendable?[{label:"Spendable in your wallet",person:own,amount:String(spendable),detail:"Spending this output disables automatic funding."}]:[]),
-     ...(reserved?[{label:"Set aside in your wallet",person:own,amount:reserved}]:[])],
+     ...(amounts?.spendable?[{label:"Spendable in your wallet",person:own,amount:String(amounts.spendable),detail:"Spending this output disables automatic funding."}]:[]),
+     ...(amounts?.reserved?[{label:"Set aside in your wallet",person:own,amount:String(amounts.reserved)}]:[])],
    signers:[{...own,signs,when:"now"},...(source||automatic?[{...platform,signs:"Move the publication deposit",when:"later" as const}]:[])],effect:`Lock ${total.toLocaleString()} sats`,
    note:penalty+(role==="buyer"
      ?"Your wallet approves one free escrow renewal when payment opens. Either unlocked wallet can approve later free renewals. Any fee needs your approval."

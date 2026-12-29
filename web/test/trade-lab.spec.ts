@@ -1099,7 +1099,7 @@ for(const width of [1440,390])test(`signing infographic keeps exact roles, appro
    await expect(flow).toBeVisible();
    await expect.poll(()=>flow.locator(".signing-connections path").evaluateAll(paths=>paths.length>0&&paths.every(path=>(path as SVGPathElement).getTotalLength()>0))).toBe(true);
    const seals=flow.locator(".signing-seals");
-   await expect(seals.getByRole("img",{name:"Platform",exact:true})).toHaveCount(scene==="ruling-buyer"||scene==="matched"?1:0);
+   await expect(seals.getByRole("img",{name:"Platform",exact:true})).toHaveCount(scene==="ruling-buyer"||scene==="matched"||scene==="draft"?1:0);
    await expect(seals.locator(".identity-portrait img").first()).toBeVisible();
    const who=flow.getByRole("button",{name:"About who signs"});
    await who.click();
@@ -1116,6 +1116,16 @@ for(const width of [1440,390])test(`signing infographic keeps exact roles, appro
     await expect(deposit.locator(".identity-portrait img")).toBeVisible();
     await expect(deposit.getByRole("img",{name:"Platform",exact:true})).toBeVisible();
     const spend=deposit.getByRole("button",{name:"About who can spend this output"});
+    await spend.focus();
+    await expect(deposit.getByRole("tooltip")).toContainText("move only this deposit");
+    await spend.press("Escape");
+    const manual=dialog.getByRole("checkbox",{name:"Manual pairing"});
+    await expect(manual).toBeHidden();
+    await dialog.locator("summary").filter({hasText:"Advanced"}).click();
+    await expect(manual).not.toBeChecked();
+    await expect(dialog).toContainText("of a match to verify the trade and avoid a deposit penalty");
+    await manual.check();
+    await expect(seals.getByRole("img",{name:"Platform",exact:true})).toHaveCount(0);
     await spend.focus();
     await expect(deposit.getByRole("tooltip")).toContainText("Normally, you and Arket both sign (2-of-2).");
     await expect(deposit.getByRole("tooltip")).toContainText("After the timelock, Arket and the Ark provider can settle a no-show claim.");

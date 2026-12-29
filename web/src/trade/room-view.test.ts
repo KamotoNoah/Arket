@@ -3,7 +3,7 @@ import {test} from "node:test";
 import {CHAIN} from "../deployment";
 import {labCommand,labFixture,LAB_TIME,type SceneID,type TraderRole} from "../dev/trade-scenes";
 import type {TradeProgress} from "../wallet/types";
-import {contributionTotal,details,type TradeDetails} from "./model";
+import {details,type TradeDetails} from "./model";
 import {tradeRoomStatus,type RoomCommand,type RoomFailure} from "./room-view";
 import {sellerBacking} from "./lifecycle";
 import {fundingReviewState} from "./signing";
@@ -24,7 +24,7 @@ function project(scene:SceneID,{maker="seller",viewer="seller",feedback,terms:ch
   const wallet={connected,tradeFeedback:feedback&&{[trade.id]:{...feedback,id:trade.id}}};
   const room=tradeRoomStatus({trade,terms,actor,wallet,now,command,failedAction,visible,offline});
   const funding=fundingReviewState(trade,actor,{terms,now,pending:!!(room.progress?.pending&&room.progress.funding)});
-  const view=room.view({funding,lockAmount:contributionTotal(funding.targets),chatReady,failed,checking:false});
+  const view=room.view({funding,chatReady,failed,checking:false});
   return {...room,...view,message:view.status?.message};
 }
 
@@ -203,7 +203,7 @@ test("a Bitcoin conflict stops payment advice only for that seller output, not r
     const terms=details(trade),{key,lock}=sellerBacking(trade,terms)!;
     const wallet={connected:true,escrowConflicts:{[trade.id]:key}};
     const view=()=>tradeRoomStatus({trade,terms,actor,wallet,visible:true,now:LAB_TIME}).view({
-      funding:fundingReviewState(trade,actor,{terms,now:LAB_TIME}),lockAmount:0n,chatReady:true,failed:false,checking:false,
+      funding:fundingReviewState(trade,actor,{terms,now:LAB_TIME}),chatReady:true,failed:false,checking:false,
     });
     assert.match(String(view().conflict),/Don’t pay/);
     assert.equal(view().emptyChat,undefined);
@@ -225,6 +225,21 @@ test("the payment deadline changes advice without blocking an already sent payme
     const terms=JSON.parse(JSON.stringify({deadline}));
     assert.equal(project("funded",{terms}).guide.paymentEnded,false);
   }
+});
+
+test("a manual funding step explains a price above the automatic limit only to the seller",()=>{
+  const terms={offlinePairing:{limitSats:"88000"}};
+  const seller=project("matched",{terms});
+  assert.deepEqual(seller.control,{action:"lock",disabled:false});
+  assert.match(seller.message!,/exceeds your automatic limit.*before the deadline/);
+  assert.equal(seller.canChat,false);
+  assert.equal(project("matched",{terms,viewer:"buyer"}).guide.lockReason,undefined);
+  assert.equal(project("matched",{terms:{...terms,outcome:"pairing"}}).guide.lockReason,undefined);
+  assert.equal(project("maker-absent",{terms}).guide.lockReason,undefined);
+  const fallback=project("matched",{terms:{offlinePairing:{limitSats:"110000"}}});
+  assert.match(fallback.message!,/sale is still unfunded/);
+  assert.doesNotMatch(fallback.message!,/spent|exceeds/);
+  assert.equal(project("matched").message,"Your offer was accepted.");
 });
 
 test("the seller maker sees locking, then read-only chat while the buyer approves",()=>{

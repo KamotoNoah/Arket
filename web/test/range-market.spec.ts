@@ -44,7 +44,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     await uiCapture(maker, `range/${makerRole}/${outcome}`, "offer-range", true);
     await confirmOffer(maker);
     const room = maker.locator("[data-trade-id]");
-    await confirmTradeAction(maker, "Lock 10,000 sats and publish offer");
+    await confirmTradeAction(maker, "Lock 10,000 sats and publish offer",{manualPairing:makerRole==="buyer"&&outcome==="release"});
     const id = await expectPublished(maker,f);
     const offer = taker.locator(`[data-offer-id="${id}"]`);
     const heading=taker.locator(".detail-navigation");

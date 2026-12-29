@@ -34,6 +34,9 @@ func (s *Store) FlagEscrowFollowUps(ctx context.Context, now int64) error {
 const EscrowMonitorPageSize = 12
 
 func (s *Store) DueEscrows(ctx context.Context, after string, until int64) ([]string, error) {
+	// Keep stale revisions and older takes without timeout consent out of
+	// the bounded page. The signed payload is a JSON string, with no required
+	// spacing. Only market.AutomaticTimeout selects and verifies the approval.
 	rows, err := s.Pool.Query(ctx, `SELECT id FROM arket_v1.trades
 		WHERE id > $1 AND (
 			(state IN ('funded','payment_sent','cancelling','disputed','adjudicating')
@@ -42,18 +45,13 @@ func (s *Store) DueEscrows(ctx context.Context, after string, until int64) ([]st
 						COALESCE(details::jsonb #>> '{locks,0,signer}',details::jsonb->>'operator') = ANY($4::text[]))))
 			OR (state='withdrawing' AND details::jsonb->>'outcome'='withdrawal'
 				AND details::jsonb ? 'releaseConsent' AND NOT details::jsonb ? 'released')
-			OR (state='matched' AND (details::jsonb->>'fundingDeadline')::bigint <= $5
+			OR (state='matched' AND taker IS NOT NULL AND (details::jsonb->>'fundingDeadline')::bigint <= $5
 				AND NOT (details::jsonb ?| array['outcome','paymentReadyAt'])
-				AND ((NOT details::jsonb ? 'makerBondPaired' AND
-					(details::jsonb #>> '{takerConsent,command,expected_revision}' = (revision-1)::text
-				     OR (details::jsonb ? 'offlinePairing' AND details::jsonb #>> '{offlinePairing,operation}' IS NULL
-				         AND details::jsonb #>> '{takerConsent,command,expected_revision}' = (revision-2)::text
-				         AND details::jsonb #>> '{takerConsent,command,payload}' LIKE '%"conflictSignature":%')))
-				    OR (maker_role='buyer' AND details::jsonb->>'makerBondPaired'='true'
-				        AND details::jsonb #>> '{offlinePairing,operation}' IS NOT NULL
-				        AND details::jsonb #>> '{takerConsent,command,expected_revision}' = (revision-2)::text
-				        AND details::jsonb #>> '{takerConsent,command,payload}' LIKE '%"pairedSignature":%'))
-				AND details::jsonb #>> '{takerConsent,command,payload}' LIKE '%"timeoutReturn":{%')
+				AND (NOT details::jsonb ? 'makerBondPaired'
+					OR (maker_role='buyer' AND details::jsonb #>> '{offlinePairing,operation}' IS NOT NULL))
+				AND details::jsonb #>> '{takerConsent,command,expected_revision}' IN ((revision-1)::text, (revision-2)::text)
+				AND CASE WHEN (details::jsonb #>> '{takerConsent,command,payload}') IS JSON OBJECT
+					THEN ((details::jsonb #>> '{takerConsent,command,payload}')::json -> 'timeoutReturn') IS NOT NULL END)
 			OR (state='refunding' AND details::jsonb @? '$.earlyCancellation.returns.* ? ((@.batch == true || @.automatic == true) && !exists (@.observed) && !exists (@.swept))')
 			OR (state='matched' AND details::jsonb->>'outcome'='pairing'
 				AND EXISTS (SELECT 1 FROM arket_v1.events e WHERE e.trade_id=trades.id AND e.revision=trades.revision

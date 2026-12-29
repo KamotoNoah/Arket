@@ -146,7 +146,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{adminURL:s
   if((await snapshot()).state==="listed"){
     await taker.locator(`[data-offer-id="${id}"]`).click();
     await step("match and contribution",taker,await lockLabel(taker," and accept offer"),async()=>{
-      await expect.poll(async()=>(await snapshot()).state,{timeout:180000}).toBe("matched");
+      await expect.poll(async()=>(await snapshot()).state,{timeout:180000}).toMatch(/^(matched|funded)$/);
     });
   }else{
     await expect(taker.getByRole("navigation").getByRole("button",{name:"Your trades",exact:true})).toBeVisible({timeout:30000});
@@ -168,7 +168,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{adminURL:s
     const old=JSON.parse(d.pairingConsent!.command.payload).locks[0] as typeof d.locks[number];
     const paired=d.locks.find(lock=>lock.role==="maker_bond");
     const consent=JSON.parse(d.pairingConsent!.command.payload);
-    const operation=makerRole==="seller"?consent.operation:financialPSBT(consent.payout.signedArkTx).id;
+    const operation=d.offlinePairing?.operation??(makerRole==="seller"?consent.operation:financialPSBT(consent.payout.signedArkTx).id);
     if(!paired||old.role!=="maker_bond"||paired.txid!==operation||paired.vout!==0||paired.value!==lockValue(trade,d,"maker_bond")||d.locks.length!==2)
       fail("The pairing receipt differs from the retained bond or replacement output.");
     const {vtxos,page}=await new RestIndexerProvider(options.arkURL).getVtxos({outpoints:[old,paired].map(({txid,vout})=>({txid,vout}))});

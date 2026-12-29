@@ -4,7 +4,7 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR,NETWORK,TradeValidationError,hex,unhex,type Trade} from "../protocol";
 import type {TradeDetails,TradeMember} from "../trade/model";
 import {makerBondMaturity} from "../trade/lifecycle";
-import {publishedSaleLimit} from "../trade/terms";
+import {publishedSaleLimit,spendableSaleSats} from "../trade/terms";
 import {offlinePairing} from "./offline-pairing.gen";
 
 let program:arkade.Program|undefined;
@@ -32,7 +32,7 @@ export function pairingTree(sale:PairingBinding,keys:{buyer:string;seller:string
   const maximum=BigInt(sale.maximum);
   const args={maker:unhex(maximum?keys.seller:keys.buyer),owner:unhex(sale.owner),arbiter:unhex(keys.arbiter),provider:operatorKey,
     scope:unhex(sale.scope),cutoff:BigInt(penaltyAt),bond:BigInt(sale.bond),maximum,
-    balance:maximum?maximum+330n:0n,"change.program":unhex(sale.change),"change.version":1n,delay,
+    balance:spendableSaleSats(sale.maximum),"change.program":unhex(sale.change),"change.version":1n,delay,
     operatorKey,OPERATOR_EXIT_DELAY:delay};
   return new arkade.ArkadeProgramScript(offlinePairingProgram(),args,{operatorKey,emulatorKey:operatorKey});
 }
@@ -53,7 +53,7 @@ export function pairingInputs(bound:PairingBinding,sale:ReturnType<typeof pairin
   // A buyer authorizes only the existing bond. Never include its change.
   const trees=bound.maximum==="0"?[bond]:[bond,sale];
   const inputs=trees.map((tree,vout)=>({
-    txid:id,vout,value:vout?Number(bound.maximum)+330:Number(bound.bond),tapTree:tree.encode(),
+    txid:id,vout,value:vout?Number(spendableSaleSats(bound.maximum)):Number(bound.bond),tapTree:tree.encode(),
     tapLeafScript:tree.findLeaf(hex(fill.leafScript)),
   }));
   const tweaks=sale.operatorKeyTweaks(sale.functionByName("spend")!);
@@ -85,7 +85,7 @@ export function offlineOperation(wallet:Pick<Wallet,"serverUnrollScript">,bound:
   const witness=Uint8Array.of(stack.length,...stack.flatMap(item=>[item.length,...item]));
   const packet=EmulatorPacket.create(inputs.map((_,vin)=>({vin,script,witness})));
   const outputs=[{script:escrow.pkScript,amount:BigInt(bound.bond)+price}];
-  if(price)outputs.push({script:Uint8Array.of(0x51,0x20,...unhex(bound.change)),amount:BigInt(bound.maximum)+330n-price});
+  if(price)outputs.push({script:Uint8Array.of(0x51,0x20,...unhex(bound.change)),amount:spendableSaleSats(bound.maximum)-price});
   const {arkTx,checkpoints}=buildOffchainTx(inputs,[...outputs,Extension.create([packet]).txOut()],wallet.serverUnrollScript);
   if(!schnorr.verify(unhex(permit),permissionHash(bound.scope,checkpoints),unhex(bound.owner)))
     throw new TradeValidationError("The approval belongs to another deposit.");

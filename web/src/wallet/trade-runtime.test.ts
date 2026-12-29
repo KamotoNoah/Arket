@@ -453,7 +453,9 @@ test("a fallback completion still verifies the exact payout, signed terms and lo
  const observation=t.mock.method(journal,"observe",async(id:string)=>{assert.equal(id,operation);return observed;});
  const published:Trade[]=[];
  const terms=details(terminal);
+ let localOnly=false;
  const channel=serviceUnit(async(path,options)=>{
+  assert.ok(!localOnly,"A cached completion should not trigger another request.");
   const signed=JSON.parse(options.body as string) as SignedTradeCommand;
   assert.deepEqual(signed,saved.signed);
   if(path==="receipt"&&!sent)return new Response(null,{status:404});
@@ -478,7 +480,21 @@ test("a fallback completion still verifies the exact payout, signed terms and lo
  assert.deepEqual(await read("commands",slot),retry);
  observed=true;
  assert.deepEqual(await owner.reconcilePending(retry,latest,"passive"),terminal);
- assert.equal((await read<SavedCommand>("commands",slot))?.status,"done");
+ const retained=await read<SavedCommand>("commands",slot);
+ assert.ok(retained?.status==="done"&&retained.receipt);
+ // A foreground retry can now find the stored command without a lookup.
+ // It needs the same local evidence, and must never announce another result.
+ localOnly=true;
+ observed=false;
+ await assert.rejects(owner.completeArk(trade,operation),/Waiting to verify the saved payout outputs/);
+ observed=true;
+ assert.deepEqual(await owner.completeArk(trade,operation),terminal);
+ assert.deepEqual(await read("commands",slot),retained);
+ const changed={...retained,receipt:{...retained.receipt,command_id:crypto.randomUUID()}};
+ await writeCommand(changed,()=>{});
+ await assert.rejects(owner.completeArk(trade,operation),/exact saved command/);
+ assert.deepEqual(await read("commands",slot),changed);
+ assert.deepEqual(published,[]);
 });
 
 test("a peer's completed early return cannot strand an unsent local finalization",async t=>{
