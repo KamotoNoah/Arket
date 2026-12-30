@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"testing"
@@ -9,6 +10,9 @@ import (
 
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
+	"github.com/btcsuite/btcd/btcutil/psbt"
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
+	btcwire "github.com/btcsuite/btcd/wire"
 )
 
 func TestDueTimeoutPagesReadSignedJSONWithoutRequiringCompactEncoding(t *testing.T) {
@@ -59,11 +63,12 @@ func TestDueTimeoutPagesReadSignedJSONWithoutRequiringCompactEncoding(t *testing
 }
 
 func TestConflictedOfflinePairingRestoresManualFundingAndTimeout(t *testing.T) {
-	t.Run("spent during funding", func(t *testing.T) { checkOfflineRetirement(t, false) })
-	t.Run("observed timeout after outage", func(t *testing.T) { checkOfflineRetirement(t, true) })
+	t.Run("spent during funding", func(t *testing.T) { checkOfflineRetirement(t, false, false) })
+	t.Run("spent separately prepared sale", func(t *testing.T) { checkOfflineRetirement(t, false, true) })
+	t.Run("observed timeout after outage", func(t *testing.T) { checkOfflineRetirement(t, true, false) })
 }
 
-func checkOfflineRetirement(t *testing.T, expired bool) {
+func checkOfflineRetirement(t *testing.T, expired, separate bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	s, trade, d, op := automaticReturnFixture(t, ctx)
@@ -81,22 +86,37 @@ func checkOfflineRetirement(t *testing.T, expired bool) {
 	d.TakerConsent = &wire.SignedTradeCommand{Command: wire.TradeCommand{ExpectedRevision: "7",
 		Payload: `{"timeoutReturn":{"conflictSignature":"saved"}}`}}
 	d.PairingConsent = &wire.SignedTradeCommand{Signature: "permission"}
-	d.Released = &market.Submission{CheckpointTxs: []string{"deposit", "sale"}}
-	d.Locks[0].Txid = trade.Id
-	market.PutDetails(&trade, d)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
+	bond := btcwire.OutPoint{Hash: chainhash.Hash(sha256.Sum256([]byte("deposit-" + trade.Id)))}
+	sale := btcwire.OutPoint{Hash: bond.Hash, Index: 1}
+	if separate {
+		sale = btcwire.OutPoint{Hash: chainhash.Hash(sha256.Sum256([]byte("sale-" + trade.Id)))}
+	}
+	d.Locks[0].Txid = bond.Hash.String()
+	d.Released = &market.Submission{}
+	for _, point := range []btcwire.OutPoint{bond, sale} {
+		tx := btcwire.NewMsgTx(3)
+		tx.AddTxIn(btcwire.NewTxIn(&point, nil, nil))
+		tx.AddTxOut(btcwire.NewTxOut(5000, []byte{0x51}))
+		packet, err := psbt.NewFromUnsignedTx(tx)
+		must(err)
+		encoded, err := packet.B64Encode()
+		must(err)
+		d.Released.CheckpointTxs = append(d.Released.CheckpointTxs, encoded)
+	}
+	market.PutDetails(&trade, d)
 	_, err := s.Pool.Exec(ctx, `UPDATE arket_v1.trades SET state='matched',revision=8,details=$2 WHERE id=$1`, trade.Id, trade.Details)
 	must(err)
 	_, err = s.Pool.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,actor,action,state,occurred_at)
 		VALUES ('trade_changed',$1,8,'taker','match','matched',now()-interval '1 minute')`, trade.Id)
 	must(err)
 	_, err = s.Pool.Exec(ctx, `INSERT INTO arket_v1.trade_bitcoin_inputs VALUES ($1,$3,$3,$4),($2,$3,$3,$4)`,
-		trade.Id+":0", trade.Id+":1", trade.Id, op)
+		bond.String(), sale.String(), trade.Id, op)
 	must(err)
 	// A restart must recover a match-based approval as well as the separately
 	// signed timeout after its failure, even if neither wallet is available.
@@ -121,7 +141,7 @@ func checkOfflineRetirement(t *testing.T, expired bool) {
 	writer, err := s.Pool.Begin(ctx)
 	must(err)
 	defer writer.Rollback(ctx)
-	_, err = writer.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,2))`, trade.Id+":1")
+	_, err = writer.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,2))`, sale.String())
 	must(err)
 	resume()
 	before, err := s.PublicTrade(ctx, trade.Id)

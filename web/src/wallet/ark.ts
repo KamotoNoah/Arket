@@ -2,9 +2,9 @@ import {offerPolicy,type OfferTimingPolicy} from "../trade/offer-limits";
 import {observeSale,readReservedSale,salePublication,type SaleObservation} from "./sale-reserve";
 import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
 import {takeRateDeadline,takeRateUsable} from "../trade/rates";
-import {publicationAmounts} from "../trade/terms";
+import {publicationAmounts,spendableSaleSats} from "../trade/terms";
 import {contributionCoverage} from "./contribution-coverage";
-import {configuredRecoveryRelays} from "./recovery";
+import {configuredRecoveryRelays,recoveryDigest} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
 import {sdkMaintenance,durableSdkIntents} from "./sdk-maintenance";
 import {walletDiscoveryComplete,saveNetworkConfig} from "./storage";
@@ -54,6 +54,7 @@ import {
 import {
   verifySubmissionResponse,
   parseSubmit,
+  type Submit,
   type PendingTx,
   financialPSBT,
   withholdCheckpoints,
@@ -65,7 +66,7 @@ import {paymentAddress} from "./destination";
 import {validStandingEnvelope} from "./standing-window";
 import type {EscrowBinding} from "./contracts";
 import {installOwnedContract,signSellerPairing} from "./trade";
-import {installSaleCoin,isOwnedContract,ownedContractTypes,ownedLocator} from "./sale-coin";
+import {checkSaleTransfer,installSaleCoin,isOwnedContract,ownedContractTypes,ownedLocator,saleInputs} from "./sale-coin";
 import { recoveryRecord,measured } from "./recovery-store";
 import type {Trade} from "../protocol";
 import {checkPaymentFields,verifyMixedPayment,details,fundingTarget,fundingRecipient,payoutPeer,roleOf,checkpointTrade,settlementPlan,type TradeInput,type TradeMember,type Payout} from "../trade/model";
@@ -86,6 +87,11 @@ type ContributionExecution<T=void> = TradeExecution & {
   authorize:(batch?:SaleObservation)=>Promise<T>;
   observed?:(operation:string)=>void;
   automaticSale?:boolean;
+};
+type PaymentPreparation={
+  kind:"payment";
+  dispatched:boolean;
+  sale?:{check:()=>void;authorize:(request:Submit,parsed:ReturnType<typeof parseSubmit>)=>Promise<void>};
 };
 
 type SpendingSession={maintenanceAllowed?:(reviewedWithdrawal?:boolean)=>boolean;receiving?:()=>boolean;delegating?:()=>boolean;
@@ -280,7 +286,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
   private preparation?:
     | {kind:"loading"}
     | {kind:"sdk-recovery"}
-    | {kind:"payment";dispatched:boolean}
+    | PaymentPreparation
     | {kind:"funding";trade:FundingApproval;selection:SelectedEligibility;execution:TradeExecution;observed?:ContributionExecution["observed"]};
   get preparing() { return this.preparation !== undefined; }
   private sdkSince?:number;
@@ -473,13 +479,20 @@ export class PinnedArkProvider extends RestOperatorProvider {
         if(this.spending?.reservationsKnown?.()===false)throw new FinancialPending("Saved trade reservations are not restored.");
       };
       await checkInputs();
+      const payment=this.preparation;
+      if(payment?.sale){
+        if(!beforeDisclosure||payment.dispatched)throw new TradeValidationError("The sale needs its original wallet transfer.");
+        await payment.sale.authorize(request,parsed);
+        await checkInputs();
+        payment.sale.check();
+      }
       if(beforeDisclosure){
         // Do not create a pending marker for an existing conflict. A new
         // claim can arrive while the SDK is persisting that marker.
         await beforeDisclosure("wallet");
         await checkInputs();
       }
-      if(this.preparation?.kind==="payment")this.preparation.dispatched=true;
+      if(payment)payment.dispatched=true;
       const started=performance.now();
       try{return await super.submitTx(tx,request.checkpointTxs);}
       finally{timings.sdkMs+=performance.now()-started;this.sdkSince=performance.now();}
@@ -647,6 +660,48 @@ export class PinnedArkProvider extends RestOperatorProvider {
     this.sdkSince=undefined;
   }
   async send(address:string,amount:string) {
+    return this.withPayment(async wallet=>{
+      paymentAddress(address,walletNetwork.signer.slice(2),wallet.network.hrp);
+      const sats=paymentAmount(amount);
+      this.sdkSince=performance.now();
+      return wallet.send({recipients:[{address,amount:sats}],maxChangeFee:0});
+    });
+  }
+  async prepareSale(record:SubmitRecord,authorize:(signedArkTx:string)=>Promise<void>){
+    return this.withPayment(async(wallet,journal,preparation)=>{
+      const funding=record.funding;
+      if(!funding?.deferSale||!funding.offlinePairing||funding.snapshot.maker_role!=="seller")
+        throw new TradeValidationError("This deposit does not authorize a later sale transfer.");
+      const {snapshot,member}=funding,{tx}=validateFunding(record.request,funding);
+      const original=journal.operations.get(tx.id);
+      if(original?.status!=="observed"||original.submitDigest!==recoveryDigest(record))
+        throw new TradeValidationError("The original sale deposit has not been verified.");
+      const amount=Number(spendableSaleSats(funding.offlinePairing.limitSats));
+      const selection=await saleInputs(wallet,snapshot,amount);
+      if(!selection)return;
+      const check=()=>{
+        this.checkSession();
+        if(this.preparation!==preparation||this.journal()!==journal||Date.now()>=selection.until||
+           !this.spending?.tradeWriter?.(snapshot).dispatchFence())
+          throw new FinancialPending("Refresh the offer before preparing the sale.");
+      };
+      check();
+      const coin=await installSaleCoin(wallet,snapshot,member);
+      check();
+      preparation.sale={check,authorize:async(request,parsed)=>{
+        await requireFreshInputs(wallet,request,selection);
+        await checkSaleTransfer(wallet,parsed,coin.pkScript,amount);
+        check();
+        // Register this one exact transfer before the SDK marks it pending.
+        // A lost registration reply must never authorize a substitute.
+        await authorize(request.signedArkTx);
+      }};
+      this.sdkSince=performance.now();
+      return wallet.send({recipients:[{address:coin.address,amount,tapTree:coin.tapTree}],
+        selectedVtxos:selection.coins,maxChangeFee:0,validUntil:Math.floor(selection.until/1000)});
+    });
+  }
+  private async withPayment<T>(send:(wallet:Wallet,journal:FinancialJournal,preparation:PaymentPreparation)=>Promise<T>){
     if(this.spending?.reservationsKnown?.()===false)
       throw new FinancialPending("Saved trade reservations have not been restored. Your funds are visible; restore those records before sending.");
     const journal=this.journal();
@@ -655,20 +710,15 @@ export class PinnedArkProvider extends RestOperatorProvider {
     if(this.preparation) throw new Error("A wallet payment is already being prepared.");
     // The SDK can continue after a failed selection read. Fail before signing
     // or setting its pending flag, then recheck the chosen inputs at dispatch.
-    const intents=this.wallet.intentRepository;
-    if(!intents)throw new Error("The SDK intent repository is unavailable. No payment was started.");
-    await intents.getLockedVtxoOutpoints();
-    this.checkSession();
-    if(this.wallet.isTransactionBusy())throw new FinancialPending("A wallet operation is finishing. No new payment has started; retry once it completes.");
-    paymentAddress(address,walletNetwork.signer.slice(2),this.wallet.network.hrp);
-    const sats=paymentAmount(amount);
-    const preparation=this.preparation={kind:"payment" as const,dispatched:false};
+    const preparation:PaymentPreparation=this.preparation={kind:"payment",dispatched:false};
     try {
+      const intents=this.wallet.intentRepository;
+      if(!intents)throw new Error("The SDK intent repository is unavailable. No payment was started.");
+      await intents.getLockedVtxoOutpoints();
+      this.checkSession();
+      if(this.wallet.isTransactionBusy())throw new FinancialPending("A wallet operation is finishing. No new payment has started; retry once it completes.");
       if(await this.ordinaryPending())throw new FinancialPending("A wallet payment still needs provider confirmation. Check pending payments before starting a replacement.");
-      // Wallet.send owns its SDK read, eligibility and selection. A separate
-      // preflight repeated that work without binding the chosen inputs.
-      this.sdkSince=performance.now();
-      return await this.wallet.send({recipients:[{address,amount:sats}],maxChangeFee:0});
+      return await send(this.wallet,journal,preparation);
     }catch(error){
       if(preparation.dispatched)throw new FinancialPending("Submission outcome is not confirmed. Check pending wallet payments before starting a replacement.");
       if(error instanceof Error&&error.message==="Insufficient funds")
@@ -794,7 +844,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       return {payout,operation:parsed.tx.id};
     }finally{this.finishPreparation();}
   }
-  async fundTrade(member:TradeMember,snapshot:Trade,admit:()=>Promise<FundingApproval["standing"]>,execution:ContributionExecution&{autoPairLimitSats?:string}) {
+  async fundTrade(member:TradeMember,snapshot:Trade,admit:()=>Promise<FundingApproval["standing"]>,execution:ContributionExecution&{autoPairLimitSats?:string;deferSale?:boolean}) {
     const wallet=this.wallet,action=snapshot.state==="draft"?"publish":"take";
     if(!wallet||!this.spending?.tradeWriter||this.preparation||
       this.spending.reservationsKnown?.()===false||
@@ -804,13 +854,15 @@ export class PinnedArkProvider extends RestOperatorProvider {
     this.preparation={kind:"loading"};
     try{
       if(action==="publish"&&details(snapshot).offlinePairing)throw new TradeValidationError("Resume the original deposit for this offer.");
+      if(execution.deferSale&&(!execution.autoPairLimitSats||snapshot.maker_role!=="seller"))
+        throw new TradeValidationError("Only an automatic sale can prepare its funding later.");
       if(execution.autoPairLimitSats){
         const terms=details(snapshot);
         if(action!=="publish")throw new TradeValidationError("Only a new offer can enable automatic funding.");
         snapshot={...snapshot,details:JSON.stringify({...terms,offlinePairing:{limitSats:execution.autoPairLimitSats}})};
       }
       const terms=details(snapshot),target=fundingTarget(snapshot,member.actor,terms);
-      const publication=action==="publish"?publicationAmounts(snapshot,terms,terms.offlinePairing?.limitSats):undefined;
+      const publication=action==="publish"?publicationAmounts(snapshot,terms,execution.deferSale?undefined:terms.offlinePairing?.limitSats):undefined;
       // The fresh wallet read can run through standing admission as well as
       // the grant. Keep the grant behind a valid proof and a live session.
       const selection=await this.selectTradeCoins(wallet,member,snapshot,action,publication?Number(publication.required):target.value,{
@@ -845,7 +897,8 @@ export class PinnedArkProvider extends RestOperatorProvider {
         authorized=id;
         return reservation;
       });
-      const trade={member,snapshot:checkpointTrade(snapshot),standing:selection.admission,...(retryTag?{retryTag}:{}),
+      const trade:FundingApproval={member,snapshot:checkpointTrade(snapshot),standing:selection.admission,...(retryTag?{retryTag}:{}),
+        ...(execution.deferSale&&{deferSale:true as const}),
         ...(execution.autoPairLimitSats&&{offlinePairing:{limitSats:execution.autoPairLimitSats}})};
       this.preparation={kind:"funding",trade,selection,execution:{funding,finalizing:execution.finalizing},
         observed:id=>{if(id===authorized)execution.observed?.(id);}};
@@ -1163,6 +1216,7 @@ export async function connectArk(
       ordinaryPending:()=>transport.ordinaryPending(),
       ordinaryObserved:(id:string,address:string,amount:string)=>transport.ordinaryObserved(id,address,amount),
       pairSale:(...args:Parameters<typeof transport.pairSale>)=>transport.pairSale(...args),
+      prepareSale:(...args:Parameters<typeof transport.prepareSale>)=>transport.prepareSale(...args),
       fundTrade:(...args:Parameters<typeof transport.fundTrade>)=>transport.fundTrade(...args),
       recordPairing:(...args:Parameters<typeof transport.recordPairing>)=>transport.recordPairing(...args),
       tradePayout:(...args:Parameters<typeof transport.tradePayout>)=>wallet.withTransactionLock(()=>transport.tradePayout(...args)),

@@ -337,7 +337,7 @@ and the original is at most 32 times the member size. Only these inputs qualify.
 
 - `execute` with a signed `dispatch`
 - `take` with a signed `match` in the `prepare` or `return` phase
-- `command` with action `funding`, `publish`, `pair_bond`, `payout` or `release`
+- `command` with action `funding`, `publish`, `activate_sale`, `pair_bond`, `payout` or `release`
 
 Pinned NIP-44/NIP-59 libraries transport custom kind 58724 rumors. Base64 encode
 the complete message once and split it into 16,000-character parts
@@ -403,9 +403,12 @@ deposit move after unlock and verification of the winning take.
 
 ### Automatic maker pairing
 
-Offline pairing requires a separate signed approval. The app selects it by
-default for eligible buy offers. API clients must request it explicitly. The signed
-`funding` and `publish` commands include `offlinePairing: {limitSats: "0"}`.
+The maker authorizes offline pairing when publishing. The app selects it
+by default for eligible buy offers and new fixed-amount sales. The CLI,
+MCP and API require an explicit opt-in for either role.
+
+For a buyer, the signed `funding` and `publish` commands include
+`offlinePairing: {limitSats: "0"}`.
 This authorizes one input and one escrow output of the same value, even
 for a partial fill. No sale input, fee or change is allowed. The listing
 includes the scoped signature in `buyerPermit` so an accepting seller
@@ -416,17 +419,39 @@ payment opens.
 For a fixed sale the maker can add `offlinePairing: {limitSats}` to the
 signed `funding` reservation and repeat it on `publish`. The limit is
 the smaller of the market maximum and 110% of the quoted sats, rounded
-down. Output 0 is the deposit. Output 1 holds the limit plus 330 sats
-to ensure spendable change. The owner can spend or exit output 1.
+down. Publication output 0 is the deposit. The sale output holds the
+limit plus 330 sats to ensure spendable change. The owner can spend or
+exit it. The grant cannot authorize a replacement.
 
-Only `funding` carries the private `offlineGrant`. It contains the
-unsigned publication bytes, an owner-signed pending lookup on the
-ordinary input leaves and a signed maker `pair_bond` consent at the draft
-revision. Its exact payload fields in order are `generation`, `locks`
-(the publication deposit), `limitSats` and `permit`. The permit is the
-owner's Schnorr signature over SHA256 of the scope digest and the one or two
-fill checkpoint txids in wire order. The scope is SHA256 of the UTF-8
-pipe-separated sequence `arket.offline-pairing.v1`, network, coordinator,
+For buyers and sellers with funds ready, only `funding` carries the private
+`offlineGrant` with fields `consent`, `pendingProof` and `publication`.
+The seller's sale output is publication output 1.
+
+A seller can publish with just the deposit. In this case `funding` omits
+`offlineGrant` but retains `offlinePairing`. Once funds are available, the
+unlocked wallet prepares a transfer to itself and signs `activate_sale`
+at the current offer revision. Its payload is `{generation, locks, offlineGrant}`.
+`locks` contains only the original maker deposit. The grant adds
+`salePublication` after `publication`. Each contains the unsigned bytes of
+its respective transaction. Output 0 of the later transfer is the sale output.
+
+The wallet registers the grant before submitting that transfer. The
+coordinator checks that the offer is still listed or paused, unexpired and
+unmatched, with the same generation, revision and deposit. It accepts only
+the first grant. The private receipt leaves the listing, revision and
+standing unchanged.
+Automatic funding requires both approved outputs to be present and
+unspent at match. Otherwise the seller must fund manually.
+
+`pendingProof` is the owner-signed pending lookup on the ordinary input
+leaves. `consent` is a signed maker `pair_bond` command at the original
+draft revision. Its payload fields in order are `generation`, `locks`
+(the publication deposit), `limitSats` and `permit`. Only a deferred sale
+appends `saleTxid`, the transaction ID of `salePublication`.
+The permit is the owner's Schnorr signature over SHA256 of the scope
+digest and the one or two fill checkpoint txids in wire order. The scope
+is SHA256 of the UTF-8 pipe-separated sequence `arket.offline-pairing.v1`,
+network, coordinator,
 trade ID, generation, draft signature, latest match time plus the
 funding window, and limit. Decimal fields use their canonical strings.
 

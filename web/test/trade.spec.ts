@@ -1,7 +1,7 @@
 import {loginFixtureAdmin} from "./amber-fixture";
 import {
   chooseReceiveFormat,reviewRuling,reviewFundedTake,confirmFundedTake,takeOffer,confirmOffer,
-  prepareOfferReview,confirmTradeAction,navigate,openSavedTrade,openDisclosure,
+  prepareOfferReview,confirmTradeAction,navigate,openSavedTrade,openDisclosure,selectManualPairing,
 } from "../../scripts/live-browser";
 import {
   receiveArkAddress,spendRestoredBalance,submitStatementWithoutChat,createWallet,connectWallet,
@@ -171,6 +171,7 @@ IDBObjectStore.prototype.put=function(value,...args){
     await snapshots("deposit-review");
     const started=performance.now();
     await maker.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true}).click();
+    if(makerRole==="seller")await selectManualPairing(maker);
     await expect(maker.getByRole("dialog")).toContainText("Platform fee");
     await expect(maker.getByRole("dialog").getByRole("figure",{name:"Signing overview"})).toContainText("Locked deposit");
     expect(f.calls.submitArk).toBe(0);

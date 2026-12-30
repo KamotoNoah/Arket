@@ -42,13 +42,17 @@ If you miss the deadline, the seller gets their funds back and the [deposit pena
 
 ## Can my wallet fund a sale automatically?
 
-You can turn on **Automatic funding** when you lock the deposit for a fixed sale. It applies to that offer alone. Leave it off to [fund the sale yourself](../start/first-trade.md#secure-the-trade).
+Automatic funding is on by default for a new fixed-amount sale. Check the limit when you review the deposit. Your approval applies to this offer alone.
 
-For a 100,000-sat quote, the limit is 110,000 sats or the market maximum, whichever is lower. You need the deposit plus that limit and 330 sats for change. Only your deposit locks now. The rest is spendable.
+For example, a 100,000-sat quote gives a 110,000-sat limit unless the market maximum is lower. Only the **5,000-sat deposit** locks when you publish. To prepare the sale, your wallet needs another **110,330 sats** available, including 330 sats for change. These funds stay spendable.
 
-When a buyer accepts, Arket and the Ark operator can move the agreed amount into escrow while you’re offline. The operator checks the limit, deadline and destination. This relies on the two services acting independently. Together they could bypass those checks on the two offer outputs.
+**Only have the deposit?** You can publish now. Top up the amount shown and unlock your wallet while the offer is still listed. If it’s already unlocked, leave it open. Your wallet prepares the sale in the background without another approval.
 
-If you spend the sale funds first or the new quote exceeds your limit, open **Your trades** to fund manually before the [deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds). The usual deposit penalty applies if the deadline is missed, including during an outage. You still check your bank and release the bitcoin yourself.
+Once the funds are ready, Arket and the Ark operator can move the agreed amount into escrow when a buyer accepts, even while you’re offline. The operator checks the limit, deadline and destination. This relies on the two services acting independently. Together they could bypass those checks on the two offer outputs.
+
+Open **Your trades** to [fund the sale manually](../start/first-trade.md#secure-the-trade) if a buyer accepts before the funds are ready, if the price exceeds your limit or if you spend the sale funds. Your wallet won’t automatically replace funds you spend. Missing the [funding deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you the deposit, including during an outage. You still check your bank and release the bitcoin yourself.
+
+To fund a fixed sale yourself from the start, choose **Advanced → Manual funding**. Sales with an amount range always use manual funding.
 
 ## How much time should I allow?
 

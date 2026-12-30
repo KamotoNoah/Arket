@@ -46,14 +46,17 @@ export function saleCoinContract(snapshot:Trade,member:TradeMember){
 }
 
 // The future counterparty changes the outputs but not the checkpoint IDs.
-// Signing those IDs fixes the publication, their order and the fill leaf.
+// Signing those IDs fixes both outpoints, their order and the fill leaf.
 // Copying either contract onto new coins never revives this permission.
-export function pairingInputs(bound:PairingBinding,sale:ReturnType<typeof pairingTree>,bond:VtxoScript,id:string){
+export function pairingInputs(bound:PairingBinding,sale:ReturnType<typeof pairingTree>,bond:VtxoScript,id:string,saleTxid?:string){
   const fill=sale.functionByName("fill")!;
+  if(saleTxid!==undefined&&(bound.maximum==="0"||saleTxid===id||!/^[0-9a-f]{64}$/.test(saleTxid)))
+    throw new TradeValidationError("The sale must belong to a separate wallet transfer.");
   // A buyer authorizes only the existing bond. Never include its change.
   const trees=bound.maximum==="0"?[bond]:[bond,sale];
-  const inputs=trees.map((tree,vout)=>({
-    txid:id,vout,value:vout?Number(spendableSaleSats(bound.maximum)):Number(bound.bond),tapTree:tree.encode(),
+  const inputs=trees.map((tree,i)=>({
+    txid:i&&saleTxid?saleTxid:id,vout:saleTxid?0:i,
+    value:i?Number(spendableSaleSats(bound.maximum)):Number(bound.bond),tapTree:tree.encode(),
     tapLeafScript:tree.findLeaf(hex(fill.leafScript)),
   }));
   const tweaks=sale.operatorKeyTweaks(sale.functionByName("spend")!);
@@ -73,8 +76,8 @@ export function permissionHash(scope:string,checkpoints:Transaction[]){
 // Rebuild the exact transaction before trusting the coordinator's receipt.
 export function offlineOperation(wallet:Pick<Wallet,"serverUnrollScript">,bound:PairingBinding,
   sale:ReturnType<typeof pairingTree>,bond:VtxoScript,escrow:VtxoScript,publication:string,
-  peer:string,principal:string,permit:string){
-  const {inputs,script}=pairingInputs(bound,sale,bond,publication);
+  peer:string,principal:string,permit:string,saleTxid?:string){
+  const {inputs,script}=pairingInputs(bound,sale,bond,publication,saleTxid);
   const price=BigInt(principal);
   if((bound.maximum==="0"?price!==0n:price<990n||price>BigInt(bound.maximum))||!/^[0-9a-f]{128}$/.test(permit))
     throw new TradeValidationError("The match differs from the approved limit.");

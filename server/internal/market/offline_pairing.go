@@ -45,8 +45,16 @@ func verifyOfflineTweaks(t wire.Trade, d TradeDetails, tx, proof *psbt.Packet) e
 		return err
 	}
 	hash := offlineScriptHash(policy.program)
+	var saleScript string
+	if policy.sale != nil && len(d.Locks) > 1 {
+		coin, err := policy.coin(d.Locks[0].Txid, "")
+		if err != nil {
+			return err
+		}
+		saleScript = coin.Script
+	}
 	for i, l := range d.Locks {
-		if i == 0 || policy.sale != nil && l.Txid == d.Locks[0].Txid && l.Vout == 1 {
+		if i == 0 || saleScript != "" && l.Script == saleScript {
 			if !hasOfflineTweak(tx.Inputs[i], hash) || !hasOfflineTweak(proof.Inputs[i+1], hash) {
 				return errors.New("missing automatic pairing operator tweak")
 			}
@@ -55,7 +63,7 @@ func verifyOfflineTweaks(t wire.Trade, d TradeDetails, tx, proof *psbt.Packet) e
 	return nil
 }
 
-// The owner signs a pending-transaction lookup at publication. Its ordinary
+// The owner signs a pending-transaction lookup at approval. Its ordinary
 // leaves identify the deposit and, for a seller, the sale coin independently
 // of the eventual taker, fill witness and tweaked operator signature.
 func verifyOfflineLookup(trees []*script.TapscriptsVtxoScript, points []Lock, pendingProof string, program []byte) error {
@@ -84,7 +92,7 @@ func verifyOfflineLookup(trees []*script.TapscriptsVtxoScript, points []Lock, pe
 		point := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint
 		leaf, err := owner.Script()
 		if err != nil || !bytes.Equal(in.TaprootLeafScript[0].Script, leaf) || !hasOfflineTweak(in, hash) ||
-			points[i].Txid != points[0].Txid || point.Hash.String() != points[i].Txid || point.Index != uint32(i) || points[i].Vout != point.Index ||
+			point.Hash.String() != points[i].Txid || points[i].Vout != point.Index ||
 			!matchesPayoutInput(in.WitnessUtxo, points[i], true) || points[i].Value < dust || points[i].Value > 21e14 {
 			return errors.New("offline pairing lookup differs from publication")
 		}
@@ -119,18 +127,19 @@ func offlineExtension(program []byte, witness [][]byte, count int) (*btcwire.TxO
 
 // The caller derives the trees, policy, witness and destinations from
 // the authorized offer and winning match. Never sign a peer-supplied fill.
-func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsVtxoScript, points []Lock, outputs []*btcwire.TxOut, program []byte, witness [][]byte, publication []byte, pendingProof string) (Submission, error) {
+func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsVtxoScript, points []Lock, outputs []*btcwire.TxOut, program []byte, witness [][]byte, grant OfflineGrant) (Submission, error) {
 	var empty Submission
 	trees := []*script.TapscriptsVtxoScript{bond}
 	if sale != nil {
 		trees = append(trees, sale)
 	}
-	if err := verifyOfflineLookup(trees, points, pendingProof, program); err != nil {
+	if err := verifyOfflineLookup(trees, points, grant.PendingProof, program); err != nil {
 		return empty, err
 	}
-	var source btcwire.MsgTx
-	raw := bytes.NewReader(publication)
-	if source.DeserializeNoWitness(raw) != nil || raw.Len() != 0 || len(source.TxOut) < len(points) || source.TxID() != points[0].Txid ||
+	// A sale prepared after publication spends output zero of its own
+	// transaction. The original approval spends outputs zero and one.
+	separate := len(grant.SalePublication) != 0
+	if separate && (sale == nil || points[1].Txid == points[0].Txid) ||
 		len(program) == 0 || len(witness) == 0 || len(outputs) != len(points) {
 		return empty, errors.New("invalid offline pairing publication or outputs")
 	}
@@ -155,14 +164,32 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 		return empty, err
 	}
 	inputs := make([]offchain.VtxoInput, len(points))
-	hash := source.TxHash()
+	parents := [2][]byte{grant.Publication, grant.Publication}
+	if separate {
+		parents[1] = grant.SalePublication
+	}
+	var source btcwire.MsgTx
+	var origin btcwire.OutPoint
 	for i, contract := range trees {
+		if i == 0 || separate {
+			raw := bytes.NewReader(parents[i])
+			if raw.Len() > 10000 || source.DeserializeNoWitness(raw) != nil || raw.Len() != 0 {
+				return empty, errors.New("invalid offline pairing source")
+			}
+			origin = btcwire.OutPoint{Hash: source.TxHash()}
+		} else {
+			origin.Index = 1
+		}
+		if origin.Hash.String() != points[i].Txid || origin.Index != points[i].Vout || len(source.TxOut) <= int(origin.Index) {
+			return empty, errors.New("offline pairing source differs from approval")
+		}
+		output := source.TxOut[origin.Index]
 		tapKey, tree, err := contract.TapTree()
 		if err != nil {
 			return empty, err
 		}
 		pk, err := script.P2TRScript(tapKey)
-		if err != nil || !matchesPayoutInput(source.TxOut[i], points[i], true) || !bytes.Equal(source.TxOut[i].PkScript, pk) {
+		if err != nil || !matchesPayoutInput(output, points[i], true) || !bytes.Equal(output.PkScript, pk) {
 			return empty, errors.New("offline pairing input differs from contract")
 		}
 		scripts, err := contract.Encode()
@@ -177,7 +204,7 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 		if err != nil {
 			return empty, err
 		}
-		inputs[i] = offchain.VtxoInput{Outpoint: btcwire.NewOutPoint(&hash, uint32(i)), Amount: points[i].Value,
+		inputs[i] = offchain.VtxoInput{Outpoint: btcwire.NewOutPoint(&origin.Hash, origin.Index), Amount: points[i].Value,
 			Tapscript: &waddrmgr.Tapscript{ControlBlock: ctrl, RevealedScript: leaf}, RevealedTapscripts: scripts}
 	}
 	packet, err := offlineExtension(program, witness, len(inputs))
@@ -192,13 +219,13 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 	if err != nil {
 		return empty, err
 	}
-	s := Submission{CheckpointTxs: make([]string, len(cps)), PendingProof: pendingProof}
+	s := Submission{CheckpointTxs: make([]string, len(cps)), PendingProof: grant.PendingProof}
 	for i, cp := range cps {
 		// The SDK's PrevArkTxField is on the Ark input, not its checkpoint.
 		// The fill's own tweak is already committed by the extension above.
 		in := &tx.Inputs[i]
 		in.Unknowns = append(in.Unknowns, &psbt.Unknown{
-			Key: append([]byte{txutils.ArkPsbtFieldKeyType}, "prevarktx"...), Value: publication,
+			Key: append([]byte{txutils.ArkPsbtFieldKeyType}, "prevarktx"...), Value: parents[i],
 		})
 		s.CheckpointTxs[i], err = cp.B64Encode()
 		if err != nil {

@@ -262,7 +262,7 @@ export type WalletCommand =
   | {method:"reviewTrade";trade?:import("../protocol").Trade}
   | {method:"escrowRenewal";trade:import("../protocol").Trade;reviewID?:string}
   | {method:"tradeStart";terms:import("../trade/catalog").OfferTerms}
-  | {method:"tradeAction";trade:import("../protocol").Trade;action:"renew_offer"|"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;paymentInstructions?:{text:string;remember:boolean};fundingClosure?:boolean;acceptedDescription?:string;retryRevision?:string;autoPairLimitSats?:string}
+  | {method:"tradeAction";trade:import("../protocol").Trade;action:"renew_offer"|"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;paymentInstructions?:{text:string;remember:boolean};fundingClosure?:boolean;acceptedDescription?:string;retryRevision?:string;autoPairLimitSats?:string;deferSale?:boolean}
   | {method:"tradeEvidence";trade:import("../protocol").Trade;statement:string;chatDisclosure:"all"|"none"}
   | {method:"caseChat";trade:import("../protocol").Trade;after?:string;message?:{id:string;text:string}}
   | {method:"tradeChat";admissionOnly?:boolean;after?:string;trade:import("../protocol").Trade;text?:string}

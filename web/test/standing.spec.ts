@@ -79,8 +79,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
       const room = maker.page.locator("[data-trade-id]");
       await expect(room).toHaveAttribute("data-trade-state", "draft");
       const id = (await room.getAttribute("data-trade-id"))!;
-      await maker.page.getByRole("button", { name: "Lock 5,000 sats and publish offer", exact: true }).click();
-      await maker.page.getByRole("dialog").getByRole("button", { name: /^Lock [\d,]+ sats to escrow$/, exact: true }).click();
+      await confirmTradeAction(maker.page,"Lock 5,000 sats and publish offer",{manualPairing:true});
       try{await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});}
       catch(error){
         const feedback=await room.getByRole("alert").allTextContents();

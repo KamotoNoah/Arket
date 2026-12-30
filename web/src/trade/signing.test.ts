@@ -53,7 +53,7 @@ for(const maker of ["buyer","seller"] as const){
  test(`funding diagrams match the publication and paired escrow script branches: ${maker}`,async()=>{
   const f=await tradeCryptoFixture(maker);try{
    const d=details(f.trade),draft={...f.trade,state:"draft" as const,taker:undefined,details:JSON.stringify({...d,taker:undefined,makerBondPaired:undefined,latestMatchAt:1800000000,directFunding:{fundingWindow:9000,autoPairBuyer:maker==="buyer"||undefined},locks:[]})};
-   const review=captureTradeReview(draft,draft.maker,"session",{action:"publish"});
+   const review=captureTradeReview(draft,draft.maker,"session",{action:"publish",automatic:false});
    assert.match(review.depositTerms!,/cancel early or miss the funding deadline.*100% of your matched deposit.*50%.*50%/);
    const publish=tradeSigningDiagram(review)!;
    assert.deepEqual(publish.outputs.map(o=>o.amount),[draft.maker_bond_sats]);assert.equal(publish.inputs[0].amount,draft.maker_bond_sats);
@@ -63,8 +63,16 @@ for(const maker of ["buyer","seller"] as const){
    const limit=automaticPairingLimit(draft,review.terms);
    assert.equal(limit,maker==="buyer"?"0":"110000");
    assert.equal(automaticPairingLimit({...draft,minimum_sats:"50000"},{...review.terms,minimumFiat:"5000"}),maker==="buyer"?"0":undefined);
-   const approved=captureTradeReview(draft,draft.maker,"session",{action:"publish",automatic:true});
+   const approved=captureTradeReview(draft,draft.maker,"session",{action:"publish",availableSats:maker==="buyer"?"5000":"115330"});
    assert.equal(approved.autoPairLimitSats,limit);
+   if(maker==="seller"){
+    const short=captureTradeReview(draft,draft.maker,"session",{action:"publish",availableSats:"115329"});
+    assert.equal(short.autoPairLimitSats,limit);
+    assert.equal(short.deferSale,true);
+    assert.equal(approved.deferSale,false);
+    assert.equal(short.publication!.required,5000n);
+    assert.equal(short.automaticRequired,115330n);
+   }
    assert.equal(review.autoPairLimitSats,undefined,"a separate review cannot change the original approval");
    const automatic=tradeSigningDiagram(approved)!;
    assert.deepEqual(automatic.inputs.map(i=>i.amount),maker==="buyer"?["5000"]:["115330"]);

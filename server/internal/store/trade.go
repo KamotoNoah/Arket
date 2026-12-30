@@ -90,30 +90,28 @@ func commitFundedTake(ctx context.Context, tx pgx.Tx, current wire.Trade, d mark
 			return current, wire.Failure{}, err
 		}
 	}
-	next, failure := take.Commit(ctx, current, d, claimed, count, time.Now())
+	var grant *market.OfflineGrant
+	if d.OfflinePairing != nil && !claimed {
+		var err error
+		grant, err = claimOfflinePairing(ctx, tx, current, d, take.SaleSource)
+		if err != nil {
+			return current, wire.Failure{}, err
+		}
+	}
+	at := time.Now()
+	next, failure := take.Commit(ctx, current, d, claimed, count, at)
 	if failure.Code != "" {
 		return current, failure, nil
 	}
-	if d.OfflinePairing != nil {
-		var grant []byte
-		// Claim at most once under the same lock as the winning match.
-		// Never put the maker's signing proof in the public listing.
-		if err := tx.QueryRow(ctx, `DELETE FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND digest=$3 RETURNING result`,
-			escrowReservationOwner, "offline-pairing:"+d.Locks[0].Txid, current.Id).Scan(&grant); err != nil {
-			return current, wire.Failure{}, err
-		}
+	if grant != nil && take.CanPairAt(at) {
 		matched, err := market.ReadDetails(next)
 		if err != nil {
 			return current, wire.Failure{}, err
 		}
 		// Without all recovery permissions, keep the funded match and
 		// leave pairing to the maker's wallet.
-		if take.OfflineEligible && market.CanRecoverOfflinePairing(next, matched) {
-			var g market.OfflineGrant
-			if err := json.Unmarshal(grant, &g); err != nil {
-				return current, wire.Failure{}, err
-			}
-			proposed, sign, err := take.Authority.PrepareOfflinePairing(next, matched, g)
+		if market.CanRecoverOfflinePairing(next, matched) {
+			proposed, sign, err := take.Authority.PrepareOfflinePairing(next, matched, *grant)
 			if err != nil {
 				return current, wire.Failure{}, err
 			}
@@ -282,6 +280,11 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 			out = result(409, wire.Failure{Code: "chat_full", Message: "This conversation has reached its size limit. Existing messages remain available; use your dispute statement if you need help."})
 		} else if refusal := market.CheckLockedTrade(current, next, currentDetails, c, chat != nil, lockedAt); refusal.Code != "" {
 			out = result(409, refusal)
+		} else if c.Action == "activate_sale" {
+			out, err = activateSale(ctx, tx, current, currentDetails, c, lockedAt)
+			if err != nil {
+				return Result{}, err
+			}
 		} else {
 			if c.Action == "cancel_early" {
 				var p market.TradePayload
@@ -424,15 +427,8 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					}
 				}
 			}
-			if preparation != nil && preparation.OfflineGrant != nil {
-				// Admission bound the grant to the writer's exact deposit.
-				// Keep it private and commit it atomically with the reservation.
-				data, err := json.Marshal(preparation.OfflineGrant)
-				if err != nil {
-					return Result{}, err
-				}
-				if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4)`,
-					escrowReservationOwner, "offline-pairing:"+preparation.Command.OperationId, c.TradeId, data); err != nil {
+			if preparation != nil && c.Action == "funding" {
+				if err := reserveOfflinePairing(ctx, tx, next, preparation); err != nil {
 					return Result{}, err
 				}
 			}

@@ -408,21 +408,28 @@ async function listedOffer(t:TestContext,maker:"buyer"|"seller",economics?:Trade
   return f;
 }
 
-for(const maker of ["seller","buyer"] as const)test(`publication binds the exact funding mode and limit for a ${maker} maker`,async t=>{
+for(const [maker,availableSats] of [["seller","115330"],["seller","5000"],["buyer","5000"]] as const)
+test(`publication binds the exact funding mode and limit for a ${maker} with ${availableSats} sats`,async t=>{
   const {trade,data}=await listedOffer(t,maker,undefined,maker==="buyer");
   trade.state="draft";
   data.locks=[];
   delete data.publicUntil;
   trade.details=JSON.stringify(data);
-  const state=tradeSession(t,trade,trade.maker);
+  const session=tradeSession(t,trade,trade.maker);
+  const state=()=>({...session(),availableSats});
+  const deferred=maker==="seller"&&availableSats==="5000";
   const action=t.mock.method(wallet,"tradeAction",async (command:Parameters<typeof wallet.tradeAction>[0])=>({trade:command.trade}));
   const args={id:trade.id},automatic={...args,automatic:"true"};
   const manual=await market("offer.publish",args,state) as {review:object;bind:Record<string,string>};
   assert.ok(!("autoPairLimitSats" in manual.review));
   assert.ok(!("automaticPairing" in manual.review));
+  assert.ok(!("prepareAfterTopUp" in manual.review));
   const {review,bind}=await market("offer.publish",automatic,state) as {
-    review:{lockSats:string;autoPairLimitSats?:string;automaticPairing?:boolean;authorization:string;next:string;inputs:{sats:string}[];outputs:{sats:string}[]};bind:Record<string,string>};
+    review:{lockSats:string;autoPairLimitSats?:string;automaticPairing?:boolean;prepareAfterTopUp?:boolean;requiredSats?:string;
+      authorization:string;next:string;fallback:string;inputs:{sats:string}[];outputs:{sats:string}[]};bind:Record<string,string>};
   assert.equal(review.lockSats,"5000");
+  assert.equal(review.prepareAfterTopUp,deferred?true:undefined);
+  assert.equal(review.requiredSats,deferred?"115330":undefined);
   if(maker==="buyer"){
     assert.equal(review.automaticPairing,true);
     assert.equal(review.autoPairLimitSats,undefined);
@@ -432,17 +439,36 @@ for(const maker of ["seller","buyer"] as const)test(`publication binds the exact
     assert.match(review.next,/trade sync.*deadline/);
   }else{
     assert.equal(review.autoPairLimitSats,"110000");
-    assert.deepEqual(review.inputs.map(i=>i.sats),["115330"]);
-    assert.deepEqual(review.outputs.map(o=>o.sats),["5000","110330"]);
+    assert.deepEqual(review.inputs.map(i=>i.sats),[deferred?"5000":"115330"]);
+    assert.deepEqual(review.outputs.map(o=>o.sats),deferred?["5000"]:["5000","110330"]);
     assert.match(review.authorization,/offline.*Release stays manual/);
+    if(deferred){
+      assert.match(review.next,/110330 sats available.*unlocked.*prepare the sale once/);
+      assert.match(review.fallback,/funds are not ready.*trade lock.*deadline/);
+    }
+    // Crossing the threshold changes the signed outputs even with the same limit.
+    const changed=()=>({...state(),availableSats:deferred?"115330":"5000"});
+    await assert.rejects(market("offer.publish",{...automatic,...bind,confirm:"true"},changed),/changed/);
   }
   await assert.rejects(market("offer.publish",{...automatic,...manual.bind,confirm:"true"},state),/changed/);
   await assert.rejects(market("offer.publish",{...args,...bind,confirm:"true"},state),/changed/);
   assert.equal(action.mock.callCount(),0);
   await market("offer.publish",{...automatic,...bind,confirm:"true"},state);
   assert.equal(action.mock.calls[0].arguments[0].autoPairLimitSats,maker==="buyer"?"0":"110000");
+  assert.equal(action.mock.calls[0].arguments[0].deferSale,deferred?true:undefined);
   await market("offer.publish",{...args,...manual.bind,confirm:"true"},state);
   assert.equal(action.mock.calls.at(-1)!.arguments[0].autoPairLimitSats,undefined);
+  assert.equal(action.mock.calls.at(-1)!.arguments[0].deferSale,undefined);
+});
+
+test("a listed automatic sale warns the maker about funding before a top-up is ready",()=>{
+  const {trade,actor}=labFixture({scene:"listed",maker:"seller",viewer:"seller"});
+  const d=readTradeDetails(trade);
+  trade.details=JSON.stringify({...d,offlinePairing:{limitSats:"110000"}});
+  const view=room(trade,actor,LAB_TIME);
+  assert.equal(view.automaticFunding,"enabled");
+  assert.match(view.next!,/unlocked after topping up.*trade lock.*deadline/);
+  assert.ok(!view.actions.includes("trade.lock"));
 });
 
 test("an automatic sale over its limit retains the manual funding action and keeps seller chat read-only",()=>{

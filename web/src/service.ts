@@ -129,7 +129,7 @@ function financialInput(operation: ServiceOperation, input: unknown) {
       return (take?.phase === "prepare" || take?.phase === "return") && take.signed?.command?.action === "match";
     }
     case "command":
-      return ["funding", "publish", "pair_bond", "payout", "release"].includes(
+      return ["funding", "publish", "activate_sale", "pair_bond", "payout", "release"].includes(
         (input as components["schemas"]["SignedTradeCommand"])?.command?.action,
       );
     default:

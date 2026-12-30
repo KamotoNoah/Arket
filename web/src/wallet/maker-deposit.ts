@@ -14,7 +14,7 @@ function belongsTo(member:TradeMember,submit:SubmitRecord){
     approval.member.actor===member.actor&&approval.member.generation===member.generation;
 }
 
-export function savedMakerDeposit(journal:FinancialJournal,member:TradeMember,review?:{autoPairLimitSats?:string}){
+export function savedMakerDeposit(journal:FinancialJournal,member:TradeMember,review?:{autoPairLimitSats?:string;deferSale?:boolean}){
   for(const operation of journal.operations.values()){
     const submit=operation.stages.get("submit");
     if(operation.status==="refused"||submit?.stage!=="submit"||!belongsTo(member,submit))continue;
@@ -25,6 +25,8 @@ export function savedMakerDeposit(journal:FinancialJournal,member:TradeMember,re
       const step=saved.snapshot.maker_role==="buyer"?"pairing":"funding";
       throw new WalletRefusal(`Resume this deposit with ${mode} ${step}.`);
     }
+    if(review&&!!saved.deferSale!==!!review.deferSale)
+      throw new WalletRefusal("The saved deposit and this review use different sale inputs. Check the original publication before continuing.");
     return operation;
   }
 }
@@ -36,7 +38,7 @@ export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
   if(!approval?.standing||!belongsTo(member,submit)||approval.snapshot.id!==member.id||approval.snapshot.maker!==member.actor)
     throw new TradeValidationError("The saved deposit belongs to another offer.");
   const locks=contributionLocks(id,submit);
-  const {snapshot}=approval;
+  const {snapshot,deferSale}=approval;
   const offlinePairing=details(snapshot).offlinePairing;
   const payload={generation:member.generation,operation:id,locks,standing:approval.standing,...(offlinePairing?{offlinePairing}:{})};
   function state(trade:Trade,d=details(trade)){
@@ -60,7 +62,7 @@ export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
         // reservation verbatim instead of creating another command slot.
         const {offlineGrant,...reservation}=approved;
         const {command}=signed;
-        if(!offlineGrant||!offlinePairing||!sameRecoveryValue(reservation,payload)||
+        if(!!offlineGrant===!!deferSale||!offlinePairing||!sameRecoveryValue(reservation,payload)||
           command.expected_revision!==snapshot.revision||saved.id!==tradeCommandSlot(command)||
           !matchesPendingRecovery(member,signed))
           throw new TradeValidationError("The saved reservation differs from the approved deposit.");

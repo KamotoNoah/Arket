@@ -1,7 +1,7 @@
 import {expectPublished,restoreWallet,spendRestoredBalance,receiveArkAddress,createWallet,connectWallet,unlockWallet} from "./helpers";
 import {
   reviewFundedTake,confirmFundedTake,takeOffer,navigate,prepareOfferReview,confirmOffer,
-  confirmTradeAction,openSavedTrade,
+  confirmTradeAction,openSavedTrade,selectManualPairing,
 } from "../../scripts/live-browser";
 import {test,expect,type Page} from '@playwright/test';
 import {ArkAddress} from '@arkade-os/sdk';
@@ -16,9 +16,10 @@ async function clickAt(page:Page,click:()=>Promise<void>){
  await click();
  return page.evaluate(()=>(window as any).approvalAt as number);
 }
-async function approve(page:Page,name:string|RegExp){
+async function approve(page:Page,name:string|RegExp,{manualPairing=false}={}){
  await page.getByRole('button',{name,exact:typeof name==='string'}).click();
  const dialog=page.getByRole('dialog');await expect(dialog).toBeVisible();
+ if(manualPairing)await selectManualPairing(page);
  return clickAt(page,()=>dialog.getByRole('button',{name:/^(Lock [\d,]+ sats to escrow|Confirm and secure trade)$/}).click());
 }
 async function recording(page:Page){await page.evaluate(()=>(window as any).arketDiagnostics.stop());await page.evaluate(()=>(window as any).arketDiagnostics.start({seconds:180}));}
@@ -48,7 +49,7 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   expect(preparation()).toEqual(['challenge','authorize','draft']);
   const draft=await report(maker);
   expect(draft.timings.reduce((n:number,t:any)=>n+(t.tradeMemberAllocations??0),0)).toBe(1);
-  await recording(maker);phase='publish';const publishedAt=await approve(maker,'Lock 5,000 sats and publish offer');
+  await recording(maker);phase='publish';const publishedAt=await approve(maker,'Lock 5,000 sats and publish offer',{manualPairing:role==='seller'});
   const room=maker.locator('[data-trade-state]');
   await expect(room).toHaveAttribute('data-trade-state','listed',{timeout:30000});
   const publishMs=Number(await room.getAttribute("data-publish-to-listed-ms")),publish=await report(maker),id=(await maker.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
@@ -251,7 +252,8 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
    }
   }):undefined;
   try{
-   await confirmTradeAction(maker,'Lock 5,000 sats and publish offer');
+   // These cases inspect both deposits before the seller funds the sale.
+   await confirmTradeAction(maker,'Lock 5,000 sats and publish offer',{manualPairing:mode==='lost acceptance'||mode==='offer paused'});
    if(stopPublish){
     await expect.poll(()=>!!confirming).toBe(true);
     await expect(maker.locator("#trade-next-action")).toHaveText("Confirming your deposit…");
@@ -521,7 +523,7 @@ for(const recover of ['immediately','after a later confirmation','after reload']
   f.hideArkPending(recover!=='immediately');f.loseArkSubmitReply();
   const held=seller?f.holdArkSubmit():undefined;
   try{
-   await confirmTradeAction(page,'Lock 5,000 sats and publish offer');
+   await confirmTradeAction(page,'Lock 5,000 sats and publish offer',{manualPairing:seller});
    if(held){
     await held.entered;
     await page.getByRole('button',{name:'Lock wallet',exact:true}).click();
@@ -610,7 +612,7 @@ test('near-expiry seller lease and unselected buyer background sync survive lost
   }
   await maker.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();
   await prepareOfferReview(maker,{role:'seller'});await confirmOffer(maker);
-  await confirmTradeAction(maker,'Lock 5,000 sats and publish offer');
+  await confirmTradeAction(maker,'Lock 5,000 sats and publish offer',{manualPairing:true});
   const id=await expectPublished(maker,f);
 
   await taker.locator(`[data-offer-id="${id}"]`).click();

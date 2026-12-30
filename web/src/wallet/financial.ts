@@ -44,6 +44,8 @@ export type FundingApproval = {
   member:TradeMember;snapshot:Trade;standing:StandingWindowEnvelope;retryTag?:string;
   // The offline grant binds the deposit and, for a seller, the sale output.
   offlinePairing?:{limitSats:string};
+  // Private approval to prepare this listing's sale output after a top-up.
+  deferSale?:true;
 };
 export type EscrowFunding = FundingApproval & {
   destination:string;
@@ -155,7 +157,7 @@ function checkFundingFields(funding:EscrowFunding){
   if(!validStandingEnvelope(funding.standing))throw new Error("Financial funding requires the signed standing authorization.");
   if(!funding.contracts||typeof funding.contracts!=="object"||Array.isArray(funding.contracts)||
     funding.subdust!==undefined&&(!funding.subdust||typeof funding.subdust!=="object"||Array.isArray(funding.subdust))||
-    Object.keys(funding).some(key=>!["destination","contracts","subdust","snapshot","member","standing","retryTag","offlinePairing"].includes(key)))
+    Object.keys(funding).some(key=>!["destination","contracts","subdust","snapshot","member","standing","retryTag","offlinePairing","deferSale"].includes(key)))
     throw new Error("Financial funding requires exact wallet contracts and change.");
 }
 
@@ -172,7 +174,7 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
     throw new TradeValidationError("Escrow funding output, trade or generation differs from the exact terms.");
   checkSaleOutput(funding,tx);
   const {contracts,subdust}=funding;
-  const sale=snapshot.state==="draft"&&snapshot.maker_role==="seller"&&details(snapshot).offlinePairing;
+  const sale=!funding.deferSale&&snapshot.state==="draft"&&snapshot.maker_role==="seller"&&details(snapshot).offlinePairing;
   if(sale){
     const value=tx.getOutput(1),expected=hex(saleCoinContract(snapshot,member).pkScript);
     if(!value.script||hex(value.script)!==expected||contracts[expected]?.type!=="arkade"||

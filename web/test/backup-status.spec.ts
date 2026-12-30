@@ -213,8 +213,7 @@ test("ordinary payments and trades work when every backup relay refuses writes",
     const room = maker.locator("[data-trade-id]");
     await expect(room).toHaveAttribute("data-trade-state", "draft");
     const id = (await room.getAttribute("data-trade-id"))!;
-    await maker.getByRole("button", { name: /^Lock 5,000 sats (and|&) publish offer$/ }).click();
-    await maker.getByRole("dialog").getByRole("button", { name: /^Lock [\d,]+ sats to escrow$/ }).click();
+    await confirmTradeAction(maker,/^Lock 5,000 sats (and|&) publish offer$/,{manualPairing:true});
     await expect(room).toHaveAttribute("data-trade-state", "listed", { timeout: 30000 });
     await navigate(taker, "Market");
     await taker.locator(`[data-offer-id="${id}"]`).click();

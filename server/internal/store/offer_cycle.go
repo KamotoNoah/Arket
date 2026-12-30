@@ -85,7 +85,11 @@ func resetReturnedOffer(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, pre
 	if err != nil {
 		return false, err
 	}
-	if !direct {
+	if direct {
+		if err := discardOfflinePairing(ctx, tx, old, d); err != nil {
+			return false, err
+		}
+	} else {
 		if _, err = tx.Exec(ctx, `DELETE FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2 AND outcome=0`, old.Id, c.Actor); err != nil {
 			return false, err
 		}

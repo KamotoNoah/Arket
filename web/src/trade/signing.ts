@@ -10,7 +10,7 @@ import {automaticPairingLimit,publicationAmounts,contributionLabel,contributionO
 type SigningAction="publish"|"match"|"lock"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"refund"|"dispute"|"accept_ruling"|"ruling"|"bitcoin_ruling";
 type TraderReviewAction=Exclude<SigningAction,"ruling"|"bitcoin_ruling">|"paid";
 type MatchChoice={appearance:string;method:string};
-type ReviewAction={action:"match";choice:MatchChoice;offer:Trade}|{action:Exclude<TraderReviewAction,"match">;automatic?:boolean};
+type ReviewAction={action:"match";choice:MatchChoice;offer:Trade}|{action:Exclude<TraderReviewAction,"match">;automatic?:boolean;availableSats?:string};
 
 export function isFundingAction(action:string):action is FundingRequest["action"]{
  return action==="publish"||action==="lock"||action==="match";
@@ -81,11 +81,17 @@ export function captureTradeReview(current:Trade, actor:string, session:string|u
  const terms=details(trade);
  const funding=isFundingAction(requested.action);
  const pairingLimit=requested.action==="publish"?automaticPairingLimit(trade,terms):undefined;
- const autoPairLimitSats=requested.action==="publish"&&requested.automatic?pairingLimit:undefined;
+ // Snapshot which outputs are created now. A balance update cannot change
+ // the reviewed transaction from deposit-only to deposit plus sale.
+ const autoPairLimitSats=requested.action==="publish"&&requested.automatic!==false?pairingLimit:undefined;
+ const amounts=requested.action==="publish"?publicationAmounts(trade,terms,autoPairLimitSats):undefined;
+ const deferSale=!!amounts?.spendable&&requested.action==="publish"&&requested.availableSats!==undefined&&
+  amounts.required>BigInt(requested.availableSats);
  const feeSats=actor===trade.maker?trade.maker_fee_sats:trade.taker_fee_sats;
  return {
-  ...requested,trade,actor,session,terms,funding,pairingLimit,autoPairLimitSats,
-  publication:requested.action==="publish"?publicationAmounts(trade,terms,autoPairLimitSats):undefined,
+  ...requested,trade,actor,session,terms,funding,pairingLimit,autoPairLimitSats,deferSale,
+  automaticRequired:amounts?.required,
+  publication:deferSale?publicationAmounts(trade,terms):amounts,
   // The taker's priced selection differs from the original public offer.
   source:requested.action==="match"?snapshot(requested.offer):trade,
   paymentReport:requested.action==="paid"?paymentReportReview(trade,terms,feeSats):undefined,

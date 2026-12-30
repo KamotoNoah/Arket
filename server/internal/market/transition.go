@@ -89,7 +89,7 @@ func ProposeContribution(t wire.Trade, d TradeDetails, c wire.TradeCommand, p Tr
 		return refuse("publication requires only the maker deposit.")
 	}
 	if c.Action == "funding" && p.OfflinePairing != nil {
-		if d.OfflinePairing != nil || p.OfflineGrant == nil || p.OfflinePairing.Operation != "" || d.Rollover != nil {
+		if d.OfflinePairing != nil || p.OfflineGrant == nil && t.MakerRole != "seller" || p.OfflinePairing.Operation != "" || d.Rollover != nil || p.Locks[0].Vout != 0 {
 			return refuse("automatic pairing needs a fresh offer.")
 		}
 		d.OfflinePairing = p.OfflinePairing

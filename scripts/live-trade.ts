@@ -66,7 +66,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{adminURL:s
     const keys=[...new Set(values.flatMap(value=>Object.keys(value)))];
     return Object.fromEntries(keys.map(k=>[k,values.reduce((sum,v)=>sum+(v[k]??0),0)]));
   };
-  const step=async(name:string,page:Page,button:string|RegExp|undefined,observed:()=>Promise<unknown>)=>{
+  const step=async(name:string,page:Page,button:string|RegExp|undefined,observed:()=>Promise<unknown>,{manualPairing=false}={})=>{
     output({phase:name,status:"starting"});const before=await totals(),started=Date.now();
     let clickedAt:number|undefined;
     let outcome="interrupted";
@@ -79,7 +79,8 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{adminURL:s
           const scope=window as typeof window&{arketTradeClickAt?:number};delete scope.arketTradeClickAt;
           element.addEventListener("click",()=>{scope.arketTradeClickAt=Date.now();},{capture:true,once:true});
         });
-        if(typeof button==="string"&&/^(Lock |Ask to cancel|Agree to cancel|Release Bitcoin|Close offer|Open dispute)/.test(button))await confirmTradeAction(page,button);
+        if(typeof button==="string"&&/^(Lock |Ask to cancel|Agree to cancel|Release Bitcoin|Close offer|Open dispute)/.test(button))
+          await confirmTradeAction(page,button,{manualPairing});
         else await control.click();clickedAt=await page.evaluate(()=>(window as typeof window&{arketTradeClickAt?:number}).arketTradeClickAt);
       }
       await observed();outcome="observed";
@@ -142,7 +143,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{adminURL:s
   if((await snapshot()).state==="draft")await step("publish",maker,await lockLabel(maker," and publish offer"),async()=>{
     await expect(room.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","listed",{timeout:120000});
     await expect(taker.locator(`[data-offer-id="${id}"]`)).toBeVisible({timeout:20000});
-  });
+  },{manualPairing:makerRole==="seller"});
   if((await snapshot()).state==="listed"){
     await taker.locator(`[data-offer-id="${id}"]`).click();
     await step("match and contribution",taker,await lockLabel(taker," and accept offer"),async()=>{

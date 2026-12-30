@@ -15,6 +15,7 @@ const titles = {
   match:"You accepted an offer",
   pair_bond:"Securing trade funds",
   funding:"Funding started",
+  activate_sale:"Sale funding approved",
   payout:"Trade ready for payment",
   paid:"You reported payment",
   release:"Bitcoin release started",

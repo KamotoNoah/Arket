@@ -41,7 +41,7 @@ test("each trader has a separate arbiter conversation, independent of the frozen
     await seller.locator("header.page-title").getByRole("button", {name: "Create offer"}).click();
     await prepareOfferReview(seller, {role: "seller"});
     await confirmOffer(seller);
-    await confirmTradeAction(seller, "Lock 5,000 sats and publish offer");
+    await confirmTradeAction(seller, "Lock 5,000 sats and publish offer",{manualPairing:true});
     await expect(seller.locator("[data-trade-state]")).toHaveAttribute("data-trade-state", "listed");
     const id = (await seller.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
     await buyer.locator(`[data-offer-id="${id}"]`).click();

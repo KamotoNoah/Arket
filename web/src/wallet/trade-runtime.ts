@@ -5,6 +5,7 @@ import type {components} from "../api.gen";
 import {coordinator,ServiceError,type ServiceOperation,type ServiceResponse,type SavedServiceAttempt,type ServiceAccess} from "../service";
 import {inactiveDraft,satsForFiat,validContractDescription,type OfferTerms} from "../trade/catalog";
 import {automaticPairingLimit,depositSats,saleReserveIssue,validEconomics} from "../trade/terms";
+import {deferredSales} from "./deferred-sale";
 import {verifyRate} from "../trade/rates";
 import {makerFundingPolicy} from "../trade/payment-timing";
 import {isWalletContract,canRecoverOnchain,canSpendOffchain,collectContracts,Estimator,toOffchainInputFeeParams,VtxoScript} from "@arkade-os/sdk";
@@ -95,7 +96,7 @@ import {walletNetwork,onchainAddress,observeArkFinalization,type connectArk} fro
 import {serviceTiming} from "./timings";
 import {offerAvailability} from "./command-admission";
 import {checkInstructions,instructionsReady,type paymentInstructions} from "./payment-instructions";
-import {FinancialPending,PairingObservationPending,PublishRefusal,WalletRefusal,type TradeProgress,type TradeProgressIntent,type WalletReply} from "./types";
+import {FinancialBusy,FinancialPending,PairingObservationPending,PublishRefusal,WalletRefusal,type TradeProgress,type TradeProgressIntent,type WalletReply} from "./types";
 import {encryptEvidence} from "./dispute";
 import {WriterSession,type TradeWriterMode,type ReservationAuthorization,type FinalizationAuthorization} from "./writer";
 import {reservationEntity} from "./escrow-reservations";
@@ -224,7 +225,10 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
   async function saveCommand(trade:Trade,action:TradeCommand["action"],payload:unknown,packed:string,slot:string,onCreated?:()=>void):Promise<SavedCommand>{
     let saved=await read<SavedCommand>("commands",slot);
     guard();
-    if(!saved){
+    // A pause or resume can win between the private read and registration.
+    // Only an explicit revision refusal retires an unsent sale transfer.
+    if(!saved||action==="activate_sale"&&saved.status==="rejected"&&
+        BigInt(saved.signed.command.expected_revision)<BigInt(trade.revision)){
       const command:TradeCommand={command_id:crypto.randomUUID(),actor:tradeActor(keys,trade.id),trade_id:trade.id,expected_revision:trade.revision,
         action,payload:packed,network:NETWORK,coordinator:COORDINATOR};
       // Observation, the grant and the command lookup can span the deadline.
@@ -371,6 +375,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
     if(status!==409&&status!==400)return false;
     const command=saved.signed.command,{action,payload}=command;
     const changed=tradeChanged(failure);
+    if(action==="activate_sale")return status===409&&code==="revision_changed"&&recordRefusal(saved,{status:"rejected"});
     // A rejected fee schedule cannot become the approved replacement draft.
     // Keep uncertain deliveries pending, but never probe a definitive refusal.
     if(action==="draft"&&(code==="trade_terms"||JSON.parse(payload).renewFrom&&
@@ -465,6 +470,15 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
     const command=saved.signed.command;
     let progress=source==="dispatch"?onReceipt:undefined;
     switch(command.action){
+      case "activate_sale":{
+        const d=verifyTerms(receipt.trade),payload=JSON.parse(command.payload);
+        if(receipt.command_id!==command.command_id||receipt.trade.id!==command.trade_id||
+          receipt.trade.revision!==command.expected_revision||receipt.trade.maker!==command.actor||
+          !["listed","paused"].includes(receipt.trade.state)||d.generation!==payload.generation||!sameEscrowLocks(d.locks,payload.locks))
+          throw new TradeValidationError("The sale approval does not match this listing.");
+        progress=undefined;
+        break;
+      }
       case "match":
         // A live event or archive can win this same command slot.
         if(source==="cached")return verifyMatchReceipt(saved,receipt).receipt;
@@ -796,7 +810,7 @@ type Session={instructions?:ReturnType<typeof paymentInstructions>;chatResult:(r
   outbox:RecoveryOutbox;sessionActor:string;standing:StandingOwner;access:()=>Promise<ServiceAccess>;
   archiveStanding?:(cursor:string)=>ReturnType<WriterSession["archive"]>;
   capture:(trade:Trade,member:TradeMember)=>void;
-  enqueueTakeRecovery:(work:()=>Promise<void>)=>Promise<boolean>;
+  enqueueTradeWork:(work:()=>Promise<void>)=>Promise<boolean>;
   pendingTrade?:(id:string)=>Trade|undefined;
   currentProgress?:(id:string)=>TradeProgress|undefined;
   beforeFunding:()=>void;reservationsKnown:()=>boolean;
@@ -1266,10 +1280,10 @@ export function tradeSession(s:Session){
       return recovered;
     },guard);
   }
-  async function publish(trade:Trade,member:TradeMember,autoPairLimitSats?:string){
+  async function publish(trade:Trade,member:TradeMember,autoPairLimitSats?:string,deferSale?:boolean){
     const submit=()=>{
-      const saved=savedMakerDeposit(journal,member,{autoPairLimitSats});
-      return funding(trade,member,saved,autoPairLimitSats);
+      const saved=savedMakerDeposit(journal,member,{autoPairLimitSats,deferSale});
+      return funding(trade,member,saved,autoPairLimitSats,deferSale);
     };
     try{return await submit();}
     catch(error){
@@ -1298,7 +1312,7 @@ export function tradeSession(s:Session){
     const packed=tradeCommandPayload(payload);
     return saveCommand({...trade,revision},action,payload,packed,tradeCommandSlot({trade_id:trade.id,action,expected_revision:revision,payload:packed}));
   }
-  async function funding(trade:Trade,member:TradeMember,savedOperation?:FinancialOperation,autoPairLimitSats?:string){
+  async function funding(trade:Trade,member:TradeMember,savedOperation?:FinancialOperation,autoPairLimitSats?:string,deferSale?:boolean){
     return measured(keys.accountID,trade.id,"publish funding",async()=>{
     guard();s.beforeFunding();
     if(!savedOperation&&trade.state==="draft"&&details(trade).operator!==walletNetwork.signer.slice(2))
@@ -1331,7 +1345,7 @@ export function tradeSession(s:Session){
         let command=savedOperation&&approved.payload.offlinePairing?await approved.pendingCommand("funding",guard):undefined;
         if(!command){
           guard();
-          const offlineGrant=approved.payload.offlinePairing
+          const offlineGrant=approved.payload.offlinePairing&&!saved.funding?.deferSale
             ?await (await import("./offline-pairing-approval")).approveOfflinePairing(wallet,keys,saved,approved.payload.locks)
             :undefined;
           guard();
@@ -1421,7 +1435,7 @@ export function tradeSession(s:Session){
       requireIdle(trade);
       const freshDraft=trade.state==="draft"&&member.actor===trade.maker;
       const id=await connection.fundTrade(member,trade,()=>admitStanding(trade.id),{...execution,
-        autoPairLimitSats,
+        autoPairLimitSats,deferSale,
         async authorize(){
           if(!await authority(trade,undefined,freshDraft?"fresh":undefined))
             throw new WalletRefusal("This device couldn’t take control of the offer. Check for a pending deposit on the device that started it before trying again.");
@@ -1806,7 +1820,7 @@ export function tradeSession(s:Session){
           }
         }
         for(const [id,delay] of pendingTakeRecovery){
-          const admitted=await s.enqueueTakeRecovery(async()=>{
+          const admitted=await s.enqueueTradeWork(async()=>{
             let saved:SavedCommand|undefined;
             guard();
             try{
@@ -1932,6 +1946,48 @@ export function tradeSession(s:Session){
     await memberFor(trade);
     return trade;
   }
+  const sales=deferredSales(s.enqueueTradeWork,async(bond,record)=>{
+    const {member,offlinePairing}=record.funding!;
+    const slot=`${member.id}:activate_sale:${bond}`;
+    // One local attempt and one private coordinator slot per deposit. Never
+    // recreate a transfer after a crash or spend, even from another device.
+    const prior=await read<SavedCommand>("commands",slot);
+    if(prior&&prior.status!=="rejected")return "done";
+    guard();
+    const {trade,pending}=await call<components["schemas"]["SaleApprovalStatus"]>("trade",{id:member.id,sale_bond:bond});
+    const d=verifyTerms(trade);
+    const approved=makerDeposit(member,bond,record);
+    if(trade.state==="draft"&&approved.state(trade,d)==="reserved")
+      throw new FinancialPending("Waiting for the sale to be listed.");
+    if(pending!==true||d.generation!==member.generation||!["listed","paused"].includes(trade.state)||!d.publicUntil||d.publicUntil*1000<=Date.now()||
+      d.offlinePairing?.limitSats!==offlinePairing!.limitSats||d.offlinePairing.operation||
+      approved.state(trade,d)!=="published"||!sameEscrowLocks(d.locks,approved.payload.locks))return "done";
+    await memberFor(trade);
+    requireIdle(trade);
+    if(!await authority(trade))throw new FinancialBusy("Waiting for this offer’s active wallet.");
+    guard();
+    const txid=await connection.prepareSale(record,async signedArkTx=>{
+      const {approveOfflinePairing}=await import("./offline-pairing-approval");
+      const offlineGrant=await approveOfflinePairing(wallet,keys,record,approved.payload.locks,signedArkTx);
+      guard();
+      const payload={generation:member.generation,locks:approved.payload.locks,offlineGrant};
+      const packed=tradeCommandPayload(payload);
+      let created=false;
+      const saved=await saveCommand(trade,"activate_sale",payload,packed,slot,()=>{created=true;});
+      if(!created)throw new TradeValidationError("This deposit already has a sale approval.");
+      try{await sendReceipt(saved,true);}
+      catch(error){
+        // Only the SDK invocation that still holds these exact inputs
+        // can continue after a lost acknowledgement.
+        const pending=await read<SavedCommand>("commands",slot);
+        if(pending?.status!=="pending"||!pending.transport||!await lookupReceipt(pending))throw error;
+      }
+      guard();
+    });
+    if(!txid)return "wait";
+    await s.refresh();
+    return "done";
+  });
   // A committed approval already authorizes the coordinator to finish the
   // exact transaction. Keep observation evidence, never a second dispatch.
   async function recordPairing(trade:Trade,d:TradeDetails){
@@ -2395,7 +2451,8 @@ export function tradeSession(s:Session){
   async function action(request:TradeActionRequest):Promise<Trade>{
     let {trade}=request;
     const {action,fundingClosure=false,paymentInstructions}=request;
-    if(request.autoPairLimitSats!==undefined&&(action!=="publish"||request.autoPairLimitSats!==automaticPairingLimit(trade,details(trade))))
+    if(request.deferSale!==undefined&&(request.deferSale!==true||!request.autoPairLimitSats||trade.maker_role!=="seller")||
+       request.autoPairLimitSats!==undefined&&(action!=="publish"||request.autoPairLimitSats!==automaticPairingLimit(trade,details(trade))))
       throw new WalletRefusal(trade.maker_role==="buyer"
         ?"Review automatic pairing for this deposit before publishing.":"Review automatic funding for this fixed sale before publishing.");
     if(paymentInstructions){
@@ -2469,7 +2526,7 @@ export function tradeSession(s:Session){
       if(!terms.fundingDeadline||Date.now()>=terms.fundingDeadline*1000)throw new TradeValidationError("The funding window has ended.");
       return sync(trade,member,terms,true,undefined,paymentInstructions);
     }
-    if(action==="publish")return publish(trade,member,request.autoPairLimitSats);
+    if(action==="publish")return publish(trade,member,request.autoPairLimitSats,request.deferSale);
     if(action==="sync"&&member.actor===trade.taker&&trade.state==="matched"){
       const d=terms;
       if(d.outcome==="pairing"&&d.pairingConsent){
@@ -2681,7 +2738,7 @@ export function tradeSession(s:Session){
     const trade=retained?.id===id&&closedTrade(retained,tradeActor(keys,id))?retained:await call<Trade>("trade",{id});
     return claimStanding(trade);
   }
-  return {observeRead,review,start,action,sponsoredRenewal,observeMatch:decisions.observeMatch,observeMatchReceipt:decisions.observeMatchReceipt,followTrade,checkRenewal,recoverRecipient,recoverTakes,wakeTakeRecovery,chat,sendChat,resumeChat,evidence,retryStanding,writer:writerFor,reconcile,
+  return {observeRead,review,start,action,sponsoredRenewal,observeMatch:decisions.observeMatch,observeMatchReceipt:decisions.observeMatchReceipt,followTrade,checkRenewal,recoverRecipient,recoverTakes,wakeTakeRecovery,sales,chat,sendChat,resumeChat,evidence,retryStanding,writer:writerFor,reconcile,
     claim:claimStanding,
-    close:()=>{closed=true;buyerPreview=undefined;decisions.close();pendingTakeRecovery.clear();for(const timer of delayedTakes.values())clearTimeout(timer);delayedTakes.clear();for(const delivery of chatDelivery.values())clearTimeout(delivery.timer);chatDelivery.clear();reviewing?.discardChallenge?.();reviewing=undefined;clearTradeScripts();for(const writer of writers.values())writer.close();writers.clear();}};
+    close:()=>{closed=true;sales.close();buyerPreview=undefined;decisions.close();pendingTakeRecovery.clear();for(const timer of delayedTakes.values())clearTimeout(timer);delayedTakes.clear();for(const delivery of chatDelivery.values())clearTimeout(delivery.timer);chatDelivery.clear();reviewing?.discardChallenge?.();reviewing=undefined;clearTradeScripts();for(const writer of writers.values())writer.close();writers.clear();}};
 }

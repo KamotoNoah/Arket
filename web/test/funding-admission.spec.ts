@@ -66,7 +66,7 @@ IDBObjectStore.prototype.put=function(row,...key){
     }
     await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
     await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);
-    await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+    await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:true});
     const room=maker.locator("[data-trade-state]");
     await expect(room).toHaveAttribute("data-trade-state","listed");
     const id=(await room.getAttribute("data-trade-id"))!;

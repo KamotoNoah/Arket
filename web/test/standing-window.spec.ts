@@ -83,7 +83,7 @@ test("two matched trades reconcile one maker reputation without another admissio
    await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);
    const room=maker.locator("[data-trade-id]");await expect(room).toHaveAttribute("data-trade-state","draft",{timeout:30000});
    const id=(await room.getAttribute("data-trade-id"))!;ids.push(id);
-   await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+   await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:true});
    await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});
    makerActors.add((await f.trade(id)).maker);
    await taker.locator(`[data-offer-id="${id}"]`).click();await takeOffer(taker);

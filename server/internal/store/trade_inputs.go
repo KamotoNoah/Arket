@@ -86,19 +86,27 @@ func reservePairingInputs(ctx context.Context, tx pgx.Tx, trade string, next wir
 	if d.Released == nil {
 		return false, errors.New("missing maker pairing")
 	}
-	points := make([]string, 0, len(d.Released.CheckpointTxs))
-	for _, encoded := range d.Released.CheckpointTxs {
-		cp, err := market.ParsePSBT(encoded)
-		if err != nil || len(cp.Inputs) != 1 {
-			return false, errors.New("invalid pairing input")
-		}
-		points = append(points, cp.UnsignedTx.TxIn[0].PreviousOutPoint.String())
+	points, err := pairingPoints(d.Released)
+	if err != nil {
+		return false, err
 	}
 	op, err := market.ParsePSBT(d.Released.SignedArkTx)
 	if err != nil {
 		return false, err
 	}
 	return reserveTradeInputs(ctx, tx, trade, d.Generation, op.UnsignedTx.TxID(), points)
+}
+
+func pairingPoints(spend *market.Submission) ([]string, error) {
+	points := make([]string, 0, len(spend.CheckpointTxs))
+	for _, encoded := range spend.CheckpointTxs {
+		cp, err := market.ParsePSBT(encoded)
+		if err != nil || len(cp.Inputs) != 1 {
+			return nil, errors.New("invalid pairing input")
+		}
+		points = append(points, cp.UnsignedTx.TxIn[0].PreviousOutPoint.String())
+	}
+	return points, nil
 }
 
 func reserveBitcoin(ctx context.Context, tx pgx.Tx, trade string, next wire.Trade) (bool, error) {
@@ -174,17 +182,18 @@ func retireOfflinePairing(ctx context.Context, conn *pgxpool.Conn, t wire.Trade,
 	}
 	defer tx.Rollback(ctx)
 	// withApprovedSpend still holds the operation and bond. Back off if
-	// there is a writer using the seller's other publication output.
-	points := []string{d.Locks[0].Txid + ":0"}
+	// there is a writer using the seller's approved sale output.
+	count := 1
 	if t.MakerRole == "seller" {
-		points = append(points, d.Locks[0].Txid+":1")
+		count++
 	} else if t.MakerRole != "buyer" || timeoutSpend == "" {
 		return errors.New("buyer pairing requires a confirmed timeout")
 	}
-	if len(d.Released.CheckpointTxs) != len(points) {
+	points, err := pairingPoints(d.Released)
+	if err != nil || len(points) != count || points[0] != d.Locks[0].Txid+":0" {
 		return errors.New("offline pairing inputs differ")
 	}
-	if ok, err := tryLockInputs(ctx, tx, points); err != nil || !ok {
+	if ok, err := tryLockInputs(ctx, tx, orderedInputs(points)); err != nil || !ok {
 		return err
 	}
 	action, message := "fund_manually", "The approved sale funds were spent. Fund the sale manually."

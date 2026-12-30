@@ -124,8 +124,7 @@ test("payment window: funding starts one clock and a lost payment report reply s
     const room = delivery(maker);
     await expect(room).toHaveAttribute("data-trade-state", "draft");
     const id = (await room.getAttribute("data-trade-id"))!;
-    await maker.getByRole("button", { name: /^Lock 5,000 sats (and|&) publish offer$/ }).click();
-    await maker.getByRole("dialog").getByRole("button", { name: /^Lock [\d,]+ sats to escrow$/ }).click();
+    await confirmTradeAction(maker,/^Lock 5,000 sats (and|&) publish offer$/,{manualPairing:true});
     await expect(room).toHaveAttribute("data-trade-state", "listed", { timeout: 30000 });
     expect(f.calls.register).toBe(1);
     await navigate(taker, "Market");
@@ -222,8 +221,7 @@ test("payment window: after chat closes, a lost release reply survives seller re
     const room = delivery(maker);
     await expect(room).toHaveAttribute("data-trade-state", "draft");
     const id = (await room.getAttribute("data-trade-id"))!;
-    await maker.getByRole("button", { name: /^Lock 5,000 sats (and|&) publish offer$/ }).click();
-    await maker.getByRole("dialog").getByRole("button", { name: /^Lock [\d,]+ sats to escrow$/ }).click();
+    await confirmTradeAction(maker,/^Lock 5,000 sats (and|&) publish offer$/,{manualPairing:true});
     await expect(room).toHaveAttribute("data-trade-state", "listed", { timeout: 30000 });
     await navigate(taker, "Market");
     await taker.locator(`[data-offer-id="${id}"]`).click();

@@ -44,8 +44,11 @@ async function fixtureSigner(operator:SingleKey,arbiter:string,tx:Transaction,ch
   const leaf=MultisigTapscript.encode({pubkeys:[unhex(arbiter),tweaked]}).script;
   for(const [i,entry] of entries.entries()){
     const cp=checkpoints[i],input=cp.getInput(0),spend=tx.getInput(i);
+    // A sale prepared at publication is output 1 beside the bond. A later
+    // top-up creates output 0 of a separate wallet transaction.
+    const sameParent=hex(input.txid!)===hex(checkpoints[0].getInput(0).txid!);
     if(entry.vin!==i||hex(entry.script)!==hex(script)||!entry.witness?.length||hex(entry.witness)!==hex(entries[0].witness!)||
-      cp.id!==hex(spend.txid!)||input.index!==i||hex(input.txid!)!==hex(checkpoints[0].getInput(0).txid!)||
+      cp.id!==hex(spend.txid!)||input.index!==(sameParent?i:0)||
       [input,spend].some(item=>hex(item.tapLeafScript![0][1].slice(0,-1))!==hex(leaf)))
       throw new Error("Unexpected sale checkpoint or covenant");
     verifyTapscriptSignatures(tx,i,[arbiter]);

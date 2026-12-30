@@ -13,7 +13,7 @@ import {details,checkpointTrade,verifyTradeConsent} from "../src/trade/model";
 import {deriveKeys} from "../src/wallet/keys";
 import {uiCapture,uiReflow} from "./ui-review";
 
-async function publishDraft(page:Page,manualPairing=false){
+async function publishDraft(page:Page,{manualPairing=false}={}){
  const id=await page.locator('[data-trade-state="draft"]').getAttribute("data-trade-id");
  if(!id)throw new Error("Missing draft trade ID");
  await confirmTradeAction(page,"Lock 5,000 sats and publish offer",{manualPairing});
@@ -70,7 +70,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   });
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(maker,{role:makerRole});await confirmOffer(maker);
-  const {id}=await publishDraft(maker,makerRole==="buyer");
+  const {id}=await publishDraft(maker,{manualPairing:true});
   await taker.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(taker);
   if(canceller==="taker")await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();
@@ -287,7 +287,7 @@ test("the buyer can observe a complete seller pairing with the seller offline",a
   }
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);
-  const {id}=await publishDraft(maker);
+  const {id}=await publishDraft(maker,{manualPairing:true});
   await buyer.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(buyer);
   await confirmFundedTake(buyer);

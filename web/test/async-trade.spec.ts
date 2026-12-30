@@ -100,7 +100,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
     ?"Use the agreed account.\nLeave the payment reference blank.":undefined;
   await prepareOfferReview(maker,{role:makerRole,contractDescription});
   if(contractDescription)await expect(maker.getByRole("dialog").locator(".contract-description-text")).toHaveText(contractDescription);
-  await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:makerRole==="buyer"});
+  await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:true});
   await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
   const id=(await maker.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
   const published=details(await f.trade(id)).locks[0];
@@ -360,7 +360,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
    await expect.poll(async()=>(await f.trade(offer)).state).toMatch(/^(withdrawing|withdrawn)$/);
    await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","withdrawn");
   }
-  await navigate(maker,"Market");await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+  await navigate(maker,"Market");await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:true});
   const id=await expectPublished(maker,f);
   await taker.locator(`[data-offer-id="${id}"]`).click();await takeOffer(taker);
   await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);

@@ -114,7 +114,14 @@ pending after the taker's own contribution has returned.
 Full matched-trade updates also reach the unlocked worker while the trade room
 is closed. The worker resumes approved contributions, pairs the offer deposit
 and sends the buyer's payout authorization through the usual trade execution
-path. Wallet completion wakes every waiting trade. A seller-maker normally approves **Secure trade**. With [automatic funding](../web/src/help/guides/market/create-offer.md) enabled, the seller approves a limit when locking the deposit for one fixed-amount offer. The sale amount stays spendable until funding. Arket and the Ark operator can fund the winning match while the seller is offline. If the approved output has been spent or the price exceeds the cap, the seller funds manually.
+path. Wallet completion wakes every waiting trade.
+
+For a new fixed-amount sale, the app selects [automatic funding](../web/src/help/guides/market/create-offer.md#can-my-wallet-fund-a-sale-automatically)
+by default. The seller approves the limit when locking the deposit. The
+unlocked wallet prepares a spendable sale output at publication or after a
+top-up. Arket and the Ark operator can then fund the winning match while
+the seller is offline. An earlier match, a spent output or a price above
+the limit requires manual funding.
 
 The market read owner checks listing, full-trade and recipient-check revisions
 within the current account. The worker keeps its own retry progress for durable

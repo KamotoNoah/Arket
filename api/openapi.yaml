@@ -584,12 +584,13 @@ components:
         actor: { type: string }
         trade_id: { type: string }
         expected_revision: { $ref: "#/components/schemas/Decimal" }
-        action: { type: string, enum: [draft, discard, publish, pause, resume, match, pair_bond, funding, payout, replace_payout, paid, release, withdraw, cancel_early, return_cancelled, cancel, decline, retract, refund, prepared, complete, chat, dispute, renew_escrow, evidence, accept_ruling, bitcoin, handoff_bitcoin, review, ruling, standing, admin] }
+        action: { type: string, enum: [draft, discard, publish, pause, resume, match, pair_bond, funding, activate_sale, payout, replace_payout, paid, release, withdraw, cancel_early, return_cancelled, cancel, decline, retract, refund, prepared, complete, chat, dispute, renew_escrow, evidence, accept_ruling, bitcoin, handoff_bitcoin, review, ruling, standing, admin] }
         payload:
           type: string
           description: >
             Exact signed JSON bytes. The funding and publish actions may include
-            offlinePairing. Only the original funding reservation carries offlineGrant.
+            offlinePairing. The private offlineGrant travels with funding or, for
+            a seller preparing the sale later, with activate_sale.
             The match action may include the fields in TakeReturnPermissions.
             See api/signing.md for the exact commitments.
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
@@ -615,7 +616,7 @@ components:
         limitSats: { $ref: "#/components/schemas/Decimal" }
         operation: { type: string, pattern: "^[0-9a-f]{64}$", x-go-type-skip-optional-pointer: true }
     OfflineGrant:
-      description: Private part of the funding reservation. Never included in public offers.
+      description: Private authorization for a single deposit. Never included in public offers.
       type: object
       additionalProperties: false
       required: [consent, pendingProof, publication]
@@ -623,6 +624,7 @@ components:
         consent: { $ref: "#/components/schemas/SignedTradeCommand" }
         pendingProof: { type: string, maxLength: 128000, description: Signed lookup proof for the exact publication inputs. }
         publication: { type: string, format: byte, maxLength: 13336, description: Base64 unsigned publication transaction. }
+        salePublication: { type: string, format: byte, maxLength: 13336, x-go-type-skip-optional-pointer: true, description: Unsigned sale transaction for a later activation only. }
     TakeReturnPermissions:
       description: Optional signed fields in match. The taker return and paired buyer penalty are separate spends.
       type: object
@@ -738,6 +740,10 @@ components:
       required: [id]
       properties:
         id: { type: string }
+        sale_bond:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Maker-only trade read for a seller deposit transaction ID. Returns SaleApprovalStatus. Send only id and sale_bond.
         summary: { type: boolean }
         withdrawal_progress: { type: boolean, description: Continue the maker's authorized swept-bond return }
         renewal_progress: { type: boolean, description: Continue the participant's authorized escrow renewal }
@@ -745,6 +751,13 @@ components:
           type: array
           maxItems: 4
           items: { type: string }
+    SaleApprovalStatus:
+      type: object
+      additionalProperties: false
+      required: [trade, pending]
+      properties:
+        trade: { $ref: "#/components/schemas/Trade" }
+        pending: { type: boolean, description: True only while this exact deposit is waiting for its first sale approval. }
     Snapshot:
       type: object
       additionalProperties: false

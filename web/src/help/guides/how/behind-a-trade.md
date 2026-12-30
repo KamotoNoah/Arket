@@ -20,7 +20,9 @@ Once both deposits are verified, tap the lock and open **Ark outputs** to see th
 
 ### Inspect: Why is my first deposit different when I post an offer?
 
-When Owl posts the offer, there’s no buyer yet. The question mark beside **Locked deposit** explains the rules for this first deposit. Once Rabbit accepts, Owl’s wallet combines the full 5,000 sats with the 100,000 sats for sale. Arket and the Ark provider co-sign the transfer into escrow.
+When Owl posts the offer, there’s no buyer yet. The question mark beside **Locked deposit** explains the rules for this first deposit. Once Rabbit accepts, the full 5,000 sats move into escrow together with the 100,000 sats for sale.
+
+With [automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically), Owl approves a limit at publication. Once Owl’s wallet prepares the sale funds, Arket and the Ark provider can fund the sale while Owl is offline. For manual funding, Owl’s wallet signs the transfer with Arket and the provider after the match.
 
 The original deposit has a timeout. After the last possible match time plus the funding window, Arket’s arbitrator and the provider can spend it together without Owl’s signature. They can return it in full if nobody matched or pay a claim if Owl [missed the funding deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds).
 

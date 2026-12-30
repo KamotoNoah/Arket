@@ -60,6 +60,8 @@ export async function retireSale(journal:FinancialJournal,d:TradeDetails,current
 
 export function checkSaleOutput(funding:EscrowFunding,tx:ReturnType<typeof financialPSBT>){
   const d=details(funding.snapshot);
+  if(funding.deferSale!==undefined&&(funding.deferSale!==true||!funding.offlinePairing||funding.snapshot.maker_role!=="seller"))
+    throw new TradeValidationError("Only an approved sale can be prepared after a top-up.");
   if(funding.offlinePairing!==undefined){
     const approval=funding.offlinePairing;
     if(!approval||!d.offlinePairing||Object.keys(approval).length!==1||typeof approval.limitSats!=="string"||
@@ -68,7 +70,7 @@ export function checkSaleOutput(funding:EscrowFunding,tx:ReturnType<typeof finan
       throw new TradeValidationError(funding.snapshot.maker_role==="seller"?
         "Automatic funding differs from the approved fixed sale.":"Automatic funding differs from the approved buyer deposit.");
     if(d.offlinePairing.operation!==undefined||approval.limitSats!==d.offlinePairing.limitSats||
-       funding.snapshot.maker_role==="seller"&&tx.getOutput(1)?.amount!==spendableSaleSats(approval.limitSats))
+       !funding.deferSale&&funding.snapshot.maker_role==="seller"&&tx.getOutput(1)?.amount!==spendableSaleSats(approval.limitSats))
       throw new TradeValidationError("The funding output differs from the approved limit.");
     return;
   }

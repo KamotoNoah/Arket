@@ -256,11 +256,12 @@ function ReadyTradeRoom({
   const saleLimit=confirmation?.pairingLimit;
   const buyerPairing=saleLimit==="0";
   const automatic=confirmation?.autoPairLimitSats!==undefined;
-  const saleMinimum=confirmation?.publication?.required??0n;
-  const saleShort=automatic&&!buyerPairing&&saleMinimum>BigInt(state.availableSats??"0");
+  const saleMinimum=confirmation?.automaticRequired??0n;
+  const saleGap=saleMinimum-BigInt(state.availableSats??"0");
+  const saleShort=automatic&&!buyerPairing&&!confirmation?.deferSale&&saleGap>0n;
   function choosePairing(automatic:boolean){
     if(confirmation?.action!=="publish"||!saleLimit)return;
-    setConfirmation(captureTradeReview(confirmation.trade,confirmation.actor,confirmation.session,{action:"publish",automatic}));
+    setConfirmation(captureTradeReview(confirmation.trade,confirmation.actor,confirmation.session,{action:"publish",automatic,availableSats:state.availableSats??"0"}));
   }
   const [acceptedReview,setAcceptedReview]=useState<TradeReview>();
   const [submittedMatch,setSubmittedMatch]=useState<Extract<TradeReview,{action:"match"}>>();
@@ -488,7 +489,8 @@ function ReadyTradeRoom({
             rate:review.terms.acceptedRate,paymentMethod:review.choice.method,...(paymentInstructions&&{paymentInstructions}),
             acceptedDescription:acceptedReview===review&&review.terms.contractDescription?review.terms.makerConsent.signature:undefined})
         : await wallet.tradeAction({trade:before,action,fundingClosure:review?.earlyReturn?.kind==="closure",...(paymentInstructions&&{paymentInstructions}),
-          ...(review?.autoPairLimitSats!==undefined&&{autoPairLimitSats:review.autoPairLimitSats})});
+          ...(review?.autoPairLimitSats!==undefined&&{autoPairLimitSats:review.autoPairLimitSats}),
+          ...(review?.deferSale&&{deferSale:true})});
       if (reply.trade&&recovery.current.sessionActor===session) onTrade(reply.trade);
     } catch (e) {
       if(action==="publish")delete journey.current.publish;
@@ -678,7 +680,7 @@ function ReadyTradeRoom({
     feedbackCue("selection");
     setConfirmation(action==="match"&&quote
       ? captureTradeReview(quote,actor,state.sessionActor,{action,offer:trade,choice:{appearance:candidateAppearance,method:selectedMethod}})
-      : action!=="match"?captureTradeReview(trade,actor,state.sessionActor,{action,automatic:action==="publish"&&trade.maker_role==="buyer"},at):undefined);
+      : action!=="match"?captureTradeReview(trade,actor,state.sessionActor,{action,availableSats:state.availableSats},at):undefined);
   };
   // Receive, the forced rate read and the final review share one selection.
   // A late rate may update the display but cannot restore a dismissed request.
@@ -1539,16 +1541,12 @@ function ReadyTradeRoom({
           {confirmation&&<TradeSigningReview {...confirmation}/>}
           {financialReview?<>
             {financialReview.action==="publish"&&saleReserve&&<p>Your unlocked wallet can fund up to {sats(saleReserve)} sats for this listing only. You approve any increase and confirm payment before release.</p>}
-            {saleLimit&&!buyerPairing&&<div>
-              <label className="contract-description-consent">
-                <input type="checkbox" checked={automatic} disabled={busy||reviewChanged}
-                  onChange={event=>choosePairing(event.target.checked)}/>
-                Automatic funding
-              </label>
-              {automatic&&<p className="caption">{saleShort?
-                <>{sats(String(saleMinimum))} sats needed for automatic funding. Uncheck to fund manually.</>:
-                <>Arket and the Ark operator can fund up to {sats(saleLimit)} sats while you’re offline. Spend them first and you’ll fund manually. The deadline still applies during outages.</>}</p>}
-            </div>}
+            {saleLimit&&!buyerPairing&&<p className="caption">{!automatic?
+              "Fund the sale manually when a buyer accepts.":saleShort?
+              "Your balance changed. Reopen this review to lock just the deposit.":
+              <>Automatic funding up to {sats(saleLimit)} sats. {confirmation?.deferSale&&saleGap>0n?
+                <span>Top up {sats(String(saleGap))} sats and unlock before a match.</span>:
+                "You can still spend them before a match."}</>}</p>}
             {reviewedSecure&&<p>Lock {sats(String(reviewedAmount))} sats from your wallet together with your existing {sats(String(financialReview.lockedDeposit))}-sat deposit in escrow.</p>}
             {financialReview.action==="match"&&financialReview.trade.maker_role==="buyer"&&<p>You lock {sats(financialReview.trade.principal_sats)} sats for the sale and a {sats(financialReview.trade.taker_bond_sats)}-sat deposit together in escrow.</p>}
             {financialReview.action==="match"&&(
@@ -1593,16 +1591,17 @@ function ReadyTradeRoom({
                 {financialReview.terms.acceptedRate&&<p>Rate on acceptance: {exchangeRateLabel(financialReview.terms.acceptedRate,financialReview.terms.premiumBps)} · {premiumLabel(financialReview.terms.premiumBps)} · {new Date(financialReview.terms.acceptedRate.as_of).toLocaleTimeString()}.</p>}
                 <p>Your funds lock before the match. You authorize a full automatic return to your wallet if someone else accepts first, or if the maker cancels early or misses the funding deadline.</p>
               </>}
-              {financialReview.trade.state==="draft"&&!saleReserve&&!automatic&&roleOf(financialReview.trade,financialReview.actor)==="seller"&&<p>Keep about {sats(financialReview.trade.principal_sats)} sats available to fund the sale when someone accepts.</p>}
+              {financialReview.trade.state==="draft"&&!saleReserve&&!saleLimit&&roleOf(financialReview.trade,financialReview.actor)==="seller"&&<p>Keep about {sats(financialReview.trade.principal_sats)} sats available to fund the sale when someone accepts.</p>}
             </Disclosure>
-            {buyerPairing&&<Disclosure title="Advanced">
+            {saleLimit&&<Disclosure title="Advanced">
               <label className="contract-description-consent">
                 <input type="checkbox" checked={!automatic} disabled={busy||reviewChanged}
                   onChange={event=>choosePairing(!event.target.checked)}/>
-                Manual pairing
+                {buyerPairing?"Manual pairing":"Manual funding"}
               </label>
-              <p className="caption">By default, when a seller takes your offer, Arket and the Ark operator can move only your deposit into 2-of-3 escrow while you’re offline. Manual pairing waits for your unlocked wallet.</p>
-              <p className="caption">Either way, unlock Arket within {formatWindow(financialReview.terms.directFunding.fundingWindow)} of a match to verify the trade and avoid a deposit penalty.</p>
+              {buyerPairing?<><p className="caption">By default, when a seller takes your offer, Arket and the Ark operator can move only your deposit into 2-of-3 escrow while you’re offline. Manual pairing waits for your unlocked wallet.</p>
+                <p className="caption">Either way, unlock Arket within {formatWindow(financialReview.terms.directFunding.fundingWindow)} of a match to verify the trade and avoid a deposit penalty.</p></>:
+                <p className="caption">Arket and the Ark operator can fund up to {sats(saleLimit)} sats while you’re offline. If you spend them first or the price exceeds the limit, fund manually before the deadline.</p>}
             </Disclosure>}
             {instructionsReview&&<section className="contract-description">
               <h3>Maker’s instructions</h3>

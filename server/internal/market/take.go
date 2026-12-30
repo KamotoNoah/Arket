@@ -220,12 +220,21 @@ func (r TakeReview) CanCommit(current wire.Trade, d TradeDetails, observedExpiry
 // Ark snapshot. The take observation attests only to the taker's output.
 type FundedTake struct {
 	OfflineEligible          bool
+	SaleSource               SaleSource
+	SaleExpiry               time.Time
 	Review                   TakeReview
 	Consent                  wire.SignedTradeCommand
 	Authority                *Authority
 	ObservedAt               time.Time
 	MakerExpiry, TakerExpiry time.Time
 	FixtureOnlyClockOffset   int64
+}
+
+// An optional seller input can lose coverage while waiting for the trade
+// or standing lock. Only delegation depends on its remaining lifetime.
+func (f FundedTake) CanPairAt(at time.Time) bool {
+	return f.OfflineEligible && (f.Review.Candidate.MakerRole == "buyer" ||
+		f.Review.Terms.takeCoversMatch(f.SaleExpiry.Unix(), at.Unix()))
 }
 
 // Commit uses one instant after the listing, operation and standing locks.

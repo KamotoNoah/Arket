@@ -2,11 +2,40 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {routeExecutor} from "./executor-fixture";
-import {interruptApproval,receiveArkAddress,createWallet,unlockWallet,connectWallet,restoreWallet} from "./helpers";
+import {interruptApproval,receiveArkAddress,createWallet,unlockWallet,connectWallet,restoreWallet,createConnectedWallet,expectPublished} from "./helpers";
 import {navigate,confirmOffer,prepareOfferReview,confirmTradeAction,openDisclosure,openSavedTrade} from "../../scripts/live-browser";
 import {uiCapture,uiReflow} from "./ui-review";
 import {deriveKeys} from "../src/wallet/keys";
 import {ESCROW_RESERVE} from "../src/trade/payment-timing";
+
+test("a seller with only the deposit sees the automatic funding shortfall and can choose manual funding",async({page})=>{
+ const f=await boardingFixture();
+ try{
+  await page.goto(f.url);await createConnectedWallet(page);
+  await page.getByRole("button",{name:"Receive",exact:true}).click();
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
+  await page.keyboard.press("Escape");
+  await f.fundVirtual(ArkAddress.decode(address).pkScript,5000);
+  await expect(page.locator("[data-wallet-balance]")).toContainText("5,000");
+  await navigate(page,"Market");
+  await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+  await prepareOfferReview(page,{role:"seller"});await confirmOffer(page);
+  await page.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true}).click();
+  const dialog=page.getByRole("dialog");
+  const warning=dialog.getByText("Top up 110,330 sats and unlock before a match.",{exact:true});
+  await expect(warning).toBeVisible();
+  await openDisclosure(page,"Advanced");
+  const manual=dialog.getByRole("checkbox",{name:"Manual funding",exact:true});
+  await expect(manual).not.toBeChecked();
+  await manual.check();
+  await expect(manual).toBeChecked();
+  await expect(warning).toBeHidden();
+  await expect(dialog).toContainText("Fund the sale manually");
+  await dialog.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true}).click();
+  const id=await expectPublished(page,f);
+  expect(JSON.parse((await f.trade(id)).details!).offlinePairing).toBeUndefined();
+ }finally{await f.close();}
+});
 
 for(const maker of ["buyer","seller"] as const)test(`offer availability keeps the exact bond through reload, restore and paused withdrawal: ${maker}`,async({browser})=>{
  test.setTimeout(180000);
@@ -27,14 +56,7 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
   const phrase=await fund(page,1200);
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page,{role:maker});
   await confirmOffer(page);
-  if(maker==="seller"){
-   // The optional fill leaf must survive restore without changing the
-   // owner's ability to withdraw the original deposit while paused.
-   await page.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true}).click();
-   const dialog=page.getByRole("dialog");
-   await dialog.getByRole("checkbox",{name:"Automatic funding",exact:true}).check();
-   await dialog.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true}).click();
-  }else await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+  await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
   const room=page.locator("[data-trade-state]");await expect(room).toHaveAttribute("data-trade-state","listed");const id=(await room.getAttribute("data-trade-id"))!;
   const before=await f.trade(id),locked=JSON.parse(before.details!).locks;
   if(maker==="seller")expect(JSON.parse(before.details!).offlinePairing).toEqual({limitSats:"110000"});

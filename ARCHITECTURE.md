@@ -1229,10 +1229,17 @@ the buyer’s paired deposit.
 The buyer still verifies both locks and approves the payout before payment
 opens. Arket enforces the approval deadline on the paired escrow branch.
 
-**Automatic funding** is off by default. A seller can authorize a fixed
-sale at publication. The wallet creates an owner-spendable sale output
-and adds the same constrained spend to the deposit. A signed permit
-binds both original checkpoints. The coordinator checks the sale output
+**Automatic funding** is the app default for an eligible new fixed sale.
+The seller approves a limit at publication or chooses **Advanced → Manual
+funding**. Sell offers with a range use manual funding. The CLI, MCP and
+API require explicit approval for either automatic mode.
+
+The sale output stays spendable and shares the deposit’s constrained
+spending path. The wallet creates it at publication if funds are available.
+Otherwise it publishes with the deposit alone. Once the seller tops up,
+the unlocked wallet prepares a transfer to itself and registers a private
+`activate_sale` grant before submitting it. A signed permit binds the
+deposit and sale checkpoints. The coordinator checks the sale output
 with the deposits in one read and reserves the two seller inputs only
 for the winning match. A spent output or out-of-range price leaves
 manual funding available. The seller does not need an online device
@@ -1240,7 +1247,7 @@ for an eligible match.
 
 The [program](contracts/OfflinePairing.ark) constrains the provider's
 signature. The arbiter and Ark operator acting together could bypass
-its checks on the approved publication outputs. The ordinary escrow, payment,
+its checks on the approved outputs. The ordinary escrow, payment,
 release and dispute rules remain unchanged. See the [signed fields
 and recovery proof](api/signing.md#automatic-maker-pairing).
 

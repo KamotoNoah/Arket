@@ -16,6 +16,8 @@ Each trader locks a [5% deposit](../market/deposits-fees.md) of 5,000 sats. Owl 
 
 Owl chooses **Sell Bitcoin** on Home. As the **maker**, Owl locks 5,000 sats to publish the offer.
 
+For this fixed sale, [automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically) is on by default. If Owl starts with just the deposit, Owl can top up 110,330 sats and unlock the wallet before Rabbit accepts. The wallet prepares the sale automatically. Owl can also choose **Advanced → Manual funding**.
+
 Rabbit chooses **Buy Bitcoin** and finds Owl’s offer in Market. By accepting, Rabbit becomes the **taker**. You can [post your own offer](../market/create-offer.md) whether you’re buying or selling.
 
 Check the price, currency, payment method and instructions. Allow time for the seller to confirm receipt. A 24-hour window may be too short for a wire sent on Friday.
@@ -28,12 +30,14 @@ Rabbit chooses **Lock 5,000 sats and accept offer**. In the review, you can tap 
 
 The offer stays open to everyone during review. Rabbit confirms with **Lock 5,000 sats to escrow**. If someone else wins the match, Rabbit’s [signed return](../how/escrow-movements.md#what-does-each-signature-do) covers the full deposit.
 
-Once the trade matches, Owl has a deadline to secure the Bitcoin.
+Once the trade matches, Owl checks that the Bitcoin reaches escrow before the [funding deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds). With automatic funding, Arket and the Ark operator can move the deposit and sale amount into escrow even while Owl is offline.
+
+Owl funds manually if Rabbit accepts before the funds are ready, Owl spends them first or the price exceeds the approved limit. The same steps apply if Owl chose manual funding.
 
 1. Owl opens **Your trades → In progress** and selects the trade with Rabbit.
-2. Owl chooses **Lock 100,000 sats**, then **Confirm and secure trade**. Arket moves Owl’s original deposit into escrow with the Bitcoin for sale.
+2. Owl checks the accepted amount. At the same price, Owl chooses **Lock 100,000 sats**, then **Confirm and secure trade**. Arket moves Owl’s original deposit into escrow with the Bitcoin for sale.
 
-If Owl [turned on automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically) when locking the deposit for this fixed-amount offer, the sale can fund even while Owl is offline. Check that funding completes in time. [Missing the deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you your deposit.
+Missing the deadline can cost Owl the deposit.
 
 **What if the buyer posted the offer?** The seller locks the deposit and the Bitcoin for sale together when accepting. With [automatic pairing](../market/create-offer.md#can-i-pair-my-deposit-while-offline), the buyer’s deposit can move into escrow while they’re offline. The buyer still needs to unlock Arket before the funding deadline so the wallet can verify both contributions and sign the payout.
 
@@ -43,7 +47,7 @@ Wait until **I’ve sent** is enabled before paying. Chat can open earlier.
 
 Rabbit keeps the wallet unlocked so it can prepare the payout and check both deposits and the Bitcoin for sale. The 24-hour payment window starts when Arket verifies the payout.
 
-**Selling?** During the review to lock your Bitcoin, choose **Send payment instructions when escrow is ready** to prepare a private message for this buyer. Arket can send it in the background while your wallet is unlocked, or when you next unlock it on this device. The payment window and chat must both be open.
+**Selling?** If you fund manually or take a buyer’s offer, choose **Send payment instructions when escrow is ready** during the review to prepare a private message for this buyer. Arket can send it in the background while your wallet is unlocked, or when you next unlock it on this device. The payment window and chat must both be open.
 
 **Remember on this device** saves the text for the same payment method and currency. You choose whether to send it each time.
 

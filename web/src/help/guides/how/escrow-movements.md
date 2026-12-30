@@ -16,6 +16,8 @@ When Owl saves the draft, the wallet signs the offer terms. Publishing the offer
 
 To fund the deposit, Owl’s wallet and the Ark provider sign a funding transaction and one intermediate transaction for each input. Each intermediate transaction is called a **checkpoint**.
 
+With [automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically), Owl’s wallet signs an approval for this deposit and a separate sale output. It can prepare that output when Owl publishes or after Owl tops up and unlocks the wallet. Spending it leaves the sale for manual funding.
+
 ### Inspect: Accept · Rabbit locks 5,000 sats
 
 The offer stays visible and open to other takers during preparation. Before funding, Rabbit signs the terms and a transaction that can return all 5,000 sats to Rabbit’s own address.
@@ -24,9 +26,11 @@ Arket checks the funded deposits and confirms one match. Rabbit approves an [aut
 
 ### Inspect: Secure · Owl locks the Bitcoin for sale
 
-Owl chooses **Confirm and secure trade**. In one transaction, the wallet combines the original 5,000-sat deposit with 100,000 sats from Owl’s wallet. Owl, the arbitrator and the Ark provider sign to move the deposit. The result is a single 105,000-sat escrow output. Rabbit’s deposit stays in its own output.
+With automatic funding, the arbitrator and Ark provider use Owl’s advance approval to move the original 5,000-sat deposit and 100,000 sats into escrow. Any change returns to Owl’s wallet.
 
-If Rabbit posted the offer, Owl would lock 105,000 sats together when accepting. Rabbit’s unlocked wallet would move Rabbit’s deposit into escrow. If someone else won that match, Owl’s signed return would cover all 105,000 sats.
+For manual funding, Owl chooses **Confirm and secure trade**. Owl, the arbitrator and the Ark provider sign to move the deposit. Either way, Owl’s side of the trade is a single 105,000-sat escrow output. Rabbit’s deposit stays in its own output.
+
+If Rabbit posted the offer, Owl would lock 105,000 sats together when accepting. With [automatic pairing](../market/create-offer.md#can-i-pair-my-deposit-while-offline), Rabbit’s deposit could move into escrow while Rabbit is offline. Rabbit would still need to unlock before the funding deadline. If someone else won that match, Owl’s signed return would cover all 105,000 sats.
 
 ### Inspect: Ready to pay · Authorize the payout
 

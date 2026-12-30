@@ -196,7 +196,7 @@ const operations={
   "trade.close-funding":"cancel_early",
 } as const satisfies Record<string,TradeActionRequest["action"]>;
 
-async function execute(op:string,args:Args,session:string,trade:Trade,actor:string,availability?:AvailabilityState){
+async function execute(op:string,args:Args,session:string,trade:Trade,actor:string,availability?:AvailabilityState,availableSats?:string){
   const action=operations[op as keyof typeof operations];
   const d=details(trade),base={...summary(trade,actor,d),description:d.contractDescription};
   if(action==="renew_offer"){
@@ -231,7 +231,7 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
     }
     return act({trade,action,retryRevision},actor,availability);
   }
-  const captured=captureTradeReview(trade,actor,session,{action,automatic:args.automatic==="true"});
+  const captured=captureTradeReview(trade,actor,session,{action,automatic:args.automatic==="true",availableSats});
   if(!tradeReviewIsCurrent(captured,trade,actor,session))throw new Error("Trade changed. Review it again.");
   const paymentInstructions=sellerNote(args,action==="lock"&&roleOf(trade,actor)==="seller");
   const {autoPairLimitSats}=captured;
@@ -245,7 +245,7 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
   },trade);
   if(review)return review;
   return act({trade,action,fundingClosure:captured.earlyReturn?.kind==="closure",
-    ...(autoPairLimitSats&&{autoPairLimitSats}),...(paymentInstructions&&{paymentInstructions})},actor,availability);
+    ...(autoPairLimitSats&&{autoPairLimitSats}),...(captured.deferSale&&{deferSale:true}),...(paymentInstructions&&{paymentInstructions})},actor,availability);
 }
 
 // Use the chat admission check alone. Never fetch or return chat content
@@ -339,5 +339,5 @@ export async function market(op:string,args:Args,state:()=>WalletState):Promise<
     }
     return result.trade?room(result.trade,actor,Date.now(),availability):{...view,renewal:"No renewal needed."};
   }
-  return execute(op,args,session,trade,actor,availability);
+  return execute(op,args,session,trade,actor,availability,state().availableSats);
 }

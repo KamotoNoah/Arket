@@ -27,7 +27,7 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
     await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
     const buyer=recovery==="lost registration";
     await prepareOfferReview(page,{role:buyer?"buyer":"seller"});
-    await expect(page.getByRole("checkbox",{name:/Automatic funding/i})).toHaveCount(0);
+    await expect(page.getByRole("checkbox",{name:/Manual (funding|pairing)/i})).toHaveCount(0);
     await confirmOffer(page);
     let room=page.locator("[data-trade-state]");
     const before=f.calls.submitArk;
@@ -122,10 +122,16 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
       releaseClaim?.();
     }
     if(recovery==="lost registration"||recovery==="lost finalization"){
+      // The progress message precedes the Ark call. The rollover heading
+      // appears only after the wallet learns that the reply was lost.
+      const lostRegistration=recovery==="lost registration";
+      await expect.poll(()=>lostRegistration?f.calls.submitArk:f.calls.finalizeArk,
+        {timeout:20000,message:`Wait for the renewal’s ${lostRegistration?"submission":"finalization"} at Ark`})
+        .toBe((lostRegistration?attempts:finalized)+1);
       await expect(page.getByRole("heading",{name:"Renewing offer…"})).toBeVisible();
       expect(details(await f.trade(id)).rollover?.operation).toBeTruthy();
       expect(f.calls.submitArk).toBe(attempts+1);
-      expect(f.calls.finalizeArk).toBe(finalized+(recovery==="lost registration"?0:1));
+      expect(f.calls.finalizeArk).toBe(finalized+(lostRegistration?0:1));
       await f.monitorEscrow();
     }
     await expect.poll(async()=>{

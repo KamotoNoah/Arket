@@ -137,7 +137,7 @@ The maker's transfer of the full publication bond into trade escrow after a matc
 The buyer’s advance approval to move only their offer deposit into escrow when a seller accepts, even with the wallet closed. The buyer still needs to unlock before the funding deadline for payment to open.
 
 **Automatic funding**:
-A seller’s advance approval for Arket and the Ark operator to fund a matched sale up to a limit, even while the seller is offline. The seller can still spend those sats before a match and fund the sale manually.
+A seller’s advance approval for Arket and the Ark operator to fund one fixed-amount sale up to a limit. Only the deposit locks at publication. Once the wallet prepares the sale funds, the seller can go offline. Spending those funds leaves the seller to fund manually.
 
 **Sale reserve**:
 An output set aside by an older sell offer to fund the principal.

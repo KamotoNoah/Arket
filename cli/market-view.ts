@@ -8,7 +8,7 @@ import type {AvailabilityState} from "../web/src/trade/offer-actions";
 import {tradeGuidance} from "../web/src/trade/trade-guidance";
 import {paymentConflict} from "../web/src/trade/lifecycle";
 import {allowed,type OfferTimingPolicy} from "../web/src/trade/offer-limits";
-import {allocateContributions,automaticPairingLimit} from "../web/src/trade/terms";
+import {allocateContributions,automaticPairingLimit,spendableSaleSats} from "../web/src/trade/terms";
 import {fundingReviewState,tradeSigningDiagram,type TradeReview} from "../web/src/trade/signing";
 
 export function policyView(policy:OfferTimingPolicy,currency?:string){
@@ -71,6 +71,8 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
   if(offer.change){
     actions.push("offer."+offer.change);
     if(availability?.unknown)next=`Run offer ${offer.change} to check the saved result.`;
+    else if(offer.change==="pause"&&t.maker_role==="seller"&&d.offlinePairing)
+      next="If you published with just the deposit, keep this wallet unlocked after topping up. If the sale is unfunded at match, run trade lock before the deadline.";
   }
   if(offer.renew&&!offer.renew.disabled)actions.push("offer.renew");
   if(offer.withdraw&&!offer.withdraw.disabled)actions.push("offer.withdraw");
@@ -204,7 +206,9 @@ export function signing(review:TradeReview){
       authorization:"Arket and the Ark provider can move only your deposit into escrow on match, even offline.",
       next:"Run trade sync before the funding deadline to verify escrow and approve the payout. Missing the deadline costs a deposit penalty."}:
     autoPairLimitSats&&{autoPairLimitSats,
+      ...(review.deferSale&&{prepareAfterTopUp:true,requiredSats:String(review.automaticRequired),
+        next:`After locking the deposit, you need ${spendableSaleSats(autoPairLimitSats)} sats available. Keep this wallet unlocked after topping up so it can prepare the sale once while listed.`}),
       authorization:"Lock the deposit and let Arket and the Ark provider fund this sale on match, even offline, up to the limit. Release stays manual.",
-      fallback:"If the amount exceeds the limit or you spend these funds, use trade lock before the funding deadline. The usual deadline penalty also applies during outages."}),
+      fallback:"If the funds are not ready, the amount exceeds the limit or you spend these funds, use trade lock before the funding deadline. The usual deadline penalty also applies during outages."}),
   };
 }

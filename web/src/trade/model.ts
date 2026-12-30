@@ -312,9 +312,10 @@ export function pairingEvidence(trade:Trade,d=details(trade)){
     if(!d.taker||p.limitSats!==limitSats||p.operation!==undefined||
       p.securePrincipal!==undefined||p.payout!==undefined||!/^[0-9a-f]{128}$/.test(p.permit)||
       (trade.maker_role==="buyer"?p.permit!==d.buyerPermit:BigInt(trade.principal_sats)>BigInt(limitSats))||
+      p.saleTxid!==undefined&&(trade.maker_role!=="seller"||typeof p.saleTxid!=="string"||!/^[0-9a-f]{64}$/.test(p.saleTxid)||p.saleTxid===publication.txid)||
       !/^[0-9a-f]{64}$/.test(operation))
       throw new TradeValidationError("This match differs from the approved offer.");
-    return {kind:"offline" as const,publication,operation,permit:p.permit as string};
+    return {kind:"offline" as const,publication,operation,permit:p.permit as string,saleTxid:p.saleTxid as string|undefined};
   }
   if(trade.maker_role==="seller"){
     if(p.payout!==undefined||p.securePrincipal!==trade.principal_sats||!/^[0-9a-f]{64}$/.test(p.operation))
@@ -349,7 +350,7 @@ function verifyPairingConsent(trade:Trade,d:TradeDetails,options?:TradeVerificat
     throw new Error("Financial paired deposit changed its original generation or publication output.");
   const wallet=options?.wallet;
   if(evidence.kind==="offline"&&wallet){
-    const paired=pairedDeposit(wallet,trade,d,publication,evidence.permit);
+    const paired=pairedDeposit(wallet,trade,d,publication,evidence.permit,evidence.saleTxid);
     if(paired.txid!==evidence.operation)throw new TradeValidationError("The escrow differs from the approved offer.");
     if(trade.maker_role==="buyer"){
       const penalty=JSON.parse(d.takerConsent!.command.payload).pairedPenalty;
@@ -1480,7 +1481,7 @@ export function takeReturnTemplate(wallet:Pick<Wallet,"serverUnrollScript">,cand
 
 // Predict the same output at take and verify it again against the receipt.
 // The buyer approval has no principal input or change.
-export function pairedDeposit(wallet:Pick<Wallet,"serverUnrollScript">,trade:Trade,d:TradeDetails,original:LockedOutput,permit:string):LockedOutput{
+export function pairedDeposit(wallet:Pick<Wallet,"serverUnrollScript">,trade:Trade,d:TradeDetails,original:LockedOutput,permit:string,saleTxid?:string):LockedOutput{
   const bound=binding(trade,"maker_bond",{...d,locks:[original],makerBondPaired:undefined});
   const bond=escrowContract(bound);
   if(!bound.pairing||original.role!=="maker_bond"||original.vout!==0||original.script!==hex(bond.pkScript)||
@@ -1489,7 +1490,7 @@ export function pairedDeposit(wallet:Pick<Wallet,"serverUnrollScript">,trade:Tra
   const sale=pairingTree(bound.pairing,bound.keys,d.delay,bound.penaltyAt!);
   const escrow=escrowContract(binding(trade,"maker_bond",{...d,locks:[],makerBondPaired:true}));
   const txid=offlineOperation(wallet,bound.pairing,sale,bond,escrow,original.txid,d.taker.key,
-    trade.maker_role==="buyer"?"0":trade.principal_sats,permit);
+    trade.maker_role==="buyer"?"0":trade.principal_sats,permit,saleTxid);
   return {role:"maker_bond",txid,vout:0,value:lockValue(trade,{makerBondPaired:true},"maker_bond"),script:hex(escrow.pkScript)};
 }
 

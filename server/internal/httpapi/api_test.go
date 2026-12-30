@@ -308,6 +308,57 @@ func participantEvent(t *testing.T, db *store.Store, tradeID, actor string) {
 	}
 }
 
+func TestPrivateSaleApprovalRead(t *testing.T) {
+	db, server := setup(t)
+	maker, peer := newBrowser(t, server), newBrowser(t, server)
+	ctx := t.Context()
+	id, bond := "00000000-0000-4000-8000-000000000001", strings.Repeat("1", 64)
+	now := time.Now().Unix()
+	var trade wire.Trade
+	market.PutDetails(&trade, market.TradeDetails{
+		PublicUntil: now + 600, LatestMatchAt: now + 900,
+		OfflinePairing: &market.OfflinePairing{LimitSats: "165000"},
+		Locks:          []market.Lock{{Role: "maker_bond", Txid: bond}},
+	})
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE arket_v1.trades SET maker=$2,details=$3 WHERE id=$1`, id, maker.actor, trade.Details)
+	request := map[string]string{"id": id, "sale_bond": bond}
+	check := func(point string, want bool) {
+		t.Helper()
+		var result wire.SaleApprovalStatus
+		raw := maker.call(t, "trade", map[string]string{"id": id, "sale_bond": point}, 200, &result)
+		if result.Trade.Id != id || result.Pending != want || !bytes.Contains(raw, []byte(`"pending":`)) || bytes.Contains(raw, []byte("private proof")) {
+			t.Fatal("wrong approval status or disclosed private grant")
+		}
+	}
+	check(bond, false)
+	exec(`INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ('escrow-reservation',$1,$2,202,'{}')`, "offline-pairing:"+bond, id)
+	check(bond, true)
+	check(strings.Repeat("2", 64), false)
+	peer.call(t, "trade", request, 404, nil)
+	maker.call(t, "listing", request, 400, nil)
+	maker.call(t, "trade", map[string]any{"id": id, "sale_bond": bond, "summary": true}, 400, nil)
+	maker.call(t, "trade", map[string]string{"id": id, "sale_bond": "invalid"}, 400, nil)
+	var ordinary wire.Trade
+	raw := maker.call(t, "trade", map[string]string{"id": id}, 200, &ordinary)
+	if ordinary.Id != id || bytes.Contains(raw, []byte(`"pending":`)) {
+		t.Fatal("ordinary participant trade read changed")
+	}
+	exec(`UPDATE arket_v1.trades SET state='paused' WHERE id=$1`, id)
+	check(bond, true)
+	exec(`UPDATE arket_v1.commands SET status=200,result='private proof' WHERE command_id=$1`, "offline-pairing:"+bond)
+	check(bond, false)
+	participantEvent(t, db, id, peer.actor)
+	peer.call(t, "trade", map[string]string{"id": id}, 200, nil)
+	peer.call(t, "trade", request, 404, nil)
+	check(bond, false)
+}
+
 func TestParticipantEventsAndDurableReplay(t *testing.T) {
 	api, maker, stranger, listed, _, _ := listedOffer(t, "seller")
 	var snapshot wire.Snapshot

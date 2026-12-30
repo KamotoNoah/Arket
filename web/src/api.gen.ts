@@ -477,8 +477,8 @@ export interface components {
             trade_id: string;
             expected_revision: components["schemas"]["Decimal"];
             /** @enum {string} */
-            action: "draft" | "discard" | "publish" | "pause" | "resume" | "match" | "pair_bond" | "funding" | "payout" | "replace_payout" | "paid" | "release" | "withdraw" | "cancel_early" | "return_cancelled" | "cancel" | "decline" | "retract" | "refund" | "prepared" | "complete" | "chat" | "dispute" | "renew_escrow" | "evidence" | "accept_ruling" | "bitcoin" | "handoff_bitcoin" | "review" | "ruling" | "standing" | "admin";
-            /** @description Exact signed JSON bytes. The funding and publish actions may include offlinePairing. Only the original funding reservation carries offlineGrant. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments. */
+            action: "draft" | "discard" | "publish" | "pause" | "resume" | "match" | "pair_bond" | "funding" | "activate_sale" | "payout" | "replace_payout" | "paid" | "release" | "withdraw" | "cancel_early" | "return_cancelled" | "cancel" | "decline" | "retract" | "refund" | "prepared" | "complete" | "chat" | "dispute" | "renew_escrow" | "evidence" | "accept_ruling" | "bitcoin" | "handoff_bitcoin" | "review" | "ruling" | "standing" | "admin";
+            /** @description Exact signed JSON bytes. The funding and publish actions may include offlinePairing. The private offlineGrant travels with funding or, for a seller preparing the sale later, with activate_sale. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments. */
             payload: string;
             network: components["schemas"]["DeploymentNetwork"];
             coordinator: string;
@@ -494,7 +494,7 @@ export interface components {
             limitSats: components["schemas"]["Decimal"];
             operation?: string;
         };
-        /** @description Private part of the funding reservation. Never included in public offers. */
+        /** @description Private authorization for a single deposit. Never included in public offers. */
         OfflineGrant: {
             consent: components["schemas"]["SignedTradeCommand"];
             /** @description Signed lookup proof for the exact publication inputs. */
@@ -504,6 +504,11 @@ export interface components {
              * @description Base64 unsigned publication transaction.
              */
             publication: string;
+            /**
+             * Format: byte
+             * @description Unsigned sale transaction for a later activation only.
+             */
+            salePublication?: string;
         };
         /** @description Optional signed fields in match. The taker return and paired buyer penalty are separate spends. */
         TakeReturnPermissions: {
@@ -584,12 +589,19 @@ export interface components {
         };
         TradeDetailRequest: {
             id: string;
+            /** @description Maker-only trade read for a seller deposit transaction ID. Returns SaleApprovalStatus. Send only id and sale_bond. */
+            sale_bond?: string;
             summary?: boolean;
             /** @description Continue the maker's authorized swept-bond return */
             withdrawal_progress?: boolean;
             /** @description Continue the participant's authorized escrow renewal */
             renewal_progress?: boolean;
             match_receipts?: string[];
+        };
+        SaleApprovalStatus: {
+            trade: components["schemas"]["Trade"];
+            /** @description True only while this exact deposit is waiting for its first sale approval. */
+            pending: boolean;
         };
         Snapshot: {
             trades: components["schemas"]["Trade"][];

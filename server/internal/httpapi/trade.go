@@ -181,7 +181,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	}
 
 	p, payloadErr := market.DecodeTradePayload(c.Payload)
-	if payloadErr != nil || p.PairedPenalty != nil && c.Action != "match" || p.OfflineGrant != nil && c.Action != "funding" || p.OfflinePairing != nil && c.Action != "funding" && c.Action != "publish" {
+	if payloadErr != nil || p.PairedPenalty != nil && c.Action != "match" || p.OfflineGrant != nil && c.Action != "funding" && c.Action != "activate_sale" || p.OfflinePairing != nil && c.Action != "funding" && c.Action != "publish" {
 		failure = &applicationError{400, "trade_payload", "Invalid exact trade payload."}
 		return
 	}
@@ -196,6 +196,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	}
 	var t wire.Trade
 	var d market.TradeDetails
+	var saleSource market.SaleSource
 	if c.Action == "draft" {
 		var refusal wire.Failure
 		t, d, refusal = market.ProposeDraft(c, p, operator, a.TradeAuthority.PublicKey, fee, a.Fixture)
@@ -203,7 +204,11 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			return applicationResult{}, &applicationError{400, refusal.Code, refusal.Message}
 		}
 	} else {
-		t, e = a.Store.PublicTrade(ctx, c.TradeId)
+		if c.Action == "match" {
+			t, saleSource, e = a.Store.MatchOffer(ctx, c.TradeId)
+		} else {
+			t, e = a.Store.PublicTrade(ctx, c.TradeId)
+		}
 		if e != nil {
 			failure = &applicationError{404, "trade_missing", "Financial trade was not found."}
 			return
@@ -217,7 +222,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		// A stale signed ruling is definitively unaccepted; report revision
 		// conflict before comparing the now-changed evidence set.
-		if (admission.arbiter || c.Action == "pause" || c.Action == "resume" || c.Action == "match" || c.Action == "cancel_early" || c.Action == "return_cancelled" || c.Action == "renew_escrow" && p.Refresh != nil && p.Refresh.FeeSats == 0) && c.ExpectedRevision != t.Revision {
+		if (admission.arbiter || c.Action == "pause" || c.Action == "resume" || c.Action == "activate_sale" || c.Action == "match" || c.Action == "cancel_early" || c.Action == "return_cancelled" || c.Action == "renew_escrow" && p.Refresh != nil && p.Refresh.FeeSats == 0) && c.ExpectedRevision != t.Revision {
 			failure = &applicationError{409, "revision_changed", "Trade changed. Check the current state before approving another action."}
 			return
 		}
@@ -371,6 +376,11 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			return
 		}
 		t.State = next
+	case "activate_sale":
+		if d.Operator != operator || a.TradeAuthority.ValidateSaleActivation(t, d, c, time.Now().Unix()) != nil {
+			reject("automatic sale approval differs from this offer or its deposit.")
+			return
+		}
 	case "match":
 		candidate, terms, take, err := a.TradeAuthority.ValidateTakeReturn(t, signed)
 		if err != nil {
@@ -418,11 +428,11 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		outputs := append(slices.Clone(maker), taker...)
 		var sale []ark.FundingOutput
-		if t.MakerRole == "seller" && d.OfflinePairing != nil && a.Offchain != nil {
+		if t.MakerRole == "seller" && d.OfflinePairing != nil && !saleSource.Pending && a.Offchain != nil {
 			principal, priceErr := market.Decimal(candidate.PrincipalSats)
-			coin, coinErr := a.TradeAuthority.ApprovedSaleCoin(t, d)
+			coin, coinErr := a.TradeAuthority.ApprovedSaleCoin(t, d, saleSource.Txid)
 			if priceErr == nil && coinErr == nil && principal <= coin.Value-330 && terms.Taker.Key != d.Maker.PayoutKey {
-				sale = []ark.FundingOutput{{Outpoint: types.Outpoint{Txid: coin.Txid, VOut: 1}, Script: coin.Script, Amount: uint64(coin.Value)}}
+				sale = []ark.FundingOutput{{Outpoint: types.Outpoint{Txid: coin.Txid, VOut: coin.Vout}, Script: coin.Script, Amount: uint64(coin.Value)}}
 				outputs = append(outputs, sale...)
 			}
 		}
@@ -459,16 +469,17 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		// Reuse the take observation. Spending the sale coin is always
 		// allowed before match and merely leaves this sale for the seller.
+		var saleExpiry time.Time
 		eligible := t.MakerRole == "buyer" && d.OfflinePairing != nil && a.Offchain != nil && terms.Taker.Key != d.Maker.PayoutKey
 		if len(sale) > 0 {
 			if coins, err := ark.ExactFundingGroup(observed, sale); err == nil {
-				_, err = fundingExpiry(coins, requiredUntil, false)
+				saleExpiry, err = fundingExpiry(coins, requiredUntil, false)
 				eligible = err == nil
 			}
 		}
 		fundedTake = market.FundedTake{
-			OfflineEligible: eligible,
-			Review:          review, Consent: signed, Authority: a.TradeAuthority,
+			OfflineEligible: eligible, SaleSource: saleSource, SaleExpiry: saleExpiry,
+			Review: review, Consent: signed, Authority: a.TradeAuthority,
 			ObservedAt: takeObservedAt, MakerExpiry: makerExpiry, TakerExpiry: takeObservedUntil,
 			FixtureOnlyClockOffset: a.FixtureOnlyClockOffset,
 		}
@@ -1108,6 +1119,11 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		out, e = a.Store.ApplyReviewedRuling(ctx, c, t, observedExpiry, admission.reviewed)
 	case c.Action == "match":
 		out, e = a.Store.ApplyFundedTake(ctx, fundedTake, window)
+		if e == store.ErrSaleActivated && saleSource.Pending {
+			// The private approval can advance only once for this bond.
+			// Repeat the observation outside the rolled-back transaction.
+			return a.applyAuthenticatedTrade(ctx, signedWithRecovery(signed, privateRecovery), admission)
+		}
 	default:
 		out, e = a.Store.ApplyTrade(ctx, c, t, chat, observedExpiry, window, commit)
 	}

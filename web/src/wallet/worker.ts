@@ -219,6 +219,7 @@ function deferTradeSync(trade:Trade):never{
 function wakeTradeSync(){
   tradeQueue?.wake();
   trading?.wakeTakeRecovery();
+  trading?.sales.wake();
 }
 // Match the SDK maintenance threshold. isVtxoExpiringSoon takes milliseconds.
 const RENEWAL_WINDOW_MS=3*24*60*60*1000;
@@ -388,14 +389,21 @@ function trades(){
       exitCollector?.update(observation?.coins??[],targets,trade.id);
     },
     beforeFunding:admission.requireFunding,
-    async enqueueTakeRecovery(work){
+    async enqueueTradeWork(work){
       const canRun=()=>current()&&!state.marketRecoveryRequired&&!admission.busy()&&!active.preparing;
       if(!canRun())return false;
       let admitted=false;
       await admission.enqueue(async()=>{
         if(!canRun())return;
         admitted=true;
-        await work();
+        try{await work();}
+        catch(error){
+          if(current()&&error instanceof FinancialPending){
+            const pending=await active.ordinaryPending().catch(()=>true);
+            if(current()&&pending){state={...state,ordinaryCheckNeeded:true};self.postMessage({state});}
+          }
+          throw error;
+        }
       });
       return admitted;
     },
@@ -410,6 +418,8 @@ function trades(){
     refresh:async()=>{if(!current())return;await observation?.refresh().catch(()=>{});if(current()){publishFinancialRecovery();trading?.reconcile();}},
   });
   trading={...session,account:accountStanding,retryReputation,refreshReputation:()=>publishStanding().catch(()=>{})};
+  for(const operation of journal.operations.values())session.sales.observe(operation);
+  if(state.connected)session.sales.wake(state.availableSats);
   // A fresh restore may have the exact closure, but not its local receipt.
   // Let it rejoin the existing background retry without delaying startup.
   void retryReputation().catch(()=>{});
@@ -687,6 +697,8 @@ async function auditArchive(owner: WalletKeys, locations: RecoveryLocations, req
       publishFinancialRecovery();
       void observation?.refresh().catch(()=>{});
     }
+    if(recovery===locations&&keys===owner&&connection&&locations.outbox&&!state.marketRecoveryRequired)
+      trades().sales.wake(state.availableSats);
   }
 }
 
@@ -798,6 +810,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
           reservedSats:snapshot.reservedSats,recoverableSats:snapshot.recoverableSats,
           pendingRecoverySats:snapshot.pendingRecoverySats,renewalSats:snapshot.renewalSats});
         startWalletMaintenance();
+        trading?.sales.wake(snapshot.availableSats);
         self.postMessage({state});
         if(state.renewal?.reason==="outcome")void active.maintenancePending().then(pending=>{
           if(current()&&!pending&&state.renewal?.reason==="outcome"){
@@ -810,7 +823,8 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
         recovery?.journal.invalidateFinalize();state={...state,connected:false};self.postMessage({state});
       },owned=>{
         if(observation!==observed)return;
-        if(!owned){activityChanged();self.postMessage({state});}
+        if(owned)trading?.sales.coinsChanged();
+        else{activityChanged();self.postMessage({state});}
         receiving?.receivingHint();
         const payment=state.payment;
         if(owned&&payment&&!payment.observed)
@@ -900,7 +914,10 @@ function publishFinancialRecovery() {
       }
     }
     if(operation.backupPending)summary.backupPending++;
-    if(operation.stages.has("observed"))summary.observed++;
+    if(operation.stages.has("observed")){
+      summary.observed++;
+      trading?.sales.observe(operation);
+    }
     summary.exitTargets+=operation.exitTargets.length;
   }
   state={...state,financialRecovery:summary};

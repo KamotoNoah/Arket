@@ -185,14 +185,14 @@ saves the exact operation before dispatch. The Go service
 checks scoped execution authority and retains the encrypted recovery record.
 It forwards the authorized SDK submit/finalize requests to the Ark provider.
 
-**Optional automatic funding.** A seller can check **Automatic funding** on
-the deposit review of a fixed-amount sale. It starts off for each offer.
-For a 100,000-sat quote and 5,000-sat deposit, only 5,000 sats lock at
-publication. The seller can spend the rest while the offer is public.
-The approval applies to the two exact publication outputs and allows up
-to 110,000 sats, within the market maximum. The second output includes
-330 extra sats to ensure spendable change. The seller can spend that
-output first, which leaves the sale for manual funding. See the
+**Automatic funding.** The app selects it by default for a new fixed-amount
+sale. The seller can choose **Advanced → Manual funding**.
+
+For a 100,000-sat quote with a 110,000-sat limit, only the 5,000-sat deposit
+locks at publication. The second output holds the limit plus 330 sats for
+spendable change. The unlocked wallet can create it at publication or in a
+later transfer to itself after a top-up. The permit applies to these two
+outputs alone. See the
 [offline funding policy](api/signing.md#automatic-maker-pairing).
 
 The browser and coordinator check the exact Ark funding output. The coordinator
@@ -253,8 +253,9 @@ that spend because the paired escrow has no publication timelock.
 
 For an eligible automatic sale, the coordinator uses the maker's signed
 permission to pair the deposit and exact principal at match. The Ark operator
-checks the program on both inputs. The seller can stay offline. If the price
-exceeds the cap or the approved output has been spent, the seller must fund
+checks the program on both inputs. Once the funds are ready, the seller
+can stay offline. If the buyer accepts earlier, the price exceeds the cap
+or the approved output has been spent, the seller must fund
 manually before the same deadline. Arket cannot substitute other wallet funds.
 
 The coordinator retains the signed transaction, checkpoints and pending
@@ -477,7 +478,8 @@ a matching total does not make different destination scripts interchangeable.
 
 | Spend | Exact input → authorized outputs | Signers and where to check |
 | --- | --- | --- |
-| Pair maker bond | The buyer-maker moves the full deposit. The seller-maker combines the deposit and wallet funds into one output for deposit plus principal. Any change goes to the maker’s signed address. | Maker + A + P on the deposit. Wallet owner + P on added inputs. [Signing](web/src/wallet/trade.ts) · [Verification](web/src/trade/model.ts) · [Coordinator](server/internal/market/mixed_pairing.go) |
+| Pair maker bond with the maker’s wallet | The buyer-maker moves the full deposit. The seller-maker combines the deposit and wallet funds into one output for deposit plus principal. Any change goes to the maker’s signed address. | Maker + A + P on the deposit. Wallet owner + P on added inputs. [Signing](web/src/wallet/trade.ts) · [Verification](web/src/trade/model.ts) · [Coordinator](server/internal/market/mixed_pairing.go) |
+| Pair maker bond with advance approval | The buyer’s deposit moves unchanged. For a fixed sale, the deposit and approved sale output fund the deposit plus principal, with change to the seller’s signed address. | A + P using the maker’s permit. [Program](contracts/OfflinePairing.ark) · [Approval](api/signing.md#automatic-maker-pairing) |
 | Normal release | Both paired locks → buyer's script: principal + buyer bond − buyer fee; seller's script: seller bond − seller fee; coordinator's fee script: both fees. | B + S + P. Buyer signs first; seller signs the saved transaction after confirming fiat receipt. [Output and signature checks](server/internal/market/funded.go); [same-total wrong-recipient test](server/internal/market/funded_test.go); [wallet signing and recovery](web/src/wallet/trade.ts). |
 | Release after verified renewal | Both replacement locks → the same amounts and recipients as normal release, including both fees. A verified provider key change also updates the receiving scripts. | S + A + P. The buyer's signed payment report and the seller's exact proposal must agree. [Coordinator checks](server/internal/market/renewed_release.go) · [Wallet signing and recovery tests](web/src/wallet/renewed-release.test.ts) |
 | Dispute payout | Both paired locks → buyer, seller and arbiter scripts with the exact sats derived from the signed allocation matrix; omit zero awards. | Selected trader + A + P. The other trader cannot replace the selected executor, even if both were eligible. [Ruling verification](server/internal/market/dispute.go); [competing approvals](server/internal/httpapi/trade_test.go); [wallet branch tests](web/src/wallet/dispute.test.ts). |

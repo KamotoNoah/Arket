@@ -36,7 +36,7 @@ test("the locked buyer hears about the maker's escrow before opening the payment
     await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
     await prepareOfferReview(maker,{role:"seller"});
     await confirmOffer(maker);
-    await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+    await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:true});
     const room=maker.locator("[data-trade-state]");
     await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});
     const id=(await room.getAttribute("data-trade-id"))!;

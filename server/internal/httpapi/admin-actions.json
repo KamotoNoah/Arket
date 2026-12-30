@@ -41,6 +41,7 @@
     "maker_penalty": "Maker penalty updated"
   },
   "requests": {
+    "activate_sale": "Sale funding approval",
     "standing": "Reputation update",
     "admin": "Dashboard query"
   },

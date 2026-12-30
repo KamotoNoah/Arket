@@ -205,6 +205,19 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 			if failure = decodeService(payload, &p); failure != nil {
 				break
 			}
+			if p.SaleBond != nil {
+				if in.Operation != "trade" || p.Summary != nil || p.MatchReceipts != nil || p.RenewalProgress != nil || p.WithdrawalProgress != nil ||
+					p.StandingActor != "" || p.Standing != nil || p.After != "" || p.All {
+					failure = &applicationError{400, "invalid_input", "Request sale approval status separately."}
+					break
+				}
+				v, e := a.saleApprovalCall(ctx, session, p.Id, *p.SaleBond)
+				failure = e
+				if e == nil {
+					respond(v)
+				}
+				break
+			}
 			switch in.Operation {
 			case "listing":
 				v, e := a.listingCall(ctx, p.Id)

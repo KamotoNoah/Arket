@@ -143,6 +143,12 @@ export async function openPayment(page:Page,rail:"ark"|"bitcoin"|"lightning"){
 
 }
 
+export async function selectManualPairing(page:Page){
+  await openDisclosure(page,"Advanced");
+  const manual=page.getByRole("dialog").getByRole("checkbox",{name:/^Manual (pairing|funding)$/});
+  if(!await manual.isChecked())await manual.check();
+}
+
 // Financial confirmation stays in the normal UI. Reopen only an explicitly
 // invalidated, still-disabled review; never retry a dispatched financial action.
 export async function confirmTradeAction(page:Page,name:string|RegExp,{manualPairing=false}={}){
@@ -154,10 +160,7 @@ export async function confirmTradeAction(page:Page,name:string|RegExp,{manualPai
     await action.click();
     const dialog=page.getByRole("dialog");
     await expect(dialog).toBeVisible();
-    if(manualPairing){
-      await openDisclosure(page,"Advanced");
-      await dialog.getByRole("checkbox",{name:"Manual pairing",exact:true}).check();
-    }
+    if(manualPairing)await selectManualPairing(page);
     const confirm=dialog.getByRole("button",{name:/^(Lock [\d,]+ sats to escrow|Ask to cancel|Confirm payment and release|Close offer|Agree and return funds|Open dispute|Confirm and secure trade)$/});
     try{await confirm.click();await expect(dialog).not.toBeVisible();return;}
     catch(error){

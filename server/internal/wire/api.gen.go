@@ -120,6 +120,7 @@ const (
 // Defines values for TradeCommandAction.
 const (
 	TradeCommandActionAcceptRuling    TradeCommandAction = "accept_ruling"
+	TradeCommandActionActivateSale    TradeCommandAction = "activate_sale"
 	TradeCommandActionAdmin           TradeCommandAction = "admin"
 	TradeCommandActionBitcoin         TradeCommandAction = "bitcoin"
 	TradeCommandActionCancel          TradeCommandAction = "cancel"
@@ -446,7 +447,7 @@ type OfferLimits struct {
 	MinPremiumBps  int64    `json:"minPremiumBps"`
 }
 
-// OfflineGrant Private part of the funding reservation. Never included in public offers.
+// OfflineGrant Private authorization for a single deposit. Never included in public offers.
 type OfflineGrant struct {
 	Consent SignedTradeCommand `json:"consent"`
 
@@ -455,6 +456,9 @@ type OfflineGrant struct {
 
 	// Publication Base64 unsigned publication transaction.
 	Publication []byte `json:"publication"`
+
+	// SalePublication Unsigned sale transaction for a later activation only.
+	SalePublication []byte `json:"salePublication,omitempty"`
 }
 
 // OfflinePairing Optional offline maker approval. A buyer authorizes only the unchanged deposit (limitSats "0"). A fixed sale has a positive spendable limit. The coordinator adds operation only when the grant is exercised.
@@ -499,6 +503,13 @@ type SWIFTProfile struct {
 	Currency string `json:"currency"`
 	Hours    int    `json:"hours"`
 	Route    string `json:"route"`
+}
+
+// SaleApprovalStatus defines model for SaleApprovalStatus.
+type SaleApprovalStatus struct {
+	// Pending True only while this exact deposit is waiting for its first sale approval.
+	Pending bool  `json:"pending"`
+	Trade   Trade `json:"trade"`
 }
 
 // ServiceConnection defines model for ServiceConnection.
@@ -756,7 +767,7 @@ type TradeCommand struct {
 	ExpectedRevision Decimal            `json:"expected_revision"`
 	Network          DeploymentNetwork  `json:"network"`
 
-	// Payload Exact signed JSON bytes. The funding and publish actions may include offlinePairing. Only the original funding reservation carries offlineGrant. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments.
+	// Payload Exact signed JSON bytes. The funding and publish actions may include offlinePairing. The private offlineGrant travels with funding or, for a seller preparing the sale later, with activate_sale. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments.
 	Payload string `json:"payload"`
 	TradeId string `json:"trade_id"`
 }
@@ -771,7 +782,10 @@ type TradeDetailRequest struct {
 
 	// RenewalProgress Continue the participant's authorized escrow renewal
 	RenewalProgress *bool `json:"renewal_progress,omitempty"`
-	Summary         *bool `json:"summary,omitempty"`
+
+	// SaleBond Maker-only trade read for a seller deposit transaction ID. Returns SaleApprovalStatus. Send only id and sale_bond.
+	SaleBond *string `json:"sale_bond,omitempty"`
+	Summary  *bool   `json:"summary,omitempty"`
 
 	// WithdrawalProgress Continue the maker's authorized swept-bond return
 	WithdrawalProgress *bool `json:"withdrawal_progress,omitempty"`

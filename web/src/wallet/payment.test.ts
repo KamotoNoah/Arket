@@ -260,6 +260,7 @@ test("an approved offline sale survives restore, can exit and spends with its HD
   const journal=new FinancialJournal(seller.accountID,seller.recovery);
   await journal.prepareFunding(request,funding);
   assert.equal(savedMakerDeposit(journal,member,{autoPairLimitSats:terms.limitSats})?.id,arkTx.id);
+  assert.throws(()=>savedMakerDeposit(journal,member,{autoPairLimitSats:terms.limitSats,deferSale:true}),/different sale inputs/);
   assert.throws(()=>savedMakerDeposit(journal,member,{}),/resume this deposit with automatic funding/i);
   assert.equal(journal.operations.get(arkTx.id)!.saleUntil,undefined,"the sale output remains spendable");
   assert.throws(()=>validateFunding(request,{...funding,offlinePairing:undefined}),/Missing automatic sale/);

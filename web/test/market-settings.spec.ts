@@ -73,7 +73,7 @@ test(`configured offer limits, timing and fees survive acceptance and ${outcome}
     await expect(offer.locator(".offer-review-pricing")).toContainText("2,400 sats");
     await expect(offer).toContainText("1.5% of the trade amount");
     await confirmOffer(maker);
-    await confirmTradeAction(maker,"Lock 2,400 sats and publish offer");
+    await confirmTradeAction(maker,"Lock 2,400 sats and publish offer",{manualPairing:true});
     const room=maker.locator("[data-trade-state]");
     await expect(room).toHaveAttribute("data-trade-state","listed");
     const id=(await room.getAttribute("data-trade-id"))!;

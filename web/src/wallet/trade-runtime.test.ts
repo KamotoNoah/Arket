@@ -1,5 +1,5 @@
 import {serviceUnit} from "../../test/service-unit";
-import {digest,savedServiceAttempt,type SavedServiceAttempt,type ServiceAccess,type ServiceResponse} from "../service";
+import {ServiceError,digest,savedServiceAttempt,type SavedServiceAttempt,type ServiceAccess,type ServiceResponse} from "../service";
 import {test} from "node:test";
 let serviceReply: typeof fetch = async()=>{throw new Error("Unexpected service call.");};
 const fixtureChannel=serviceUnit((operation,options)=>serviceReply(operation,options));
@@ -101,6 +101,25 @@ test("offer review and lock validation reach the wallet without exposing coordin
     visibleValidation("Read and accept the maker’s instructions before locking funds."));
   walletNetwork.signer="02"+"00".repeat(32);
   await assert.rejects(session.action(match),visibleValidation("Ark changed its signing key. Choose a new offer."));
+});
+
+test("only a confirmed revision refusal allows a sale approval on a newer listing revision",async t=>{
+  const f=await withdrawalCryptoFixture(),{maker,trade}=f;
+  t.after(()=>f.close());
+  for(const [status,code] of [[409,"revision_changed"],[409,"sale_already_approved"],[503,"unavailable"]] as const){
+    const slot=crypto.randomUUID();
+    const channel=serviceUnit(async()=>Response.json({code},{status}));
+    const owner=tradeCommands(maker,"01".repeat(32),{access:async()=>channel});
+    const save=(revision:string)=>owner.saveCommand({...trade,revision},"activate_sale",{},"{}",slot);
+    const saved=await save("7");
+    await assert.rejects(owner.sendReceipt(saved,true),error=>error instanceof ServiceError&&error.code===code);
+    assert.deepEqual((await save("7")).signed,saved.signed);
+    const next=await save("8");
+    if(code==="revision_changed"){
+      assert.notEqual(next.signed.command.command_id,saved.signed.command.command_id);
+      assert.equal(next.signed.command.expected_revision,"8");
+    }else assert.deepEqual(next.signed,saved.signed);
+  }
 });
 
 test("draft expiry retires only a definitively refused funding reservation, never a publication",async()=>{
@@ -334,7 +353,7 @@ test("background and foreground resume the original Take through financial admis
    if(operation==="01".repeat(32))throw new Error("Unreadable submit phase.");
    finished();
   }},
-  async enqueueTakeRecovery(work:()=>Promise<void>){
+  async enqueueTradeWork(work:()=>Promise<void>){
    const run=admission.enqueue(work);
    admitted();
    await run;

@@ -111,7 +111,7 @@ test("editing a sale quote never grants funding permission in the draft",async({
   await create.click();
   await prepareOfferReview(page,{role:"seller",minimum:"100.00"});
   const dialog=page.getByRole("dialog",{name:"Create an offer"});
-  const permission=dialog.getByRole("checkbox",{name:/Automatic funding/i});
+  const permission=dialog.getByRole("checkbox",{name:"Manual funding"});
   await expect(permission).toHaveCount(0);
   const edit=dialog.getByRole("button",{name:"Edit payment and amount"});
   const review=dialog.getByRole("button",{name:"Review changes"});

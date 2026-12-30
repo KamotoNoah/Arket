@@ -39,6 +39,18 @@ func TestFundedTakeCommit(t *testing.T) {
 		MakerExpiry: coverage, TakerExpiry: coverage.Add(time.Hour),
 		Consent: wire.SignedTradeCommand{Command: wire.TradeCommand{Action: "match", Actor: actor, TradeId: current.Id, ExpectedRevision: current.Revision}},
 	}
+	t.Run("a late sale cannot reduce the matched funding window", func(t *testing.T) {
+		attempt := take
+		attempt.OfflineEligible = true
+		if !attempt.CanPairAt(at) {
+			t.Fatal("a buyer approval should require only the original deposit")
+		}
+		attempt.Review.Candidate.MakerRole = "seller"
+		attempt.SaleExpiry = coverage
+		if !attempt.CanPairAt(at) || attempt.CanPairAt(at.Add(time.Second)) {
+			t.Fatal("seller approval did not check coverage at the locked match time")
+		}
+	})
 	for _, tc := range []struct {
 		name    string
 		change  func(*FundedTake)

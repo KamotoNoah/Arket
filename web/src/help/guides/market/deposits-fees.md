@@ -8,7 +8,9 @@ This example uses a 5% deposit, a 0.5% fee for posting and a 1% fee for acceptin
 
 **Rabbit needs 5,000 sats in Arket** for the deposit. The $100 payment goes directly to Owl by bank transfer.
 
-**Owl needs 105,000 sats in Arket**. Owl locks 5,000 sats to publish the offer and the other 100,000 after Rabbit accepts. A seller taking a buyer’s offer locks both amounts together.
+**Owl locks 105,000 sats in total**. The first 5,000 sats lock when Owl publishes the offer. The other 100,000 lock after Rabbit accepts. A seller taking a buyer’s offer locks both amounts together.
+
+Owl can publish with just the deposit. For [automatic funding](create-offer.md#can-my-wallet-fund-a-sale-automatically) with a 110,000-sat limit, Owl needs another 110,330 sats available before Rabbit accepts. At the price in this example, 10,330 sats return to Owl as change.
 
 Your [trade receipt](../start/first-trade.md#find-your-receipt) shows how much came back from your deposit and how much went to fees.
 

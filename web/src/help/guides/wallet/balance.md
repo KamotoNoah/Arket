@@ -34,7 +34,7 @@ For Lightning, check **Activity** for the incoming Ark funds even if the invoice
 
 ## What do the other balance labels mean?
 
-**Wallet balance** can include funds still being checked. Use **Available balance** to see what you can spend. On a new sell offer, only your deposit locks when you publish. Even with [automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically), the rest stays spendable until funding.
+**Wallet balance** can include funds still being checked. Use **Available balance** to see what you can spend. On a new sell offer, only your deposit locks when you publish. Even with [automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically), the rest stays spendable. Spending the sale funds means you’ll need to fund the trade manually if someone accepts.
 
 **Funds found so far** means the wallet is still scanning. If it stalls, [check your recovery settings](backups.md#my-balance-or-trades-are-missing).
 

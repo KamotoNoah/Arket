@@ -861,7 +861,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
    await expect(p.locator("[data-wallet-balance]")).toContainText(amount.toLocaleString("en-US"));await navigate(p,"Market");
   }
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(maker,{role:"seller"});
-  await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+  await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:true});
   const room=maker.locator("[data-trade-id]");
   await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});
   const id=await room.getAttribute("data-trade-id");

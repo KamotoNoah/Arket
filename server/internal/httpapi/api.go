@@ -446,3 +446,17 @@ func (a *API) tradeCall(ctx context.Context, s authSession, id string, summary b
 	}
 	return out, nil
 }
+
+func (a *API) saleApprovalCall(ctx context.Context, s authSession, id, bond string) (wire.SaleApprovalStatus, *applicationError) {
+	if !market.ValidID(id) || !market.ValidKey(bond) {
+		return wire.SaleApprovalStatus{}, &applicationError{400, "invalid_input", "This read requires the offer and exact sale deposit."}
+	}
+	out, err := a.Store.SaleApprovalStatus(ctx, s.Actors, id, bond)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, &applicationError{404, "not_found", "Trade not found."}
+	}
+	if err != nil {
+		return out, internalError(err)
+	}
+	return out, nil
+}
