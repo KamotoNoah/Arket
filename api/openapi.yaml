@@ -624,7 +624,7 @@ components:
         consent: { $ref: "#/components/schemas/SignedTradeCommand" }
         pendingProof: { type: string, maxLength: 128000, description: Signed lookup proof for the exact publication inputs. }
         publication: { type: string, format: byte, maxLength: 13336, description: Base64 unsigned publication transaction. }
-        salePublication: { type: string, format: byte, maxLength: 13336, x-go-type-skip-optional-pointer: true, description: Unsigned sale transaction for a later activation only. }
+        salePublication: { type: string, format: byte, maxLength: 13336, x-go-type-skip-optional-pointer: true, description: Unsigned parent of the sale input when separate from the deposit. }
     TakeReturnPermissions:
       description: Optional signed fields in match. The taker return and paired buyer penalty are separate spends.
       type: object
@@ -694,6 +694,8 @@ components:
         refresh: { $ref: "#/components/schemas/TakeBatchApproval" }
         signed: { $ref: "#/components/schemas/SignedTradeCommand" }
         claim: { $ref: "#/components/schemas/SignedWriterCommand" }
+        # Only prepare accepts a one-use session proof from the signed match actor.
+        grant: { $ref: "#/components/schemas/SessionProof" }
     TakePreparation:
       type: object
       additionalProperties: false
@@ -757,7 +759,9 @@ components:
       required: [trade, pending]
       properties:
         trade: { $ref: "#/components/schemas/Trade" }
-        pending: { type: boolean, description: True only while this exact deposit is waiting for its first sale approval. }
+        pending: { type: boolean, description: True only for an initial approval or after a confirmed sibling sale. }
+        spentBy: { type: string, pattern: "^[0-9a-f]{64}$", x-go-type-skip-optional-pointer: true, description: Confirmed automatic pairing that consumed this approval’s sale input. }
+        spentConsent: { $ref: "#/components/schemas/SignedTradeCommand" }
     Snapshot:
       type: object
       additionalProperties: false

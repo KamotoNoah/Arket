@@ -63,7 +63,7 @@ function contract(binding: EscrowBinding,reuse:boolean) {
   if(binding.pairing){
     if(!unpaired||(binding.pairing.maximum==="0")!==(binding.maker==="buyer"))
       throw new TradeValidationError("Automatic funding does not match this deposit.");
-    const sale=pairingTree(binding.pairing,keys,binding.delaySeconds,penaltyAt!);
+    const sale=pairingTree(binding.pairing.owner,keys.arbiter,keys.operator,binding.delaySeconds);
     tree=new VtxoScript([...tree.scripts,sale.functionByName("fill")!.leafScript]);
   }
   if(key){

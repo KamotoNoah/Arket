@@ -26,12 +26,20 @@ import (
 type OfflinePairing = wire.OfflinePairing
 type OfflineGrant = wire.OfflineGrant
 
+type sharedInput struct {
+	Owner  string `json:"owner"`
+	Vout   uint32 `json:"vout"`
+	Value  int64  `json:"value"`
+	Permit string `json:"permit"`
+}
+
 type pairingApproval struct {
-	Generation string `json:"generation"`
-	Locks      []Lock `json:"locks"`
-	LimitSats  string `json:"limitSats"`
-	Permit     string `json:"permit"`
-	SaleTxid   string `json:"saleTxid,omitempty"`
+	Shared     *sharedInput `json:"shared,omitempty"`
+	Generation string       `json:"generation"`
+	Locks      []Lock       `json:"locks"`
+	LimitSats  string       `json:"limitSats"`
+	Permit     string       `json:"permit"`
+	SaleTxid   string       `json:"saleTxid,omitempty"`
 }
 
 // An empty Txid denotes the original publication's second output. A
@@ -39,6 +47,9 @@ type pairingApproval struct {
 type SaleSource struct {
 	Pending bool
 	Txid    string
+	Vout    uint32
+	Owner   string
+	Value   int64
 }
 
 func ApprovedSaleSource(consent wire.SignedTradeCommand) (SaleSource, error) {
@@ -46,7 +57,18 @@ func ApprovedSaleSource(consent wire.SignedTradeCommand) (SaleSource, error) {
 	if !decodeSignedObject(consent.Command.Payload, &approved) || approved.SaleTxid != "" && !ValidKey(approved.SaleTxid) {
 		return SaleSource{}, errors.New("invalid sale approval")
 	}
-	return SaleSource{Txid: approved.SaleTxid}, nil
+	return approved.source()
+}
+
+func (p pairingApproval) source() (SaleSource, error) {
+	source := SaleSource{Txid: p.SaleTxid}
+	if a := p.Shared; a != nil {
+		if p.SaleTxid == "" || a.Vout > 1 || a.Value <= dust || a.Value > 21e14 || !ValidKey(a.Owner) || !hexSignature.MatchString(a.Permit) {
+			return SaleSource{}, errors.New("invalid shared sale approval")
+		}
+		source.Owner, source.Value, source.Vout = a.Owner, a.Value, a.Vout
+	}
+	return source, nil
 }
 
 // Extract only the public permit. ValidateOfflineGrant binds it to the consent,
@@ -101,7 +123,7 @@ func offlinePolicy(t wire.Trade, d TradeDetails) (pairingPolicy, error) {
 	if err != nil || current <= 0 || current > economics(t.Economics).MaxSats {
 		return empty, invalid
 	}
-	var limit, balance int64
+	var limit int64
 	switch t.MakerRole {
 	case "seller":
 		if d.DirectFunding.AutoPairBuyer || d.BuyerPermit != "" || *t.MinimumSats != *t.MaximumSats ||
@@ -109,7 +131,7 @@ func offlinePolicy(t wire.Trade, d TradeDetails) (pairingPolicy, error) {
 			return empty, invalid
 		}
 		limit = min(current+current/10, economics(t.Economics).MaxSats)
-		balance = limit + dust
+
 	case "buyer":
 		// A buyer always pairs the original deposit in full, including on
 		// a partial fill. No wallet input or change is authorized.
@@ -142,13 +164,16 @@ func offlinePolicy(t wire.Trade, d TradeDetails) (pairingPolicy, error) {
 	if err != nil || !txscript.IsPayToTaproot(change) {
 		return empty, invalid
 	}
-	cutoff := d.LatestMatchAt + d.DirectFunding.FundingWindow
-	bond := Bond(t, "maker_bond")
-	scope := sha256.Sum256([]byte(strings.Join([]string{"arket.offline-pairing.v1", Network, Coordinator, t.Id, d.Generation, d.MakerConsent.Signature,
-		strconv.FormatInt(cutoff, 10), d.OfflinePairing.LimitSats}, "|")))
-	data := map[string][]byte{"$scope": scope[:], "$maker": schnorr.SerializePubKey(maker), "$owner": schnorr.SerializePubKey(owner),
-		"$arbiter": schnorr.SerializePubKey(arb), "$provider": schnorr.SerializePubKey(operator), "$change.program": change[2:]}
-	ints := map[string]int64{"$bond": bond, "$maximum": limit, "$cutoff": cutoff, "$balance": balance, "$change.version": 1, "$delay": 1<<22 | d.Delay/512}
+	return newPairingPolicy(d, owner, arb, operator, change, limit)
+}
+
+func newPairingPolicy(d TradeDetails, owner, arb, operator *btcec.PublicKey, change []byte, limit int64) (pairingPolicy, error) {
+	var empty pairingPolicy
+	invalid := errors.New("invalid automatic pairing program")
+	scope := sha256.Sum256([]byte(strings.Join([]string{"arket.offline-pairing.v2", Network, Coordinator}, "|")))
+	data := map[string][]byte{"$scope": scope[:], "$owner": schnorr.SerializePubKey(owner),
+		"$arbiter": schnorr.SerializePubKey(arb), "$provider": schnorr.SerializePubKey(operator)}
+	delayValue := int64(1<<22 | d.Delay/512)
 	var program []byte
 	for _, token := range offlinePairingTemplate {
 		if token[0] != '$' {
@@ -162,8 +187,8 @@ func offlinePolicy(t wire.Trade, d TradeDetails) (pairingPolicy, error) {
 		builder := txscript.NewScriptBuilder()
 		if b, ok := data[token]; ok {
 			builder.AddData(b)
-		} else if n, ok := ints[token]; ok {
-			builder.AddInt64(n)
+		} else if token == "$delay" {
+			builder.AddInt64(delayValue)
 		} else {
 			return empty, invalid
 		}
@@ -178,7 +203,7 @@ func offlinePolicy(t wire.Trade, d TradeDetails) (pairingPolicy, error) {
 		return empty, err
 	}
 	fill := &script.MultisigClosure{PubKeys: []*btcec.PublicKey{arb, key}}
-	if t.MakerRole == "buyer" {
+	if limit == 0 {
 		return pairingPolicy{scope: scope, program: program, change: change, fill: fill}, nil
 	}
 	delay := arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: uint32(d.Delay)}
@@ -190,16 +215,38 @@ func offlinePolicy(t wire.Trade, d TradeDetails) (pairingPolicy, error) {
 	return pairingPolicy{scope, program, change, limit, fill, sale}, nil
 }
 
-func (p pairingPolicy) coin(deposit, saleTxid string) (Lock, error) {
+// A shared output uses its original wallet key, which is private until
+// match. Never take a script or a change destination from the coordinator.
+func (p pairingPolicy) salePolicy(d TradeDetails, source SaleSource) (pairingPolicy, error) {
+	if source.Owner == "" {
+		return p, nil
+	}
+	if p.sale == nil || source.Owner == d.Maker.Key || source.Owner == d.Maker.PayoutKey || source.Value < p.limit+dust ||
+		source.Value > 21e14 || source.Txid == "" || source.Vout > 1 {
+		return pairingPolicy{}, errors.New("invalid shared sale")
+	}
+	keys := p.sale.Closures[0].(*script.MultisigClosure).PubKeys
+	arb, op := p.fill.PubKeys[0], keys[1]
+	owner, err := contractKey(source.Owner, arb, op)
+	if err != nil {
+		return pairingPolicy{}, err
+	}
+	return newPairingPolicy(d, owner, arb, op, p.change, p.limit)
+}
+
+func (p pairingPolicy) coin(deposit string, source SaleSource) (Lock, error) {
 	if p.sale == nil {
 		return Lock{}, errors.New("buyer pairing has no sale input")
 	}
 	point := Lock{Role: "wallet:0", Txid: deposit, Vout: 1, Value: p.limit + dust}
-	if saleTxid != "" {
+	if saleTxid := source.Txid; saleTxid != "" {
 		if !ValidKey(saleTxid) || saleTxid == deposit {
 			return Lock{}, errors.New("invalid separate sale transaction")
 		}
-		point.Txid, point.Vout = saleTxid, 0
+		point.Txid, point.Vout = saleTxid, source.Vout
+		if source.Owner != "" {
+			point.Value = source.Value
+		}
 	}
 	tap, _, err := p.sale.TapTree()
 	if err != nil {
@@ -213,49 +260,57 @@ func (p pairingPolicy) coin(deposit, saleTxid string) (Lock, error) {
 // The operator enforces the program, while Bitcoin enforces the two
 // signatures. Both signers acting together could bypass these conditions.
 // The only spend we sign is rebuilt from the original grant and winning take.
-func (a *Authority) offlineBundle(t wire.Trade, d TradeDetails, g OfflineGrant) (Submission, string, error) {
+func (a *Authority) offlineBundle(t wire.Trade, d TradeDetails, g OfflineGrant) (Submission, []string, error) {
 	var empty Submission
 	invalid := errors.New("automatic pairing approval differs from the offer")
 	policy, err := offlinePolicy(t, d)
 	if err != nil || d.Arbiter != a.PublicKey || d.MakerBondPaired || len(d.Locks) < 1 || d.Locks[0].Vout != 0 || d.Locks[0].Role != "maker_bond" || d.Locks[0].Value != Bond(t, "maker_bond") ||
 		!ValidKey(d.Locks[0].Txid) || len(g.Publication) > 10000 || len(g.SalePublication) > 10000 || len(g.PendingProof) > 128000 {
-		return empty, "", invalid
+		return empty, nil, invalid
 	}
 	c := g.Consent.Command
 	var approved pairingApproval
 	if !ValidateTradeCommand(c) || g.Consent.Recovery != nil || g.Consent.TakeObservation != nil || c.Action != "pair_bond" ||
-		c.Actor != t.Maker || c.TradeId != t.Id || len(c.Payload) > 1024 || !Verify(c.Actor, g.Consent.Signature, TradeCommandBytes(c)) ||
+		c.Actor != t.Maker || c.TradeId != t.Id || len(c.Payload) > 1536 || !Verify(c.Actor, g.Consent.Signature, TradeCommandBytes(c)) ||
 		!decodeSignedObject(c.Payload, &approved) || !slices.Equal(approved.Locks, d.Locks[:1]) || approved.Generation != d.Generation ||
 		approved.LimitSats != d.OfflinePairing.LimitSats || !hexSignature.MatchString(approved.Permit) ||
 		(approved.SaleTxid != "") != (len(g.SalePublication) > 0) ||
 		t.MakerRole == "buyer" && (d.BuyerPermit != approved.Permit || approved.SaleTxid != "") {
-		return empty, "", invalid
+		return empty, nil, invalid
 	}
-	if approved.SaleTxid != "" {
+	source, err := approved.source()
+	if err != nil {
+		return empty, nil, invalid
+	}
+	principal, err := policy.salePolicy(d, source)
+	if err != nil {
+		return empty, nil, err
+	}
+	if approved.SaleTxid != "" && t.State != "draft" {
 		// Activation signs the current listing revision separately. Its
 		// pairing receipt still names the original draft, even after pauses.
 		previous, err := Decimal(d.MakerConsent.Command.ExpectedRevision)
 		if err != nil || !authorizedMakerBond(t, d) || c.ExpectedRevision != strconv.FormatInt(previous+1, 10) ||
 			t.State != "listed" && t.State != "paused" && t.State != "matched" {
-			return empty, "", invalid
+			return empty, nil, invalid
 		}
 	} else if t.State != "matched" && (t.State != "draft" || c.ExpectedRevision != t.Revision) {
-		return empty, "", invalid
+		return empty, nil, invalid
 	}
 	bond, err := Contract(t, d, "maker_bond")
 	if err != nil {
-		return empty, "", err
+		return empty, nil, err
 	}
 	points := []Lock{d.Locks[0]}
 	var price int64
 	if t.MakerRole == "seller" {
 		price, err = Decimal(t.PrincipalSats)
 		if err != nil || price < 990 || price > policy.limit {
-			return empty, "", invalid
+			return empty, nil, invalid
 		}
-		coin, err := policy.coin(d.Locks[0].Txid, approved.SaleTxid)
+		coin, err := principal.coin(d.Locks[0].Txid, source)
 		if err != nil {
-			return empty, "", err
+			return empty, nil, err
 		}
 		points = append(points, coin)
 	}
@@ -265,10 +320,10 @@ func (a *Authority) offlineBundle(t wire.Trade, d TradeDetails, g OfflineGrant) 
 	destination := policy.change
 	witness := [][]byte{permit}
 	if t.State == "matched" {
-		if d.Taker == nil || t.Taker == nil || d.Taker.Actor != *t.Taker || len(d.Locks) != 2 || d.Taker.Key == d.Maker.PayoutKey ||
+		if d.Taker == nil || t.Taker == nil || d.Taker.Actor != *t.Taker || len(d.Locks) != 2 || d.Taker.Key == d.Maker.PayoutKey || d.Taker.Key == source.Owner ||
 			d.Locks[1].Role != "taker_bond" || d.Locks[1].Value != LockValue(t, d, "taker_bond") || VerifyMatch(t.Id, d, a.PublicKey) != nil ||
 			d.FundingDeadline != d.MatchedAt+d.DirectFunding.FundingWindow || d.TakerConsent == nil {
-			return empty, "", invalid
+			return empty, nil, invalid
 		}
 		// The match stamp authenticates timing. The independent take signature
 		// binds the taker, exact contribution, chosen method and exchange rate.
@@ -276,48 +331,88 @@ func (a *Authority) offlineBundle(t wire.Trade, d TradeDetails, g OfflineGrant) 
 		if err != nil || *take.Person != *d.Taker || !slices.Equal(take.Locks, d.Locks[1:]) ||
 			selected.PrincipalSats != t.PrincipalSats || selected.FiatMinor != t.FiatMinor ||
 			take.PaymentMethod != d.PaymentMethod || d.AcceptedRate == nil || *take.Rate != *d.AcceptedRate {
-			return empty, "", invalid
+			return empty, nil, invalid
 		}
 		escrow, err := Contract(t, d, "taker_bond")
 		if err != nil {
-			return empty, "", err
+			return empty, nil, err
 		}
 		pub, _, err := escrow.TapTree()
 		if err != nil {
-			return empty, "", err
+			return empty, nil, err
 		}
 		destination, err = script.P2TRScript(pub)
 		if err != nil || hex.EncodeToString(destination) != d.Locks[1].Script {
-			return empty, "", invalid
+			return empty, nil, invalid
 		}
 		// The compiler places the first witness argument on top of the stack.
-		amount, _ := txscript.NewScriptBuilder().AddInt64(price).Script()
-		witness = [][]byte{pub.SerializeCompressed(), permit, amount[1:], mustKeyBytes(d.Taker.Key)}
+
+		witness = [][]byte{scriptNumber(policy.limit), scriptNumber(d.LatestMatchAt + d.DirectFunding.FundingWindow),
+			mustKeyBytes(d.Maker.Key), pub.SerializeCompressed(), permit, scriptNumber(price), mustKeyBytes(d.Taker.Key)}
 	}
 	outs := []*btcwire.TxOut{btcwire.NewTxOut(points[0].Value+price, destination)}
 	if t.MakerRole == "seller" {
 		outs = append(outs, btcwire.NewTxOut(points[1].Value-price, policy.change))
 	}
-	bundle, err := buildOfflinePairing(a.CheckpointScript, bond, policy.sale, points, outs, policy.program, witness, g)
+	fills := []fillInput{{policy.program, witness}}
+	operators := []string{policy.operatorKey()}
+	if principal.sale != nil {
+		second := witness
+		if approved.Shared != nil {
+			second = slices.Clone(witness)
+			if t.State == "matched" {
+				second[4] = mustKeyBytes(approved.Shared.Permit)
+			}
+			operators = append(operators, principal.operatorKey())
+		}
+		fills = append(fills, fillInput{principal.program, second})
+	}
+	bundle, err := buildOfflinePairing(a.CheckpointScript, bond, principal.sale, points, outs, fills, g)
 	if err != nil {
-		return empty, "", err
+		return empty, nil, err
 	}
 	digest := sha256.New()
 	digest.Write(policy.scope[:])
 	for _, encoded := range bundle.CheckpointTxs {
 		cp, err := ParsePSBT(encoded)
 		if err != nil {
-			return empty, "", err
+			return empty, nil, err
 		}
 		hash := cp.UnsignedTx.TxHash()
 		digest.Write(hash[:])
 	}
-	sig, err := schnorr.ParseSignature(permit)
-	owner, _ := Key(d.Maker.PayoutKey)
-	if err != nil || !sig.Verify(digest.Sum(nil), owner) {
-		return empty, "", invalid
+	if policy.limit > 0 {
+		digest.Write(policy.change[2:])
 	}
-	return bundle, hex.EncodeToString(schnorr.SerializePubKey(policy.fill.PubKeys[1])), nil
+	digest.Write(mustKeyBytes(d.Maker.Key))
+	digest.Write(scriptNumber(d.LatestMatchAt + d.DirectFunding.FundingWindow))
+	digest.Write(scriptNumber(policy.limit))
+	message := digest.Sum(nil)
+	verify := func(key string, signature []byte) bool {
+		sig, err := schnorr.ParseSignature(signature)
+		owner, keyErr := Key(key)
+		return err == nil && keyErr == nil && sig.Verify(message, owner)
+	}
+	if !verify(d.Maker.PayoutKey, permit) || approved.Shared != nil && !verify(source.Owner, mustKeyBytes(approved.Shared.Permit)) {
+		return empty, nil, invalid
+	}
+	return bundle, operators, nil
+}
+
+func (p pairingPolicy) operatorKey() string {
+	return hex.EncodeToString(schnorr.SerializePubKey(p.fill.PubKeys[1]))
+}
+
+// Minimal positive script-number encoding for the raw witness stack.
+func scriptNumber(n int64) []byte {
+	var buf []byte
+	for ; n > 0; n >>= 8 {
+		buf = append(buf, byte(n))
+	}
+	if len(buf) > 0 && buf[len(buf)-1]&0x80 != 0 {
+		buf = append(buf, 0)
+	}
+	return buf
 }
 
 func (a *Authority) ValidateOfflineGrant(t wire.Trade, d TradeDetails, p TradePayload) error {
@@ -346,26 +441,29 @@ func CanActivateSale(t wire.Trade, d TradeDetails, now int64) bool {
 		d.PublicUntil > now && d.LatestMatchAt > now && len(d.Locks) == 1 && d.Locks[0].Role == "maker_bond" && d.Locks[0].Vout == 0
 }
 
+type saleActivation struct {
+	SpentBy    string        `json:"spentBy,omitempty"`
+	Generation string        `json:"generation"`
+	Locks      []Lock        `json:"locks"`
+	Grant      *OfflineGrant `json:"offlineGrant"`
+}
+
 // SaleActivation binds the private command to the live generation and its
 // unchanged deposit. Recheck expiry under the same row lock as matching.
-func SaleActivation(t wire.Trade, d TradeDetails, c wire.TradeCommand, now int64) (*OfflineGrant, bool) {
-	var p struct {
-		Generation string        `json:"generation"`
-		Locks      []Lock        `json:"locks"`
-		Grant      *OfflineGrant `json:"offlineGrant"`
-	}
+func SaleActivation(t wire.Trade, d TradeDetails, c wire.TradeCommand, now int64) (*OfflineGrant, string, bool) {
+	var p saleActivation
 	if c.Action != "activate_sale" || c.TradeId != t.Id || c.Actor != t.Maker || c.ExpectedRevision != t.Revision ||
 		!CanActivateSale(t, d, now) || !decodeSignedObject(c.Payload, &p) || p.Generation != d.Generation || !slices.Equal(p.Locks, d.Locks) ||
-		p.Grant == nil || len(p.Grant.SalePublication) == 0 {
-		return nil, false
+		p.SpentBy != "" && !ValidKey(p.SpentBy) || p.Grant == nil || len(p.Grant.SalePublication) == 0 {
+		return nil, "", false
 	}
-	return p.Grant, true
+	return p.Grant, p.SpentBy, true
 }
 
 // Registration precedes wallet dispatch. Only a successful observation of
 // both outputs at match can authorize the actual spend.
 func (a *Authority) ValidateSaleActivation(t wire.Trade, d TradeDetails, c wire.TradeCommand, now int64) error {
-	g, ok := SaleActivation(t, d, c, now)
+	g, _, ok := SaleActivation(t, d, c, now)
 	if !ok {
 		return errors.New("invalid sale activation")
 	}
@@ -373,12 +471,16 @@ func (a *Authority) ValidateSaleActivation(t wire.Trade, d TradeDetails, c wire.
 	return err
 }
 
-func (a *Authority) ApprovedSaleCoin(t wire.Trade, d TradeDetails, saleTxid string) (Lock, error) {
+func (a *Authority) ApprovedSaleCoin(t wire.Trade, d TradeDetails, source SaleSource) (Lock, error) {
 	p, err := offlinePolicy(t, d)
 	if err != nil || d.Arbiter != a.PublicKey || len(d.Locks) != 1 {
 		return Lock{}, errors.New("missing sale deposit")
 	}
-	return p.coin(d.Locks[0].Txid, saleTxid)
+	p, err = p.salePolicy(d, source)
+	if err != nil {
+		return Lock{}, err
+	}
+	return p.coin(d.Locks[0].Txid, source)
 }
 
 // Reserve the exact inputs before calling the signer. A nil signer without
@@ -417,7 +519,7 @@ func (a *Authority) PrepareOfflinePairing(t wire.Trade, d TradeDetails, g Offlin
 		if err != nil {
 			return wire.Trade{}, err
 		}
-		if err := verifyOfflinePairing(bundle, signed, key); err != nil {
+		if err := verifyOfflinePairing(bundle, signed, key...); err != nil {
 			return wire.Trade{}, err
 		}
 		d.Released = &signed
@@ -428,17 +530,6 @@ func (a *Authority) PrepareOfflinePairing(t wire.Trade, d TradeDetails, g Offlin
 
 func (d TradeDetails) OfflinePaired() bool {
 	return d.OfflinePairing != nil && d.OfflinePairing.Operation != ""
-}
-
-func PairingOperator(t wire.Trade, d TradeDetails) (string, error) {
-	if !d.OfflinePaired() {
-		return d.Operator, nil
-	}
-	policy, err := offlinePolicy(t, d)
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(schnorr.SerializePubKey(policy.fill.PubKeys[1])), nil
 }
 
 // After a restart the original grant is reconstructible from the retained
@@ -483,7 +574,7 @@ func (a *Authority) verifySavedOfflinePairing(t wire.Trade, d TradeDetails, lock
 	if err != nil {
 		return err
 	}
-	if err := verifyOfflinePairing(bundle, *d.Released, key); err != nil {
+	if err := verifyOfflinePairing(bundle, *d.Released, key...); err != nil {
 		return err
 	}
 	if t.MakerRole == "buyer" {

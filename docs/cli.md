@@ -101,6 +101,8 @@ In the CLI, seller funding is manual by default. For a fixed-amount sale, use `.
 
 Your wallet needs the limit plus 330 sats available after locking the deposit. If you top up later, unlock the wallet while the offer is still listed and leave it open to prepare the sale. No second approval is needed. Arket and the Ark provider can then fund the match while your wallet is offline.
 
+Each offer needs a separate deposit. With `--automatic true`, two offers can use the same sale funds if there aren’t enough for both. The first to reserve them wins. Top up and unlock to prepare any remaining listing again. A second matched offer needs manual funding. This also applies to MCP.
+
 Use `trade show ID` and `trade lock ID` before the funding deadline if a buyer accepts before the funds are ready, if the price exceeds your limit or if you spend the sale funds. Your wallet won’t replace spent funds automatically. The usual missed-deadline penalty also applies during service outages. You still check payment and release the bitcoin yourself.
 
 Omit `--premium` to use the permitted percentage closest to zero. If the market fixes the premium at 2.5%, the CLI uses 2.5% automatically and rejects an explicit `--premium 0`.

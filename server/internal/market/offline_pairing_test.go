@@ -125,7 +125,7 @@ func TestOfflinePairing(t *testing.T) {
 	check(err)
 	outs := []*btcwire.TxOut{out(escrowTree(buyer, maker, arbiter, operator, delay), 105000), out(change, 10330)}
 	build := func(query string) (Submission, error) {
-		return buildOfflinePairing(hex.EncodeToString(unroll), bond, sale, points, outs, program, witness, OfflineGrant{Publication: publication.Bytes(), PendingProof: query})
+		return buildOfflinePairing(hex.EncodeToString(unroll), bond, sale, points, outs, []fillInput{{program, witness}, {program, witness}}, OfflineGrant{Publication: publication.Bytes(), PendingProof: query})
 	}
 	approved, err := build(proof)
 	check(err)
@@ -249,7 +249,7 @@ func TestOfflineBuyerPairing(t *testing.T) {
 		LatestMatchAt: d.LatestMatchAt, DirectFunding: &d.DirectFunding})
 	policy, err := offlinePolicy(trade, d)
 	check(err)
-	if _, err := policy.coin("", ""); err == nil {
+	if _, err := policy.coin("", SaleSource{}); err == nil {
 		t.Fatal("buyer policy created an additional sale input")
 	}
 	bond, err := Contract(trade, d, "maker_bond")
@@ -271,7 +271,7 @@ func TestOfflineBuyerPairing(t *testing.T) {
 	check(err)
 	outs := []*btcwire.TxOut{btcwire.NewTxOut(points[0].Value, pk)}
 	build := func(inputs []Lock, outputs []*btcwire.TxOut) (Submission, error) {
-		return buildOfflinePairing(arb.CheckpointScript, bond, nil, inputs, outputs, policy.program, [][]byte{{1}}, OfflineGrant{Publication: source.Bytes(), PendingProof: lookup})
+		return buildOfflinePairing(arb.CheckpointScript, bond, nil, inputs, outputs, []fillInput{{policy.program, [][]byte{{1}}}}, OfflineGrant{Publication: source.Bytes(), PendingProof: lookup})
 	}
 	unsigned, err := build(points, outs)
 	check(err)
@@ -288,7 +288,7 @@ func TestOfflineBuyerPairing(t *testing.T) {
 	cp, err := ParsePSBT(unsigned.CheckpointTxs[0])
 	check(err)
 	hash := cp.UnsignedTx.TxHash()
-	digest := sha256.Sum256(append(policy.scope[:], hash[:]...))
+	digest := sha256.Sum256(bytes.Join([][]byte{policy.scope[:], hash[:], mustKeyBytes(d.Maker.Key), scriptNumber(d.LatestMatchAt + d.DirectFunding.FundingWindow)}, nil))
 	permit, err := schnorr.Sign(key(4), digest[:])
 	check(err)
 	consent := sign(buyer, "pair_bond", pairingApproval{Generation: d.Generation, Locks: points, LimitSats: "0", Permit: hex.EncodeToString(permit.Serialize())})
@@ -359,7 +359,7 @@ func TestOfflineBuyerPairing(t *testing.T) {
 	}
 	signed, err := arb.signPayout(ctx, pair)
 	check(err)
-	check(verifyOfflinePairing(pair, signed, operator))
+	check(verifyOfflinePairing(pair, signed, operator...))
 	pending := d
 	pending.OfflinePairing = &OfflinePairing{LimitSats: "0", Operation: tx.UnsignedTx.TxID()}
 	pending.PairingConsent, pending.Released, pending.Outcome = &consent, &signed, "pairing"
@@ -471,7 +471,7 @@ func TestOfflineSaleActivation(t *testing.T) {
 		return tx, raw.Bytes()
 	}
 	pub, publication := parent(1, Bond(trade, "maker_bond"), pk)
-	coin, err := policy.coin(pub.TxID(), "")
+	coin, err := policy.coin(pub.TxID(), SaleSource{})
 	check(err)
 	sale, salePublication := parent(2, coin.Value, mustKeyBytes(coin.Script))
 	points, proof := pairingLookup(t, pub, sale, policy.program, bond, policy.sale)
@@ -485,7 +485,7 @@ func TestOfflineSaleActivation(t *testing.T) {
 	trade, d, err = ProposeContribution(trade, reserved, sign(seller, "publish", "2", funding).Command, funding, now)
 	check(err)
 	trade.Revision, d.PublicUntil = "3", now+1800
-	actual, err := arb.ApprovedSaleCoin(trade, d, sale.TxID())
+	actual, err := arb.ApprovedSaleCoin(trade, d, SaleSource{Txid: sale.TxID()})
 	check(err)
 	if actual != points[1] || actual.Vout != 0 || actual.Txid == pub.TxID() {
 		t.Fatal("observed the publication change instead of the approved sale")
@@ -500,7 +500,7 @@ func TestOfflineSaleActivation(t *testing.T) {
 	}
 	grant := OfflineGrant{Publication: publication, SalePublication: salePublication, PendingProof: raw}
 	outputs := []*btcwire.TxOut{btcwire.NewTxOut(105000, policy.change), btcwire.NewTxOut(10330, policy.change)}
-	template, err := buildOfflinePairing(arb.CheckpointScript, bond, policy.sale, points, outputs, policy.program, [][]byte{{1}}, grant)
+	template, err := buildOfflinePairing(arb.CheckpointScript, bond, policy.sale, points, outputs, []fillInput{{policy.program, [][]byte{{1}}}, {policy.program, [][]byte{{1}}}}, grant)
 	check(err)
 	digest := sha256.New()
 	digest.Write(policy.scope[:])
@@ -514,6 +514,10 @@ func TestOfflineSaleActivation(t *testing.T) {
 		hash := cp.UnsignedTx.TxHash()
 		digest.Write(hash[:])
 	}
+	digest.Write(policy.change[2:])
+	digest.Write(mustKeyBytes(d.Maker.Key))
+	digest.Write(scriptNumber(d.LatestMatchAt + d.DirectFunding.FundingWindow))
+	digest.Write(scriptNumber(policy.limit))
 	permit, err := schnorr.Sign(key(4), digest.Sum(nil))
 	check(err)
 	approval := pairingApproval{Generation: d.Generation, Locks: d.Locks, LimitSats: d.OfflinePairing.LimitSats,

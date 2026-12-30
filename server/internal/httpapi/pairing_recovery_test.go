@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -11,9 +12,53 @@ import (
 	"arket/server/internal/ark"
 	"arket/server/internal/market"
 	"arket/server/internal/store"
+	"github.com/arkade-os/arkd/pkg/ark-lib/script"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil/psbt"
 )
+
+func TestPairingSignaturesUseEachInputsOperator(t *testing.T) {
+	// Receipt encoding runs after signature verification. Distinct marker
+	// bytes identify the operator signatures in both packets for each leaf.
+	key := func(n byte) *btcec.PublicKey {
+		_, k := btcec.PrivKeyFromBytes(bytes.Repeat([]byte{n}, 32))
+		return k
+	}
+	mark := func(k *btcec.PublicKey, value byte) *psbt.TaprootScriptSpendSig {
+		return &psbt.TaprootScriptSpendSig{XOnlyPubKey: schnorr.SerializePubKey(k), Signature: bytes.Repeat([]byte{value}, 64)}
+	}
+	arbiter := key(1)
+	tx := &psbt.Packet{}
+	var cps []*psbt.Packet
+	var want []byte
+	for i, signer := range []*btcec.PublicKey{key(2), key(3)} {
+		leaf, err := (&script.MultisigClosure{PubKeys: []*btcec.PublicKey{arbiter, signer}}).Script()
+		if err != nil {
+			t.Fatal(err)
+		}
+		spend, cp := mark(signer, byte(i*2+1)), mark(signer, byte(i*2+2))
+		tx.Inputs = append(tx.Inputs, psbt.PInput{
+			TaprootLeafScript:     []*psbt.TaprootTapLeafScript{{Script: leaf}},
+			TaprootScriptSpendSig: []*psbt.TaprootScriptSpendSig{mark(arbiter, 0), spend},
+		})
+		cps = append(cps, &psbt.Packet{Inputs: []psbt.PInput{{TaprootScriptSpendSig: []*psbt.TaprootScriptSpendSig{cp, mark(arbiter, 0)}}}})
+		want = append(want, spend.Signature...)
+		want = append(want, cp.Signature...)
+	}
+	if proof, err := pairingSignatures(tx, cps); err != nil || !bytes.Equal(proof, want) {
+		t.Fatal("lost the input-specific operator signatures", err)
+	}
+	if _, err := pairingSignatures(tx, []*psbt.Packet{cps[1], cps[0]}); err == nil {
+		t.Fatal("accepted the sale signature for the deposit")
+	}
+	sigs := cps[1].Inputs[0].TaprootScriptSpendSig
+	cps[1].Inputs[0].TaprootScriptSpendSig = append(sigs, sigs[0])
+	if _, err := pairingSignatures(tx, cps); err == nil {
+		t.Fatal("accepted an ambiguous operator signature")
+	}
+}
 
 type pendingExecutionTransport struct {
 	executionTransport
@@ -59,7 +104,11 @@ func TestOfflineTimeoutRequiresObservedBondSpend(t *testing.T) {
 	if err := api.resolveOfflineTimeout(ctx, proof, p); err != nil || transport.submits != 0 {
 		t.Fatal("overtook a pending funding operation", err)
 	}
-	transport.proof, transport.otherPending, transport.fail = proof, false, true
+	transport.proof, transport.otherPending, transport.err = proof, false, ark.ErrPendingInput
+	if err := api.resolveOfflineTimeout(ctx, proof, p); err != nil || transport.submits != 0 {
+		t.Fatal("the bond became busy after the first pending lookup", err)
+	}
+	transport.proof, transport.err, transport.fail = proof, nil, true
 	if err := api.resolveOfflineTimeout(ctx, proof, p); err == nil || transport.submits != 1 || transport.finalizes != 0 {
 		t.Fatal("lost submit response retired funding", err)
 	}
@@ -181,6 +230,16 @@ func TestRecoverOrSubmitKeepsCheckpointAuthorityUntilFinalize(t *testing.T) {
 		t.Fatal("a spent input with no indexed output must not trigger resubmission")
 	}
 	index.coins[0].Spent = false
+	index.coins[0].ArkTxid = id
+	if _, _, err := resume(true); err == nil || transport.submits != 0 {
+		t.Fatal("an inconsistent funding snapshot triggered resubmission")
+	}
+	index.coins[0].ArkTxid = ""
+	transport.err = ark.ErrPendingInput
+	if _, _, err := resume(true); !errors.Is(err, ark.ErrPendingInput) || transport.submits != 0 {
+		t.Fatal("another pending spend was mistaken for empty lookup", err)
+	}
+	transport.err = nil
 	if tx, _, err := resume(false); !errors.Is(err, errPairingNotPending) || tx != "" || transport.submits != 0 {
 		t.Fatal("a pre-cutoff observation submitted the maker transaction", err)
 	}

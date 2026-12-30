@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -137,18 +138,25 @@ func (t *Transport) RefreshDispute(ctx context.Context, cosigner *btcec.PrivateK
 	return RefreshEscrowBatch(ctx, t.client, cosigner, proof, message, forfeits, coins, checkpoints)
 }
 
+// A pending proof names inputs. A shared sale output may already be part
+// of a different payment, even if this exact transaction is absent.
+var ErrPendingInput = errors.New("Ark input has another pending spend")
+
 func (t *Transport) PendingOffchainTx(ctx context.Context, id, proof string) (string, []string, error) {
 	pending, err := t.client.GetPendingTx(ctx, proof, `{"type":"get-pending-tx","expire_at":0}`)
-	if err != nil {
+	if err != nil || len(pending) == 0 {
 		return "", nil, err
 	}
-	for _, p := range pending {
-		if p.Txid == id {
-			if p.FinalArkTx == "" || len(p.SignedCheckpointTxs) == 0 {
-				return "", nil, errors.New("pending Ark transaction is incomplete")
-			}
-			return p.FinalArkTx, p.SignedCheckpointTxs, nil
+	p := pending[0]
+	// The same result may be reported for both inputs. A conflicting
+	// operation or two different responses for one ID require a fresh read.
+	for _, observed := range pending {
+		if observed.Txid != id || observed.FinalArkTx != p.FinalArkTx || !slices.Equal(observed.SignedCheckpointTxs, p.SignedCheckpointTxs) {
+			return "", nil, ErrPendingInput
 		}
 	}
-	return "", nil, nil
+	if p.FinalArkTx == "" || len(p.SignedCheckpointTxs) == 0 {
+		return "", nil, errors.New("pending Ark transaction is incomplete")
+	}
+	return p.FinalArkTx, p.SignedCheckpointTxs, nil
 }

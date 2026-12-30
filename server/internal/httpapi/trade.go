@@ -156,6 +156,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 
 type tradeAdmission struct {
 	arbiter          bool
+	refreshedSale    bool
 	reviewed         map[string]string
 	writer           *store.WriterPreparation
 	observeOperation string
@@ -181,7 +182,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	}
 
 	p, payloadErr := market.DecodeTradePayload(c.Payload)
-	if payloadErr != nil || p.PairedPenalty != nil && c.Action != "match" || p.OfflineGrant != nil && c.Action != "funding" && c.Action != "activate_sale" || p.OfflinePairing != nil && c.Action != "funding" && c.Action != "publish" {
+	if payloadErr != nil || p.SpentBy != "" && c.Action != "activate_sale" || p.PairedPenalty != nil && c.Action != "match" || p.OfflineGrant != nil && c.Action != "funding" && c.Action != "activate_sale" || p.OfflinePairing != nil && c.Action != "funding" && c.Action != "publish" {
 		failure = &applicationError{400, "trade_payload", "Invalid exact trade payload."}
 		return
 	}
@@ -430,8 +431,9 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		var sale []ark.FundingOutput
 		if t.MakerRole == "seller" && d.OfflinePairing != nil && !saleSource.Pending && a.Offchain != nil {
 			principal, priceErr := market.Decimal(candidate.PrincipalSats)
-			coin, coinErr := a.TradeAuthority.ApprovedSaleCoin(t, d, saleSource.Txid)
-			if priceErr == nil && coinErr == nil && principal <= coin.Value-330 && terms.Taker.Key != d.Maker.PayoutKey {
+			coin, coinErr := a.TradeAuthority.ApprovedSaleCoin(t, d, saleSource)
+			limit, limitErr := market.Decimal(d.OfflinePairing.LimitSats)
+			if priceErr == nil && coinErr == nil && limitErr == nil && principal <= limit && principal <= coin.Value-330 && terms.Taker.Key != d.Maker.PayoutKey && terms.Taker.Key != saleSource.Owner {
 				sale = []ark.FundingOutput{{Outpoint: types.Outpoint{Txid: coin.Txid, VOut: coin.Vout}, Script: coin.Script, Amount: uint64(coin.Value)}}
 				outputs = append(outputs, sale...)
 			}
@@ -1119,9 +1121,13 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		out, e = a.Store.ApplyReviewedRuling(ctx, c, t, observedExpiry, admission.reviewed)
 	case c.Action == "match":
 		out, e = a.Store.ApplyFundedTake(ctx, fundedTake, window)
-		if e == store.ErrSaleActivated && saleSource.Pending {
-			// The private approval can advance only once for this bond.
-			// Repeat the observation outside the rolled-back transaction.
+		if e == store.ErrSaleActivated {
+			// A first approval or replacement raced the funding snapshot.
+			// Observe the new source once, after the transaction rolled back.
+			if admission.refreshedSale {
+				return applicationResult{}, &applicationError{409, "take_unobserved", "Funding changed again. Check the saved contribution."}
+			}
+			admission.refreshedSale = true
 			return a.applyAuthenticatedTrade(ctx, signedWithRecovery(signed, privateRecovery), admission)
 		}
 	default:

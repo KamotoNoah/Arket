@@ -506,7 +506,7 @@ export interface components {
             publication: string;
             /**
              * Format: byte
-             * @description Unsigned sale transaction for a later activation only.
+             * @description Unsigned parent of the sale input when separate from the deposit.
              */
             salePublication?: string;
         };
@@ -557,6 +557,7 @@ export interface components {
             refresh?: components["schemas"]["TakeBatchApproval"];
             signed: components["schemas"]["SignedTradeCommand"];
             claim?: components["schemas"]["SignedWriterCommand"];
+            grant?: components["schemas"]["SessionProof"];
         };
         TakePreparation: {
             signature: string;
@@ -600,8 +601,11 @@ export interface components {
         };
         SaleApprovalStatus: {
             trade: components["schemas"]["Trade"];
-            /** @description True only while this exact deposit is waiting for its first sale approval. */
+            /** @description True only for an initial approval or after a confirmed sibling sale. */
             pending: boolean;
+            /** @description Confirmed automatic pairing that consumed this approval’s sale input. */
+            spentBy?: string;
+            spentConsent?: components["schemas"]["SignedTradeCommand"];
         };
         Snapshot: {
             trades: components["schemas"]["Trade"][];

@@ -2,13 +2,14 @@
 // the same emulator service used by the operator before signing.
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {schnorr} from "@noble/curves/secp256k1.js";
 import {RawWitness, ScriptNum} from "@scure/btc-signer";
 import {
   arkade, buildOffchainTx, CSVMultisigTapscript, DefaultVtxo, EmulatorPacket, Extension,
+  HDDescriptorProvider, InMemoryWalletRepository, resolveDescriptorSigner,
   PrevArkTxField, Proof, setArkPsbtField, SingleKey, Transaction, VtxoScript,
 } from "@arkade-os/sdk";
-import {hex} from "../../web/src/protocol.ts";
+import {COORDINATOR, NETWORK, hex} from "../../web/src/protocol.ts";
+import {deriveKeys, newPhrase} from "../../web/src/wallet/keys.ts";
 import {escrowTree, offerTree} from "../../web/src/wallet/contracts.gen.ts";
 import {offlinePairing} from "../../web/src/wallet/offline-pairing.gen.ts";
 import {offlineOperation, permissionHash, pairingInputs, pairingTree} from "../../web/src/wallet/offline-pairing-contract.ts";
@@ -16,83 +17,110 @@ import {offlineOperation, permissionHash, pairingInputs, pairingTree} from "../.
 const [maker, platform, operator, taker, other] = Array.from({length:5}, () => SingleKey.fromRandomBytes());
 const [seller, arbiter, provider, buyer, next] = await Promise.all(
   [maker, platform, operator, taker, other].map(key => key.xOnlyPublicKey()));
-const secret = schnorr.utils.randomSecretKey(), owner = schnorr.getPublicKey(secret);
+const {bitcoin} = deriveKeys(newPhrase());
+const descriptors = await HDDescriptorProvider.create(bitcoin,new InMemoryWalletRepository());
+const hdSigner = index => resolveDescriptorSigner(descriptors.materializeDescriptorAt(index),bitcoin,descriptors);
+const primary = await hdSigner(0), owner = await primary.xOnlyPublicKey();
 const program = arkade.parseProgram(offlinePairing);
+const scope = createHash("sha256").update(["arket.offline-pairing.v2",NETWORK,COORDINATOR].join("|")).digest();
 const psbt = tx => Buffer.from(tx.toPSBT()).toString("base64");
-const bond = 5000n, maximum = 110000n;
+const num = n => ScriptNum().encode(n);
+const maximum = 110000n;
 const future = BigInt(Math.floor(Date.now()/1000)+3600);
 const cases = [];
+let sequence = 0;
 
-async function publication(value, cutoff = future, buyerOffer = false) {
-  const limit = buyerOffer ? 0n : maximum, balance = buyerOffer ? 0n : limit + 330n;
+function mint(script,amount) {
+  const tx = new Transaction({version:3});
+  tx.addInput({txid:(++sequence).toString(16).padStart(64,"0"),index:0});
+  tx.addOutput({script,amount});
+  return tx;
+}
+
+async function publication(value, {cutoff=future,buyerOffer=false,shared,separate=false,
+  limit=buyerOffer?0n:maximum,bond=5000n,signer=primary,persona=maker}={}) {
+  const key = await persona.xOnlyPublicKey(), payout = await signer.xOnlyPublicKey();
+  const balance = shared?.balance ?? (buyerOffer ? 0n : limit + 330n);
   const timelock = {type:value < 512n ? "blocks":"seconds", value};
   const delay = value < 512n ? value : 4194304n + value/512n;
   const serverUnrollScript = CSVMultisigTapscript.encode({pubkeys:[provider],timelock});
-  const wallet = new DefaultVtxo.Script({pubKey:owner,serverPubKey:provider,csvTimelock:timelock});
-  const scope = createHash("sha256").update(["test",cutoff,limit,delay].join("|")).digest();
-  const change = wallet.pkScript.slice(2);
-  const bound = {owner:hex(owner),scope:hex(scope),change:hex(change),bond:String(bond),maximum:String(limit)};
-  const sale = new arkade.ArkadeProgramScript(program, {
-    maker:seller,owner,arbiter,provider,scope,cutoff,bond,maximum:limit,balance,delay,
-    "change.program":change,"change.version":1n,operatorKey:provider,OPERATOR_EXIT_DELAY:delay,
+  const wallet = new DefaultVtxo.Script({pubKey:payout,serverPubKey:provider,csvTimelock:timelock});
+  const bound = {owner:hex(payout),maker:hex(key),cutoff:Number(cutoff),
+    change:hex(wallet.pkScript.slice(2)),bond:String(bond),maximum:String(limit)};
+  const tree = new arkade.ArkadeProgramScript(program, {
+    owner:payout,arbiter,provider,scope,delay,operatorKey:provider,OPERATOR_EXIT_DELAY:delay,
   }, {operatorKey:provider});
   if (timelock.type === "seconds") {
-    const keys = {buyer:buyerOffer?hex(seller):"",seller:buyerOffer?"":hex(seller),operator:hex(provider),arbiter:hex(arbiter)};
-    assert.deepEqual(sale.pkScript, pairingTree(bound,keys,Number(value),Number(cutoff)).pkScript);
+    assert.deepEqual(tree.pkScript,pairingTree(bound.owner,hex(arbiter),hex(provider),Number(value)).pkScript);
   }
-  assert.deepEqual(sale.scripts.slice(0,2),wallet.scripts);
-  const offer = offerTree(seller,arbiter,provider,timelock,cutoff);
-  const deposit = new VtxoScript([...offer.scripts, sale.scripts[2]]);
-  function mint(id) {
-    const tx = new Transaction({version:3});
-    tx.addInput({txid:id.repeat(32),index:0});
-    tx.addOutput({script:deposit.pkScript,amount:bond});
-    if(balance)tx.addOutput({script:sale.pkScript,amount:balance});
-    return tx;
+  assert.deepEqual(tree.scripts.slice(0,2),wallet.scripts);
+  const offer = offerTree(key,arbiter,provider,timelock,cutoff);
+  const deposit = new VtxoScript([...offer.scripts, tree.scripts[2]]);
+  const original = mint(deposit.pkScript,bond), copy = mint(deposit.pkScript,bond);
+  const sale = shared ?? {tree,signer,balance,owner:hex(payout),parent:original,copy,vout:1};
+  if (!buyerOffer && !shared) {
+    if (separate) {
+      sale.parent = mint(tree.pkScript,balance);
+      sale.copy = mint(tree.pkScript,balance);
+      sale.vout = 0;
+    } else {
+      for (const tx of [original,copy]) tx.addOutput({script:tree.pkScript,amount:balance});
+    }
   }
-  const original = mint("11"), copy = mint("22");
-  const {inputs,lookup,script} = pairingInputs(bound,sale,deposit,original.id);
+  const source = {saleTxid:shared||separate?sale.parent.id:undefined,
+    shared:shared&&{owner:sale.owner,vout:sale.vout,value:Number(balance)}};
+  const {inputs,lookup,scripts} = pairingInputs(bound,tree,deposit,original.id,source,sale.tree);
   const {checkpoints} = buildOffchainTx(inputs,[{script:wallet.pkScript,amount:balance+bond}],serverUnrollScript);
-  const permit = schnorr.sign(permissionHash(bound.scope,checkpoints),secret);
+  const digest = permissionHash(bound,checkpoints);
+  const permit = await signer.signMessage(digest,"schnorr");
+  const salePermit = shared ? await sale.signer.signMessage(digest,"schnorr") : permit;
+  if (shared) source.shared.permit = hex(salePermit);
   const request = Proof.create({type:"get-pending-tx",expire_at:0},lookup,[]);
-  const signedBond=await maker.sign(request,[0,1]);
-  const signed = buyerOffer ? signedBond : await SingleKey.fromPrivateKey(secret).sign(signedBond,[2]);
+  const signedBond = await persona.sign(request,[0,1]);
+  const signed = buyerOffer ? signedBond : await sale.signer.sign(signedBond,[2]);
   const proof = psbt(await platform.sign(signed,[0,1]));
 
-  return async function propose(name,valid,options = {}) {
-    const {key=buyer, target=key, price=buyerOffer?0n:100000n, edit=()=>{}, approval=permit, copied=[]} = options;
-    const escrow = escrowTree(buyerOffer?seller:target,buyerOffer?target:seller,arbiter,provider,options.delay??timelock);
+  // No seller signature is requested after the offer was prepared.
+  async function propose(name,valid,options = {}) {
+    const {key:peer=buyer,target=peer,price=buyerOffer?0n:100000n,edit=()=>{},
+      approval=permit,saleApproval=salePermit,copied=[],cap=limit,deadline=cutoff} = options;
+    const escrow = escrowTree(buyerOffer?key:target,buyerOffer?target:key,arbiter,provider,options.delay??timelock);
     const point = Uint8Array.of(2+(escrow.leaves[0][0].version&1),...escrow.pkScript.slice(2));
-    const witness = RawWitness.encode([point,approval,ScriptNum().encode(price),key]);
-    const packet = EmulatorPacket.create(inputs.map((_,vin)=>({vin,script,witness})));
+    const packet = EmulatorPacket.create(scripts.map((script,vin)=>({
+      vin,script:options.swapPrograms?scripts[1-vin]:script,
+      witness:RawWitness.encode([num(cap),num(deadline),key,point,vin?saleApproval:approval,num(price),peer]),
+    })));
     const outputs = [{script:escrow.pkScript,amount:bond+price}];
     if(!buyerOffer)outputs.push({script:wallet.pkScript,amount:balance-price});
     outputs.push(Extension.create([packet]).txOut());
     edit(outputs);
-    const parents = inputs.map((_,i) => copied.includes(i) ? copy : original);
+    const parents = inputs.map((_,i) => copied.includes(i) ? (i?sale.copy:copy) : (i?sale.parent:original));
     const coins = inputs.map((coin,i)=>({...coin,txid:parents[i].id}));
     const tx = buildOffchainTx(coins,outputs,serverUnrollScript);
     if (valid) {
-      assert.equal(tx.arkTx.id,offlineOperation({serverUnrollScript},bound,sale,deposit,escrow,
-        original.id,hex(key),String(price),hex(permit)));
+      assert.equal(tx.arkTx.id,offlineOperation({serverUnrollScript},bound,tree,deposit,escrow,
+        original.id,hex(peer),String(price),hex(permit),source,sale.tree));
     }
     parents.forEach((parent,i)=>setArkPsbtField(tx.arkTx,i,PrevArkTxField,parent.toBytes()));
     cases.push({name,valid,proof,tx:psbt(await platform.sign(tx.arkTx,inputs.map((_,i)=>i))),
       checkpoints:await Promise.all(tx.checkpoints.map(async cp=>psbt(await platform.sign(cp,[0]))))});
-  };
+  }
+  return {propose,sale,checkpoints,permit,salePermit,change:wallet.pkScript};
 }
 
 for (const value of [1n,16n,17n,127n,128n,144n,2048n,605184n]) {
-  await (await publication(value))(`delay ${value}`,true);
+  await (await publication(value)).propose(`delay ${value}`,true);
 }
-const propose = await publication(86016n);
+const first = await publication(86016n);
+const {propose} = first;
 await propose("ordinary match",true);
 await propose("other buyer at cap",true,{key:next,price:maximum});
 await propose("lower quote",true,{price:99901n});
-await (await publication(86016n,1400000000n))("expired",false);
+await (await publication(86016n,{cutoff:1400000000n})).propose("expired",false);
 await propose("over cap",false,{price:maximum+1n});
 await propose("below protocol floor",false,{price:989n});
-await propose("wrong approval",false,{approval:schnorr.sign(new Uint8Array(32),secret)});
+const wrong = await primary.signMessage(new Uint8Array(32),"schnorr");
+await propose("wrong approval",false,{approval:wrong});
 await propose("copied deposit",false,{copied:[0]});
 await propose("copied sale after spending",false,{copied:[1]});
 await propose("copied listing",false,{copied:[0,1]});
@@ -106,15 +134,39 @@ await propose("short escrow",false,{edit:o=>{o[0].amount--;o[1].amount++;}});
 await propose("short change",false,{edit:o=>{o[0].amount++;o[1].amount--;}});
 await propose("extra output",false,{edit:o=>{o[1].amount-=330n;o.push({...o[1],amount:330n});}});
 await propose("fee from change",false,{edit:o=>{o[1].amount--;}});
-const pair = await publication(86016n,future,true);
+const {propose:pair} = await publication(86016n,{buyerOffer:true});
 await pair("buyer deposit only",true);
 await pair("buyer deposit with another seller",true,{key:next});
 await pair("wrong seller",false,{target:next});
 await pair("buyer deposit replay",false,{copied:[0]});
-await pair("buyer altered permit",false,{approval:schnorr.sign(new Uint8Array(32),secret)});
+await pair("buyer altered permit",false,{approval:wrong});
 await pair("buyer lost one sat",false,{edit:o=>o[0].amount--});
 await pair("buyer extra output",false,{edit:o=>{o[0].amount-=330n;o.splice(1,0,{...o[0],amount:330n});}});
 await pair("buyer extra principal",false,{price:1n,edit:o=>o[0].amount--});
-await (await publication(86016n,1400000000n,true))("buyer expired",false);
-secret.fill(0);
+await (await publication(86016n,{buyerOffer:true,cutoff:1400000000n})).propose("buyer expired",false);
+
+// A seller may sign distinct grants against one exact output. Each has its
+// own maker key, HD payout address, deadline and ceiling. Either can win.
+for (const separate of [false,true]) {
+  const a = separate ? await publication(86016n,{separate}) : first;
+  const b = await publication(86016n,{shared:a.sale,signer:await hdSigner(1),persona:SingleKey.fromRandomBytes(),
+    limit:88000n,bond:4000n,cutoff:future-600n});
+  assert.notEqual(a.checkpoints[0].id,b.checkpoints[0].id);
+  assert.equal(a.checkpoints[1].id,b.checkpoints[1].id);
+  assert.notDeepEqual(a.change,b.change);
+  const prefix = separate?"shared transfer":"shared publication";
+  if (separate) await a.propose("original transfer",true);
+  const attempt = (label,valid,options={}) => b.propose(`${prefix} ${label}`,valid,{price:80000n,...options});
+  await attempt("at quote",true);
+  await attempt("at cap",true,{price:88000n,key:next});
+  await attempt("beyond second cap",false,{price:88001n});
+  await attempt("raised cap",false,{cap:maximum});
+  await attempt("extended deadline",false,{deadline:future});
+  await attempt("first grant on second sale",false,{saleApproval:a.salePermit});
+  await attempt("swapped approvals",false,{approval:b.salePermit,saleApproval:b.permit});
+  await attempt("swapped programs",false,{swapPrograms:true});
+  await attempt("sale owner as buyer",false,{key:owner});
+  await attempt("first change destination",false,{edit:o=>{o[1].script=a.change;}});
+  await attempt("new sale outpoint",false,{copied:[1]});
+}
 process.stdout.write(JSON.stringify({provider,cases},(k,v)=>v instanceof Uint8Array?hex(v):v));

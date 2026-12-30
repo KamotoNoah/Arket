@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"arket/server/internal/market"
@@ -11,28 +12,74 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A restored wallet checks the exact deposit before preparing a sale.
-// Return neither the grant nor any information about another offer cycle.
+// Return the maker's own signed consent only after a sibling sale settles.
+// A restored wallet can check the exact input without local activation history.
+// The lookup proof and raw parent transactions never leave the grant.
 func (s *Store) SaleApprovalStatus(ctx context.Context, actors []string, id, bond string) (wire.SaleApprovalStatus, error) {
 	var out wire.SaleApprovalStatus
-	var waiting bool
-	trade, err := scanTrade(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+`,
-		EXISTS (SELECT FROM arket_v1.commands WHERE actor=$3 AND command_id=$4 AND digest=t.id
-			AND status=202 AND result='{}'::bytea)
-		FROM arket_v1.trades t WHERE t.id=$1 AND t.maker=ANY($2) AND t.maker_role='seller'`,
-		id, actors, escrowReservationOwner, "offline-pairing:"+bond), &waiting)
+	var status int
+	var data []byte
+	trade, err := scanTrade(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+`,coalesce(g.status,0),g.result
+		FROM arket_v1.trades t LEFT JOIN arket_v1.commands g
+		ON g.actor=$3 AND g.command_id=$4 AND g.digest=t.id
+		WHERE t.id=$1 AND t.maker=ANY($2) AND t.maker_role='seller'`,
+		id, actors, escrowReservationOwner, "offline-pairing:"+bond), &status, &data)
 	if err != nil {
 		return out, err
 	}
 	out.Trade = trade
-	if waiting {
-		d, err := market.ReadDetails(trade)
-		if err != nil {
-			return out, err
-		}
-		out.Pending = market.CanActivateSale(trade, d, time.Now().Unix()) && d.Locks[0].Txid == bond
+	d, err := market.ReadDetails(trade)
+	if err != nil || !market.CanActivateSale(trade, d, time.Now().Unix()) || d.Locks[0].Txid != bond {
+		return out, err
 	}
-	return out, nil
+	out.Pending = status == 202 && string(data) == "{}"
+	if status == 200 {
+		if source, consent, e := saleSource(data); e == nil {
+			out.SpentBy, _, err = observedSaleSpend(ctx, s.Pool, id, salePoint(bond, source), "")
+			if out.SpentBy != "" {
+				out.Pending, out.SpentConsent = true, consent
+			}
+		}
+	}
+	return out, err
+}
+
+func saleSource(data []byte) (market.SaleSource, *wire.SignedTradeCommand, error) {
+	var grant struct{ Consent wire.SignedTradeCommand }
+	if json.Unmarshal(data, &grant) != nil {
+		return market.SaleSource{}, nil, errors.New("invalid private sale approval")
+	}
+	source, err := market.ApprovedSaleSource(grant.Consent)
+	return source, &grant.Consent, err
+}
+
+func salePoint(bond string, source market.SaleSource) string {
+	if source.Txid == "" {
+		return bond + ":1"
+	}
+	return source.Txid + ":" + strconv.FormatUint(uint64(source.Vout), 10)
+}
+
+// The reservation survives settlement. Require the same trade generation and
+// the exact observed automatic pairing. Pending and retired operations, wallet
+// spends and manual funding cannot reactivate a sale. Also exclude any
+// replacement already claimed, including the same outpoint under a new grant.
+func observedSaleSpend(ctx context.Context, q rowQuerier, id, point, replacement string) (string, bool, error) {
+	var operation string
+	var reserved bool
+	err := q.QueryRow(ctx, `SELECT i.operation_id,
+		$3<>'' AND EXISTS (SELECT FROM arket_v1.trade_bitcoin_inputs WHERE point=$3)
+		FROM arket_v1.trade_bitcoin_inputs i
+		JOIN arket_v1.trades t ON t.id=i.trade_id
+		WHERE i.point=$1 AND t.id<>$2 AND t.maker_role='seller' AND t.taker IS NOT NULL
+		AND t.details::jsonb->>'generation'=i.generation
+		AND t.details::jsonb#>>'{offlinePairing,operation}'=i.operation_id
+		AND t.details::jsonb->>'makerBondPaired'='true'`,
+		point, id, replacement).Scan(&operation, &reserved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return operation, reserved, err
 }
 
 // Only the coordinator needs the sale outpoint before match. Read it with
@@ -51,11 +98,10 @@ func (s *Store) MatchOffer(ctx context.Context, id string) (wire.Trade, market.S
 	if status == 202 {
 		return t, market.SaleSource{Pending: true}, nil
 	}
-	var grant struct{ Consent wire.SignedTradeCommand }
-	if status != 200 || json.Unmarshal(data, &grant) != nil {
+	if status != 200 {
 		return t, market.SaleSource{}, errors.New("invalid private sale approval")
 	}
-	source, err := market.ApprovedSaleSource(grant.Consent)
+	source, _, err := saleSource(data)
 	return t, source, err
 }
 
@@ -84,7 +130,7 @@ func reserveOfflinePairing(ctx context.Context, tx pgx.Tx, next wire.Trade, prep
 // The same receipt and trade locks serialize activation with retries,
 // matching and withdrawal. This private approval changes no public terms.
 func activateSale(ctx context.Context, tx pgx.Tx, current wire.Trade, d market.TradeDetails, c wire.TradeCommand, now int64) (Result, error) {
-	grant, ok := market.SaleActivation(current, d, c, now)
+	grant, spentBy, ok := market.SaleActivation(current, d, c, now)
 	if !ok {
 		return result(409, wire.Failure{Code: "trade_state", Message: "This offer can no longer approve sale funds."}), nil
 	}
@@ -92,9 +138,38 @@ func activateSale(ctx context.Context, tx pgx.Tx, current wire.Trade, d market.T
 	if err != nil {
 		return Result{}, err
 	}
+	bond := d.Locks[0].Txid
+	status, previous := 202, []byte("{}")
+	if spentBy != "" {
+		// Compare exact outpoints, even if the old parent was implicit.
+		// A new signature over the same spent coin is never a replacement.
+		status = 200
+		err = tx.QueryRow(ctx, `SELECT result FROM arket_v1.commands
+			WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=200`,
+			escrowReservationOwner, "offline-pairing:"+bond, current.Id).Scan(&previous)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return Result{}, err
+		}
+		source, _, oldErr := saleSource(previous)
+		next, nextErr := market.ApprovedSaleSource(grant.Consent)
+		var operation string
+		var reserved bool
+		if err == nil && oldErr == nil && nextErr == nil {
+			operation, reserved, err = observedSaleSpend(ctx, tx, current.Id, salePoint(bond, source), salePoint(bond, next))
+			if err != nil {
+				return Result{}, err
+			}
+		}
+		if operation != spentBy {
+			return result(409, wire.Failure{Code: "sale_already_approved", Message: "Refresh the sale before approving new funds."}), nil
+		}
+		if reserved {
+			return result(409, wire.Failure{Code: "sale_input_reserved", Message: "Another trade already claimed these sale funds."}), nil
+		}
+	}
 	tag, err := tx.Exec(ctx, `UPDATE arket_v1.commands SET status=200,result=$4
-		WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202 AND result='{}'::bytea`,
-		escrowReservationOwner, "offline-pairing:"+d.Locks[0].Txid, current.Id, data)
+		WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=$5 AND result=$6`,
+		escrowReservationOwner, "offline-pairing:"+bond, current.Id, data, status, previous)
 	if err != nil {
 		return Result{}, err
 	}
@@ -128,11 +203,8 @@ func claimOfflinePairing(ctx context.Context, tx pgx.Tx, current wire.Trade, d m
 		if err != nil {
 			return nil, err
 		}
-		if observed.Pending && source.Txid != "" {
-			return nil, ErrSaleActivated
-		}
 		if source != observed {
-			return nil, errors.New("sale approval differs from observed source")
+			return nil, ErrSaleActivated
 		}
 	}
 	return &grant, nil

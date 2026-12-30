@@ -207,8 +207,8 @@ export function signing(review:TradeReview){
       next:"Run trade sync before the funding deadline to verify escrow and approve the payout. Missing the deadline costs a deposit penalty."}:
     autoPairLimitSats&&{autoPairLimitSats,
       ...(review.deferSale&&{prepareAfterTopUp:true,requiredSats:String(review.automaticRequired),
-        next:`After locking the deposit, you need ${spendableSaleSats(autoPairLimitSats)} sats available. Keep this wallet unlocked after topping up so it can prepare the sale once while listed.`}),
+        next:`After locking the deposit, you need ${spendableSaleSats(autoPairLimitSats)} sats available. Keep this wallet unlocked after topping up so it can prepare the sale once funds are available.`}),
       authorization:"Lock the deposit and let Arket and the Ark provider fund this sale on match, even offline, up to the limit. Release stays manual.",
-      fallback:"If the funds are not ready, the amount exceeds the limit or you spend these funds, use trade lock before the funding deadline. The usual deadline penalty also applies during outages."}),
+      fallback:"Shared sats can fund one match. If the funds are not ready, already spent or the price exceeds your limit, use trade lock before the funding deadline. The usual deadline penalty also applies during outages."}),
   };
 }

@@ -14,7 +14,7 @@ import {
   type Wallet,
 } from "@arkade-os/sdk";
 import {escrowPath,offerPath,releasePolicy} from "../wallet/contracts.gen";
-import {offlineOperation,pairingBinding,pairingTree} from "../wallet/offline-pairing-contract";
+import {offlineOperation,pairingBinding,pairingTree,type SaleSource} from "../wallet/offline-pairing-contract";
 import {clearEscrowTrees, escrowContract, escrowScript, escrowRecipient, type EscrowBinding} from "../wallet/contracts";
 import {
   financialPSBT,
@@ -315,7 +315,7 @@ export function pairingEvidence(trade:Trade,d=details(trade)){
       p.saleTxid!==undefined&&(trade.maker_role!=="seller"||typeof p.saleTxid!=="string"||!/^[0-9a-f]{64}$/.test(p.saleTxid)||p.saleTxid===publication.txid)||
       !/^[0-9a-f]{64}$/.test(operation))
       throw new TradeValidationError("This match differs from the approved offer.");
-    return {kind:"offline" as const,publication,operation,permit:p.permit as string,saleTxid:p.saleTxid as string|undefined};
+    return {kind:"offline" as const,publication,operation,permit:p.permit as string,source:{saleTxid:p.saleTxid,shared:p.shared} as SaleSource};
   }
   if(trade.maker_role==="seller"){
     if(p.payout!==undefined||p.securePrincipal!==trade.principal_sats||!/^[0-9a-f]{64}$/.test(p.operation))
@@ -330,12 +330,17 @@ export function pairingEvidence(trade:Trade,d=details(trade)){
   return {kind:"buyer" as const,publication,payout,get operation(){return financialPSBT(payout.signedArkTx).id;}};
 }
 
+// A renewal or early cancellation can replace the current lock list.
+export function pairingLocks(trade:Trade,d:TradeDetails):LockedOutput[]{
+  return d.outcome==="early_refund"&&d.executor?
+    JSON.parse(d.earlyCancellation!.consent.command.payload).locks:originalDisputeLocks(trade,d);
+}
+
 function verifyPairingConsent(trade:Trade,d:TradeDetails,options?:TradeVerificationOptions){
   const proof=d.pairingConsent,c=proof?.command;
   if(!c||c.action!=="pair_bond"||c.actor!==trade.maker||!commandForTrade(c,trade.id))
     throw new Error("Financial paired deposit is missing its exact maker authorization.");
-  const original=d.outcome==="early_refund"&&d.executor?
-    JSON.parse(d.earlyCancellation!.consent.command.payload).locks as LockedOutput[]:originalDisputeLocks(trade,d);
+  const original=pairingLocks(trade,d);
   const lock=original.find(item=>item.role==="maker_bond");
   const key=JSON.stringify([trade.id,trade.maker,trade.maker_role,trade.maker_bond_sats,trade.principal_sats,d.generation,
     d.offlinePairing&&d.makerConsent.signature,d.buyerPermit&&[d.takerConsent?.signature,d.feeAddress],
@@ -350,7 +355,7 @@ function verifyPairingConsent(trade:Trade,d:TradeDetails,options?:TradeVerificat
     throw new Error("Financial paired deposit changed its original generation or publication output.");
   const wallet=options?.wallet;
   if(evidence.kind==="offline"&&wallet){
-    const paired=pairedDeposit(wallet,trade,d,publication,evidence.permit,evidence.saleTxid);
+    const paired=pairedDeposit(wallet,trade,d,publication,evidence.permit,evidence.source);
     if(paired.txid!==evidence.operation)throw new TradeValidationError("The escrow differs from the approved offer.");
     if(trade.maker_role==="buyer"){
       const penalty=JSON.parse(d.takerConsent!.command.payload).pairedPenalty;
@@ -419,9 +424,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
         throw new Error("Financial trade changed the take payer or return terms.");
       verifyTakeObservation(proof,d.arbiter,direct.fundingWindow,optionCoverage(selectedOption),d.matchedAt??0,d.reserve);
       const locks=Array.isArray(p.locks)?p.locks as LockedOutput[]:[];
-      const current=d.outcome==="early_refund"&&d.executor
-        ? JSON.parse(d.earlyCancellation?.consent.command.payload??"{}").locks as LockedOutput[]|undefined
-        : originalDisputeLocks(trade,d);
+      const current=pairingLocks(trade,d);
       const lock=locks[0];
       if(!/^[0-9a-f]{64}$/.test(p.operation)||locks.length!==1||!lock||lock.role!=="taker_bond"||
         lock.txid!==p.operation||lock.vout!==0||lock.signer!==undefined||!validLock(trade,{...d,locks},lock)||
@@ -1438,7 +1441,7 @@ export function tradeInputs(value:TradeInput,parsed?:TradeDetails){
     const contract=offer?escrowContract(offer)
       :paired??=escrowContract(binding(trade,coin.role,d));
     const index=publication?offerPath.spend:path;
-    const sale=offer?.pairing&&pairingTree(offer.pairing,offer.keys,d.delay,offer.penaltyAt!);
+    const sale=offer?.pairing&&pairingTree(offer.pairing.owner,d.arbiter,d.operator,d.delay);
     return {txid:coin.txid,vout:coin.vout,value:coin.value,script:coin.script,tapTree:contract.encode(),
       ...(sale?{operatorKeyTweaks:sale.operatorKeyTweaks(sale.functionByName("spend")!)}:{}),
       tapLeafScript:contract.findLeaf(hex(contract.scripts[index]))};
@@ -1481,16 +1484,17 @@ export function takeReturnTemplate(wallet:Pick<Wallet,"serverUnrollScript">,cand
 
 // Predict the same output at take and verify it again against the receipt.
 // The buyer approval has no principal input or change.
-export function pairedDeposit(wallet:Pick<Wallet,"serverUnrollScript">,trade:Trade,d:TradeDetails,original:LockedOutput,permit:string,saleTxid?:string):LockedOutput{
+export function pairedDeposit(wallet:Pick<Wallet,"serverUnrollScript">,trade:Trade,d:TradeDetails,original:LockedOutput,permit:string,source:SaleSource={}):LockedOutput{
   const bound=binding(trade,"maker_bond",{...d,locks:[original],makerBondPaired:undefined});
   const bond=escrowContract(bound);
   if(!bound.pairing||original.role!=="maker_bond"||original.vout!==0||original.script!==hex(bond.pkScript)||
     original.value!==Number(trade.maker_bond_sats)||!d.taker||d.taker.key===bound.pairing.owner)
     throw new TradeValidationError("The deposit differs from the approved offer.");
-  const sale=pairingTree(bound.pairing,bound.keys,d.delay,bound.penaltyAt!);
+  const deposit=pairingTree(bound.pairing.owner,d.arbiter,d.operator,d.delay);
+  const sale=source.shared?pairingTree(source.shared.owner,d.arbiter,d.operator,d.delay):deposit;
   const escrow=escrowContract(binding(trade,"maker_bond",{...d,locks:[],makerBondPaired:true}));
-  const txid=offlineOperation(wallet,bound.pairing,sale,bond,escrow,original.txid,d.taker.key,
-    trade.maker_role==="buyer"?"0":trade.principal_sats,permit,saleTxid);
+  const txid=offlineOperation(wallet,bound.pairing,deposit,bond,escrow,original.txid,d.taker.key,
+    trade.maker_role==="buyer"?"0":trade.principal_sats,permit,source,sale);
   return {role:"maker_bond",txid,vout:0,value:lockValue(trade,{makerBondPaired:true},"maker_bond"),script:hex(escrow.pkScript)};
 }
 

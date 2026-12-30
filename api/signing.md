@@ -86,8 +86,9 @@ hashed as the empty string. Exact duplicate envelopes share one transient result
 SHA256(JSON([protocol,network,service,id,operation,payload_digest,reply_key,expires,SHA256(session_token)]))
 ```
 
-Each trade persona grants that observer access through the `authorize` operation.
-It signs this separate array with a new server-issued one-use nonce:
+Each trade persona grants that observer access through `authorize` or the
+optional `grant` in a take preparation. It signs this separate array with a
+new server-issued one-use nonce.
 
 ```text
 ["arket.session-actor.v1",network,coordinator,nonce,session_observer,trade_actor]
@@ -376,6 +377,12 @@ are not a command prerequisite.
 
 For a new offer, the taker signs the exact contribution and its full return.
 The prepare phase retains the required admission and recovery before dispatch.
+Only `prepare` accepts a `grant`. Its `public_key` must match the signed
+`match` actor. The coordinator checks the trade signature and any writer
+claim before verifying the session proof and consuming its nonce. A valid
+grant persists even if subsequent admission fails. Omit it
+once authorized. A new session needs a fresh proof for the same signed take.
+
 A fresh taker can include a signed `claim` for fence zero in this request.
 The coordinator checks its account, actor, trade and generation, then grants
 the lease only after admission. The response carries the storage signature
@@ -419,41 +426,51 @@ payment opens.
 For a fixed sale the maker can add `offlinePairing: {limitSats}` to the
 signed `funding` reservation and repeat it on `publish`. The limit is
 the smaller of the market maximum and 110% of the quoted sats, rounded
-down. Publication output 0 is the deposit. The sale output holds the
-limit plus 330 sats to ensure spendable change. The owner can spend or
-exit it. The grant cannot authorize a replacement.
+down. Publication output 0 is the deposit. The sale input must cover
+the limit plus at least 330 sats for change. It stays spendable by its owner.
 
-For buyers and sellers with funds ready, only `funding` carries the private
-`offlineGrant` with fields `consent`, `pendingProof` and `publication`.
-The seller's sale output is publication output 1.
+When the funds are ready, the signed `funding` reservation carries a private
+`offlineGrant` containing `consent`, `pendingProof` and `publication`.
+The latter is the unsigned deposit transaction. The sale input defaults to
+its output 1. For a separate parent, include its unsigned transaction as
+`salePublication`. A new transfer to the seller uses output 0.
 
-A seller can publish with just the deposit. In this case `funding` omits
-`offlineGrant` but retains `offlinePairing`. Once funds are available, the
-unlocked wallet prepares a transfer to itself and signs `activate_sale`
-at the current offer revision. Its payload is `{generation, locks, offlineGrant}`.
-`locks` contains only the original maker deposit. The grant adds
-`salePublication` after `publication`. Each contains the unsigned bytes of
-its respective transaction. Output 0 of the later transfer is the sale output.
+`pendingProof` authorizes pending lookup for these exact inputs. `consent`
+is a maker-signed `pair_bond` command at the original draft revision with
+`generation`, `locks` (the publication deposit), `limitSats`, `permit`
+and, for a separate parent, `saleTxid`. Sharing an existing sale input
+adds `shared` with its `owner` (x-only public key), `value`, `vout` (0 or 1)
+and second `permit`. The two owners sign the same digest. Each offer keeps
+its own deposit, price limit, destination and deadline.
 
-The wallet registers the grant before submitting that transfer. The
-coordinator checks that the offer is still listed or paused, unexpired and
-unmatched, with the same generation, revision and deposit. It accepts only
-the first grant. The private receipt leaves the listing, revision and
-standing unchanged.
-Automatic funding requires both approved outputs to be present and
-unspent at match. Otherwise the seller must fund manually.
+Compute the scope as SHA256 of the UTF-8 pipe-separated sequence
+`arket.offline-pairing.v2`, network and coordinator. Each permit is a
+Schnorr signature over SHA256 of the concatenation of the following bytes
+in order.
 
-`pendingProof` is the owner-signed pending lookup on the ordinary input
-leaves. `consent` is a signed maker `pair_bond` command at the original
-draft revision. Its payload fields in order are `generation`, `locks`
-(the publication deposit), `limitSats` and `permit`. Only a deferred sale
-appends `saleTxid`, the transaction ID of `salePublication`.
-The permit is the owner's Schnorr signature over SHA256 of the scope
-digest and the one or two fill checkpoint txids in wire order. The scope
-is SHA256 of the UTF-8 pipe-separated sequence `arket.offline-pairing.v1`,
-network, coordinator,
-trade ID, generation, draft signature, latest match time plus the
-funding window, and limit. Decimal fields use their canonical strings.
+1. The 32-byte scope and each fill checkpoint txid in input order, in wire byte order.
+2. For sellers only, the 32-byte change witness program.
+3. The maker’s 32-byte escrow key, the cutoff (latest match time plus funding window)
+   and the limit. Encode the last two as minimal Bitcoin Script numbers without
+   push opcodes. The cutoff uses four bytes. The buyer’s zero limit uses none.
+
+A seller can publish with just the deposit by omitting `offlineGrant`
+and retaining `offlinePairing`. While the same deposit and generation
+remain listed or paused and unexpired, the unlocked wallet can sign
+`activate_sale` with `{generation, locks, offlineGrant}` at the current revision.
+Register the grant before submitting a newly prepared transfer. Registration
+does not change public terms or revision.
+
+The first eligible match to reserve a shared input wins its use. A second
+match can still be funded manually before its original deadline. For an
+unmatched offer, a private `trade` read with `sale_bond` returns `pending`,
+plus `spentBy` and the maker’s `spentConsent` only after another offer’s
+confirmed automatic pairing consumed that input. Verify the signature,
+deposit, limit, original outpoint and winning escrow independently. A fresh
+`activate_sale` must include that `spentBy` and a different available input.
+A personal spend or an uncertain submission never authorizes replacement.
+Only a definitive `409 sale_input_reserved` permits selecting different
+replacement funds at the same revision after checking status again.
 
 The winning match consumes the permission once. Arket checks the taker
 contribution, rate, amount, unspent inputs and deadlines. The Ark operator

@@ -1,4 +1,5 @@
 import {buildOffchainTx,EmulatorPacket,Extension,type VtxoScript,type Transaction,ArkAddress,arkade,type Wallet} from "@arkade-os/sdk";
+import {RawWitness,ScriptNum} from "@scure/btc-signer";
 import {schnorr} from "@noble/curves/secp256k1.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR,NETWORK,TradeValidationError,hex,unhex,type Trade} from "../protocol";
@@ -12,7 +13,11 @@ export function offlinePairingProgram(){
   return program??=arkade.parseProgram(offlinePairing);
 }
 
-export type PairingBinding={owner:string;change:string;scope:string;bond:string;maximum:string};
+export type PairingBinding={owner:string;change:string;maker:string;cutoff:number;bond:string;maximum:string};
+export type SharedInput={owner:string;value:number;vout:0|1;permit:string};
+export type SaleSource={saleTxid?:string;shared?:SharedInput};
+type UnsignedSource={saleTxid?:string;shared?:Omit<SharedInput,"permit">};
+
 export function pairingBinding(trade:Trade,d:TradeDetails):PairingBinding{
   const cutoff=makerBondMaturity(d),limit=d.offlinePairing?.limitSats;
   const buyer=trade.maker_role==="buyer";
@@ -21,20 +26,17 @@ export function pairingBinding(trade:Trade,d:TradeDetails):PairingBinding{
       d.minimumFiat!==trade.fiat_minor||trade.maximum_fiat_minor!==trade.fiat_minor))
     throw new TradeValidationError("This offer does not support automatic funding.");
   if(limit!==(buyer?"0":publishedSaleLimit(trade)))throw new TradeValidationError("The automatic funding limit differs from the offer.");
-  const scope=sha256(new TextEncoder().encode(["arket.offline-pairing.v1",NETWORK,COORDINATOR,trade.id,d.generation,
-    d.makerConsent.signature,cutoff,limit].join("|")));
-  return {owner:d.maker.payoutKey,change:hex(ArkAddress.decode(d.maker.address).pkScript.slice(2)),scope:hex(scope),
-    bond:trade.maker_bond_sats,maximum:limit};
+  return {owner:d.maker.payoutKey,change:hex(ArkAddress.decode(d.maker.address).pkScript.slice(2)),maker:d.maker.key,
+    cutoff,bond:trade.maker_bond_sats,maximum:limit};
 }
 
-export function pairingTree(sale:PairingBinding,keys:{buyer:string;seller:string;operator:string;arbiter:string},delaySeconds:number,penaltyAt:number){
-  const operatorKey=unhex(keys.operator),delay=BigInt(4194304+delaySeconds/512);
-  const maximum=BigInt(sale.maximum);
-  const args={maker:unhex(maximum?keys.seller:keys.buyer),owner:unhex(sale.owner),arbiter:unhex(keys.arbiter),provider:operatorKey,
-    scope:unhex(sale.scope),cutoff:BigInt(penaltyAt),bond:BigInt(sale.bond),maximum,
-    balance:spendableSaleSats(sale.maximum),"change.program":unhex(sale.change),"change.version":1n,delay,
-    operatorKey,OPERATOR_EXIT_DELAY:delay};
-  return new arkade.ArkadeProgramScript(offlinePairingProgram(),args,{operatorKey,emulatorKey:operatorKey});
+const scope=()=>sha256(new TextEncoder().encode(["arket.offline-pairing.v2",NETWORK,COORDINATOR].join("|")));
+export function pairingTree(owner:string,arbiter:string,operator:string,delaySeconds:number){
+  const operatorKey=unhex(operator),delay=BigInt(4194304+delaySeconds/512);
+  return new arkade.ArkadeProgramScript(offlinePairingProgram(),{
+    owner:unhex(owner),arbiter:unhex(arbiter),provider:operatorKey,scope:scope(),delay,
+    operatorKey,OPERATOR_EXIT_DELAY:delay
+  },{operatorKey,emulatorKey:operatorKey});
 }
 
 export function saleCoinContract(snapshot:Trade,member:TradeMember){
@@ -42,55 +44,62 @@ export function saleCoinContract(snapshot:Trade,member:TradeMember){
   if(snapshot.maker_role!=="seller"||member.id!==snapshot.id||member.generation!==d.generation||member.actor!==snapshot.maker||
     member.params.pubKey!==d.maker.payoutKey||member.address!==d.maker.address)
     throw new TradeValidationError("The sale belongs to another wallet.");
-  return pairingTree(pairingBinding(snapshot,d),{buyer:"",seller:d.maker.key,operator:d.operator,arbiter:d.arbiter},d.delay,makerBondMaturity(d)!);
+  return pairingTree(pairingBinding(snapshot,d).owner,d.arbiter,d.operator,d.delay);
 }
 
-// The future counterparty changes the outputs but not the checkpoint IDs.
-// Signing those IDs fixes both outpoints, their order and the fill leaf.
-// Copying either contract onto new coins never revives this permission.
-export function pairingInputs(bound:PairingBinding,sale:ReturnType<typeof pairingTree>,bond:VtxoScript,id:string,saleTxid?:string){
-  const fill=sale.functionByName("fill")!;
-  if(saleTxid!==undefined&&(bound.maximum==="0"||saleTxid===id||!/^[0-9a-f]{64}$/.test(saleTxid)))
-    throw new TradeValidationError("The sale must belong to a separate wallet transfer.");
-  // A buyer authorizes only the existing bond. Never include its change.
+type Tree=ReturnType<typeof pairingTree>;
+// Each input may have its own HD key. Only the private grant reveals the
+// shared source. A public listing still has its own independent deposit key.
+export function pairingInputs(bound:PairingBinding,deposit:Tree,bond:VtxoScript,id:string,
+  {saleTxid,shared}:UnsignedSource={},sale:Tree=deposit){
+  if(saleTxid!==undefined&&(bound.maximum==="0"||saleTxid===id||typeof saleTxid!=="string"||!/^[0-9a-f]{64}$/.test(saleTxid))||
+    shared!==undefined&&(!shared||!saleTxid||shared.vout!==0&&shared.vout!==1||!Number.isSafeInteger(shared.value)||
+      shared.value>21e14||BigInt(shared.value)<spendableSaleSats(bound.maximum)||shared.owner===bound.owner||
+      shared.owner===bound.maker||!/^[0-9a-f]{64}$/.test(shared.owner)))
+    throw new TradeValidationError("The sale input differs from the approved funds.");
   const trees=bound.maximum==="0"?[bond]:[bond,sale];
+  const programs=trees.map((_,i)=>i?sale:deposit);
   const inputs=trees.map((tree,i)=>({
-    txid:i&&saleTxid?saleTxid:id,vout:saleTxid?0:i,
-    value:i?Number(spendableSaleSats(bound.maximum)):Number(bound.bond),tapTree:tree.encode(),
-    tapLeafScript:tree.findLeaf(hex(fill.leafScript)),
+    txid:i&&saleTxid?saleTxid:id,vout:i&&saleTxid?shared?.vout??0:i,
+    value:i?shared?.value??Number(spendableSaleSats(bound.maximum)):Number(bound.bond),tapTree:tree.encode(),
+    tapLeafScript:tree.findLeaf(hex(programs[i].functionByName("fill")!.leafScript)),
   }));
-  const tweaks=sale.operatorKeyTweaks(sale.functionByName("spend")!);
   const lookup=trees.map((tree,i)=>{
     const leaf=tree.findLeaf(hex(tree.scripts[0]));
+    const tweaks=programs[i].operatorKeyTweaks(programs[i].functionByName("spend")!);
     return {...inputs[i],status:{confirmed:true},operatorKeyTweaks:tweaks,proofTapLeafScript:leaf,forfeitTapLeafScript:leaf};
   });
-  return {inputs,lookup,script:fill.arkadeScript!};
+  return {inputs,lookup,scripts:programs.map(p=>p.functionByName("fill")!.arkadeScript!)};
 }
 
-export function permissionHash(scope:string,checkpoints:Transaction[]){
-  const hash=sha256.create().update(unhex(scope));
+const num=(value:string|number)=>ScriptNum().encode(BigInt(value));
+export function permissionHash(bound:PairingBinding,checkpoints:Transaction[]){
+  const hash=sha256.create().update(scope());
   for(const cp of checkpoints)hash.update(unhex(cp.id).reverse());
-  return hash.digest();
+  if(bound.maximum!=="0")hash.update(unhex(bound.change));
+  return hash.update(unhex(bound.maker)).update(num(bound.cutoff)).update(num(bound.maximum)).digest();
 }
 
 // Rebuild the exact transaction before trusting the coordinator's receipt.
 export function offlineOperation(wallet:Pick<Wallet,"serverUnrollScript">,bound:PairingBinding,
-  sale:ReturnType<typeof pairingTree>,bond:VtxoScript,escrow:VtxoScript,publication:string,
-  peer:string,principal:string,permit:string,saleTxid?:string){
-  const {inputs,script}=pairingInputs(bound,sale,bond,publication,saleTxid);
+  deposit:Tree,bond:VtxoScript,escrow:VtxoScript,publication:string,
+  peer:string,principal:string,permit:string,source:SaleSource={},sale:Tree=deposit){
+  const {inputs,scripts}=pairingInputs(bound,deposit,bond,publication,source,sale);
   const price=BigInt(principal);
-  if((bound.maximum==="0"?price!==0n:price<990n||price>BigInt(bound.maximum))||!/^[0-9a-f]{128}$/.test(permit))
+  if((bound.maximum==="0"?price!==0n:price<990n||price>BigInt(bound.maximum))||!/^[0-9a-f]{128}$/.test(permit)||
+    source.shared&&(peer===source.shared.owner||!/^[0-9a-f]{128}$/.test(source.shared.permit)))
     throw new TradeValidationError("The match differs from the approved limit.");
   const point=Uint8Array.of(2+(escrow.leaves[0][0].version&1),...escrow.pkScript.slice(2));
-  // The four witness items are 32, <=8, 64 and 33 bytes. Each length
-  // fits in a single compact-size byte.
-  const stack=[point,unhex(permit),price?arkade.BigNum.encode(price):new Uint8Array(),unhex(peer)];
-  const witness=Uint8Array.of(stack.length,...stack.flatMap(item=>[item.length,...item]));
-  const packet=EmulatorPacket.create(inputs.map((_,vin)=>({vin,script,witness})));
+  const packet=EmulatorPacket.create(scripts.map((script,vin)=>({vin,script,witness:RawWitness.encode([
+    num(bound.maximum),num(bound.cutoff),unhex(bound.maker),point,
+    unhex(vin&&source.shared?source.shared.permit:permit),num(principal),unhex(peer)
+  ])})));
   const outputs=[{script:escrow.pkScript,amount:BigInt(bound.bond)+price}];
-  if(price)outputs.push({script:Uint8Array.of(0x51,0x20,...unhex(bound.change)),amount:spendableSaleSats(bound.maximum)-price});
+  if(price)outputs.push({script:Uint8Array.of(0x51,0x20,...unhex(bound.change)),amount:BigInt(inputs[1].value)-price});
   const {arkTx,checkpoints}=buildOffchainTx(inputs,[...outputs,Extension.create([packet]).txOut()],wallet.serverUnrollScript);
-  if(!schnorr.verify(unhex(permit),permissionHash(bound.scope,checkpoints),unhex(bound.owner)))
+  const digest=permissionHash(bound,checkpoints);
+  if(!schnorr.verify(unhex(permit),digest,unhex(bound.owner))||
+    source.shared&&!schnorr.verify(unhex(source.shared.permit),digest,unhex(source.shared.owner)))
     throw new TradeValidationError("The approval belongs to another deposit.");
   return arkTx.id;
 }

@@ -44,7 +44,7 @@ import {
   finalizationObserved,
   recordedOperator,
   journaledOffchainProvider,
-  type FinancialJournal, type FinancialOperation, type FundingApproval, type EscrowFunding,
+  type FinancialJournal, type FinancialOperation, type FundingApproval, type EscrowFunding, type SharedSale,
   type FinancialObserver,
   resumeFinancial,
   fundingRetryPacket,
@@ -66,7 +66,7 @@ import {paymentAddress} from "./destination";
 import {validStandingEnvelope} from "./standing-window";
 import type {EscrowBinding} from "./contracts";
 import {installOwnedContract,signSellerPairing} from "./trade";
-import {checkSaleTransfer,installSaleCoin,isOwnedContract,ownedContractTypes,ownedLocator,saleInputs} from "./sale-coin";
+import {checkSaleTransfer,installSaleCoin,isOwnedContract,ownedContractTypes,ownedLocator,saleInputs,saleSources} from "./sale-coin";
 import { recoveryRecord,measured } from "./recovery-store";
 import type {Trade} from "../protocol";
 import {checkPaymentFields,verifyMixedPayment,details,fundingTarget,fundingRecipient,payoutPeer,roleOf,checkpointTrade,settlementPlan,type TradeInput,type TradeMember,type Payout} from "../trade/model";
@@ -250,6 +250,7 @@ async function installFundingContracts(wallet:Wallet,funding:EscrowFunding){
 }
 
 export async function restoreSaleCoins(wallet:Wallet,operations:Iterable<FinancialOperation>,guard:()=>void){
+  const restored=new Set<string>();
   for(const op of operations){
     const saved=op.stages.get("submit");
     if(op.status==="refused"||saved?.stage!=="submit"||!saved.funding?.offlinePairing)continue;
@@ -259,6 +260,18 @@ export async function restoreSaleCoins(wallet:Wallet,operations:Iterable<Financi
       throw new TradeValidationError("The sale record differs from its original publication.");
     await installSaleCoin(wallet,snapshot,member,true);
     guard();
+    restored.add(op.id);
+    // An earlier listing may have expired and dropped out of the active
+    // journal while a newer listing still needs its original sale output.
+    const shared=saved.funding.sharedSale;
+    if(shared){
+      const source=financialPSBT(shared.signedArkTx).id;
+      if(!restored.has(source)){
+        await installSaleCoin(wallet,snapshot,member,true,shared);
+        guard();
+        restored.add(source);
+      }
+    }
   }
 }
 
@@ -667,17 +680,17 @@ export class PinnedArkProvider extends RestOperatorProvider {
       return wallet.send({recipients:[{address,amount:sats}],maxChangeFee:0});
     });
   }
-  async prepareSale(record:SubmitRecord,authorize:(signedArkTx:string)=>Promise<void>){
+  async prepareSale(record:SubmitRecord,authorize:(signedArkTx:string,shared?:SharedSale)=>Promise<void>,sold?:ReadonlyMap<string,unknown>){
     return this.withPayment(async(wallet,journal,preparation)=>{
       const funding=record.funding;
-      if(!funding?.deferSale||!funding.offlinePairing||funding.snapshot.maker_role!=="seller")
+      if(!funding?.offlinePairing||!funding.deferSale&&!sold?.size||funding.snapshot.maker_role!=="seller")
         throw new TradeValidationError("This deposit does not authorize a later sale transfer.");
       const {snapshot,member}=funding,{tx}=validateFunding(record.request,funding);
       const original=journal.operations.get(tx.id);
       if(original?.status!=="observed"||original.submitDigest!==recoveryDigest(record))
         throw new TradeValidationError("The original sale deposit has not been verified.");
       const amount=Number(spendableSaleSats(funding.offlinePairing.limitSats));
-      const selection=await saleInputs(wallet,snapshot,amount);
+      const selection=await saleInputs(wallet,snapshot,amount,journal,sold);
       if(!selection)return;
       const check=()=>{
         this.checkSession();
@@ -686,6 +699,12 @@ export class PinnedArkProvider extends RestOperatorProvider {
           throw new FinancialPending("Refresh the offer before preparing the sale.");
       };
       check();
+      if(selection.shared){
+        const id=financialPSBT(selection.shared.signedArkTx).id;
+        if(sold?.has(id+":"+selection.shared.vout))return;
+        await authorize(selection.shared.signedArkTx,selection.shared);
+        return id;
+      }
       const coin=await installSaleCoin(wallet,snapshot,member);
       check();
       preparation.sale={check,authorize:async(request,parsed)=>{
@@ -774,13 +793,43 @@ export class PinnedArkProvider extends RestOperatorProvider {
       const terms=details(snapshot);
       const assess=contributionCoverage(terms,snapshot.trade_window??0,action,amount,walletNetwork.offerPolicy);
       let allowRenewal=!!this.maintenance&&!selection.held&&!execution.automaticSale;
-      for(;;){
+      const checkSelection=()=>{
         this.checkSession();
         if(action!=="take"&&!this.spending?.tradeWriter?.(snapshot).dispatchFence())
           throw new FinancialPending("The active trade device has changed.");
         if(Date.now()>selection.until)throw new WalletRefusal("The funding check expired. Review the trade again.");
-        const decision=assess(selection.coins,Date.now(),allowRenewal,minimumChange);
-        if("coins" in decision)return {...selection,coins:decision.coins,admission:admission.value};
+      };
+      for(;;){
+        checkSelection();
+        let funds=selection.coins,sharedSale:SharedSale|undefined,choose=assess;
+        if(action==="lock"&&!execution.automaticSale&&funds.some(c=>c.operatorKeyTweaks?.length)){
+          // Preserve other listings when ordinary inputs suffice. Manual
+          // funding may still use the sale coins if it actually needs them.
+          try{
+            const fresh=assess(funds.filter(c=>!c.operatorKeyTweaks?.length),Date.now(),false,minimumChange);
+            if("coins" in fresh)return {...selection,coins:fresh.coins,admission:admission.value,sharedSale};
+          }catch(error){if(!(error instanceof TradeFundsUnavailable))throw error;}
+        }else if(action==="publish"&&snapshot.maker_role==="seller"&&terms.offlinePairing&&funds.some(c=>c.operatorKeyTweaks?.length)){
+          const {ordinary,share}=await saleSources(wallet,funds);
+          checkSelection();
+          if(ordinary.length!==funds.length){
+            funds=ordinary;
+            const deposit=Number(snapshot.maker_bond_sats);
+            if(amount!==deposit){
+              try{
+                const fresh=assess(funds,Date.now(),false,minimumChange);
+                if("coins" in fresh)return {...selection,coins:fresh.coins,admission:admission.value,sharedSale};
+              }catch(error){if(!(error instanceof TradeFundsUnavailable))throw error;}
+            }
+            const size=Number(spendableSaleSats(terms.offlinePairing.limitSats));
+            const journal=this.journal();
+            if(journal)sharedSale=await share(snapshot,journal,size,contributionCoverage(terms,snapshot.trade_window??0,"publish",size,undefined));
+            checkSelection();
+            if(sharedSale)choose=contributionCoverage(terms,snapshot.trade_window??0,"publish",deposit,walletNetwork.offerPolicy);
+          }
+        }
+        const decision=choose(funds,Date.now(),allowRenewal,minimumChange);
+        if("coins" in decision)return {...selection,coins:decision.coins,admission:admission.value,sharedSale};
         allowRenewal=false;
         const scope=[member.id,terms.generation,action,snapshot.revision].join(":");
         try{
@@ -898,14 +947,14 @@ export class PinnedArkProvider extends RestOperatorProvider {
         return reservation;
       });
       const trade:FundingApproval={member,snapshot:checkpointTrade(snapshot),standing:selection.admission,...(retryTag?{retryTag}:{}),
-        ...(execution.deferSale&&{deferSale:true as const}),
+        ...(selection.sharedSale?{sharedSale:selection.sharedSale}:execution.deferSale?{deferSale:true as const}:{}),
         ...(execution.autoPairLimitSats&&{offlinePairing:{limitSats:execution.autoPairLimitSats}})};
       this.preparation={kind:"funding",trade,selection,execution:{funding,finalizing:execution.finalizing},
         observed:id=>{if(id===authorized)execution.observed?.(id);}};
       this.sdkSince=performance.now();
       const retry=fundingRetryPacket(trade);
       const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];
-      if(publication?.spendable){
+      if(publication?.spendable&&!selection.sharedSale){
         const coin=await installSaleCoin(wallet,snapshot,member);
         this.checkSession();
         recipients.push({address:coin.address,amount:Number(publication.spendable),tapTree:coin.tapTree});

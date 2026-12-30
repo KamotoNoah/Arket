@@ -189,10 +189,11 @@ It forwards the authorized SDK submit/finalize requests to the Ark provider.
 sale. The seller can choose **Advanced → Manual funding**.
 
 For a 100,000-sat quote with a 110,000-sat limit, only the 5,000-sat deposit
-locks at publication. The second output holds the limit plus 330 sats for
-spendable change. The unlocked wallet can create it at publication or in a
-later transfer to itself after a top-up. The permit applies to these two
-outputs alone. See the
+locks at publication. A spendable sale output covers the limit plus at
+least 330 sats for change. The unlocked wallet can create it at publication,
+prepare it after a top-up or share one from another offer. Each permission
+covers one exact deposit and sale output. Only one match can reserve that
+output. A second match keeps its manual funding option and deadline. See the
 [offline funding policy](api/signing.md#automatic-maker-pairing).
 
 The browser and coordinator check the exact Ark funding output. The coordinator

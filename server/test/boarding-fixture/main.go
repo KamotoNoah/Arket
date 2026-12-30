@@ -559,15 +559,16 @@ func (f fixtureTransport) pending(ctx context.Context, proof string) ([]fixtureA
 }
 func (f fixtureTransport) PendingOffchainTx(ctx context.Context, id, proof string) (string, []string, error) {
 	pending, err := f.pending(ctx, proof)
-	if err != nil {
+	if err != nil || len(pending) == 0 {
 		return "", nil, err
 	}
-	for _, tx := range pending {
-		if tx.ArkTxid == id {
-			return tx.FinalArkTx, tx.SignedCheckpointTxs, nil
-		}
+	if len(pending) != 1 || pending[0].ArkTxid != id {
+		return "", nil, ark.ErrPendingInput
 	}
-	return "", nil, nil
+	if pending[0].FinalArkTx == "" || len(pending[0].SignedCheckpointTxs) == 0 {
+		return "", nil, io.ErrUnexpectedEOF
+	}
+	return pending[0].FinalArkTx, pending[0].SignedCheckpointTxs, nil
 }
 func (f fixtureTransport) HasPending(ctx context.Context, proof string) (bool, error) {
 	pending, err := f.pending(ctx, proof)

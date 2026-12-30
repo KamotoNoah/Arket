@@ -276,12 +276,14 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
   }
   await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed',{timeout:30000});const id=(await maker.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
   await expect(maker.locator('.trade-personas .trade-taker-waiting')).toHaveText('Waiting for a taker');
+  let grantedWithTake=false;
   f.serviceHook(async(request,phase)=>{
    const data=JSON.parse(request.payload);
    if(mode==='navigation'&&request.operation==='writer'&&phase==='reply'&&data.command?.action==='release'&&data.command.scope?.trade_id===id){
     releaseStarted();await holdRelease;return false;
    }
    if(mode==='offer closed after refusal'&&phase==='request'&&request.operation==='take'&&data.phase==='prepare'&&data.signed?.command?.trade_id===id){
+    grantedWithTake=!!data.grant&&data.grant.public_key===data.signed.command.actor;
     await f.fulfillService(request,409,{code:'take_admission',message:'The listing or standing pass is no longer available.'});
     return false;
    }
@@ -314,6 +316,8 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
    }finally{checkingBond="";bond.release();coins.release();}
    const room=taker.locator('[data-trade-panel]');
    await expect(room.getByText(/No funds were sent/)).toBeVisible();
+   expect(grantedWithTake).toBe(true);
+   expect(f.serviceCalls.slice(start).filter(c=>c.operation==="authorize")).toHaveLength(0);
    expect(f.calls.submitArk).toBe(1);
    await confirmTradeAction(maker,'Close offer');
    await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','withdrawn');

@@ -314,6 +314,7 @@ type TradeDetails struct {
 	MatchProof        *MatchProof  `json:"matchProof,omitempty"`
 }
 type TradePayload struct {
+	SpentBy           string                   `json:"spentBy,omitempty"`
 	OfflinePairing    *OfflinePairing          `json:"offlinePairing,omitempty"`
 	OfflineGrant      *OfflineGrant            `json:"offlineGrant,omitempty"`
 	PairedPenalty     *Submission              `json:"pairedPenalty,omitempty"`

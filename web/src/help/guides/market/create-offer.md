@@ -46,6 +46,8 @@ Automatic funding is on by default for a new fixed-amount sale. Check the limit 
 
 For example, a 100,000-sat quote gives a 110,000-sat limit unless the market maximum is lower. Only the **5,000-sat deposit** locks when you publish. To prepare the sale, your wallet needs another **110,330 sats** available, including 330 sats for change. These funds stay spendable.
 
+**Selling through several offers?** Each needs its own deposit. Your wallet uses separate funds when it can. If two offers share the same sats, the first match to reserve them can fund automatically. If both match, fund the other manually before its deadline. If it’s still listed, top up and unlock to prepare it again.
+
 **Only have the deposit?** You can publish now. Top up the amount shown and unlock your wallet while the offer is still listed. If it’s already unlocked, leave it open. Your wallet prepares the sale in the background without another approval.
 
 Once the funds are ready, Arket and the Ark operator can move the agreed amount into escrow when a buyer accepts, even while you’re offline. The operator checks the limit, deadline and destination. This relies on the two services acting independently. Together they could bypass those checks on the two offer outputs.

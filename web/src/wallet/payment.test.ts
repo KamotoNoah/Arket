@@ -12,7 +12,7 @@ import {fixtureStanding,offchainFixture} from "../../test/offchain-fixture";
 import {signDirectFixture,tradeCryptoFixture} from "../../test/trade-fixture";
 import {sha256} from "@noble/hashes/sha2.js";
 import {NETWORK,hex, paymentAmount} from "../protocol";
-import {arkOnly, arkSnapshot,fundingOwnership,onchainAddress,restoreSaleCoins} from "./ark";
+import {arkOnly, arkSnapshot,fundingOwnership,onchainAddress,PinnedArkProvider,restoreSaleCoins,walletNetwork} from "./ark";
 import {newPhrase,signTrade} from "./keys";
 import {coordinatorRecovery} from "./coordinator-recovery";
 import {recoveryBundle} from "./recovery";
@@ -20,11 +20,11 @@ import {makerDeposit,savedMakerDeposit} from "./maker-deposit";
 import {writeCommand} from "../trade/storage";
 import {escrowSigner,installOwnedContract,newTradeMember,signPairedPenalty,signSellerPairing,signTakeReturn} from "./trade";
 import {approveOfflinePairing} from "./offline-pairing-approval";
-import {installSaleCoin,isOwnedContract} from "./sale-coin";
+import {installSaleCoin,isOwnedContract,saleInputs} from "./sale-coin";
 import {saleApprovalUntil} from "./sale-reserve";
 import {walletContractSigner} from "./contract-signing";
 import {escrowContract} from "./contracts";
-import {contributionLocks,FinancialJournal,validateFunding} from "./financial";
+import {contributionLocks,FinancialJournal,finalRecord,localFinancialReservations,validateFunding,type SharedSale} from "./financial";
 import {prepareSavedOwnedExit,verifyExitGraph} from "./exit";
 import {startExitVerifier} from "../../test/owned-exit-fixture";
 import {tradeCommandSlot,tradeCommandPayload,tradeCommandBytes,details,fundingTarget,pairedPenaltyTemplate,settlementPlan,validatePayoutBundle,verifyMixedPayment} from "../trade/model";
@@ -292,6 +292,102 @@ test("an approved offline sale survives restore, can exit and spends with its HD
   assert.equal((await arkSnapshot(sender)).availableSats,"110330");
   const tweaks=sale.vtxoScript.operatorKeyTweaks(sale.vtxoScript.functionByName("spend")!);
   assert.equal(tweaks.length,1);
+  await t.test("two independent seller keys share one observed output only when the second sale needs it",async t=>{
+    const next=await tradeCryptoFixture("seller",undefined,undefined,market.arbiter,false,f.operator);
+    t.after(next.close);
+    const other=await newTradeMember(sender,next.seller,next.trade.id,next.data.generation,next.data.arbiter);
+    next.data.maker={...next.data.maker,payoutKey:other.params.pubKey,address:other.address};
+    await signDirectFixture(next);
+    const snapshot=asDraft(next,terms),standing=fixtureStanding(other.id,other.actor);
+    const expiresAt=new Date(Date.now()+30*86400000);
+    const sibling={...available,expiresAt};
+    assert.deepEqual(sibling.operatorKeyTweaks,tweaks);
+    const extra={...sibling,operatorKeyTweaks:undefined,script:hex(input.pkScript),value:5000,txid:"cb".repeat(32),vout:0};
+    let funds=[sibling,extra];
+    const reads=t.mock.method(sender,"getSpendableVtxos",async()=>funds);
+    assert.equal(await saleInputs(sender,snapshot,110330,journal),undefined,"unconfirmed publication cannot authorize another offer");
+    const response={arkTxid:arkTx.id,finalArkTx:psbtString(await f.operator.sign(financialPSBT(request.signedArkTx))),
+      signedCheckpointTxs:await Promise.all(checkpoints.map(async cp=>psbtString(await f.operator.sign(cp))))};
+    const finalCheckpointTxs=await Promise.all(response.signedCheckpointTxs.map(async cp=>psbtString(await fundingKey.sign(financialPSBT(cp)))));
+    await journal.prepare(arkTx.id,finalRecord({arkTxid:arkTx.id,finalCheckpointTxs},response));
+    await journal.observe(arkTx.id,async()=>true);
+    const restored=new FinancialJournal(seller.accountID,seller.recovery,await localFinancialReservations(seller.accountID,seller.recovery));
+    const transport=new PinnedArkProvider(walletNetwork,()=>restored,seller.accountID,{
+      current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
+    } as never);
+    transport.wallet=sender;
+    const expected:SharedSale={signedArkTx:request.signedArkTx,descriptor:member.descriptor,vout:1};
+    let selected:SharedSale|undefined,deferred:true|undefined;
+    const send=t.mock.method(sender,"send",async(...[args]:Parameters<Wallet["send"]>)=>{
+      const prep=transport["preparation"];
+      assert.ok(prep?.kind==="funding"&&"recipients" in args);
+      selected=prep.trade.sharedSale;
+      deferred=prep.trade.deferSale;
+      assert.deepEqual(args.selectedVtxos,[funds[1]]);
+      assert.equal(args.recipients.length,selected||deferred?1:2);
+      return "selected";
+    });
+    const publish=(deferSale=false)=>transport.fundTrade(other,asDraft(next),async()=>standing,{deferSale,autoPairLimitSats:terms.limitSats,authorize:async()=>{}});
+    await publish();
+    assert.deepEqual(selected,expected);
+    await publish(true);
+    assert.deepEqual([selected,deferred],[expected,undefined],"sharing supersedes a deferred top-up");
+    assert.equal(await saleInputs(sender,snapshot,110330,restored,new Map([[arkTx.id+":1",true]])),undefined,
+      "an observed fill wins over a stale wallet snapshot");
+    assert.deepEqual((await saleInputs(sender,snapshot,110330,restored,new Map([[arkTx.id+":0",true]])))?.shared,expected,
+      "a different output of the same parent does not consume the sale");
+    assert.equal(f.calls.graph,0);
+    funds=[{...sibling,value:100000},extra];
+    await publish(true);
+    assert.deepEqual([selected,deferred],[undefined,true],"an undersized sibling stays untouched while awaiting a top-up");
+    funds=[sibling,{...extra,value:115330}];
+    await publish();
+    assert.deepEqual([selected,deferred],[undefined,undefined]);
+    funds=[sibling];
+    await assert.rejects(publish,/more sats/);
+    assert.equal(send.mock.callCount(),4,"the original sale cannot pay the next deposit");
+    const lock=()=>transport["selectTradeCoins"](sender,other,{...next.trade,state:"matched"},"lock",100000,{authorize:async()=>{}});
+    const before=reads.mock.callCount();
+    funds=[sibling,{...extra,value:125000}];
+    assert.deepEqual((await lock()).coins,[funds[1]],"manual funding leaves an eligible sibling spendable");
+    funds=[sibling,extra];
+    assert.deepEqual((await lock()).coins,[sibling],"manual funding may spend the sibling when required");
+    assert.equal(reads.mock.callCount()-before,2,"each lock uses just one wallet read");
+    const bond=escrowContract(fundingTarget(snapshot,other.actor).binding).pkScript;
+    const deposit=buildOffchainTx([{txid:extra.txid,vout:0,value:5000,tapTree:input.encode(),tapLeafScript:input.forfeit()}],
+      [{script:bond,amount:5000n}],sender.serverUnrollScript);
+    const req={signedArkTx:psbtString(await identity.sign(deposit.arkTx)),checkpointTxs:deposit.checkpoints.map(psbtString)};
+    const saved={member:other,snapshot,destination:funding.destination,standing,offlinePairing:terms,
+      sharedSale:expected,...await fundingOwnership(sender,parseSubmit(req))};
+    for(const changed of [{sharedSale:{...expected,vout:0 as const}},{sharedSale:{...expected,descriptor:other.descriptor}},
+      {deferSale:true as const},{offlinePairing:undefined}])assert.throws(()=>validateFunding(req,{...saved,...changed}));
+    await restored.prepareFunding(req,saved);
+    const resumed=savedMakerDeposit(restored,other,{autoPairLimitSats:terms.limitSats,deferSale:true})!;
+    await manager.deleteContract(script);
+    await restoreSaleCoins(sender,[resumed],()=>{});
+    const [recovered]=await collectContracts(sender.contractRepository,{script});
+    assert.equal(recovered.metadata?.signingDescriptor,member.descriptor,"the second listing retains the original wallet owner");
+    const record=resumed.stages.get("submit");
+    assert.ok(record?.stage==="submit");
+    const grant=await approveOfflinePairing(sender,next.seller,record,contributionLocks(resumed.id,record));
+    const authorized=JSON.parse(grant.consent.command.payload);
+    assert.equal(authorized.saleTxid,arkTx.id);
+    assert.equal(authorized.shared.owner,owner);
+    assert.equal(authorized.shared.value,110330);
+    assert.equal(authorized.shared.vout,1);
+    assert.notEqual(authorized.shared.permit,authorized.permit);
+    assert.equal(grant.consent.command.payload.includes(member.descriptor),false);
+    const transfer=buildOffchainTx([{txid:"ad".repeat(32),vout:0,value:110330,tapTree:input.encode(),tapLeafScript:input.forfeit()}],
+      [{script:sale.pkScript,amount:110330n}],sender.serverUnrollScript);
+    const parent=psbtString(await identity.sign(transfer.arkTx));
+    funds=[{...sibling,txid:transfer.arkTx.id,vout:0}];
+    const read=t.mock.method(f.indexer,"getVirtualTxs",async()=>({txs:[parent]}));
+    assert.deepEqual((await saleInputs(sender,snapshot,110330,restored))?.shared,
+      {signedArkTx:parent,descriptor:member.descriptor,vout:0});
+    assert.equal(read.mock.callCount(),1);
+    funds=[{...sibling,expiresAt:new Date(Date.now()+1000)}];
+    assert.equal(await saleInputs(sender,snapshot,110330,restored),undefined,"shared sales need full coverage");
+  });
   await t.test("manual pairing can spend the original special bond and sale",async()=>{
     const bond={...d.locks[0],txid:arkTx.id,script:hex(arkTx.getOutput(0).script!)};
     const matched={...trade,state:"matched" as const,details:JSON.stringify({...d,offlinePairing:terms,

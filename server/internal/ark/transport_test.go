@@ -1,12 +1,64 @@
 package ark
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"testing"
 
 	arkv1 "github.com/arkade-os/arkd/api-spec/protobuf/gen/ark/v1"
+	"github.com/arkade-os/arkd/pkg/client-lib/client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+type pendingClient struct {
+	client.Client
+	pending []client.AcceptedOffchainTx
+	err     error
+}
+
+func (c pendingClient) GetPendingTx(_ context.Context, proof, message string) ([]client.AcceptedOffchainTx, error) {
+	if proof != "both inputs" || message != `{"type":"get-pending-tx","expire_at":0}` {
+		return nil, errors.New("unexpected pending proof")
+	}
+	return c.pending, c.err
+}
+
+func TestPendingOffchainTxRequiresUnambiguousLookup(t *testing.T) {
+	type accepted = client.AcceptedOffchainTx
+	own := accepted{Txid: "own", FinalArkTx: "saved", SignedCheckpointTxs: []string{"sale", "deposit"}}
+	other := accepted{Txid: "other", FinalArkTx: "foreign", SignedCheckpointTxs: []string{"shared sale"}}
+	for _, trial := range []struct {
+		name    string
+		pending []accepted
+		lookup  error
+		want    error
+	}{
+		{"available", nil, nil, nil},
+		{"recover own", []accepted{own}, nil, nil},
+		{"shared sale pending", []accepted{other}, nil, ErrPendingInput},
+		{"mixed", []accepted{own, other}, nil, ErrPendingInput},
+		{"same result for both inputs", []accepted{own, own}, nil, nil},
+		{"inconsistent", []accepted{own, {Txid: own.Txid, FinalArkTx: own.FinalArkTx}}, nil, ErrPendingInput},
+		{"interrupted", []accepted{own}, context.DeadlineExceeded, context.DeadlineExceeded},
+	} {
+		t.Run(trial.name, func(t *testing.T) {
+			tr := Transport{client: pinnedClient{pendingClient{pending: trial.pending, err: trial.lookup}}}
+			final, signed, err := tr.PendingOffchainTx(t.Context(), own.Txid, "both inputs")
+			if !errors.Is(err, trial.want) {
+				t.Fatalf("lookup returned %v, want %v", err, trial.want)
+			}
+			if err == nil && len(trial.pending) != 0 {
+				if final != own.FinalArkTx || !slices.Equal(signed, own.SignedCheckpointTxs) {
+					t.Fatal("lost the original pending transaction")
+				}
+			} else if final != "" || len(signed) != 0 {
+				t.Fatal("unexpected pending transaction")
+			}
+		})
+	}
+}
 
 func TestForfeitBlockTime(t *testing.T) {
 	const at = 1800000000

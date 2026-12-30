@@ -210,7 +210,7 @@ export function retainMatchReceipts(rows:readonly VerifiedMatch[],current:()=>vo
 
 // A delayed refusal must never overwrite a receipt or clear a newer attempt.
 // Only the reservation owner can retire previously accepted reserved inputs.
-export type CommandRefusal = {status:"rejected";transport?:undefined}|{status:"pending";transport:undefined};
+export type CommandRefusal = {status:"rejected";transport?:undefined;saleInputRefused?:true}|{status:"pending";transport:undefined};
 export function writeCommandRefusal(saved:CommandRow, change:CommandRefusal, current:()=>void){
   return mergeSignedCommands([saved],current,(row,existing)=>{
     if(!existing||existing.status==="done"||existing.inputsRefused||

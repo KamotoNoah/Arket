@@ -201,10 +201,10 @@ func TestSellerPairingRegtest(t *testing.T) {
 			}
 			return nil
 		}
-		if err := api.recoverPairing(ctx, id, bundle, d.Operator, true, retain); !errors.Is(err, errDroppedPairing) {
+		if err := api.recoverPairing(ctx, id, bundle, true, retain); !errors.Is(err, errDroppedPairing) {
 			t.Fatal("submit", err)
 		}
-		if err := api.recoverPairing(ctx, id, bundle, d.Operator, true, retain); err != nil || transport.submits != 1 {
+		if err := api.recoverPairing(ctx, id, bundle, true, retain); err != nil || transport.submits != 1 {
 			t.Fatal("pending recovery", err, transport.submits)
 		}
 		observe(id)

@@ -19,6 +19,7 @@ import {finalizeExitTransaction} from "../src/wallet/escrow-exit";
 import {pushClaim} from "@arkade-os/swap/protocol";
 import {sha256} from "@noble/hashes/sha2.js";
 import {schnorr} from "@noble/curves/secp256k1.js";
+import {RawWitness} from "@scure/btc-signer/script.js";
 import {hex,unhex} from "../src/protocol";
 import type {SignedProof,Proof} from "@arkade-os/sdk";
 import {arkFixtureInfo} from "./ark-fixture";
@@ -32,32 +33,41 @@ type Reply={result?:Record<string,any>;trade?:import("../src/protocol").Trade;er
 const decode=(s:string)=>Transaction.fromPSBT(Uint8Array.from(Buffer.from(s,"base64")));
 const encode=(tx:Transaction)=>Buffer.from(tx.toPSBT()).toString("base64");
 
-// The operator signs all pairing inputs with the same script tweak. The
-// independent contracts/test suite exercises the actual Arkade emulator.
-async function fixtureSigner(operator:SingleKey,arbiter:string,tx:Transaction,checkpoints:Transaction[]){
-  if(tx.outputsLength<3||!Extension.isExtension(tx.getOutput(tx.outputsLength-2).script!))return operator;
-  const entries=Extension.fromTx(tx).getEmulatorPacket()?.entries;
-  if(!entries)return operator;
+// Check the input-specific operator tweaks here. The independent contracts/test
+// suite executes the programs and verifies both owner approvals in Arkade.
+async function signFixtureTransfer(operator:SingleKey,arbiter:string,tx:Transaction,checkpoints:Transaction[]){
+  const entries=tx.outputsLength>=3&&Extension.isExtension(tx.getOutput(tx.outputsLength-2).script!)&&
+    Extension.fromTx(tx).getEmulatorPacket()?.entries;
+  if(!entries)return {tx:await operator.sign(tx),signed:await Promise.all(checkpoints.map(cp=>operator.sign(cp)))};
   if(![1,2].includes(entries.length)||tx.inputsLength!==entries.length||checkpoints.length!==entries.length||
     tx.outputsLength!==entries.length+2)throw new Error("Unexpected pairing input count");
-  const script=entries[0].script,tweaked=arkade.computeArkadeScriptPublicKey(await operator.xOnlyPublicKey(),script);
-  const leaf=MultisigTapscript.encode({pubkeys:[unhex(arbiter),tweaked]}).script;
-  for(const [i,entry] of entries.entries()){
-    const cp=checkpoints[i],input=cp.getInput(0),spend=tx.getInput(i);
-    // A sale prepared at publication is output 1 beside the bond. A later
-    // top-up creates output 0 of a separate wallet transaction.
-    const sameParent=hex(input.txid!)===hex(checkpoints[0].getInput(0).txid!);
-    if(entry.vin!==i||hex(entry.script)!==hex(script)||!entry.witness?.length||hex(entry.witness)!==hex(entries[0].witness!)||
-      cp.id!==hex(spend.txid!)||input.index!==(sameParent?i:0)||
-      [input,spend].some(item=>hex(item.tapLeafScript![0][1].slice(0,-1))!==hex(leaf)))
-      throw new Error("Unexpected sale checkpoint or covenant");
-    verifyTapscriptSignatures(tx,i,[arbiter]);
+  if(entries.length===2){
+    // Both permissions describe the same fill, even for a sale approved
+    // under a different wallet key. Only the permit itself may differ.
+    const [bond,sale]=entries.map(entry=>RawWitness.decode(entry.witness!));
+    if(bond.length!==7||sale.length!==7||bond[4].length!==64||sale[4].length!==64||
+      bond.some((value,i)=>i!==4&&hex(value)!==hex(sale[i])))throw new Error("Pairing approvals disagree");
   }
   const {Fn}=schnorr.Point,key=Fn.fromBytes(unhex(operator.toHex()));
   const even=(await operator.compressedPublicKey())[0]===3?Fn.neg(key):key;
-  const signer=SingleKey.fromPrivateKey(Fn.toBytes(Fn.add(even,Fn.fromBytes(arkade.arkadeScriptHash(script)))));
-  if(hex(await signer.xOnlyPublicKey())!==hex(tweaked))throw new Error("Unexpected sale signer");
-  return signer;
+  const signed:Transaction[]=[];
+  for(const [i,entry] of entries.entries()){
+    const cp=checkpoints[i],input=cp.getInput(0),spend=tx.getInput(i);
+    const tweaked=arkade.computeArkadeScriptPublicKey(await operator.xOnlyPublicKey(),entry.script);
+    const leaf=MultisigTapscript.encode({pubkeys:[unhex(arbiter),tweaked]}).script;
+    // A shared sale may be output 1 beside a sibling offer's deposit.
+    const sameParent=hex(input.txid!)===hex(checkpoints[0].getInput(0).txid!);
+    if(entry.vin!==i||!entry.witness?.length||cp.id!==hex(spend.txid!)||
+      (sameParent?input.index!==i:input.index!==0&&input.index!==1)||
+      [input,spend].some(item=>hex(item.tapLeafScript![0][1].slice(0,-1))!==hex(leaf)))
+      throw new Error("Unexpected sale checkpoint or covenant");
+    verifyTapscriptSignatures(tx,i,[arbiter]);
+    const signer=SingleKey.fromPrivateKey(Fn.toBytes(Fn.add(even,Fn.fromBytes(arkade.arkadeScriptHash(entry.script)))));
+    if(hex(await signer.xOnlyPublicKey())!==hex(tweaked))throw new Error("Unexpected sale signer");
+    tx=await signer.sign(tx,[i]);
+    signed.push(await signer.sign(cp,[0]));
+  }
+  return {tx,signed};
 }
 
 // Only the operator and Bitcoin provider are simulated. The test harness serves
@@ -329,11 +339,10 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
             }
             return checkpoint;
           });
-          const request=decode(data.signedArkTx),key=await fixtureSigner(operator,serviceRecipient,request,checkpoints);
-          const tx=await key.sign(request);
+          const {tx,signed}=await signFixtureTransfer(operator,serviceRecipient,decode(data.signedArkTx),checkpoints);
           // The public provider may return checkpoints in any order. Exercise
           // transaction-identity matching through the real coordinator route.
-          const result={arkTxid:tx.id,finalArkTx:encode(tx),signedCheckpointTxs:(await Promise.all(checkpoints.map(async cp=>encode(await key.sign(cp))))).reverse()};
+          const result={arkTxid:tx.id,finalArkTx:encode(tx),signedCheckpointTxs:signed.map(encode).reverse()};
           pending.set(tx.id,result);virtual.set(tx.id,result.finalArkTx);arkTransactions.add(tx.id);
           if(dropArkSubmit){
             dropArkSubmit=false;
@@ -401,7 +410,12 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       }
       if(url.pathname.includes("pending") && request.method==="POST"){
         calls.pendingArk++;
-        return json({pendingTxs:hideArkPending?[]:[...pending.values()]});
+        if(hideArkPending||!pending.size)return json({pendingTxs:[]});
+        const data=await body(),proof=decode((data.intent??data).proof);
+        const point=(tx:Transaction,i:number)=>{const input=tx.getInput(i);return `${hex(input.txid!)}:${input.index}`;};
+        const wanted=new Set(Array.from({length:proof.inputsLength-1},(_,i)=>point(proof,i+1)));
+        return json({pendingTxs:[...pending.values()].filter(tx=>
+          tx.signedCheckpointTxs.some(cp=>wanted.has(point(decode(cp),0))))});
       }
       if(url.pathname==="/v1/info")return json(info);
       if(url.pathname==="/v1/batch/events"){
@@ -436,7 +450,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         calls.coordinatorVtxos++;if(vtxoUnavailable||coordinatorVtxoUnavailable){response.statusCode=503;return response.end("private fixture provider detail");}
         const query=await body();
         options.onCoordinatorRead?.(query.Outpoints??[]);
-        return json({Vtxos:coins.filter(coin=>query.Scripts?.includes(coin.script) || query.Outpoints?.some((point:{Txid:string;VOut:number})=>point.Txid===coin.outpoint.txid && point.VOut===coin.outpoint.vout)).map(coin=>({Txid:coin.outpoint.txid,VOut:coin.outpoint.vout,Amount:Number(coin.amount),ExpiresAt:new Date(Number(coin.expiresAt)*1000).toISOString(),Script:coin.script,CommitmentTxids:coin.commitmentTxids,SettledBy:coin.settledBy,Spent:coin.isSpent,Swept:coin.isSwept,Unrolled:coin.isUnrolled}))});
+        return json({Vtxos:coins.filter(coin=>query.Scripts?.includes(coin.script) || query.Outpoints?.some((point:{Txid:string;VOut:number})=>point.Txid===coin.outpoint.txid && point.VOut===coin.outpoint.vout)).map(coin=>({Txid:coin.outpoint.txid,VOut:coin.outpoint.vout,Amount:Number(coin.amount),ExpiresAt:new Date(Number(coin.expiresAt)*1000).toISOString(),Script:coin.script,CommitmentTxids:coin.commitmentTxids,SettledBy:coin.settledBy,Spent:coin.isSpent,SpentBy:coin.spentBy,ArkTxid:coin.arkTxid,Swept:coin.isSwept,Unrolled:coin.isUnrolled}))});
       }
       if(url.pathname==="/v1/indexer/script/subscribe")return json({subscriptionId:"fixture"});
       if(url.pathname==="/v1/indexer/script/unsubscribe")return json({});

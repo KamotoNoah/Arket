@@ -1546,7 +1546,7 @@ function ReadyTradeRoom({
               "Your balance changed. Reopen this review to lock just the deposit.":
               <>Automatic funding up to {sats(saleLimit)} sats. {confirmation?.deferSale&&saleGap>0n?
                 <span>Top up {sats(String(saleGap))} sats and unlock before a match.</span>:
-                "You can still spend them before a match."}</>}</p>}
+                "These sats stay spendable. Shared sats can fund one offer."}</>}</p>}
             {reviewedSecure&&<p>Lock {sats(String(reviewedAmount))} sats from your wallet together with your existing {sats(String(financialReview.lockedDeposit))}-sat deposit in escrow.</p>}
             {financialReview.action==="match"&&financialReview.trade.maker_role==="buyer"&&<p>You lock {sats(financialReview.trade.principal_sats)} sats for the sale and a {sats(financialReview.trade.taker_bond_sats)}-sat deposit together in escrow.</p>}
             {financialReview.action==="match"&&(

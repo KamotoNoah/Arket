@@ -284,6 +284,20 @@ function observeOrdinaryPayment(active:NonNullable<typeof connection>,owner:type
 }
 let receiving:ReturnType<typeof receivingSession>|undefined;
 let receiveViewOpen=false;
+// A funded seller can have no immediate follow-up. Cache notifications can
+// also arrive before the financial journal is ready or during its replacement.
+const saleFills=new Map<string,Trade>();
+function rememberSaleFills(trades:Trade[]){
+  for(const trade of trades){
+    if(trade.maker_role!=="seller"||!trade.details||saleFills.get(trade.id)?.revision===trade.revision)continue;
+    let d:TradeDetails;
+    try{d=details(trade);}catch{continue;}
+    if(!d.makerBondPaired||!d.offlinePairing?.operation||!d.pairingConsent||
+       !keys||trade.maker!==tradeActor(keys,trade.id))continue;
+    saleFills.set(trade.id,trade);
+    trading?.observeSaleFill(trade,d);
+  }
+}
 let trading:(ReturnType<typeof tradeSession>&{
   account:(trade:Trade)=>Promise<unknown>;retryReputation:()=>Promise<void>;refreshReputation:()=>Promise<void>;
 })|undefined;
@@ -419,6 +433,7 @@ function trades(){
   });
   trading={...session,account:accountStanding,retryReputation,refreshReputation:()=>publishStanding().catch(()=>{})};
   for(const operation of journal.operations.values())session.sales.observe(operation);
+  for(const trade of saleFills.values())session.observeSaleFill(trade);
   if(state.connected)session.sales.wake(state.availableSats);
   // A fresh restore may have the exact closure, but not its local receipt.
   // Let it rejoin the existing background retry without delaying startup.
@@ -887,6 +902,7 @@ function discardKeys(yieldWriter=false) {
   keys?.coordination.fill(0);
   keys = undefined;
   trading=undefined;
+  saleFills.clear();
   standing=undefined;standingAccount="";standingIssuer="";
   recovery?.close();recovery=undefined;closeCoordinator();reportTorRoute?.(false);
   creationPhrase=undefined;
@@ -1200,6 +1216,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     // pending commands. An ended session cannot publish either result.
     const projection=cachedTrades(owner!,undefined,current).then(saved=>{
       const view={cachedTrades:saved.filter(trade=>ownActors.has(trade.id)),cachedActors:Object.fromEntries(ownActors)};
+      current();rememberSaleFills(view.cachedTrades);
       if(unlockedSessionIsCurrent(owner,session))display?.(view);
     });
     for await(const saved of pendingCommands<SavedCommand>({})){
@@ -1384,6 +1401,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
         guard();
         await restoreSaleCoins(connection!.wallet,[operation],guard);
         journal.operations.set(operation.id,operation);
+        trading?.sales.restored(operation);
         // Import exact exclusions now. The existing observation owner checks
         // historical completion independently after reservation admission.
       },journal.reservations,async checkpoint=>{
@@ -1927,6 +1945,7 @@ self.onmessage = (
       }
       const trade=command.trade;
       if(trade.state==="matched")trading?.observeMatch(trade);
+      rememberSaleFills([trade]);
       observeTrade(trade);
       await tradeFollowUpFor(owner,session).observe(trade);
       current();
@@ -2113,7 +2132,7 @@ self.onmessage = (
     if(!keys||state.status!=="unlocked"){self.postMessage({id,error:"Unlock your wallet first."});return;}
     const owner=keys;
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),
-      async guard=>{await cachedTrades(owner,command.trades,guard);return {};},
+      async guard=>{rememberSaleFills(command.trades);await cachedTrades(owner,command.trades,guard);return {};},
       ()=>"Could not save these trades for this device.","Could not save these trades for this device.");
     return;
   }

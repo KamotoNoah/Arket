@@ -5,6 +5,7 @@ import {pendingCommands} from "../trade/storage";
 import {observeArkFinalization} from "./ark";
 import {contributionLocks, type FinancialJournal, type SubmitRecord} from "./financial";
 import {sameRecoveryValue} from "./recovery-store";
+import {checkSharedSale} from "./sale-coin";
 import type {SavedCommand} from "./trade-runtime";
 import {FinancialPending,WalletRefusal} from "./types";
 
@@ -25,7 +26,9 @@ export function savedMakerDeposit(journal:FinancialJournal,member:TradeMember,re
       const step=saved.snapshot.maker_role==="buyer"?"pairing":"funding";
       throw new WalletRefusal(`Resume this deposit with ${mode} ${step}.`);
     }
-    if(review&&!!saved.deferSale!==!!review.deferSale)
+    // Sharing never creates a second sale output. A balance refresh on retry
+    // cannot replace the existing, exact parent with a new transfer.
+    if(review&&!saved.sharedSale&&!!saved.deferSale!==!!review.deferSale)
       throw new WalletRefusal("The saved deposit and this review use different sale inputs. Check the original publication before continuing.");
     return operation;
   }
@@ -38,7 +41,7 @@ export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
   if(!approval?.standing||!belongsTo(member,submit)||approval.snapshot.id!==member.id||approval.snapshot.maker!==member.actor)
     throw new TradeValidationError("The saved deposit belongs to another offer.");
   const locks=contributionLocks(id,submit);
-  const {snapshot,deferSale}=approval;
+  const {snapshot,deferSale,sharedSale}=approval;
   const offlinePairing=details(snapshot).offlinePairing;
   const payload={generation:member.generation,operation:id,locks,standing:approval.standing,...(offlinePairing?{offlinePairing}:{})};
   function state(trade:Trade,d=details(trade)){
@@ -66,6 +69,12 @@ export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
           command.expected_revision!==snapshot.revision||saved.id!==tradeCommandSlot(command)||
           !matchesPendingRecovery(member,signed))
           throw new TradeValidationError("The saved reservation differs from the approved deposit.");
+        if(sharedSale){
+          const {parent,owner,value}=checkSharedSale(snapshot,sharedSale);
+          const {saleTxid,shared}=JSON.parse(offlineGrant.consent.command.payload);
+          if(saleTxid!==parent.id||shared?.owner!==owner||shared.value!==value||shared.vout!==sharedSale.vout)
+            throw new TradeValidationError("The saved reservation differs from the approved sale funds.");
+        }
         return saved;
       }
       if(!sameRecoveryValue(approved.locks,locks)||(approved.generation??signed.recovery?.generation)!==member.generation||!sameRecoveryValue(approved.offlinePairing??null,offlinePairing??null)||

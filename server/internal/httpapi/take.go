@@ -27,7 +27,16 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 	}
 	signed := request.Signed
 	c := signed.Command
-	if _, ok := a.tradeAuthorization(session, signed); !ok {
+	signer := session
+	if grant := request.Grant; grant != nil {
+		if request.Phase != "prepare" || c.Action != "match" || grant.PublicKey != c.Actor {
+			return nil, &applicationError{400, "invalid_grant", "Only the taker can grant session access during preparation."}
+		}
+		// Check the proposed signer and writer before consuming a challenge.
+		// The observer still needs a valid grant before any lookup or effect.
+		signer.Actors = []string{grant.PublicKey}
+	}
+	if _, ok := a.tradeAuthorization(signer, signed); !ok {
 		return nil, &applicationError{403, "trade_signature", "Financial trade command is invalid for this persona."}
 	}
 	if claim := request.Claim; claim != nil {
@@ -37,6 +46,11 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 			return nil, &applicationError{400, "invalid_writer", "The initial writer claim must match this exact Take preparation."}
 		}
 		if failure := authenticateWriter(*claim); failure != nil {
+			return nil, failure
+		}
+	}
+	if request.Grant != nil {
+		if failure := a.authorizeActorCall(ctx, session, *request.Grant); failure != nil {
 			return nil, failure
 		}
 	}

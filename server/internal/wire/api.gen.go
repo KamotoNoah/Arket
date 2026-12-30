@@ -457,7 +457,7 @@ type OfflineGrant struct {
 	// Publication Base64 unsigned publication transaction.
 	Publication []byte `json:"publication"`
 
-	// SalePublication Unsigned sale transaction for a later activation only.
+	// SalePublication Unsigned parent of the sale input when separate from the deposit.
 	SalePublication []byte `json:"salePublication,omitempty"`
 }
 
@@ -507,9 +507,13 @@ type SWIFTProfile struct {
 
 // SaleApprovalStatus defines model for SaleApprovalStatus.
 type SaleApprovalStatus struct {
-	// Pending True only while this exact deposit is waiting for its first sale approval.
-	Pending bool  `json:"pending"`
-	Trade   Trade `json:"trade"`
+	// Pending True only for an initial approval or after a confirmed sibling sale.
+	Pending bool `json:"pending"`
+
+	// SpentBy Confirmed automatic pairing that consumed this approval’s sale input.
+	SpentBy      string              `json:"spentBy,omitempty"`
+	SpentConsent *SignedTradeCommand `json:"spentConsent,omitempty"`
+	Trade        Trade               `json:"trade"`
 }
 
 // ServiceConnection defines model for ServiceConnection.
@@ -652,6 +656,7 @@ type TakePreparation struct {
 // TakeRequest defines model for TakeRequest.
 type TakeRequest struct {
 	Claim   *SignedWriterCommand `json:"claim,omitempty"`
+	Grant   *SessionProof        `json:"grant,omitempty"`
 	Phase   TakeRequestPhase     `json:"phase"`
 	Refresh *TakeBatchApproval   `json:"refresh,omitempty"`
 	Signed  SignedTradeCommand   `json:"signed"`

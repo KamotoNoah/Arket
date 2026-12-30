@@ -16,7 +16,7 @@ When Owl saves the draft, the wallet signs the offer terms. Publishing the offer
 
 To fund the deposit, Owl’s wallet and the Ark provider sign a funding transaction and one intermediate transaction for each input. Each intermediate transaction is called a **checkpoint**.
 
-With [automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically), Owl’s wallet signs an approval for this deposit and a separate sale output. It can prepare that output when Owl publishes or after Owl tops up and unlocks the wallet. Spending it leaves the sale for manual funding.
+With [automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically), Owl’s wallet signs an approval for this deposit and a separate sale output. It can prepare that output when Owl publishes or after Owl tops up and unlocks the wallet. Two offers can share that output, but only one can spend it. If Owl spends it elsewhere, Owl must fund the sale manually.
 
 ### Inspect: Accept · Rabbit locks 5,000 sats
 

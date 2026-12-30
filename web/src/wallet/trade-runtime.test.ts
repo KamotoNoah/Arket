@@ -122,6 +122,27 @@ test("only a confirmed revision refusal allows a sale approval on a newer listin
   }
 });
 
+test("only an explicit conflict on a replacement allows a different input at the same revision",async t=>{
+  const f=await withdrawalCryptoFixture(),{maker,trade}=f;
+  t.after(()=>f.close());
+  for(const [status,code,replacement] of [[409,"sale_input_reserved",true],[409,"sale_input_reserved",false],
+    [409,"sale_already_approved",true],[409,"revision_changed",true],[503,"sale_input_reserved",true]] as const){
+    const channel=serviceUnit(async()=>Response.json({code},{status}));
+    const owner=tradeCommands(maker,"01".repeat(32),{access:async()=>channel});
+    const slot=crypto.randomUUID();
+    const save=(input:string)=>{
+      const body={...(replacement&&{spentBy:"02".repeat(32)}),input};
+      return owner.saveCommand(trade,"activate_sale",body,JSON.stringify(body),slot);
+    };
+    const saved=await save("a");
+    await assert.rejects(owner.sendReceipt(saved,true),error=>error instanceof ServiceError&&error.code===code);
+    assert.deepEqual((await save("a")).signed,saved.signed);
+    const next=await save("b");
+    assert.equal(next.signed.command.command_id!==saved.signed.command.command_id,
+      replacement&&status===409&&code==="sale_input_reserved");
+  }
+});
+
 test("draft expiry retires only a definitively refused funding reservation, never a publication",async()=>{
   const keys=deriveKeys(newPhrase());
   for(const [action,status] of [["funding",409],["funding",503],["publish",409]] as const){

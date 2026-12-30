@@ -442,6 +442,7 @@ test(`publication binds the exact funding mode and limit for a ${maker} with ${a
     assert.deepEqual(review.inputs.map(i=>i.sats),[deferred?"5000":"115330"]);
     assert.deepEqual(review.outputs.map(o=>o.sats),deferred?["5000"]:["5000","110330"]);
     assert.match(review.authorization,/offline.*Release stays manual/);
+    assert.match(review.fallback,/Shared sats can fund one match/);
     if(deferred){
       assert.match(review.next,/110330 sats available.*unlocked.*prepare the sale once/);
       assert.match(review.fallback,/funds are not ready.*trade lock.*deadline/);

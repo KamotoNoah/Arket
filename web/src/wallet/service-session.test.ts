@@ -6,6 +6,53 @@ import {tradeCommands} from './trade-runtime';
 import {deriveKeys,newPhrase,tradeIdentity,signTrade} from "./keys";
 import {sessionActorBytes} from '../protocol';
 const observer='01'.repeat(32),nonce='02'.repeat(32);
+test('a new take carries one persona proof and private reads wait for its reply',async()=>{
+ const calls:string[]=[],keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),actor=tradeIdentity(keys,id).actor;
+ const channel=serviceUnit(async op=>{calls.push(op);return Response.json({nonce});}) as CoordinatorChannel;
+ channel.session='first';
+ const commands=tradeCommands(keys,observer,{access:async()=>channel});
+ let finish!:()=>void,entered!:()=>void,read=false;
+ const held=new Promise<void>(resolve=>{finish=resolve;}),started=new Promise<void>(resolve=>{entered=resolve;});
+ channel.prepareGrant(actor);
+ const preparation=commands.grant(id,async proof=>{
+  assert.deepEqual(proof,{nonce,public_key:actor,signature:signTrade(sessionActorBytes(nonce,observer,actor),keys,id)});
+  entered();await held;
+ });
+ await Promise.race([started,preparation]);
+ const pending=commands.grant(id).then(()=>{read=true;});
+ await new Promise<void>(resolve=>setImmediate(resolve));
+ assert.equal(read,false);
+ finish();await Promise.all([preparation,pending]);
+ await commands.grant(id,async()=>assert.fail('a granted session already has access'));
+ assert.deepEqual(calls,['challenge']);
+});
+test('a lost preparation reply never grants local access or replays a take',async()=>{
+ const calls:string[]=[];
+ const channel=serviceUnit(async op=>{
+  calls.push(op);
+  return op==='challenge'?Response.json({nonce}):new Response(null,{status:204});
+ }) as CoordinatorChannel;
+ channel.session='first';
+ let attempts=0;
+ await assert.rejects(channel.grant('persona',()=> 'proof',undefined,async()=>{
+  attempts++;throw Error('lost preparation reply');
+ }),/lost preparation reply/);
+ await channel.grant('persona',()=> 'proof');
+ assert.equal(attempts,1);
+ assert.deepEqual(calls,['challenge','challenge','authorize']);
+});
+test('changing session during a successful take only repeats authorization',async()=>{
+ const calls:string[]=[];
+ const channel=serviceUnit(async op=>{
+  calls.push(op);return op==='challenge'?Response.json({nonce}):new Response(null,{status:204});
+ }) as CoordinatorChannel;
+ channel.session='first';
+ await channel.grant('persona',()=> 'proof',undefined,async()=>{
+  calls.push('prepare');channel.session='second';
+ });
+ await channel.grant('persona',()=> 'proof');
+ assert.deepEqual(calls,['challenge','prepare','challenge','authorize']);
+});
 test('observer authentication and concurrent display/financial grants share one channel owner',async()=>{
  const calls:string[]=[],keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),actor=tradeIdentity(keys,id).actor;
  const channel=serviceUnit(async (op,init)=>{

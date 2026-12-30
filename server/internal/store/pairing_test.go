@@ -13,6 +13,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/psbt"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	btcwire "github.com/btcsuite/btcd/wire"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestDueTimeoutPagesReadSignedJSONWithoutRequiringCompactEncoding(t *testing.T) {
@@ -62,6 +63,144 @@ func TestDueTimeoutPagesReadSignedJSONWithoutRequiringCompactEncoding(t *testing
 	}
 }
 
+func pairingPacket(t *testing.T, points ...btcwire.OutPoint) (string, btcwire.OutPoint) {
+	t.Helper()
+	tx := btcwire.NewMsgTx(3)
+	for _, point := range points {
+		tx.AddTxIn(btcwire.NewTxIn(&point, nil, nil))
+	}
+	tx.AddTxOut(btcwire.NewTxOut(5000, []byte{0x51}))
+	packet, err := psbt.NewFromUnsignedTx(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := packet.B64Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded, btcwire.OutPoint{Hash: tx.TxHash()}
+}
+
+func TestOverlappingSellerReservations(t *testing.T) {
+	s := standingTestStore(t)
+	for _, rollback := range []bool{false, true} {
+		name := "commit_lost_reply"
+		if rollback {
+			name = "rollback"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			prefix := fmt.Sprintf("overlap-%d-", time.Now().UnixNano())
+			ids := []string{prefix + "A", prefix + "B"}
+			_, err := s.Pool.Exec(ctx, `INSERT INTO arket_v1.trades
+				(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture)
+				SELECT id,'matched','seller','maker',100000,'USD',10000,$2,true FROM unnest($1::text[]) AS f(id)`, ids, market.PolicyID)
+			check(err)
+			defer s.Pool.Exec(t.Context(), "DELETE FROM arket_v1.trades WHERE id=ANY($1)", ids)
+			defer s.Pool.Exec(t.Context(), "DELETE FROM arket_v1.trade_bitcoin_inputs WHERE trade_id=ANY($1)", ids)
+
+			// Each trade has its own deposit. Both sales spend output one of
+			// the first publication through the same checkpoint.
+			var trades [2]wire.Trade
+			var bonds, ops [2]string
+			sale := btcwire.OutPoint{Hash: sha256.Sum256([]byte(ids[0])), Index: 1}
+			shared, funds := pairingPacket(t, sale)
+			for i, id := range ids {
+				bond := btcwire.OutPoint{Hash: sha256.Sum256([]byte(id))}
+				deposit, input := pairingPacket(t, bond)
+				ark, op := pairingPacket(t, input, funds)
+				bonds[i], ops[i] = bond.String(), op.Hash.String()
+				market.PutDetails(&trades[i], market.TradeDetails{Generation: id,
+					Released: &market.Submission{SignedArkTx: ark, CheckpointTxs: []string{deposit, shared}}})
+			}
+			begin := func() pgx.Tx {
+				tx, err := s.Pool.Begin(ctx)
+				check(err)
+				return tx
+			}
+			a := begin()
+			defer a.Rollback(t.Context())
+			ok, err := reservePairingInputs(ctx, a, ids[0], trades[0])
+			check(err)
+			if !ok {
+				t.Fatal("first reservation failed")
+			}
+			b := begin()
+			pid := int32(b.Conn().PgConn().PID())
+			done := make(chan struct{})
+			var won bool
+			var contenderErr error
+			go func() {
+				defer close(done)
+				defer b.Rollback(t.Context())
+				won, contenderErr = reservePairingInputs(ctx, b, ids[1], trades[1])
+				if contenderErr == nil {
+					contenderErr = b.Commit(ctx)
+				}
+			}()
+			defer func() { cancel(); <-done }()
+			// Prove contention before resolving A, without a timing assumption.
+			for {
+				var blocked bool
+				check(a.QueryRow(ctx, "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))", pid).Scan(&blocked))
+				if blocked {
+					break
+				}
+				select {
+				case <-done:
+					t.Fatalf("contender escaped the sale lock: %v", contenderErr)
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			winner := 0
+			if rollback {
+				check(a.Rollback(ctx))
+				winner = 1
+			} else {
+				check(a.Commit(ctx)) // No provider reply or output observation.
+			}
+			<-done
+			check(contenderErr)
+			if won != rollback {
+				t.Fatalf("contender reserved=%t after first rollback=%t", won, rollback)
+			}
+			var total, exact int
+			check(s.Pool.QueryRow(ctx, `SELECT count(*),count(*) FILTER (
+				WHERE trade_id=$2 AND generation=$2 AND operation_id=$3 AND point=ANY($4::text[]))
+				FROM arket_v1.trade_bitcoin_inputs WHERE trade_id=ANY($1::text[])`, ids, ids[winner],
+				ops[winner], []string{bonds[winner], sale.String()}).Scan(&total, &exact))
+			if total != 2 || exact != 2 {
+				t.Fatalf("partial reservation: %d rows, %d owned by winner", total, exact)
+			}
+			for i, id := range ids {
+				tx := begin()
+				ok, err := reservePairingInputs(ctx, tx, id, trades[i])
+				check(tx.Rollback(ctx))
+				check(err)
+				if ok {
+					t.Fatal("second claim succeeded for an unresolved operation")
+				}
+			}
+			loser := 1 - winner
+			manual := begin()
+			defer manual.Rollback(t.Context())
+			ok, err = reserveTradeInputs(ctx, manual, ids[loser], ids[loser], prefix+"manual", []string{bonds[loser], prefix + "other:0"})
+			check(err)
+			if !ok {
+				t.Fatal("unrelated funds could not pair the losing trade's original bond")
+			}
+			check(manual.Commit(ctx))
+		})
+	}
+}
+
 func TestConflictedOfflinePairingRestoresManualFundingAndTimeout(t *testing.T) {
 	t.Run("spent during funding", func(t *testing.T) { checkOfflineRetirement(t, false, false) })
 	t.Run("spent separately prepared sale", func(t *testing.T) { checkOfflineRetirement(t, false, true) })
@@ -100,13 +239,7 @@ func checkOfflineRetirement(t *testing.T, expired, separate bool) {
 	d.Locks[0].Txid = bond.Hash.String()
 	d.Released = &market.Submission{}
 	for _, point := range []btcwire.OutPoint{bond, sale} {
-		tx := btcwire.NewMsgTx(3)
-		tx.AddTxIn(btcwire.NewTxIn(&point, nil, nil))
-		tx.AddTxOut(btcwire.NewTxOut(5000, []byte{0x51}))
-		packet, err := psbt.NewFromUnsignedTx(tx)
-		must(err)
-		encoded, err := packet.B64Encode()
-		must(err)
+		encoded, _ := pairingPacket(t, point)
 		d.Released.CheckpointTxs = append(d.Released.CheckpointTxs, encoded)
 	}
 	market.PutDetails(&trade, d)

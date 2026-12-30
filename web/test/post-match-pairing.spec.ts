@@ -1,4 +1,4 @@
-import {expect,test} from "@playwright/test";
+import {expect,test,type Page} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {hex} from "../src/protocol";
 import {checkpointTrade,details,makerTimeoutSplit,verifyTradeConsent} from "../src/trade/model";
@@ -8,6 +8,30 @@ import {
   setupParticipants,expectPublished,
 } from "./helpers";
 import {confirmFundedTake,confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview,reviewFundedTake} from "../../scripts/live-browser";
+
+type Fixture=Awaited<ReturnType<typeof boardingFixture>>;
+async function fundedWallet(page:Page,f:Fixture,amount:number){
+  await page.goto(f.url);await createConnectedWallet(page);
+  await page.getByRole("button",{name:"Receive",exact:true}).click();
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
+  await page.keyboard.press("Escape");
+  await f.fundVirtual(ArkAddress.decode(address).pkScript,amount);
+  await expect(page.locator("[data-wallet-balance]")).toContainText(amount.toLocaleString("en-US"));
+  await navigate(page,"Market");
+  return address;
+}
+async function publishSale(maker:Page,f:Fixture){
+  await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+  await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);
+  await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+  const id=await expectPublished(maker,f),offer=await f.trade(id),listed=details(offer);
+  expect(listed.offlinePairing?.limitSats).toBe("110000");
+  expect(listed.locks).toHaveLength(1);
+  const [bond]=listed.locks;
+  const deposit=f.coins.find(c=>c.outpoint.txid===bond.txid&&c.outpoint.vout===bond.vout)!;
+  expect(deposit).toMatchObject({amount:"5000",isSpent:false});
+  return {id,offer,listed,bond,deposit};
+}
 
 for(const spent of [false,true])
 test(spent?"an unlocked seller authorizes one later top-up and never substitutes a replacement":
@@ -19,26 +43,10 @@ test(spent?"an unlocked seller authorizes one later top-up and never substitutes
     const maker=await a.newPage(),taker=await b.newPage();
     let makerAddress="",takerAddress="";
     await setupParticipants([maker,taker],async page=>{
-      await page.goto(f.url);await createConnectedWallet(page);
-      await page.getByRole("button",{name:"Receive",exact:true}).click();
-      const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
-      await page.keyboard.press("Escape");
-      if(page===maker)makerAddress=address;
-      else takerAddress=address;
-      const amount=page===maker?5000:300000;
-      await f.fundVirtual(ArkAddress.decode(address).pkScript,amount);
-      await expect(page.locator("[data-wallet-balance]")).toContainText(amount.toLocaleString("en-US"));
-      await navigate(page,"Market");
+      if(page===maker)makerAddress=await fundedWallet(page,f,5000);
+      else takerAddress=await fundedWallet(page,f,300000);
     });
-    await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
-    await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);
-    await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
-    const id=await expectPublished(maker,f),offer=await f.trade(id),listed=details(offer);
-    expect(listed.offlinePairing?.limitSats).toBe("110000");
-    expect(listed.locks).toHaveLength(1);
-    const [bond]=listed.locks;
-    const deposit=f.coins.find(c=>c.outpoint.txid===bond.txid&&c.outpoint.vout===bond.vout)!;
-    expect(deposit).toMatchObject({amount:"5000",isSpent:false});
+    const {id,offer,listed,bond,deposit}=await publishSale(maker,f);
     expect(f.calls.submitArk).toBe(1);
     const lock=async()=>{
       await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();
@@ -113,6 +121,151 @@ test(spent?"an unlocked seller authorizes one later top-up and never substitutes
     expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([4,4]);
     expect(f.calls.errors).toEqual([]);
   }finally{await a.close();await b.close();await f.close();}
+});
+
+async function publishSharedSales(f:Fixture,maker:Page,buyers:Page[],topUpLater=false){
+  let address="";
+  await setupParticipants([maker,...buyers],async page=>{
+    // Enough for two distinct deposits and exactly one spendable sale.
+    if(page===maker)address=await fundedWallet(page,f,topUpLater?10000:120330);
+    else await fundedWallet(page,f,300000);
+  });
+  const first=await publishSale(maker,f);
+  const bundled=f.coins.find(c=>c.outpoint.txid===first.bond.txid&&c.outpoint.vout===1);
+  if(!topUpLater)expect(bundled).toMatchObject({amount:"110330",isSpent:false});
+  await navigate(maker,"Home");
+  await expect(maker.locator("[data-wallet-balance]")).toContainText(topUpLater?"5,000":"115,330",{timeout:30000});
+  await navigate(maker,"Market");
+  const second=await publishSale(maker,f);
+  expect(second.listed.maker.payoutKey).not.toBe(first.listed.maker.payoutKey);
+  expect(second.offer.details).not.toContain(first.listed.maker.payoutKey);
+  expect(second.bond.txid).not.toBe(first.bond.txid);
+  await navigate(maker,"Home");
+  let sale=bundled!;
+  if(topUpLater){
+    const topUp=await f.fundVirtual(ArkAddress.decode(address).pkScript,110330);
+    const approved=()=>new Set(f.serviceCalls.filter(c=>c.operation==="command"&&c.action==="activate_sale").map(c=>c.trade));
+    await expect.poll(approved,{timeout:60000}).toEqual(new Set([first.id,second.id]));
+    const parent=()=>f.coins.find(c=>c.outpoint.txid===topUp)?.arkTxid;
+    await expect.poll(parent,{timeout:30000}).toBeTruthy();
+    sale=f.coins.find(c=>c.outpoint.txid===parent()&&c.outpoint.vout===0)!;
+    expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([3,3]);
+  }
+  expect(sale).toMatchObject({amount:"110330",isSpent:false});
+  await expect(maker.locator("[data-wallet-balance]")).toContainText("110,330",{timeout:30000});
+  await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();
+  const locked=maker.getByLabel("Wallet password",{exact:true});
+  await expect(locked).toBeVisible();
+  return {address,first,second,sale,locked};
+}
+
+async function winSharedSale(f:Fixture,taker:Page,id:string){
+  await taker.locator(`[data-offer-id="${id}"]`).click();
+  await confirmTradeAction(taker,"Lock 5,000 sats and accept offer");
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toMatch(/^(matched|funded)$/);
+  await f.monitorEscrow();
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:60000}).toBe("funded");
+  const trade=await f.trade(id),d=details(trade);
+  verifyTradeConsent(checkpointTrade(trade));
+  const operation=d.locks[0].txid;
+  expect(d.offlinePairing?.operation).toBe(operation);
+  return {d,operation};
+}
+
+test("a second offer can win the shared sale offline and a top-up re-arms only the first deposit",async({browser})=>{
+  test.setTimeout(150000);
+  const f=await boardingFixture({verifyArkScripts:true});
+  const a=await browser.newContext(),b=await browser.newContext();
+  try{
+    const maker=await a.newPage(),taker=await b.newPage();
+    const {address,first,second,sale,locked}=await publishSharedSales(f,maker,[taker]);
+    const {d,operation}=await winSharedSale(f,taker,second.id);
+    expect(JSON.parse(d.pairingConsent!.command.payload)).toMatchObject({
+      locks:[second.bond],saleTxid:first.bond.txid,shared:{owner:first.listed.maker.payoutKey,vout:1,value:110330},
+    });
+    for(const coin of [sale,second.deposit])expect(coin).toMatchObject({isSpent:true,arkTxid:operation});
+    expect(first.deposit.isSpent).toBe(false);
+    await expect(locked).toBeVisible();
+    expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([4,4]);
+
+    const activated=f.waitCommand("activate_sale");
+    const topUp=await f.fundVirtual(ArkAddress.decode(address).pkScript,110330);
+    await unlockWallet(maker,false);
+    const request=await test.step("Re-arm the first deposit after its sibling settled",()=>activated,{timeout:30000});
+    const {command}=JSON.parse(request.payload),approval=JSON.parse(command.payload);
+    expect(command.trade_id).toBe(first.id);
+    expect(approval).toMatchObject({spentBy:operation,locks:[first.bond]});
+    const {saleTxid}=JSON.parse(approval.offlineGrant.consent.command.payload);
+    expect(saleTxid).toMatch(/^[0-9a-f]{64}$/);
+    await expect.poll(()=>f.coins.find(c=>c.outpoint.txid===topUp)?.arkTxid,{timeout:30000}).toBe(saleTxid);
+    expect(f.coins.find(c=>c.outpoint.txid===saleTxid&&c.outpoint.vout===0)).toMatchObject({amount:"110330",isSpent:false});
+    expect((await f.trade(first.id)).state).toBe("listed");
+    expect(first.deposit.isSpent).toBe(false);
+    expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([5,5]);
+    expect(f.calls.errors).toEqual([]);
+  }finally{await a.close();await b.close();await f.close();}
+});
+
+test("one top-up after two listings prepares both offers with a single transfer",async({browser})=>{
+  test.setTimeout(150000);
+  const f=await boardingFixture({verifyArkScripts:true});
+  const a=await browser.newContext(),b=await browser.newContext();
+  try{
+    const maker=await a.newPage(),buyer=await b.newPage();
+    const {first,second,sale,locked}=await publishSharedSales(f,maker,[buyer],true);
+    const {operation}=await winSharedSale(f,buyer,second.id);
+    for(const coin of [sale,second.deposit])expect(coin).toMatchObject({isSpent:true,arkTxid:operation});
+    expect(first.deposit.isSpent).toBe(false);
+    await expect(locked).toBeVisible();
+    expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([5,5]);
+    expect(f.calls.errors).toEqual([]);
+  }finally{await a.close();await b.close();await f.close();}
+});
+
+test("the first offer wins offline and a second buyer can still be funded manually after a top-up",async({browser})=>{
+  test.setTimeout(150000);
+  const f=await boardingFixture({verifyArkScripts:true});
+  const a=await browser.newContext(),b=await browser.newContext(),c=await browser.newContext();
+  try{
+    const maker=await a.newPage(),buyer=await b.newPage(),other=await c.newPage();
+    const {address,first,second,sale,locked}=await publishSharedSales(f,maker,[buyer,other]);
+    const {operation}=await winSharedSale(f,buyer,first.id);
+    expect(sale).toMatchObject({isSpent:true,arkTxid:operation});
+
+    // Match while the seller is offline, before any replacement funds exist.
+    await other.locator(`[data-offer-id="${second.id}"]`).click();
+    await confirmTradeAction(other,"Lock 5,000 sats and accept offer");
+    await expect.poll(async()=>(await f.trade(second.id)).state,{timeout:30000}).toBe("matched");
+    const matched=details(await f.trade(second.id));
+    expect(matched.locks[0]).toEqual(second.bond);
+    expect(matched.offlinePairing).toEqual({limitSats:"110000"});
+    expect(matched.pairingConsent).toBeUndefined();
+    await expect(locked).toBeVisible();
+
+    const topUp=await f.fundVirtual(ArkAddress.decode(address).pkScript,100000);
+    await unlockWallet(maker,false);
+    await openSavedTrade(maker,second.id);
+    const lock="Lock 100,000 sats";
+    await expect(maker.getByRole("button",{name:lock,exact:true})).toBeEnabled({timeout:30000});
+    expect(second.deposit.isSpent).toBe(false);
+    expect(f.calls.submitArk).toBe(5);
+    await confirmTradeAction(maker,lock);
+    await expect.poll(async()=>(await f.trade(second.id)).state,{timeout:60000}).toBe("funded");
+    const funded=await f.trade(second.id),manual=details(funded);
+    verifyTradeConsent(checkpointTrade(funded));
+    expect(manual.offlinePairing?.operation).toBeUndefined();
+    expect(manual.locks[1]).toEqual(matched.locks[1]);
+    const paired=manual.locks[0].txid;
+    expect(paired).not.toBe(operation);
+    for(const coin of [second.deposit,f.coins.find(c=>c.outpoint.txid===topUp)])
+      expect(coin).toMatchObject({isSpent:true,arkTxid:paired});
+    const winner=await f.trade(first.id);
+    expect(winner.state).toBe("funded");
+    expect(details(winner).offlinePairing?.operation).toBe(operation);
+    for(const coin of [first.deposit,sale])expect(coin).toMatchObject({isSpent:true,arkTxid:operation});
+    expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([6,6]);
+    expect(f.calls.errors).toEqual([]);
+  }finally{await a.close();await b.close();await c.close();await f.close();}
 });
 
 const scenarios={

@@ -76,17 +76,27 @@ func TestOfflinePairing(t *testing.T) {
 			if err := intent.Verify(f.Proof, lookup, []*btcec.PublicKey{operator}); err != nil {
 				t.Fatal(err)
 			}
-			// Only the tweaked operator's signature may still be absent.
+			// The Ark transaction can use two different operator tweaks. Each
+			// checkpoint only permits the tweak for its own input.
+			skip := make(map[string][]*btcec.PublicKey)
 			for _, req := range sign {
 				key := arkade.ComputeArkadeScriptPublicKey(operator, req.ScriptHash)
 				if len(req.ClosurePubKeys) != 2 || !bytes.Equal(schnorr.SerializePubKey(req.ClosurePubKeys[1]), schnorr.SerializePubKey(key)) {
 					t.Fatal("operator key differs from the committed policy")
 				}
-				prev, err := txutils.GetPrevOutputFetcher(req.Packet)
+				id := req.Packet.UnsignedTx.TxID()
+				skip[id] = append(skip[id], key)
+			}
+			for _, packet := range append(tx.Checkpoints, tx.ArkTx) {
+				keys := skip[packet.UnsignedTx.TxID()]
+				if len(keys) != len(packet.Inputs) {
+					t.Fatal("operator authorization missing for a packet input")
+				}
+				prev, err := txutils.GetPrevOutputFetcher(packet)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := script.VerifyTapscriptSigs(req.Packet, prev, script.WithSkipPublicKeys(key)); err != nil {
+				if _, err := script.VerifyTapscriptSigs(packet, prev, script.WithSkipPublicKeys(keys...)); err != nil {
 					t.Fatal(err)
 				}
 			}

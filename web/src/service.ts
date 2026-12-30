@@ -425,7 +425,8 @@ export class CoordinatorChannel{
   void ready.work.catch(()=>{if(this.grantChallenge===ready)this.grantChallenge=undefined;});
   return ()=>{if(this.grantChallenge===ready){this.grantChallenge=undefined;abort.abort();}};
  }
- async grant(actor:string,sign:(nonce:string)=>string,guard:()=>void=()=>{}){
+ async grant(actor:string,sign:(nonce:string)=>string,guard:()=>void=()=>{},
+             attach?:(proof:components["schemas"]["SessionProof"])=>Promise<void>){
   for(let retry=0;retry<2;retry++){
    guard();this.identity?.guard();if(this.identity)await this.authenticateSession();guard();
    const token=this.session,map=this.grants??=new Map();let entry=map.get(actor);
@@ -439,7 +440,13 @@ export class CoordinatorChannel{
      const challenge=await (ready&&ready.token===token&&age>=0&&age<90_000?ready.work:this.call<{nonce:string}>("challenge"));
      guard();this.identity?.guard();
      if(this.session!==token)throw new ServiceError(409,"session_changed","Service session changed.");
-     await this.call("authorize",{nonce:challenge.nonce,public_key:actor,signature:sign(challenge.nonce)});guard();this.identity?.guard();
+     const proof={nonce:challenge.nonce,public_key:actor,signature:sign(challenge.nonce)};
+     // Only the creator of this grant can attach it to a preparation. Other
+     // readers share its confirmation. A token replacement must never replay
+     // a preparation that already received a reply.
+     if(attach&&!retry)await attach(proof);
+     else await this.call("authorize",proof);
+     guard();this.identity?.guard();
      if(this.session!==token)throw new ServiceError(409,"session_changed","Service session changed.");
     })();
     entry={token,work,sign,guard};map.set(actor,entry);

@@ -1234,16 +1234,19 @@ The seller approves a limit at publication or chooses **Advanced → Manual
 funding**. Sell offers with a range use manual funding. The CLI, MCP and
 API require explicit approval for either automatic mode.
 
-The sale output stays spendable and shares the deposit’s constrained
-spending path. The wallet creates it at publication if funds are available.
-Otherwise it publishes with the deposit alone. Once the seller tops up,
-the unlocked wallet prepares a transfer to itself and registers a private
-`activate_sale` grant before submitting it. A signed permit binds the
-deposit and sale checkpoints. The coordinator checks the sale output
-with the deposits in one read and reserves the two seller inputs only
-for the winning match. A spent output or out-of-range price leaves
-manual funding available. The seller does not need an online device
-for an eligible match.
+The sale output stays spendable. The wallet prefers independent funds,
+then an eligible sale output it already owns. Otherwise it can publish
+with only the deposit and use `activate_sale` after a top-up. Each permit
+binds both checkpoints and the terms of one offer. For a shared output
+the wallet signs with both independently derived keys. The private grant
+links those offers to the coordinator. Public listings omit that link.
+
+The coordinator checks both deposits and the sale input in one read.
+The first eligible match to reserve the input wins. A second match can
+still proceed manually before its own deadline. An ambiguous submission
+keeps the reservation. The unlocked wallet can prepare another approved
+listing after independently verifying a sibling fill and the maker’s
+previous consent. Spending the sale funds elsewhere never triggers this.
 
 The [program](contracts/OfflinePairing.ark) constrains the provider's
 signature. The arbiter and Ark operator acting together could bypass

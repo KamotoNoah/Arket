@@ -1,14 +1,17 @@
 import {
   arkade, ArkadeContractHandler, contractSigner, isWalletContract, walletContractKey,
-  collectContracts, identityDescriptor, P2A, walletContractScript, walletContractTypes, type Contract, type Wallet, type WalletContractType,
+  collectContracts, identityDescriptor, deriveDescriptorLeafPubKey, P2A, walletContractScript, walletContractTypes,
+  type Contract, type Wallet, type WalletContractType, type VirtualCoin,
 } from "@arkade-os/sdk";
 import {hex,TradeValidationError,type Trade} from "../protocol";
 import {knownSigner} from "../deployment";
 import {details,type TradeMember} from "../trade/model";
-import {saleCoinContract,offlinePairingProgram} from "./offline-pairing-contract";
+import {spendableSaleSats} from "../trade/terms";
+import {saleCoinContract,offlinePairingProgram,pairingTree} from "./offline-pairing-contract";
 import {contributionCoverage} from "./contribution-coverage";
 import {TradeFundsUnavailable} from "./types";
-import type {parseSubmit} from "./psbt";
+import {financialPSBT,type parseSubmit} from "./psbt";
+import type {FinancialJournal,SharedSale} from "./financial";
 
 // The SDK also stores swaps and other programs under "arkade". Only the
 // seller's exact program has a normal wallet spend and a solo delayed exit.
@@ -35,19 +38,21 @@ export function ownedLocator(c:{type:OwnedType;params:Contract["params"]}){
   return {sale,owner:hex(owner),params};
 }
 
-export async function installSaleCoin(wallet:Wallet,snapshot:Trade,member:TradeMember,restoring=false){
+export async function installSaleCoin(wallet:Wallet,snapshot:Trade,member:TradeMember,restoring=false,shared?:SharedSale){
   const d=details(snapshot),active=hex(wallet.operatorPubkey);
+  const source=shared&&checkSharedSale(snapshot,shared);
+  const descriptor=shared?.descriptor??member.descriptor,owner=source?.owner??d.maker.payoutKey;
   if(!d.offlinePairing||snapshot.state!=="draft"||!(restoring?knownSigner(d.operator,active):d.operator===active)||
-    hex(await (await contractSigner(wallet,member.descriptor)).xOnlyPublicKey())!==d.maker.payoutKey)
+    hex(await (await contractSigner(wallet,descriptor)).xOnlyPublicKey())!==owner)
     throw new TradeValidationError("The sale does not belong to this wallet.");
   // Use the same locally built tree as funding validation. Restoring an
   // address must not need a live operator or silently pick up a new signer.
-  const tree=saleCoinContract(snapshot,member),spend=tree.functionByName("spend");
-  if(!spend||hex(spend.signerKeys[0])!==d.maker.payoutKey)
+  const tree=source?.tree??saleCoinContract(snapshot,member),spend=tree.functionByName("spend");
+  if(!spend||hex(spend.signerKeys[0])!==owner)
     throw new TradeValidationError("The sale contract differs from the approved offer.");
   const params=ArkadeContractHandler.serializeParams({program:tree.program,args:tree.args,...tree.keys});
   const address=tree.address(wallet.network.hrp,tree.keys.operatorKey).encode(),script=hex(tree.pkScript);
-  const metadata={genericallySpendable:true,signingDescriptor:member.descriptor};
+  const metadata={genericallySpendable:true,signingDescriptor:descriptor};
   const manager=await wallet.getContractManager();
   const row=await manager.createContract({type:"arkade",script,address,params,metadata});
   // The SDK keeps an existing watch row. Re-enrol only an independently
@@ -57,24 +62,100 @@ export async function installSaleCoin(wallet:Wallet,snapshot:Trade,member:TradeM
     row.params.serverKey!==params.serverKey||row.params.emulatorKey!==params.emulatorKey||
     row.params.userKey!==params.userKey)
     throw new TradeValidationError("The saved sale contract differs from the approved offer.");
-  if(!isOwnedContract(row)||row.metadata?.signingDescriptor!==member.descriptor)
+  if(!isOwnedContract(row)||row.metadata?.signingDescriptor!==descriptor)
     await manager.updateContract(row.script,{metadata:{...row.metadata,...metadata}});
   if(row.watch==="retained")await manager.setContractWatchState(row.script,"watched");
   return {address,tapTree:tree.encode(),pkScript:tree.pkScript,vtxoScript:tree};
 }
 
-// A later transfer must never consume a different offer's sale coin, even
-// though its owner can spend it normally. Never trigger a renewal or pay dust.
-export async function saleInputs(wallet:Wallet,snapshot:Trade,amount:number){
+// The parent and HD locator are private recovery data. Rebuild its script for
+// this deployment and the receiving offer, including the pinned operator.
+export function checkSharedSale(snapshot:Trade,shared:SharedSale){
+  const d=details(snapshot),limit=d.offlinePairing?.limitSats;
+  const invalid=()=>new TradeValidationError("The shared sale differs from the approved funds.");
+  if(!limit||snapshot.maker_role!=="seller"||snapshot.state!=="draft"||!shared||
+     Object.keys(shared).length!==3||typeof shared.descriptor!=="string"||shared.vout!==0&&shared.vout!==1)
+    throw invalid();
+  const parent=financialPSBT(shared.signedArkTx),output=parent.getOutput(shared.vout);
+  const owner=hex(deriveDescriptorLeafPubKey(shared.descriptor));
+  const tree=pairingTree(owner,d.arbiter,d.operator,d.delay);
+  if(owner===d.maker.payoutKey||owner===d.maker.key||owner===d.operator||owner===d.arbiter||
+      !output?.script||hex(output.script)!==hex(tree.pkScript)||output.amount===undefined||
+      output.amount<spendableSaleSats(limit)||output.amount>21_000_000n*100_000_000n)
+    throw invalid();
+  return {parent,owner,value:Number(output.amount),tree};
+}
+
+type SaleCoin=VirtualCoin & {operatorKeyTweaks?:Uint8Array[]};
+
+// A bundled parent is already in the encrypted journal. Activation transfers
+// use ordinary SDK dispatch and need one exact lookup on their first reuse.
+async function saleParent(wallet:Wallet,journal:FinancialJournal,snapshot:Trade,coin:SaleCoin,descriptor:string){
+  const direct=journal.operations.get(coin.txid);
+  let transfer=false;
+  for(const operation of direct?[direct]:journal.operations.values()){
+    if(operation.status!=="observed")continue;
+    const record=operation.stages.get("submit");
+    if(record?.stage!=="submit"||!record.funding?.offlinePairing)continue;
+    const {snapshot:offer,member,sharedSale,offlinePairing}=record.funding;
+    if(offer.maker_role!=="seller"||offer.id===snapshot.id)continue;
+    // Another still-active listing can retain the exact parent after its
+    // original offer has expired and left the active journal.
+    if(sharedSale?.descriptor===descriptor&&sharedSale.vout===coin.vout&&financialPSBT(sharedSale.signedArkTx).id===coin.txid)
+      return sharedSale.signedArkTx;
+    if(member.descriptor!==descriptor||spendableSaleSats(offlinePairing.limitSats)!==BigInt(coin.value)||
+       hex(saleCoinContract(offer,member).pkScript)!==coin.script)continue;
+    if(coin.vout===1&&operation.id===coin.txid)return record.request.signedArkTx;
+    if(coin.vout===0)transfer=true;
+  }
+  if(!transfer)return;
+  const {txs,page}=await wallet.indexerProvider.getVirtualTxs([coin.txid]);
+  if(txs.length!==1||page&&page.current<page.total)throw new TradeValidationError("The shared sale transfer is unavailable.");
+  return txs[0];
+}
+
+// A published sale stays spendable by its owner. A new automated allocation
+// can reuse it as-is but must never spend it to create another sale or bond.
+export async function saleSources<T extends SaleCoin>(wallet:Wallet,coins:T[],deferred=false){
+  const inspect=deferred?coins:coins.filter(c=>c.operatorKeyTweaks?.length);
+  const rows=inspect.length?await collectContracts(wallet.contractRepository,{script:[...new Set(inspect.map(c=>c.script))]}):[];
+  const contracts=new Map(rows.map(row=>[row.script,row]));
+  const ordinary=inspect.length?coins.filter(c=>{
+    const row=contracts.get(c.script);
+    return row?isWalletContract(row):!deferred&&!c.operatorKeyTweaks?.length;
+  }):coins;
+  async function share(snapshot:Trade,journal:FinancialJournal,amount:number,assess:ReturnType<typeof contributionCoverage>){
+    const eligible=inspect.filter(c=>c.value>=amount&&(c.vout===0||c.vout===1)&&!c.assets?.length);
+    for(const coin of eligible.sort((a,b)=>a.value-b.value)){
+      const row=contracts.get(coin.script);
+      if(row?.type!=="arkade"||!isOwnedContract(row)||wallet.isVtxoReserved(coin))continue;
+      try{assess([coin],Date.now(),false);}
+      catch(error){if(error instanceof TradeFundsUnavailable)continue;throw error;}
+      const descriptor=row.metadata!.signingDescriptor as string;
+      const signedArkTx=await saleParent(wallet,journal,snapshot,coin,descriptor);
+      if(!signedArkTx)continue;
+      const shared:SharedSale={signedArkTx,vout:coin.vout as 0|1,descriptor};
+      const {parent,value,tree}=checkSharedSale(snapshot,shared);
+      if(parent.id!==coin.txid||value!==coin.value||hex(tree.pkScript)!==coin.script)
+        throw new TradeValidationError("The sale transfer differs from the observed wallet funds.");
+      return shared;
+    }
+  }
+  return {ordinary,share};
+}
+
+// Prefer independent funds. Only reuse an existing sale if a fresh transfer
+// would need a sibling's funds, a renewal or a fee.
+export async function saleInputs(wallet:Wallet,snapshot:Trade,amount:number,journal:FinancialJournal,sold?:ReadonlyMap<string,unknown>){
   const d=details(snapshot),until=Math.min(Date.now()+30_000,d.latestMatchAt*1000);
   const [available,info]=await Promise.all([
     wallet.getSpendableVtxos({genericallySpendableOnly:true,requireSynced:true,maxSyncAgeMs:0,withRecoverable:false}),
     wallet.getOperatorInfo(),
   ]);
-  const candidates=available.filter(c=>!c.assets?.length);
+  // An offer can settle before the wallet indexer marks its sale input spent.
+  const candidates=available.filter(c=>!c.assets?.length&&!sold?.has(c.txid+":"+c.vout));
   if(!candidates.length||info.vtxoMaxAmount>=0n&&BigInt(amount)>info.vtxoMaxAmount)return;
-  const contracts=await collectContracts(wallet.contractRepository,{script:[...new Set(candidates.map(c=>c.script))]});
-  const ordinary=new Set(contracts.filter(isWalletContract).map(c=>c.script));
+  const {ordinary,share}=await saleSources(wallet,candidates,true);
   // The original draft can have expired. Cover the remaining signed listing
   // window and all subsequent deadlines, including the slowest payment option.
   const now=Date.now(),remaining=d.latestMatchAt-Math.floor(now/1000);
@@ -82,11 +163,13 @@ export async function saleInputs(wallet:Wallet,snapshot:Trade,amount:number){
   const assess=contributionCoverage({...d,draftExpiresAt:d.latestMatchAt,publicDuration:remaining},
     snapshot.trade_window??0,"publish",amount,undefined);
   try{
-    const selected=assess(candidates.filter(c=>ordinary.has(c.script)),now,false,Math.max(330,Number(info.vtxoMinAmount)));
+    const selected=assess(ordinary,now,false,Math.max(330,Number(info.vtxoMinAmount)));
     if("coins" in selected)return {coins:selected.coins,until};
   }catch(error){
     if(!(error instanceof TradeFundsUnavailable))throw error;
   }
+  const shared=await share(snapshot,journal,amount,assess);
+  if(shared)return {shared,until};
 }
 
 // The only paid outputs may be our dedicated sale and ordinary wallet change.
