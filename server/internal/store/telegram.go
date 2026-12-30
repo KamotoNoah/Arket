@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -64,7 +65,7 @@ func telegramCode() (string, error) {
 }
 
 // Only the bot and the alert settings API use this lock. Financial commands
-// never wait for Telegram. A version change invalidates queued alerts.
+// never wait for Telegram. The dispatcher and preference changes serialize here.
 func lockTelegram(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, `SELECT 1 FROM arket_v1.telegram_state WHERE singleton FOR UPDATE`)
 	return err
@@ -171,6 +172,9 @@ func (s *Store) TelegramSettings(ctx context.Context, account, bot string, req T
 			}
 			chat = pending
 		}
+		keepTrades := status.Linked && status.Preferences.Trades && req.Preferences.Trades
+		keepOffers := status.Linked && status.Preferences.Offers && req.Preferences.Offers &&
+			reflect.DeepEqual(status.Preferences.Rules, req.Preferences.Rules)
 		status.Preferences = *req.Preferences
 		if status.Preferences.Rules == nil {
 			status.Preferences.Rules = []TelegramRule{}
@@ -178,12 +182,27 @@ func (s *Store) TelegramSettings(ctx context.Context, account, bot string, req T
 		status.Version = version
 		status.Linked = true
 		status.ExpiresAt = 0
-		if _, err = tx.Exec(ctx, `DELETE FROM arket_v1.telegram_outbox WHERE account=$1`, account); err != nil {
-			return blank, err
+		// Keep the original lease, attempts and position of deliveries whose
+		// subscription did not change. Never revive a prior version or chat.
+		if keepTrades || keepOffers {
+			if _, err = tx.Exec(ctx, `UPDATE arket_v1.telegram_outbox SET version=$2
+				WHERE account=$1 AND version=$3 AND chat_id=$4 AND (
+				 ($5 AND (event_key LIKE 'trade:%' OR event_key LIKE 'pairing:%')) OR
+				 ($6 AND event_key LIKE 'listing:%'))`, account, version, req.Version, chat, keepTrades, keepOffers); err != nil {
+				return blank, err
+			}
 		}
-		_, err = tx.Exec(ctx, `UPDATE arket_v1.telegram_subscriptions SET version=$2,preferences=$3,chat_id=$4,
+		// The dispatcher may be behind. Advance only the changed channel's
+		// cutoff. The offer cursor lives with its filters, outside the wire type.
+		_, err = tx.Exec(ctx, `WITH discarded AS (
+			DELETE FROM arket_v1.telegram_outbox WHERE account=$1 AND version<>$2
+		), head AS (SELECT coalesce(max(seq),0) AS latest FROM arket_v1.events)
+		UPDATE arket_v1.telegram_subscriptions SET version=$2,chat_id=$4,
+			preferences=$3::jsonb || jsonb_build_object('offersSince',
+			  CASE WHEN $6 THEN coalesce((preferences->>'offersSince')::bigint,since_seq) ELSE latest END),
 			link_hash=NULL,code_hash=NULL,pending_chat=NULL,expires_at=NULL,failures=0,
-			since_seq=(SELECT coalesce(max(seq),0) FROM arket_v1.events) WHERE account=$1`, account, version, status.Preferences, chat)
+			since_seq=CASE WHEN $5 THEN since_seq ELSE latest END
+			FROM head WHERE account=$1`, account, version, status.Preferences, chat, keepTrades, keepOffers)
 		if err == nil && pending != 0 {
 			err = enqueueTelegram(ctx, tx, chat, account, version, "linked", tgConnected)
 		}

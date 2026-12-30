@@ -17,6 +17,24 @@ class TradeReminders : BroadcastReceiver() {
 
     companion object {
         var visible = false
+        private const val PRIVATE_TITLE = "Arket"
+        private const val PRIVATE_BODY = "Open the app to check your updates."
+
+        fun resume(context: Context) {
+            if (context.getSharedPreferences("trade-reminders", Context.MODE_PRIVATE).getBoolean("blocked", false))
+                runCatching { refresh(context) }
+        }
+
+        // The receiver can run long after the wallet has closed. Change the
+        // saved copy independently of alarm permissions or a fresh snapshot.
+        fun hideDetails(context: Context) {
+            val preferences = context.getSharedPreferences("trade-reminders", Context.MODE_PRIVATE)
+            val items = JSONArray(preferences.getString("events", "[]"))
+            for (i in 0 until items.length()) {
+                items.getJSONObject(i).put("title", PRIVATE_TITLE).put("body", PRIVATE_BODY)
+            }
+            check(preferences.edit().putString("events", items.toString()).remove("posted").commit())
+        }
 
         fun refresh(context: Context, replacement: JSONArray? = null) {
             val preferences = context.getSharedPreferences("trade-reminders", Context.MODE_PRIVATE)
@@ -48,23 +66,30 @@ class TradeReminders : BroadcastReceiver() {
             val alarm = context.getSystemService(AlarmManager::class.java)!!
             val operation = PendingIntent.getBroadcast(context, 0,
                 Intent(context, TradeReminders::class.java), PendingIntent.FLAG_IMMUTABLE)
-            val changes = preferences.edit().putString("events", future.toString())
+            val changes = preferences.edit().remove("blocked")
             // An updated trade can invalidate a warning that is already
             // in the notification shade, even while the app is hidden.
             if (replacement != null && posted.isNotEmpty() && !keepPosted) {
                 context.clearReminder()
                 changes.remove("posted")
             }
-            // Keep a grouped notice while any of its deadlines is current.
-            if (due.isNotEmpty() && !visible) changes.putString("posted", due.joinToString(",") { it.getString("tag") })
-            changes.apply()
-            if (next == Long.MAX_VALUE) alarm.cancel(operation)
-            else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next * 1000, operation)
             if (due.isNotEmpty() && !visible) {
                 val item = due.singleOrNull()
-                if (item != null) context.showReminder(item.getString("title"), item.getString("body"), item.getString("tag"), item.getLong("until"))
-                else context.showReminder("Arket", "Open the app to check your updates.", "", due.maxOf { it.getLong("until") })
+                val sent = runCatching {
+                    if (item != null) context.showReminder(item.getString("title"), item.getString("body"), item.getString("tag"), item.getLong("until"))
+                    else context.showReminder(PRIVATE_TITLE, PRIVATE_BODY, "", due.maxOf { it.getLong("until") })
+                }.getOrDefault(false)
+                // Keep a blocked reminder for the next wake or permission
+                // change. Never set another alarm for a time in the past.
+                if (sent) changes.putString("posted", due.joinToString(",") { it.getString("tag") })
+                else {
+                    changes.putBoolean("blocked", true)
+                    due.forEach { future.put(it) }
+                }
             }
+            changes.putString("events", future.toString()).apply()
+            if (next == Long.MAX_VALUE) alarm.cancel(operation)
+            else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next * 1000, operation)
         }
     }
 }

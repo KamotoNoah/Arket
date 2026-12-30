@@ -14,6 +14,7 @@ const UNAVAILABLE: &str = "Desktop action unavailable.";
 pub struct Workspace {
     enabled: AtomicBool,
     attention: AtomicBool,
+    pub(super) unlocked: AtomicBool,
 }
 
 // This capability belongs only to the bundled main page.
@@ -207,8 +208,13 @@ pub async fn desktop_status(
     window: WebviewWindow,
     enabled: bool,
     attention: bool,
+    unlocked: bool,
 ) -> Result<bool, &'static str> {
     wallet_only(&window)?;
+    window
+        .state::<Workspace>()
+        .unlocked
+        .store(unlocked, Ordering::Relaxed);
     let app = window.app_handle().clone();
     let (tx, rx) = tokio::sync::oneshot::channel();
     window

@@ -75,6 +75,10 @@ class ConnectionPlugin(private val initial: Activity) : Plugin(initial) {
             when (args.getString("kind")) {
                 "prepare" -> notices.prepare()
                 "locked" -> notices.locked()
+                "discreet" -> {
+                    notices.clear()
+                    TradeReminders.hideDetails(activity)
+                }
                 "clear" -> notices.clear()
                 "stop" -> notices.stop()
                 "activation" -> return@runOnUiThread invoke.resolve(JSObject().apply { put("tag", notices.takeTap().orEmpty()) })

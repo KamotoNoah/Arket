@@ -30,11 +30,11 @@ export function DesktopActions({unlocked,attention,navigate}:{
     let current=true;
     const unavailable=()=>{if(current&&enabled)keepRunning.set(false,"No system tray is available. Closing the window quits Arket.");};
     window.addEventListener("arket-tray-unavailable",unavailable);
-    void installed!.invoke<boolean>("desktop_status",{enabled,attention:badge}).then(ok=>{
+    void installed!.invoke<boolean>("desktop_status",{enabled,attention:badge,unlocked}).then(ok=>{
       if(!ok)unavailable();
     }).catch(unavailable);
     return ()=>{current=false;window.removeEventListener("arket-tray-unavailable",unavailable);};
-  },[enabled,badge]);
+  },[enabled,badge,unlocked]);
   useEffect(()=>{if(!unlocked)setOpen(false);},[unlocked]);
   const command=useEffectEvent((event:Event)=>{
     if(!unlocked||!appVisible()||blocked())return;

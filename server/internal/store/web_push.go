@@ -156,14 +156,14 @@ func (s *Store) DispatchWebPushEvents(ctx context.Context) (bool, error) {
 		SELECT * FROM arket_v1.events WHERE seq>$1 AND seq<=$2 ORDER BY seq LIMIT 256
 	), recipients AS (
 		SELECT DISTINCT id FROM (
-			SELECT s.id,`+updateColumns+`, e.actor=t.maker, e.revision=t.revision
+			SELECT s.id,`+noticeColumns+`
 			FROM (SELECT ev.*,p.subscription,ARRAY[p.actor] AS actors
 				FROM page ev JOIN arket_v1.web_push_participants p
 				ON p.trade_id=ev.trade_id AND p.actor=ANY(ev.audience)
 				WHERE ev.kind<>'listing_changed' AND ev.occurred_at IS NOT NULL AND ev.actor IS NOT NULL
 			) e JOIN arket_v1.trades t ON t.id=e.trade_id AND t.state=e.state
 			JOIN arket_v1.web_push_subscriptions s ON s.id=e.subscription AND s.since_seq<e.seq AND s.expires_at>now()
-		) n(id,action,state,occurred_at,source,role,from_maker,latest_revision)
+		) n(id,action,state,occurred_at,source,role,from_maker,from_taker,latest_revision)
 		WHERE `+noticeWorthy+`
 	), queued AS (
 		UPDATE arket_v1.web_push_subscriptions SET pending=(SELECT max(seq) FROM page),attempts=0

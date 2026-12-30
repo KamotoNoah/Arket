@@ -44,7 +44,7 @@ private fun Context.alert(title: String, body: String, tag: String): Notificatio
         .setContentIntent(open)
     return builder().setContentTitle(title).setContentText(body)
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-        .setPublicVersion(builder().setContentTitle("Arket").setContentText("New update").build())
+        .setPublicVersion(builder().setContentTitle("Arket").setContentText("New update").setSilent(true).build())
 }
 
 internal fun Context.clearReminder() {
@@ -59,13 +59,15 @@ private fun NotificationManager.ensureTradeChannel() {
     }
 }
 
-internal fun Context.showReminder(title: String, body: String, tag: String, until: Long) {
-    val manager = getSystemService(NotificationManager::class.java) ?: return
+internal fun Context.showReminder(title: String, body: String, tag: String, until: Long): Boolean {
+    val manager = getSystemService(NotificationManager::class.java) ?: return false
     val left = until * 1000 - System.currentTimeMillis()
-    if (left <= 0 || !manager.areNotificationsEnabled()) return
+    if (left <= 0 || !manager.areNotificationsEnabled()) return false
     // Permission can be granted in system settings before trade sync has run.
     manager.ensureTradeChannel()
+    if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
     manager.notify(REMINDER_ID, alert(title, body, tag).setTimeoutAfter(left).build())
+    return true
 }
 
 internal class TradeNotifications(private val activity: Activity) {
@@ -117,7 +119,18 @@ internal class TradeNotifications(private val activity: Activity) {
     fun locked() {
         if (armed) mode = Mode.LOCKED
         visible(false)
-        clear()
+        // A screen lock doesn't mean the user read a banner. Keep the
+        // original tap destination without the portrait or trade details.
+        for (notice in manager.activeNotifications) {
+            if (notice.id != NOTICE_ID && notice.id != REMINDER_ID) continue
+            val hidden = notice.notification.publicVersion ?: continue
+            if (Build.VERSION.SDK_INT >= 26 && notice.notification.timeoutAfter > 0) {
+                // Reposting an expiring deadline must not extend its lifetime.
+                val left = notice.postTime + notice.notification.timeoutAfter - System.currentTimeMillis()
+                if (left <= 0) activity.clearReminder()
+                else manager.notify(notice.id, NotificationCompat.Builder(activity, hidden).setTimeoutAfter(left).build())
+            } else manager.notify(notice.id, hidden)
+        }
     }
 
     fun visible(foreground: Boolean) {

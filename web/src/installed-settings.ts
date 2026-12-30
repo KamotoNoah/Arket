@@ -25,5 +25,23 @@ function option(key:string,available:boolean){
     set,
   };
 }
-export const discreetAlerts=option("discreet-alerts",!!installed);
+const privacy=option("discreet-alerts",!!installed);
+let hiding=false;
+export const discreetAlerts={
+  use:privacy.use,
+  get:()=>hiding||privacy.get(),
+  async set(enabled:boolean){
+    if(!installed||hiding)return;
+    if(!enabled)return privacy.set(false);
+    // Retire detailed alerts even before the first authenticated snapshot.
+    // Installing the replacement deadlines can fail independently.
+    hiding=true;
+    try{
+      await installed.invoke("trade_notification",{kind:"discreet"});
+      privacy.set(true);
+    }catch{
+      privacy.set(false,"Couldn’t hide existing notifications. Try again.");
+    }finally{hiding=false;}
+  },
+};
 export const keepRunning=option("keep-running",desktopShell);

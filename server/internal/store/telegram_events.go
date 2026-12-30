@@ -317,18 +317,39 @@ const telegramEventsSQL = `
  FROM arket_v1.events e JOIN arket_v1.trades t ON t.id=e.trade_id
  WHERE e.seq BETWEEN $1 AND $2 ORDER BY e.seq LIMIT 32`
 
+// Recheck prompts both before queueing and on every delivery attempt. A
+// confirmed result still belongs in the history after the trade advances.
+const telegramTradeCurrent = `CASE
+ WHEN e.action='chat' THEN t.state IN ('matched','funded','payment_sent','cancelling')
+ WHEN e.action='fund_manually' THEN ` + manualFundingDue + `
+ WHEN e.action='payout' THEN t.state='funded' AND (t.details::jsonb->>'deadline')::bigint>extract(epoch FROM now())
+ WHEN e.action='return_follow_up' THEN t.state='refunding'
+   AND t.details::jsonb->'earlyCancellation'->'returns'->t.taker->>'swept'='true'
+   AND NOT (t.details::jsonb->'earlyCancellation'->'returns'->t.taker ?| ARRAY['batch','observed'])
+ WHEN e.action='contribution_returned' THEN t.state='refunding'
+ WHEN e.action IN ('cancel','ruling','open_bitcoin') THEN t.state=e.state AND t.revision=e.revision
+ WHEN e.action='withdraw' AND e.state='withdrawing' THEN t.state=e.state
+   -- Registering a checkpoint and entering or leaving a timelock wait
+   -- advance the revision without starting another deposit return.
+   AND NOT EXISTS (SELECT FROM arket_v1.events prev WHERE prev.trade_id=e.trade_id
+     AND prev.kind='trade_changed' AND prev.revision=e.revision-1 AND prev.state='withdrawing')
+ WHEN e.action IN ('match','publish','pause','resume','release','escrow_follow_up','dispute')
+   OR (e.action='withdraw' AND e.state='paused') THEN t.state=e.state
+ ELSE true END`
+
 // A current participant binding is insufficient by itself. A private alert
 // also needs that persona in the original audience at the time of the event.
 const telegramTradeRecipients = `
- AND s.preferences->>'trades'='true'
+ AND s.preferences->>'trades'='true' AND s.since_seq<$1
  AND s.account IN (
    SELECT p.account FROM arket_v1.events e
    JOIN arket_v1.trades t ON t.id=e.trade_id
    JOIN arket_v1.telegram_participants p ON p.trade_id=e.trade_id AND p.actor=ANY(e.audience)
    WHERE e.seq=$1 AND p.actor IN (t.maker,t.taker)
-     AND (NOT (` + takerReturnEvent + `) OR (p.actor=t.taker AND t.state='refunding'))
-     AND (e.action<>'fund_manually' OR (p.actor=t.maker AND ` + manualFundingDue + `))
-     AND (e.action<>'chat' OR (p.actor<>e.actor AND t.state IN ('matched','funded','payment_sent','cancelling')))
+     AND ` + telegramTradeCurrent + `
+     AND (NOT (` + takerReturnEvent + `) OR p.actor=t.taker)
+     AND (e.action<>'fund_manually' OR p.actor=t.maker)
+     AND (e.action<>'chat' OR p.actor<>e.actor)
      -- A taker's timeout recovery can also record complete/matched.
      AND (e.action <> 'complete' OR e.state <> 'matched' OR
        (e.actor=t.maker AND p.actor=t.taker AND t.state='matched' AND t.revision=e.revision
@@ -336,7 +357,8 @@ const telegramTradeRecipients = `
  )`
 
 const telegramOfferRecipients = `
- AND s.preferences->>'offers'='true' AND NOT EXISTS (
+ AND s.preferences->>'offers'='true' AND coalesce((s.preferences->>'offersSince')::bigint,s.since_seq)<$1
+ AND NOT EXISTS (
    SELECT 1 FROM arket_v1.events e JOIN arket_v1.trades t ON t.id=e.trade_id
    JOIN arket_v1.telegram_participants p ON p.trade_id=e.trade_id AND p.actor=t.maker
    WHERE e.seq=$1 AND p.account=s.account
@@ -379,7 +401,7 @@ func (e telegramEvent) dispatch(ctx context.Context, tx pgx.Tx, after string, re
 
 	rows, err := tx.Query(ctx, `SELECT s.account,s.chat_id,s.version,s.preferences
 		FROM arket_v1.telegram_subscriptions s
-		WHERE s.chat_id IS NOT NULL AND s.since_seq<$1 AND s.account>$2`+recipients+`
+		WHERE s.chat_id IS NOT NULL AND s.account>$2`+recipients+`
 		ORDER BY s.account LIMIT $3 FOR SHARE OF s`, e.Seq, after, *remaining+1)
 	if err != nil {
 		return "", err
@@ -396,6 +418,15 @@ func (e telegramEvent) dispatch(ctx context.Context, tx pgx.Tx, after string, re
 		after = r.Account
 		if e.Listing != nil && !slices.ContainsFunc(r.Preferences.Rules, offer.matches) {
 			continue
+		}
+		if e.Action == "payout" {
+			// The delayed invitation would otherwise block the ready alert at
+			// the head of this chat's queue. Leave leased deliveries alone.
+			if _, err := tx.Exec(ctx, `DELETE FROM arket_v1.telegram_outbox
+				WHERE account=$1 AND version=$2 AND attempts=0 AND event_key LIKE $3`,
+				r.Account, r.Version, "pairing:"+e.TradeID+":%"); err != nil {
+				return "", err
+			}
 		}
 		if err := enqueueTelegram(ctx, tx, r.ChatID, r.Account, r.Version, key, message); err != nil {
 			return "", err

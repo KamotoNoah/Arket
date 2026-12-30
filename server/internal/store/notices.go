@@ -18,21 +18,25 @@ func (s *Store) Notices(ctx context.Context, sessionHash, observer string, after
 		)
 		SELECT latest, latest>$3 AND EXISTS (
 			SELECT FROM (
-				SELECT `+updateColumns+`, e.actor=t.maker, e.revision=t.revision
+				SELECT `+noticeColumns+`
 				FROM (
 					SELECT ev.*, live.actors FROM arket_v1.events ev
 					WHERE ev.seq>$3 AND ev.seq<=live.latest AND ev.kind<>'listing_changed' AND ev.audience && live.actors
 					  AND ev.occurred_at IS NOT NULL AND ev.actor IS NOT NULL
 				) e JOIN arket_v1.trades t ON t.id=e.trade_id AND t.state=e.state
-			) n(action,state,occurred_at,source,role,from_maker,latest_revision)
+			) n(action,state,occurred_at,source,role,from_maker,from_taker,latest_revision)
 			WHERE `+noticeWorthy+`
 		) FROM live`, sessionHash, observer, after, expires).Scan(&cursor, &updated)
 	return cursor, updated, err
 }
 
 // Keep locked-session polling and browser push on the same private event policy.
+const noticeColumns = updateColumns + `, e.actor=t.maker, e.actor=t.taker, e.revision=t.revision`
+
+// Automatic pairing can advance the revision before the first poll. Alert
+// the maker once for the current taker's match, even after that pairing.
 const noticeWorthy = `role IS NOT NULL AND CASE
-	WHEN action='match' THEN source='peer' AND state='matched' AND latest_revision
+	WHEN action='match' THEN source='peer' AND state='matched' AND from_taker
 	WHEN action='fund_manually' THEN source='platform' AND role='seller' AND state='matched' AND latest_revision
 	WHEN action='chat' THEN source='peer' AND state IN ('matched','funded','payment_sent','cancelling')
 	WHEN action='payout' THEN state='funded' AND ((role='buyer' AND source='you') OR (role='seller' AND source='peer'))

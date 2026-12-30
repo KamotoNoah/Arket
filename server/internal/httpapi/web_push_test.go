@@ -134,7 +134,7 @@ func TestWebPushOfflineWakeup(t *testing.T) {
 	const key = "test-vapid"
 	must(db.InitializeWebPush(ctx, key))
 	maker.api.WebPushPublicKey = key
-	exec("UPDATE arket_v1.trades SET maker=$1,taker=$2,maker_role='seller',state='matched' WHERE id=$3", maker.actor, taker.actor, id)
+	exec("UPDATE arket_v1.trades SET maker=$1,taker=$2,maker_role='buyer',state='matched' WHERE id=$3", maker.actor, taker.actor, id)
 	both := []string{maker.actor, taker.actor}
 	emit := func(action, actor string, audience []string) {
 		t.Helper()
@@ -142,7 +142,7 @@ func TestWebPushOfflineWakeup(t *testing.T) {
 			INSERT INTO arket_v1.events(kind,trade_id,revision,actor,action,state,audience,occurred_at)
 			SELECT 'trade_changed',$1,revision,$2,$3,'matched',$4,now() FROM changed`, id, actor, action, audience)
 	}
-	emit("complete", maker.actor, both)
+	emit("match", taker.actor, both)
 	for i, b := range []*browser{taker, maker, other} {
 		p := signedWebPush(b, "subscribe", webPushTestEndpoint+[]string{"taker", "maker", "unrelated"}[i])
 		b.call(t, "web_push", p, 200, nil)
@@ -176,6 +176,18 @@ func TestWebPushOfflineWakeup(t *testing.T) {
 		return item
 	}
 	claim("") // No delivery from before opt-in.
+	// A buyer maker still needs to unlock and verify escrow when the
+	// coordinator finishes pairing before the push dispatcher runs.
+	emit("match", other.actor, []string{maker.actor, other.actor})
+	emit("complete", taker.actor, both)
+	claim("") // Neither a former taker nor a taker's recovery is a new match.
+	emit("match", taker.actor, both)
+	emit("complete", maker.actor, both)
+	must(fresh.FinishWebPush(ctx, *claim("maker"), false, false))
+	exec("UPDATE arket_v1.web_push_subscriptions SET due_at=now()")
+	claim("")
+
+	exec("UPDATE arket_v1.trades SET maker_role='seller' WHERE id=$1", id)
 	emit("complete", maker.actor, []string{maker.actor})
 	claim("") // Taker absent from the original audience.
 	emit("pair_bond", maker.actor, both)

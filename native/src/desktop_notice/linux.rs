@@ -1,4 +1,4 @@
-use super::{trade_notice, AppHandle, Content, Reminder, Target, UNAVAILABLE};
+use super::{trade_notice, AppHandle, Content, Notice, Reminder, Target, UNAVAILABLE};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use gio::{
     glib::{variant::FixedSizeVariantArray, Variant},
@@ -23,6 +23,12 @@ struct Notifications {
 static NOTICES: LazyLock<Mutex<Notifications>> = LazyLock::new(Mutex::default);
 static CURRENT: Mutex<Option<(u32, Target)>> = Mutex::new(None);
 
+fn take_target(current: &mut Option<(u32, Target)>, id: u32) -> Option<Target> {
+    current
+        .take_if(|(active, _)| *active == id)
+        .map(|(_, target)| target)
+}
+
 fn connect(app: AppHandle) -> Result<DBusProxy, &'static str> {
     let proxy = DBusProxy::for_bus_sync(
         BusType::Session,
@@ -42,20 +48,18 @@ fn connect(app: AppHandle) -> Result<DBusProxy, &'static str> {
     proxy.connect_g_signal(move |_, _, signal, args| match signal {
         "ActionInvoked" => {
             if let Some((id, action)) = args.get::<(u32, String)>() {
-                let current = *CURRENT.lock().unwrap();
-                if let Some((_, target)) =
-                    current.filter(|(active, _)| id == *active && action == "default")
-                {
+                if action != "default" {
+                    return;
+                }
+                let target = take_target(&mut CURRENT.lock().unwrap(), id);
+                if let Some(target) = target {
                     target.open(&app);
                 }
             }
         }
         "NotificationClosed" => {
             if let Some((id, _)) = args.get::<(u32, u32)>() {
-                let mut current = CURRENT.lock().unwrap();
-                if current.is_some_and(|(active, _)| id == active) {
-                    *current = None;
-                }
+                take_target(&mut CURRENT.lock().unwrap(), id);
             }
         }
         _ => {}
@@ -106,13 +110,13 @@ fn portrait(encoded: &str) -> Option<Variant> {
 
 pub(super) fn update(
     app: AppHandle,
-    content: Option<Content>,
+    notice: Option<Notice>,
     encoded: Option<String>,
 ) -> Result<(), &'static str> {
     // Serialize replacements and clears on blocking workers, off the GTK thread.
     let mut state = NOTICES.lock().map_err(|_| UNAVAILABLE)?;
-    match content {
-        Some(content) => state.show(app, content, encoded, None),
+    match notice {
+        Some(notice) => state.show(app, notice, encoded, None),
         None => state.clear(),
     }
 }
@@ -126,10 +130,12 @@ pub(super) fn replace(events: Vec<Reminder>) -> Result<Option<u64>, &'static str
 // the latest plan under the same lock that owns delivery and withdrawal.
 pub(super) fn due(app: AppHandle, visible: bool) -> Option<u64> {
     let mut state = NOTICES.lock().ok()?;
-    if let Some((event, content)) = state.take_due(trade_notice::now()).filter(|_| !visible) {
-        let _ = state.show(app, content, None, Some(event));
-    }
-    state.pending.first().map(|e| e.at)
+    state.deliver(trade_notice::now(), |state, event, content| {
+        visible
+            || state
+                .show(app, (content, Target::Inbox), None, Some(event))
+                .is_ok()
+    })
 }
 
 impl Notifications {
@@ -147,17 +153,28 @@ impl Notifications {
         self.pending.first().map(|e| e.at)
     }
 
-    fn take_due(&mut self, now: u64) -> Option<(Reminder, Content)> {
+    fn deliver(
+        &mut self,
+        now: u64,
+        show: impl FnOnce(&mut Self, Reminder, Content) -> bool,
+    ) -> Option<u64> {
+        self.pending.retain(|e| e.until > now);
         let n = self.pending.partition_point(|e| e.at <= now);
-        let mut due = self.pending.drain(..n).filter(|e| e.until > now);
-        let event = due.next()?;
-        let kind = if due.next().is_some() {
-            "private"
-        } else {
-            &event.kind
-        };
-        let content = trade_notice::content(kind)?;
-        Some((event, content))
+        if n > 0 {
+            let event = self.pending[0].clone();
+            let content = trade_notice::content(if n > 1 { "private" } else { &event.kind })?;
+            if !show(self, event, content) {
+                // A missing notification daemon must not consume the deadline
+                // or spin. Check again at resume, expiry or the next alarm.
+                return self
+                    .pending
+                    .iter()
+                    .map(|e| if e.at <= now { e.until } else { e.at })
+                    .min();
+            }
+            self.pending.drain(..n);
+        }
+        self.pending.first().map(|e| e.at)
     }
 
     fn clear(&mut self) -> Result<(), &'static str> {
@@ -180,7 +197,7 @@ impl Notifications {
     fn show(
         &mut self,
         app: AppHandle,
-        (title, body): Content,
+        ((title, body), target): Notice,
         encoded: Option<String>,
         event: Option<Reminder>,
     ) -> Result<(), &'static str> {
@@ -197,7 +214,7 @@ impl Notifications {
         };
         let args = (
             "Arket",
-            CURRENT.lock().unwrap().map_or(0, |(id, _)| id),
+            CURRENT.lock().unwrap().as_ref().map_or(0, |(id, _)| *id),
             "",
             title,
             body,
@@ -217,11 +234,6 @@ impl Notifications {
             .map_err(|_| UNAVAILABLE)?
             .get::<(u32,)>()
             .ok_or(UNAVAILABLE)?;
-        let target = if event.is_some() {
-            Target::Inbox
-        } else {
-            Target::Live
-        };
         self.posted = event;
         *CURRENT.lock().unwrap() = Some((id, target));
         Ok(())
@@ -242,6 +254,15 @@ mod tests {
     }
 
     #[test]
+    fn stale_or_repeated_desktop_signals_do_not_redirect_a_tap() {
+        let tag = "a".repeat(64);
+        let mut current = Some((7, Target::live("reported", Some(tag.clone()))));
+        assert_eq!(take_target(&mut current, 6), None);
+        assert_eq!(take_target(&mut current, 7), Some(Target::Trade(tag)));
+        assert_eq!(take_target(&mut current, 7), None);
+    }
+
+    #[test]
     fn a_replacement_racing_the_timer_never_loses_or_replays_a_deadline() {
         let mut state = Notifications::default();
         let event = reminder(10);
@@ -250,14 +271,20 @@ mod tests {
             state.replace(vec![event.clone(), reminder(20)], 12),
             Some(10)
         );
-        assert_eq!(state.take_due(13).unwrap().0, event);
-        state.posted = Some(event.clone());
+        assert_eq!(
+            state.deliver(13, |state, delivered, _| {
+                assert_eq!(delivered, event);
+                state.posted = Some(delivered);
+                true
+            }),
+            Some(20)
+        );
         assert_eq!(state.replace(vec![event, reminder(20)], 14), Some(20));
         assert!(state.posted.is_some());
-        assert!(state.take_due(15).is_none());
+        assert_eq!(state.deliver(15, |_, _, _| panic!()), Some(20));
         assert_eq!(state.replace(vec![], 19), None);
         assert!(state.posted.is_none());
-        assert!(state.take_due(21).is_none());
+        assert_eq!(state.deliver(21, |_, _, _| panic!()), None);
     }
 
     #[test]
@@ -267,9 +294,15 @@ mod tests {
             vec![reminder(1), reminder(20), reminder(25), reminder(60)],
             0,
         );
-        let (first, content) = state.take_due(40).unwrap();
-        assert_eq!(first.at, 20);
-        assert_eq!(content, trade_notice::content("private").unwrap());
+        assert_eq!(state.deliver(40, |_, _, _| false), Some(50));
+        assert_eq!(
+            state.deliver(41, |_, first, content| {
+                assert_eq!(first.at, 20);
+                assert_eq!(content, trade_notice::content("private").unwrap());
+                true
+            }),
+            Some(60)
+        );
         assert_eq!(state.pending, [reminder(60)]);
     }
 

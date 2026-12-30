@@ -143,12 +143,26 @@ func TestNoticePrivateEventsAfterSignedFloor(t *testing.T) {
 	expect(private, p, cursor, true)
 	p.After, m.After = cursor, cursor
 	expect(private, p, cursor, false)
+
+	// A slow maker poll spans both revisions. A faster poll that already
+	// observed the match must not alert again for its own pairing.
+	fast := m
+	fast.After = emit("match", "matched", buyer.actor, both)
+	expect(maker, m, fast.After, true)
+	cursor = emit("complete", "matched", seller.actor, both)
+	expect(maker, m, cursor, true)
+	expect(maker, fast, cursor, false)
+	expect(private, p, cursor, true)
+	p.After, m.After = cursor, cursor
+
 	for _, row := range []struct {
 		action, state, actor string
 		audience             []string
 		buyer, seller        bool
 	}{
 		{"match", "matched", buyer.actor, nil, false, false},
+		{"match", "matched", buyer.actor, []string{buyer.actor}, false, false},
+		{"match", "matched", observer.actor, []string{seller.actor, observer.actor}, false, false},
 		{"match", "matched", buyer.actor, both, false, true},
 		{"pair_bond", "matched", seller.actor, both, false, false},
 		{"complete", "matched", buyer.actor, both, false, false},

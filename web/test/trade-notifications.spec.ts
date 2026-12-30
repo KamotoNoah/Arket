@@ -21,7 +21,7 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
     const calls:{kind:string;portrait?:string;tag?:string}[]=[];
     let pending="",channel="enabled";
     const schedules:import("../src/trade/installed-reminders").LocalReminder[][]=[];
-    let unavailable=false,scheduling=true;
+    let unavailable=false,scheduling=true,failedPlans=0;
     const notices:BrowserNotice[]=[];
     let prompts=0;
     class BrowserNotice extends EventTarget {
@@ -51,11 +51,15 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
       ...(shell==="android"?{arketAndroidShell:true}:shell==="ios"?{arketMobileShell:true}:{}),
       __TAURI__:{core:{invoke:async(command:string,args:{kind:string;portrait?:string})=>{
         if(command==="sync_reminders"){
-          if(!scheduling)throw Error("No alarms available");
+          if(!scheduling){failedPlans++;throw Error("No alarms available");}
           schedules.push((args as unknown as {events:typeof schedules[number]}).events);
           return;
         }
         if(command==="trade_notification")calls.push(args);
+        if(args.kind==="discreet"){
+          if(unavailable)throw Error("Privacy change failed");
+          schedules.push([]);
+        }
         if(args.kind==="activation"){const tag=pending;pending="";return {tag};}
         if(args.kind==="status")return {status:channel};
         if(unavailable&&args.kind==="reported")throw Error("Local notifications unavailable");
@@ -68,8 +72,9 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
     const fixture:typeof import("./trade-notifications-browser")=await import(/* @vite-ignore */ "/test/"+"trade-notifications-browser.tsx");
     return {...fixture.mountNotifications(start),calls,notices,schedules,prompts:()=>prompts,
       noAlarms(disabled=true){scheduling=!disabled;},
+      failedPlans:()=>failedPlans,
       disableDelivery(){unavailable=true;},
-      alerts:()=>calls.filter(call=>!["prepare","clear","stop","status","activation","test","settings"].includes(call.kind)),
+      alerts:()=>calls.filter(call=>!["prepare","clear","stop","status","activation","test","settings","discreet"].includes(call.kind)),
       tap(tag="inbox"){pending=tag;window.dispatchEvent(new Event("arket-notice-tap"));},
       channel(value:string,event="focus"){channel=value;window.dispatchEvent(new Event(event));},
       view(mode:"hidden"|"blurred"|"focused"){
@@ -129,10 +134,8 @@ for(const shell of ["desktop","android"] as const)test(`${shell} trade alerts re
     expect([png.readUInt32BE(16),png.readUInt32BE(20)]).toEqual([96,96]);
   }
   const before=await probe.evaluate(p=>p.calls.length);
-  await probe.evaluate((p,android)=>{
-    p.view("focused");
-    if(android)p.tap(p.alerts()[1].tag);else window.dispatchEvent(new Event("arket-open-updates"));
-  },shell==="android");
+  expect(await probe.evaluate(p=>p.alerts()[1].tag)).toMatch(/^[a-f0-9]{64}$/);
+  await probe.evaluate(p=>{p.view("focused");p.tap(p.alerts()[1].tag);});
   await expect.poll(()=>probe.evaluate(p=>p.opened)).toEqual([await probe.evaluate(p=>p.tradeID)]);
   await expect(page.getByRole("dialog",{name:"Trade updates"})).toHaveCount(0);
   await expect.poll(()=>probe.evaluate((p,before)=>p.calls.slice(before).map(c=>c.kind),before)).toContain("clear");
@@ -166,6 +169,49 @@ test("a hidden offer acceptance alerts Android before the new peer is available"
   const probe=await mount(page,"android","offer");
   await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});
   await expect.poll(()=>probe.evaluate(p=>p.alerts().map(({kind,portrait})=>[kind,!!portrait]))).toEqual([["accepted",false]]);
+});
+
+for(const shell of ["android","desktop","ios"] as const)test(shell+" starts detailed, remembers Discreet and restores details when disabled",async({page})=>{
+  const box=page.getByRole("checkbox",{name:"Discreet notifications"});
+  const p=await mount(page,shell,"offer");
+  await expect(box).not.toBeChecked();
+  await p.evaluate(p=>{p.view("hidden");p.fundingClock(11);});
+  await expect.poll(()=>p.evaluate(p=>p.alerts().map(a=>a.kind))).toEqual(["accepted"]);
+  await expect.poll(()=>p.evaluate(p=>p.schedules.at(-1)?.[0]?.kind)).toBe("funding_due");
+  await p.evaluate(p=>p.view("focused"));
+  await box.check();
+  await expect.poll(()=>p.evaluate(p=>p.schedules.at(-1)?.[0]?.kind)).toBe("private");
+
+  const q=await mount(page,shell);
+  await expect(box).toBeChecked();
+  await q.evaluate(async p=>{await p.loadPortrait();p.view("hidden");p.emit(11,"chat");});
+  await expect.poll(()=>q.evaluate(p=>p.alerts().map(a=>[a.kind,!!a.portrait]))).toEqual([["private",false]]);
+  await q.evaluate(p=>{p.view("focused");p.tap(p.alerts()[0].tag);});
+  await expect.poll(()=>q.evaluate(p=>p.opened)).toEqual([await q.evaluate(p=>p.tradeID)]);
+  await box.uncheck();
+  await q.evaluate(p=>{p.view("hidden");p.emit(12,"paid");});
+  await expect.poll(()=>q.evaluate(p=>p.alerts()[1]?.kind)).toBe("reported");
+  if(shell==="android")expect(await q.evaluate(p=>p.alerts()[1].portrait)).toMatch(/^iVBOR/);
+});
+
+test("enabling Discreet retires the detailed plan even when replacement fails",async({page})=>{
+  const p=await mount(page,"android","offer");
+  const box=page.getByRole("checkbox",{name:"Discreet notifications"});
+  const kind=()=>p.evaluate(p=>p.schedules.at(-1)?.[0]?.kind);
+  await p.evaluate(p=>p.fundingClock(11));
+  await expect.poll(kind).toBe("funding_due");
+  await p.evaluate(p=>p.noAlarms());
+  await box.check();
+  await expect.poll(()=>p.evaluate(p=>p.failedPlans())).toBeGreaterThan(0);
+  expect(await kind()).toBeUndefined();
+  await p.evaluate(p=>{p.noAlarms(false);p.channel("enabled","arket-wake");});
+  await expect.poll(kind).toBe("private");
+  await box.uncheck();
+  await expect.poll(kind).toBe("funding_due");
+  await p.evaluate(p=>p.disableDelivery());
+  await box.click();
+  await expect(box).not.toBeChecked();
+  await expect(page.getByText("Couldn’t hide existing notifications. Try again.")).toBeVisible();
 });
 
 for(const taker of ["buyer","seller"] as const)test(`hidden ${taker} taker distinguishes escrow verification from payment readiness`,async({page})=>{
@@ -380,7 +426,7 @@ test("locking during a portrait read cancels the pending alert",async({page})=>{
   expect(await probe.evaluate(p=>p.alerts())).toEqual([]);
 });
 
-test("iPhone arms alerts and posts a private, fixed notification for a new match",async({page})=>{
+test("iPhone arms alerts and posts a fixed notification for a new match",async({page})=>{
   const probe=await mount(page,"ios","offer");
   await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});
   await expect(page.locator(".trade-updates-list")).toContainText("Your offer was accepted");

@@ -9,7 +9,7 @@ export const pushExpiryKey="arket.trade-alerts.expires";
 export function pushExpiry(){
   try{return Number(localStorage.getItem(pushExpiryKey))||0;}catch{return 0;}
 }
-const openInbox=()=>window.dispatchEvent(new Event("arket-open-updates"));
+const openInbox=()=>{window.dispatchEvent(new Event("arket-open-updates"));};
 
 const scope=()=>new URL("./trade-alerts/",new URL(workerURL,location.href));
 export async function savedAlertWorker(){
@@ -81,6 +81,7 @@ export function browserNotifications(){
   const tag="arket-trades-"+crypto.randomUUID();
   const granted=()=>Notification.permission==="granted";
   let current:Notification|undefined;
+  let openMobile=openInbox;
   let mobile:ReturnType<typeof notificationWorker>|undefined;
   let version=0;
   // A tab can regain focus or lock while the OS is still posting. Serialize
@@ -95,6 +96,7 @@ export function browserNotifications(){
   };
   const clear=()=>{
     version++;
+    openMobile=openInbox;
     closeDesktop();
     const worker=mobile;
     if(worker)void enqueue(async()=>{
@@ -107,7 +109,7 @@ export function browserNotifications(){
     request:()=>Notification.requestPermission(),
     listen(){
       const click=(event:MessageEvent)=>{
-        if(event.data===tag&&event.origin===location.origin)openInbox();
+        if(event.data===tag&&event.origin===location.origin)openMobile();
       };
       // Browser privacy controls can deny access to this getter.
       try{
@@ -117,7 +119,7 @@ export function browserNotifications(){
       }catch{return;}
     },
     clear,
-    async show(kind:TradeNotice["kind"]|"private",portrait?:string){
+    async show(kind:TradeNotice["kind"]|"private",portrait?:string,open:()=>void=openInbox){
       if(!granted())return;
       const ticket=++version;
       // Keep this slot private even if a live alert replaces a push.
@@ -126,16 +128,16 @@ export function browserNotifications(){
       const [title,body]=copy[subscribed?"private":kind];
       const icon=subscribed?"/assets/brand/arket-192.png":portrait?"data:image/png;base64,"+portrait:"/assets/brand/fox.svg";
       const options={body,tag:subscribed?pushTag:tag,icon};
-      closeDesktop();
       if(!mobile&&!subscribed){
         try{
           const notice=new Notification(title,options);
+          closeDesktop();
           current=notice;
           notice.onclick=()=>{
             if(current!==notice)return;
             closeDesktop();
             window.focus();
-            openInbox();
+            open();
           };
           return;
         }catch(error){
@@ -145,7 +147,12 @@ export function browserNotifications(){
       mobile??=notificationWorker().catch(error=>{mobile=undefined;throw error;});
       const {registration,client}=await mobile;
       await enqueue(async()=>{
-        if(ticket===version&&granted())await registration.showNotification(title,subscribed?options:{...options,data:client});
+        if(ticket!==version||!granted())return;
+        await registration.showNotification(title,subscribed?options:{...options,data:client});
+        if(ticket===version){
+          closeDesktop();
+          openMobile=subscribed?openInbox:open;
+        }
       });
     },
   };

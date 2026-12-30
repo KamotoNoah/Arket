@@ -9,13 +9,13 @@ async function mount(page:Page,host="desktop"){
   await page.addStyleTag({url:"/src/ui/screens.css"});
   const api=await page.evaluateHandle(async host=>{
     let locks=0,takes=0,message:string|undefined,available=true,failRead=false;
-    const tray:{enabled:boolean;attention:boolean}[]=[];
+    const tray:{enabled:boolean;attention:boolean;unlocked:boolean}[]=[];
     let held:Promise<void>|undefined,release:(()=>void)|undefined;
     const signal=(key:string)=>window.dispatchEvent(new Event("arket-"+key));
     Object.assign(window,{
       __ARKET_NATIVE_IDENTITY__:{network:"mainnet",coordinator:"native-test",service:"a".repeat(64)},
       ...(host==="android"?{arketAndroidShell:true}:host==="ios"?{arketMobileShell:true}:{}),
-      ...host==="web"?{}:{__TAURI__:{core:{invoke:async(command:string,args:{enabled:boolean;attention:boolean})=>{
+      ...host==="web"?{}:{__TAURI__:{core:{invoke:async(command:string,args:typeof tray[number])=>{
         if(command==="desktop_status"){tray.push(args);return available;}
         if(command==="take_payment_request"){
           takes++;
@@ -64,11 +64,11 @@ test("tray preference is off by default, persists, and reverts when the host is 
   const keep=page.getByRole("checkbox",{name:/Keep Arket/});
   await expect(keep).not.toBeChecked();
   await keep.check();
-  await expect.poll(()=>api.evaluate(v=>v.tray.at(-1))).toEqual({enabled:true,attention:false});
+  await expect.poll(()=>api.evaluate(v=>v.tray.at(-1))).toEqual({enabled:true,attention:false,unlocked:false});
   await page.getByText("Unlock",{exact:true}).click();
   await api.evaluate(v=>v.signal("commands"));
   await page.getByRole("option",{name:"Trades"}).click();
-  await expect.poll(()=>api.evaluate(v=>v.tray.at(-1))).toEqual({enabled:true,attention:true});
+  await expect.poll(()=>api.evaluate(v=>v.tray.at(-1))).toEqual({enabled:true,attention:true,unlocked:true});
   const again=await mount(page);
   await expect(keep).toBeChecked();
   await keep.uncheck();

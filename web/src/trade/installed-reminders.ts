@@ -8,7 +8,7 @@ export type LocalReminder={at:number;until:number;tag:string;kind:Exclude<TradeR
 // through repaint and refresh, and changes with each new deadline.
 export function installedReminders(submit:(events:LocalReminder[])=>Promise<void>){
   let tags=new Map<string,string>(),sent=new Set<string>();
-  let last="",generation=0;
+  let last="",generation=0,privatePlan=false;
   let chain=Promise.resolve();
   return {
     scheduled:(item:TradeReminder)=>sent.has(reminderKey(item)),
@@ -26,10 +26,14 @@ export function installedReminders(submit:(events:LocalReminder[])=>Promise<void
       const next=JSON.stringify([discreet,ordered.map(row=>[reminderKey(row),row.until])]);
       if(next===last)return chain;
       last=next;
+      // Replace future OS timers when their content changes. A due alarm
+      // may still be awaiting permission and must keep its delivery key.
+      const replace=privatePlan!==discreet;
+      privatePlan=discreet;
       const nextTags=new Map<string,string>();
       const events=ordered.map((item):LocalReminder=>{
         const key=reminderKey(item);
-        const tag=tags.get(key)??noticeTag(item.trade_id);
+        const tag=(replace&&item.at>now?undefined:tags.get(key))??noticeTag(item.trade_id);
         nextTags.set(key,tag);
         return {at:item.at,until:item.until??item.at+86400,tag,
           kind:discreet?"private":item.kind==="recover"?"recover_due":item.kind};

@@ -2,6 +2,7 @@ import {createRoot} from "react-dom/client";
 import {labFixture,type SceneID} from "../src/dev/trade-scenes";
 import {NETWORK,type Change} from "../src/protocol";
 import {TradeUpdates} from "../src/trade/TradeUpdates";
+import {InstalledSettings} from "../src/ui/InstalledSettings";
 import type {TradeUpdate} from "../src/trade/update-view";
 import {useMarket} from "../src/trade/useMarket";
 import {tradePeople} from "../src/trade/view";
@@ -56,11 +57,11 @@ export function mountNotifications(start:NoticeScene){
   };
   function Screen({unlocked,room=false}:{unlocked:boolean;room?:boolean}){
     market=useMarket(unlocked?actor:undefined,0,room,true);
-    return unlocked?<TradeUpdates {...market.updates} onOpen={async(row,current)=>{
+    return unlocked?<><InstalledSettings/><TradeUpdates {...market.updates} onOpen={async(row,current)=>{
       const saved=await market.readSavedTrade(row);
       if(!current()||saved.id!==trade.id)throw Error("Cannot open this update.");
       opened.push(saved.id);
-    }}/>:null;
+    }}/></>:null;
   }
   const root=createRoot(document.body.appendChild(document.createElement("div")));
   root.render(<Screen unlocked/>);

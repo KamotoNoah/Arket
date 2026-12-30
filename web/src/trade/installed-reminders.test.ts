@@ -47,7 +47,10 @@ test("scheduled deadlines are opaque, bounded, deduplicated and withdrawn with t
   await plan.update([...many].reverse(),false,1300);
   assert.equal(calls.length,1);
   await plan.update([many[0]],true,1400);
-  assert.deepEqual(calls.at(-1),[{...items[0],kind:"private"}]);
+  const [hidden]=calls.at(-1)!;
+  assert.notEqual(hidden.tag,items[0].tag);
+  assert.equal(noticeTarget(hidden.tag,["trade-0"]),"trade-0");
+  assert.deepEqual(hidden,{...items[0],kind:"private",tag:hidden.tag});
   await plan.update([many[0]],true,1550);
   assert.equal(calls.length,2);
   await plan.update([many[0]],true,1620);
@@ -64,6 +67,13 @@ test("a failed native request preserves live alerts and the next plan can recove
   await plan.update([row(1700)],false,930);
   assert.equal(plan.scheduled(row()),false);
   assert.equal(plan.scheduled(row(1700)),true);
+});
+test("a due alarm waiting for permission keeps its key when privacy changes",async()=>{
+  const calls:LocalReminder[][]=[];
+  const plan=installedReminders(async events=>{calls.push(events);});
+  await plan.update([row()],false,1400);
+  await plan.update([row()],true,1501);
+  assert.deepEqual(calls[1],[{...calls[0][0],kind:"private"}]);
 });
 test("only the latest queued plan is submitted, never after it has stopped",async()=>{
   const calls:LocalReminder[][]=[];

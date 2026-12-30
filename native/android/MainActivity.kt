@@ -64,6 +64,7 @@ class MainActivity : TauriActivity() {
         walletPaused = false
         notices.resume()
         notices.visible(hasWindowFocus())
+        TradeReminders.resume(this)
         protectScreen(sensitive)
         signal("wake")
     }

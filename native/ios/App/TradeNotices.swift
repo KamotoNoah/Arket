@@ -6,8 +6,8 @@ import UserNotifications
 final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     static let tapped = Notification.Name("ArketNoticeTap")
     @MainActor private static var activation = TradeActivation()
+    @MainActor private static var leftWallet: ContinuousClock.Instant?
     private static let center = UNUserNotificationCenter.current()
-    private static let live = "trade-update"
     private static let test = "trade-test"
     private static var active = false
     private static let copy: [String: [String]] = {
@@ -24,8 +24,10 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler done: @escaping () -> Void) {
+        let received = ContinuousClock.Instant.now
         DispatchQueue.main.async {
             defer { done() }
+            if let left = Self.leftWallet, received <= left { return }
             guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
             let tag = response.notification.request.content.userInfo["tag"] as? String
             Self.activation.tap(tag)
@@ -57,20 +59,48 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
 
     @MainActor private static var revision = 0
     @MainActor private static var lastReset = 0
+    @MainActor private static var issued = 0
+    @MainActor private static var displayed = (sequence: 0, id: String?.none)
     @MainActor private static var plan: [String: [String: Any]] = [:]
 
     private static func isReminder(_ request: UNNotificationRequest) -> Bool {
         request.trigger != nil && TradeActivation.valid(request.content.userInfo["tag"] as? String)
     }
 
-    @MainActor static func reset() {
+    @MainActor private static func clearDelivered() {
+        displayed = (issued, nil)
+        center.removeAllDeliveredNotifications()
+    }
+
+    @MainActor private static func clearPlan() {
         revision += 1
         lastReset = revision
-        active = false
         plan = [:]
-        activation = TradeActivation()
         center.removeAllPendingNotificationRequests()
-        center.removeAllDeliveredNotifications()
+        clearDelivered()
+    }
+
+    @MainActor static func reset() {
+        active = false
+        leftWallet = .now
+        activation = TradeActivation()
+        clearPlan()
+    }
+
+    // Only retire the previous banner after the system accepts its replacement.
+    // A late completion must never erase a newer alert sharing the same trade.
+    @MainActor private static func post(_ message: UNNotificationContent) async throws {
+        issued += 1
+        let sequence = issued
+        let id = UUID().uuidString
+        try await center.add(UNNotificationRequest(identifier: id, content: message, trigger: nil))
+        if sequence <= displayed.sequence {
+            center.removePendingNotificationRequests(withIdentifiers: [id])
+            center.removeDeliveredNotifications(withIdentifiers: [id])
+            return
+        }
+        if let previous = displayed.id { center.removeDeliveredNotifications(withIdentifiers: [previous]) }
+        displayed = (sequence, id)
     }
 
     @MainActor private static func add(_ request: UNNotificationRequest) async throws {
@@ -78,7 +108,6 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
         try await center.add(request)
         // The system may finish accepting a request after a logout or
         // withdrawal has already cleared the old schedule.
-        guard token != revision else { return }
         let id = request.identifier
         if token < lastReset || (isReminder(request) && plan[id] == nil) {
             center.removePendingNotificationRequests(withIdentifiers: [id])
@@ -91,7 +120,7 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
         let now = Int(Date().timeIntervalSince1970)
         var requests: [String: UNNotificationRequest] = [:]
         var next: [String: [String: Any]] = [:]
-        var validTags = Set<String>()
+        let previous = plan
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         for item in events {
@@ -101,17 +130,13 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
                   let at = item["at"] as? Int, let until = item["until"] as? Int,
                   at > 0, at < until, until <= now + 366 * 86400 else { throw CocoaError(.coderInvalidValue) }
             guard until > now else { continue }
-            guard validTags.insert(tag).inserted else { throw CocoaError(.coderInvalidValue) }
-            // Keep the tap tag stable, but never let a delayed detailed alert
-            // replace a discreet one for the same deadline.
-            let id = kind == "private" ? "private-" + tag : tag
-            next[id] = item
+            guard next.updateValue(item, forKey: tag) == nil else { throw CocoaError(.coderInvalidValue) }
             if at <= now { continue }
             let date = calendar.dateComponents([.timeZone,.year,.month,.day,.hour,.minute,.second],
                                                from: Date(timeIntervalSince1970: TimeInterval(at)))
             let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: false)
             let message = try content(kind, tag: tag)
-            requests[id] = UNNotificationRequest(identifier: id, content: message, trigger: trigger)
+            requests[tag] = UNNotificationRequest(identifier: tag, content: message, trigger: trigger)
         }
         plan = next
         revision += 1
@@ -119,13 +144,29 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
         let pending = await center.pendingNotificationRequests()
         let delivered = await center.deliveredNotifications()
         guard token == revision else { return }
-        let stale = pending.filter { isReminder($0) && requests[$0.identifier] == nil }.map(\.identifier)
+        // Don't cancel a retained alarm while it is becoming due.
+        let stale = pending.filter { isReminder($0) && next[$0.identifier] == nil }.map(\.identifier)
+        for request in pending {
+            let id = request.identifier
+            if let old = previous[id], let item = next[id],
+               old["kind"] as? String == item["kind"] as? String,
+               old["at"] as? Int == item["at"] as? Int,
+               old["until"] as? Int == item["until"] as? Int {
+                requests.removeValue(forKey: id)
+            }
+        }
         if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
         let obsolete = delivered.map(\.request).filter { isReminder($0) && plan[$0.identifier] == nil }.map(\.identifier)
         if !obsolete.isEmpty { center.removeDeliveredNotifications(withIdentifiers: obsolete) }
-        for request in requests.values {
-            guard token == revision else { return }
-            try await add(request)
+        do {
+            for request in requests.values {
+                guard token == revision else { return }
+                try await add(request)
+            }
+        } catch {
+            // The wallet takes over all deadlines if a plan fails.
+            if token == revision { center.removePendingNotificationRequests(withIdentifiers: Array(next.keys)) }
+            throw error
         }
     }
 
@@ -140,7 +181,8 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
             let granted = try await center.requestAuthorization(options: [.alert, .sound])
             if granted && !plan.isEmpty { try await schedule(Array(plan.values)) }
         case "stop": active = false
-        case "clear": center.removeAllDeliveredNotifications()
+        case "clear": clearDelivered()
+        case "discreet": clearPlan()
         case "settings":
             await UIApplication.shared.open(URL(string: UIApplication.openNotificationSettingsURLString)!)
         case "status":
@@ -156,7 +198,7 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
             try await add(UNNotificationRequest(identifier: test, content: message, trigger: nil))
         default:
             let message = try content(kind, tag: args["tag"] as? String)
-            try await add(UNNotificationRequest(identifier: live, content: message, trigger: nil))
+            try await post(message)
         }
         reply(nil, nil)
     }
