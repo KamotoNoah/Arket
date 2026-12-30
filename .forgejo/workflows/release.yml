@@ -29,6 +29,7 @@ jobs:
     steps:
       - uses: https://data.forgejo.org/actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - name: Build frontend and coordinator
+        shell: bash
         env:
           NETWORK: ${{ matrix.network }}
           SITE: ${{ matrix.site }}
@@ -46,8 +47,10 @@ jobs:
           ( cd server && CGO_ENABLED=0 go build $tags -buildvcs=false -trimpath \
               -ldflags "-s -w -X main.packagedDescriptor=$(printf %s "$ARKET_WEB_RELEASE" | base64 -w0)" \
               -o "$OLDPWD/dist/arket-${NETWORK}-linux-amd64" ./cmd/arket )
-          ./dist/arket-${NETWORK}-linux-amd64 -h 2>&1 | grep -q -- -onion-relays
-          ./dist/arket-${NETWORK}-linux-amd64 -h 2>&1 | grep -q -- "default \"$SITE,$ONION\""
+          # Drain help before matching. An early grep exit can SIGPIPE the binary under pipefail.
+          help=$(./dist/arket-${NETWORK}-linux-amd64 -h 2>&1)
+          grep -Fq -- -onion-relays <<<"$help"
+          grep -Fq -- "default \"$SITE,$ONION\"" <<<"$help"
           tar -czf "dist/${NETWORK}-web.tar.gz" -C "$PWD/dist/web" .
       - name: Publish to the release
         shell: bash
