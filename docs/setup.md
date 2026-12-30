@@ -24,7 +24,9 @@ For a walkthrough of the app, see [Your first trade](../web/src/help/guides/star
 
 ## Local development
 
-Use Linux amd64, Node 24.22.1–26, Go 1.26.12 or newer, and Docker with Compose. Browser tests use Chromium. Build scripts default to `.local/artifacts/` for caches, toolchains and temporary files. To use an existing directory on another disk, set `ARKET_ARTIFACTS` before installation in the repository-root `.env` or your environment. Set `ARKET_ARTIFACT_MOUNT` to the mount point to stop those scripts if the volume is absent. Compose data and package archives still use `.local/`.
+Use Linux amd64, Node 24.22.1–26 and Docker with Compose. The [server](../server/go.mod) requires Go 1.26.12 or newer. For full qualification use the newer Go version in [contracts/test/go.mod](../contracts/test/go.mod) to run the Arkade VM tests. Browser tests use Chromium.
+
+Build scripts default to `.local/artifacts/` for caches, toolchains and temporary files. To use an existing directory on another disk, set `ARKET_ARTIFACTS` before installation in the repository-root `.env` or your environment. Set `ARKET_ARTIFACT_MOUNT` to the mount point to stop those scripts if the volume is absent. Compose data and package archives still use `.local/`.
 
 ```sh
 npm ci

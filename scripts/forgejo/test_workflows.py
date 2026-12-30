@@ -202,6 +202,19 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 workflows.adapt(action, False)
 
+    def test_integration_go_covers_both_modules(self):
+        # Standalone execution strips setup-go, so also check the hosted pin.
+        steps = workflows.jobs("checks")["integration"]["steps"]
+        (setup,) = [s["with"] for s in steps if s.get("uses", "").startswith("actions/setup-go@")]
+
+        def minimum(module):
+            version = next(line.split()[1] for line in Path(module).read_text().splitlines() if line.startswith("go "))
+            return tuple(map(int, version.split(".")))
+
+        installed = minimum(setup["go-version-file"])
+        for module in ("server/go.mod", "contracts/test/go.mod"):
+            self.assertGreaterEqual(installed, minimum(module), module)
+
     def test_real_check_commands_and_every_shard(self):
         self.assertIn("npm run package", shell("build"))
         checks = workflows.jobs("checks")

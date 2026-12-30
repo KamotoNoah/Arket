@@ -6,7 +6,7 @@ Use [Forgejo Runner](https://forgejo.org/docs/latest/admin/actions/installation/
 
 Use a disposable Linux x86-64 worker with a private network, a dedicated home directory and no production credentials. Use only trusted commits. Standalone `exec` runs shell commands directly on the worker and starts a cache listener. Keep inbound connections blocked. A clean Git snapshot and a filtered environment do not sandbox the job.
 
-Install Git, Bash, Python 3.11 or newer with PyYAML, GnuPG, curl, xz and the [development tools](setup.md#local-development). Use `python` and `python3` for the same interpreter. Match the Node version in [checks.yml](../.github/workflows/checks.yml) and the Go version in [server/go.mod](../server/go.mod). The full suite also needs a C compiler, OpenSSL, Chromium system libraries and Docker at its default socket **inside the disposable worker** for PostgreSQL and the first stock relay build. The launcher does not forward `DOCKER_HOST`.
+Install Git, Bash, Python 3.11 or newer with PyYAML, GnuPG, curl, xz and the [development tools](setup.md#local-development). Use `python` and `python3` for the same interpreter. Match the Node version in [checks.yml](../.github/workflows/checks.yml). Forgejo uses the worker’s `go` on `PATH`. For `checks`, install the version in [contracts/test/go.mod](../contracts/test/go.mod) and cache both the server and contract test modules before an offline run. The full suite also needs a C compiler, OpenSSL, Chromium system libraries and Docker at its default socket **inside the disposable worker** for PostgreSQL and the first stock relay build. The launcher does not forward `DOCKER_HOST`.
 
 From the repository root, install the pinned runner and try the fast checks.
 

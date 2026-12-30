@@ -25,10 +25,10 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - &go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: &setup-go actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
-          cache: ${{ github.event_name != 'workflow_dispatch' }}
+          cache: &go-cache ${{ github.event_name != 'workflow_dispatch' }}
           cache-dependency-path: |
             server/go.mod
             server/go.sum
@@ -129,11 +129,22 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    env:
+      GOTOOLCHAIN: local
     steps:
       - *checkout
       - *verifier
       - *node
-      - *go
+      # Only integration runs the Arkade VM, whose test module needs newer Go.
+      - uses: *setup-go
+        with:
+          go-version-file: contracts/test/go.mod
+          cache: *go-cache
+          cache-dependency-path: |
+            server/go.mod
+            server/go.sum
+            contracts/test/go.mod
+            contracts/test/go.sum
       - *install
       - *download
       - *restore
