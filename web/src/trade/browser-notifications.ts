@@ -81,9 +81,11 @@ export function browserNotifications(){
   const tag="arket-trades-"+crypto.randomUUID();
   const granted=()=>Notification.permission==="granted";
   let current:Notification|undefined;
-  let openMobile=openInbox;
+  // The OS tag names one replaceable slot. Only the tab knows which trade
+  // belongs to the last successful post. Its tap can arrive after replacement.
+  let posted:{tap:string;open:()=>void}|undefined;
   let mobile:ReturnType<typeof notificationWorker>|undefined;
-  let version=0;
+  let version=0,cleared=0;
   // A tab can regain focus or lock while the OS is still posting. Serialize
   // replacements and closes so an earlier post can't land after its clear.
   let pending=Promise.resolve();
@@ -95,8 +97,8 @@ export function browserNotifications(){
     notice?.close();
   };
   const clear=()=>{
-    version++;
-    openMobile=openInbox;
+    cleared=++version;
+    posted=undefined;
     closeDesktop();
     const worker=mobile;
     if(worker)void enqueue(async()=>{
@@ -107,9 +109,11 @@ export function browserNotifications(){
   return {
     granted,
     request:()=>Notification.requestPermission(),
-    listen(){
+    listen(inbox:()=>void=openInbox){
       const click=(event:MessageEvent)=>{
-        if(event.data===tag&&event.origin===location.origin)openMobile();
+        if(event.origin!==location.origin||event.data?.tag!==tag||typeof event.data.tap!=="string")return;
+        if(posted&&posted.tap===event.data.tap)posted.open();
+        else inbox();
       };
       // Browser privacy controls can deny access to this getter.
       try{
@@ -148,10 +152,13 @@ export function browserNotifications(){
       const {registration,client}=await mobile;
       await enqueue(async()=>{
         if(ticket!==version||!granted())return;
-        await registration.showNotification(title,subscribed?options:{...options,data:client});
-        if(ticket===version){
+        const target=subscribed?undefined:{tap:crypto.randomUUID(),open};
+        await registration.showNotification(title,target?{...options,data:{client,tap:target.tap}}:options);
+        // A queued replacement can still fail. Keep this post's target until
+        // another succeeds, unless a clear retired it while the OS was busy.
+        if(ticket>cleared){
           closeDesktop();
-          openMobile=subscribed?openInbox:open;
+          posted=target;
         }
       });
     },

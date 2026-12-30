@@ -131,17 +131,16 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],owne
         return wallet.webPush(input);
       },
       listen(){
+        if(browser)return browser.listen(()=>setTap({owner:actor}));
         let listening=true;
         const consumeTap=async()=>{
           if(!listening)return;
           const result=await sendNative("activation");
           if(listening&&result?.tag)setTap({owner:actor,tag:result.tag});
         };
-        if(native){
-          window.addEventListener("arket-notice-tap",consumeTap);
-          // Don't consume a one-shot launch during React's setup/cleanup probe.
-          queueMicrotask(consumeTap);
-        }
+        window.addEventListener("arket-notice-tap",consumeTap);
+        // Don't consume a one-shot launch during React's setup/cleanup probe.
+        queueMicrotask(consumeTap);
         return ()=>{
           listening=false;
           window.removeEventListener("arket-notice-tap",consumeTap);
@@ -170,7 +169,6 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],owne
   const active=!!alerts&&trades.some(trade=>!["draft","paused","completed","withdrawn","refunded","resolved"].includes(trade.state));
   useEffect(()=>{
     if(!alerts)return;
-    const stopListening=alerts.browser?.listen();
     const stopTaps=alerts.listen();
     let background=true;
     const foreground=()=>{
@@ -190,8 +188,7 @@ export function useTradeNotifications(actor:string|undefined,trades:Trade[],owne
       window.removeEventListener("blur",foreground);
       window.removeEventListener("arket-visibility",foreground);
       document.removeEventListener("visibilitychange",foreground);
-      stopTaps();
-      stopListening?.();
+      stopTaps?.();
       alerts.clear();
     };
   },[alerts]);

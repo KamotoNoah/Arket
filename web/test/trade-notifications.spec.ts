@@ -479,6 +479,21 @@ test("browser notifications stay quiet in focus and open the right trade from a 
   expect(await probe.evaluate(p=>p.prompts())).toBe(0);
 });
 
+test("a stale browser notification opens Trade updates without selecting a room",async({page})=>{
+  const probe=await mount(page,{browser:"granted"});
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"paid");});
+  await expect.poll(()=>probe.evaluate(p=>p.notices.length)).toBe(1);
+  await probe.evaluate(p=>{
+    const tag=p.notices[0].options.tag;
+    navigator.serviceWorker.dispatchEvent(new MessageEvent("message",{
+      origin:location.origin,data:{tag,tap:crypto.randomUUID()},
+    }));
+    p.view("focused");
+  });
+  await expect(page.getByRole("dialog",{name:"Trade updates"})).toBeVisible();
+  expect(await probe.evaluate(p=>p.opened)).toEqual([]);
+});
+
 for(const browser of ["denied","unsupported"] as const)test(`the inbox still receives updates when browser notifications are ${browser}`,async({page})=>{
   const probe=await mount(page,{browser},"offer");
   await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});

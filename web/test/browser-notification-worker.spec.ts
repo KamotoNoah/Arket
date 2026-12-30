@@ -21,15 +21,33 @@ test("mobile fallback displays a local notification without taking over wallet p
     const alerts=api.browserNotifications()!;
     if(!alerts.granted()) throw Error("Notification permission is "+Notification.permission);
     const stop=alerts.listen();
-    let opened=false;
-    window.addEventListener("arket-open-updates",()=>{opened=true;});
-    await alerts.show("reported");
+    const opened:string[]=[];
+    window.addEventListener("arket-open-updates",()=>opened.push("inbox"));
+    await alerts.show("reported",undefined,()=>opened.push("first"));
     const [registration]=await navigator.serviceWorker.getRegistrations();
     return {
       controlled:!!navigator.serviceWorker.controller,scope:registration.scope,
       opened:()=>opened,
       titles:async()=>(await registration.getNotifications()).map(item=>item.title),
-      replace:()=>alerts.show("multiple"),
+      async posted(){
+        const [notice]=await registration.getNotifications();
+        return {tag:notice.tag,data:notice.data};
+      },
+      async interrupt(action:"reject"|"clear"){
+        let posting!:NotificationOptions;
+        const original=ServiceWorkerRegistration.prototype.showNotification;
+        ServiceWorkerRegistration.prototype.showNotification=async function(title,options){
+          posting=options!;
+          if(action==="reject")throw Error("Posting failed");
+          alerts.clear();
+          await original.call(this,title,options);
+        };
+        try{await alerts.show("ready",undefined,()=>opened.push("interrupted"));}
+        finally{ServiceWorkerRegistration.prototype.showNotification=original;}
+        return {tag:posting.tag!,data:posting.data};
+      },
+      replace:()=>alerts.show("ready",undefined,()=>opened.push("second")),
+      group:()=>alerts.show("multiple"),
       async subscribed(hint:boolean){
         if(hint)localStorage.setItem(api.pushExpiryKey,String(Date.now()/1000+600));
         else{
@@ -39,30 +57,52 @@ test("mobile fallback displays a local notification without taking over wallet p
         await alerts.show("reported","private-portrait");
         return (await registration.getNotifications({tag:api.pushTag})).map(n=>[n.title,n.body,new URL(n.icon).pathname,n.data]);
       },
-      clear(){alerts.clear();stop?.();},
+      clear:alerts.clear,stop,
     };
   });
   expect(await probe.evaluate(p=>p.controlled)).toBe(false);
   expect(await probe.evaluate(p=>p.scope)).toMatch(/\/trade-alerts\/$/);
   await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual(["Payment reported"]);
-  // Verify the browser-generated client ID resolves the correct tab even
-  // though the wallet is outside the worker's control.
-  const target=await context.serviceWorkers()[0].evaluate(async()=>{
-    const scope=globalThis as unknown as {
-      registration:ServiceWorkerRegistration;
-      clients:{get:(id:string)=>Promise<{url:string;postMessage:(tag:string)=>void}>};
-    };
-    const [notice]=await scope.registration.getNotifications();
-    const tab=await scope.clients.get(notice.data);
-    tab.postMessage(notice.tag);
-    return tab.url;
-  });
-  expect(target).toBe(page.url());
-  await expect.poll(()=>probe.evaluate(p=>p.opened())).toBe(true);
+  // Capture a click before replacement, then deliver it to the actual
+  // worker late. A synthetic click has no user gesture to focus the tab.
+  const tap=(notice:{tag:string;data:unknown})=>context.serviceWorkers()[0].evaluate(async notice=>{
+    let handled:Promise<void>|undefined;
+    self.dispatchEvent(Object.assign(new Event("notificationclick"),{
+      notification:{...notice,close(){}},
+      waitUntil(work:Promise<void>){handled=work;},
+    }));
+    if(!handled)throw Error("Notification click was ignored");
+    try{await handled;}
+    catch(error){if(!(error instanceof DOMException&&error.name==="InvalidAccessError"))throw error;}
+  },notice);
+  const opened=()=>probe.evaluate(p=>p.opened());
+  const first=await probe.evaluate(p=>p.posted());
+  expect(first.data).toEqual({client:expect.any(String),tap:expect.stringMatching(/^[a-f0-9-]{36}$/)});
+  await probe.evaluate(p=>p.interrupt("reject"));
+  await tap(first);
+  await expect.poll(opened).toEqual(["first"]);
   await probe.evaluate(p=>p.replace());
-  await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual(["New trade updates"]);
+  await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual(["Ready for payment"]);
+  const second=await probe.evaluate(p=>p.posted());
+  expect(second.tag).toBe(first.tag);
+  expect(second.data.tap).not.toBe(first.data.tap);
+  await tap(first);
+  await expect.poll(opened).toEqual(["first","inbox"]);
+  await tap(second);
+  await expect.poll(opened).toEqual(["first","inbox","second"]);
   await probe.evaluate(p=>p.clear());
   await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual([]);
+  await tap(second);
+  await expect.poll(opened).toEqual(["first","inbox","second","inbox"]);
+  await probe.evaluate(p=>p.group());
+  await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual(["New trade updates"]);
+  await tap(await probe.evaluate(p=>p.posted()));
+  await expect.poll(opened).toEqual(["first","inbox","second","inbox","inbox"]);
+  const interrupted=await probe.evaluate(p=>p.interrupt("clear"));
+  await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual([]);
+  await tap(interrupted);
+  await expect.poll(opened).toEqual(["first","inbox","second","inbox","inbox","inbox"]);
+  await probe.evaluate(p=>p.stop?.());
   for(const hint of [true,false]){
     await probe.evaluate(p=>p.clear());
     await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual([]);
