@@ -538,7 +538,7 @@ test("an approved offline sale survives restore, can exit and spends with its HD
       assert.ok(prep?.kind==="funding"&&"recipients" in args);
       selected=prep.trade.sharedSale;
       deferred=prep.trade.deferSale;
-      assert.deepEqual(args.selectedVtxos,[funds[1]]);
+      assert.deepEqual(args.selectedVtxos,[funds.at(-1)]);
       assert.equal(args.recipients.length,selected||deferred?1:2);
       return "selected";
     });
@@ -561,6 +561,27 @@ test("an approved offline sale survives restore, can exit and spends with its HD
     funds=[sibling];
     await assert.rejects(publish,/more sats/);
     assert.equal(send.mock.callCount(),4,"the original sale cannot pay the next deposit");
+    // The review saw a full balance. Select from the fresh spendable inputs
+    // without changing the seller's cap or requiring a second approval.
+    const initial=reads.mock.callCount();
+    funds=[extra];
+    await publish();
+    assert.deepEqual([selected,deferred],[undefined,true],"only the deposit remains");
+    funds=[{...extra,value:110330,txid:"cc".repeat(32),expiresAt:new Date(Date.now()+60000)},extra];
+    await publish();
+    assert.deepEqual([selected,deferred],[undefined,true],"the sale funds expire too early");
+    funds=[{...extra,value:115330}];
+    const operator=await sender.getOperatorInfo();
+    info.mock.mockImplementationOnce(async()=>({...operator,vtxoMaxAmount:110330n}));
+    await publish();
+    assert.deepEqual([selected,deferred],[undefined,undefined],"each output fits separately");
+    funds=[{...extra,value:60000,txid:"cc".repeat(32)},{...extra,value:55330,expiresAt:new Date(+expiresAt+60000)}];
+    info.mock.mockImplementationOnce(async()=>({...operator,vtxoMaxAmount:110329n}));
+    await publish();
+    assert.deepEqual([selected,deferred],[undefined,true],"only the optional output exceeds the maximum");
+    info.mock.mockImplementationOnce(async()=>({...operator,vtxoMaxAmount:4999n}));
+    await assert.rejects(publish,/maximum output/);
+    assert.equal(reads.mock.callCount()-initial,5,"one balance read per approval");
     const lock=()=>transport["selectTradeCoins"](sender,other,{...next.trade,state:"matched"},"lock",100000,{authorize:async()=>{}});
     const before=reads.mock.callCount();
     funds=[sibling,{...extra,value:125000}];
@@ -584,6 +605,10 @@ test("an approved offline sale survives restore, can exit and spends with its HD
     assert.equal(recovered.metadata?.signingDescriptor,member.descriptor,"the second listing retains the original wallet owner");
     const record=resumed.stages.get("submit");
     assert.ok(record?.stage==="submit");
+    const deferredJournal=new FinancialJournal(next.seller.accountID,next.seller.recovery);
+    await deferredJournal.prepareFunding(req,{...saved,sharedSale:undefined,deferSale:true});
+    assert.equal(savedMakerDeposit(deferredJournal,other,{autoPairLimitSats:terms.limitSats})?.id,resumed.id,
+      "a balance increase on retry resumes the exact deposit without adding an output");
     const grant=await approveOfflinePairing(sender,next.seller,record,contributionLocks(resumed.id,record));
     const authorized=JSON.parse(grant.consent.command.payload);
     assert.equal(authorized.saleTxid,arkTx.id);
@@ -600,6 +625,13 @@ test("an approved offline sale survives restore, can exit and spends with its HD
     assert.deepEqual((await saleInputs(sender,snapshot,110330,restored))?.shared,
       {signedArkTx:parent,descriptor:member.descriptor,vout:0});
     assert.equal(read.mock.callCount(),1);
+    read.mock.mockImplementation(async()=>({txs:[]}));
+    await assert.rejects(saleInputs(sender,snapshot,110330,restored),/transfer is unavailable/);
+    funds.push(extra);
+    await publish();
+    assert.deepEqual([selected,deferred],[undefined,true],"an unindexed sibling cannot block a new deposit");
+    read.mock.mockImplementation(async()=>({txs:[parent,parent]}));
+    await assert.rejects(publish,/transfer is unavailable/);
     funds=[{...sibling,expiresAt:new Date(Date.now()+1000)}];
     assert.equal(await saleInputs(sender,snapshot,110330,restored),undefined,"shared sales need full coverage");
   });

@@ -33,6 +33,39 @@ async function publishSale(maker:Page,f:Fixture){
   return {id,offer,listed,bond,deposit};
 }
 
+test("a deposit-only seller can fund manually when the buyer arrives before a top-up",async({browser})=>{
+  test.setTimeout(120000);
+  const f=await boardingFixture({verifyArkScripts:true,oneShot:true});
+  const a=await browser.newContext(),b=await browser.newContext();
+  try{
+    const maker=await a.newPage(),buyer=await b.newPage();
+    const address=await fundedWallet(maker,f,5000);
+    await fundedWallet(buyer,f,300000);
+    const {id,bond,deposit}=await publishSale(maker,f);
+    expect(f.calls.submitArk).toBe(1);
+    await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();
+    await expect(maker.getByLabel("Wallet password",{exact:true})).toBeVisible();
+    await buyer.locator(`[data-offer-id="${id}"]`).click();
+    await confirmTradeAction(buyer,"Lock 5,000 sats and accept offer");
+    await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("matched");
+    await unlockWallet(maker,false);
+    await openSavedTrade(maker,id);
+    await expect(maker.getByRole("button",{name:"Receive 100,000 sats",exact:true})).toBeEnabled({timeout:30000});
+    await f.fundVirtual(ArkAddress.decode(address).pkScript,100000);
+    const lock="Lock 100,000 sats";
+    await expect(maker.getByRole("button",{name:lock,exact:true})).toBeEnabled({timeout:30000});
+    expect(details(await f.trade(id)).locks[0]).toEqual(bond);
+    expect(deposit.isSpent).toBe(false);
+    await confirmTradeAction(maker,lock);
+    await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
+    const funded=await f.trade(id);
+    verifyTradeConsent(checkpointTrade(funded));
+    expect(details(funded).offlinePairing?.operation).toBeUndefined();
+    expect(deposit.arkTxid).toBe(details(funded).locks[0].txid);
+    expect(f.calls.errors).toEqual([]);
+  }finally{await a.close();await b.close();await f.close();}
+});
+
 for(const spent of [false,true])
 test(spent?"an unlocked seller authorizes one later top-up and never substitutes a replacement":
   "one unlock after a top-up enables automatic funding while the seller is offline",async({browser})=>{
@@ -330,15 +363,20 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
       const dialog=maker.getByRole("dialog");
       const manual=dialog.getByRole("checkbox",{name:"Manual funding",exact:true});
       await expect(manual).toBeHidden();
-      await expect(dialog).toContainText("Automatic funding up to 110,000 sats");
+      await expect(dialog.getByText("Spendable in your wallet")).toHaveCount(0);
+      const explanation=dialog.getByText(/Your sale funds stay spendable/);
+      await expect(explanation).toBeHidden();
       await dialog.locator("summary").filter({hasText:"Advanced"}).click();
       await expect(manual).not.toBeChecked();
+      await expect(explanation).toBeVisible();
+      await expect(explanation).toContainText("110,000 sats");
       await manual.check();
       await expect(dialog).toContainText("Fund the sale manually");
       await expect(dialog.getByText("Spendable in your wallet")).toHaveCount(0);
       await maker.keyboard.press("Escape");
       await open.click();
-      await expect(dialog).toContainText("Automatic funding up to 110,000 sats");
+      await expect(explanation).toBeHidden();
+      await expect(dialog).toContainText("Your sale funds stay spendable");
       await dialog.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true}).click();
     }else await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:!optIn});
     const room=maker.locator("[data-trade-state]");

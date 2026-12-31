@@ -26,9 +26,9 @@ export function savedMakerDeposit(journal:FinancialJournal,member:TradeMember,re
       const step=saved.snapshot.maker_role==="buyer"?"pairing":"funding";
       throw new WalletRefusal(`Resume this deposit with ${mode} ${step}.`);
     }
-    // Sharing never creates a second sale output. A balance refresh on retry
-    // cannot replace the existing, exact parent with a new transfer.
-    if(review&&!saved.sharedSale&&!!saved.deferSale!==!!review.deferSale)
+    // A saved deposit-only transaction stays deposit-only after a top-up.
+    // Never resume an extra output against a deposit-only review.
+    if(review?.deferSale&&!saved.sharedSale&&!saved.deferSale)
       throw new WalletRefusal("The saved deposit and this review use different sale inputs. Check the original publication before continuing.");
     return operation;
   }

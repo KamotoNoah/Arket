@@ -575,7 +575,7 @@ export class FinancialJournal {
   private reconciliationRequested = false;
   private queue: Promise<unknown> = Promise.resolve();
   private observations = new Map<string, Promise<boolean>>();
-  private activeSubmit?:string;
+  private activeSubmit?:{id:string;recheck?:()=>Promise<boolean>};
   private finalizeEpoch=0;
   private finalizeDispatch?:{id:string;check:()=>void};
   constructor(
@@ -600,9 +600,14 @@ export class FinancialJournal {
   runSubmit(request:Submit,action:(parsed:ReturnType<typeof parseSubmit>,id:string)=>Promise<PendingTx>){
     return this.run(async()=>{
       const parsed=parseSubmit(request),id=parsed.tx.id;
-      this.activeSubmit=id;
+      this.activeSubmit={id};
       try{return await action(parsed,id);}
-      finally{this.activeSubmit=undefined;}
+      finally{
+        const {recheck}=this.activeSubmit;
+        this.activeSubmit=undefined;
+        if(recheck&&this.operations.get(id)?.status==="uncertain")
+          void recheck().catch(()=>{ /* Leave it pending for the next observation. */ });
+      }
     });
   }
   async phase(id:string,stage:FinancialRecord["stage"]):Promise<LoadedPhase>{
@@ -888,6 +893,16 @@ export class FinancialJournal {
     return this.recordObservation(id,submit,current,done);
   }
   observe(id: string, observer: FinancialObserver,current:()=>void=()=>{},retained?:{submit:Extract<FinancialRecord,{stage:"submit"}>;final:Extract<FinancialRecord,{stage:"finalize"}>}): Promise<boolean> {
+    // A one-shot submit saves its receipt before checking the outputs. Let
+    // it finish the observation commit before taking another phase snapshot.
+    // Coalesce late hints into one more check only if that read misses.
+    if(this.activeSubmit?.id===id){
+      const operation=this.operations.get(id);
+      if(operation?.status==="uncertain"){
+        if(operation.stages.has("finalize"))this.activeSubmit.recheck=()=>this.observe(id,observer,current);
+        return Promise.resolve(false);
+      }
+    }
     const running = this.observations.get(id);
     if (running) return running;
     const result = this.observeOnce(id, observer,current,retained).finally(() => this.observations.delete(id));
@@ -910,7 +925,7 @@ export class FinancialJournal {
     const final = retained?.final ?? await this.saved(id, "finalize");
     if (submit?.stage !== "submit") return false;
     if(submit.funding?.joint)this.fundingBinding(id,submit.request,submit.funding);
-    if(!final && submit.funding && this.activeSubmit!==id && this.fundingIndex){
+    if(!final && submit.funding && this.activeSubmit?.id!==id && this.fundingIndex){
       // Never query a known-unsent transaction. A replica or coordinator
       // import may lack local dispatch metadata even after acceptance.
       const dispatch=phase?.record?.dispatch;

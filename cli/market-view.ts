@@ -190,7 +190,7 @@ export function room(t:Trade,actor="",now=Date.now(),availability?:AvailabilityS
 export function signing(review:TradeReview){
   if(review.paymentReport)return review.paymentReport;
   const {autoPairLimitSats}=review;
-  const plan=tradeSigningDiagram(review);
+  const plan=tradeSigningDiagram(review,"outputs");
   const early=review.earlyReturn;
   return {
     effect:plan?.effect,note:plan?.note,authorization:plan?.signers.find(s=>s.when==="now")?.signs,

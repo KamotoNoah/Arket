@@ -271,9 +271,6 @@ function ReadyTradeRoom({
   const saleLimit=confirmation?.pairingLimit;
   const buyerPairing=saleLimit==="0";
   const automatic=confirmation?.autoPairLimitSats!==undefined;
-  const saleMinimum=confirmation?.automaticRequired??0n;
-  const saleGap=saleMinimum-BigInt(state.availableSats??"0");
-  const saleShort=automatic&&!buyerPairing&&!confirmation?.deferSale&&saleGap>0n;
   function choosePairing(automatic:boolean){
     if(confirmation?.action!=="publish"||!saleLimit)return;
     setConfirmation(captureTradeReview(confirmation.trade,confirmation.actor,confirmation.session,{action:"publish",automatic,availableSats:state.availableSats??"0"}));
@@ -1534,7 +1531,7 @@ function ReadyTradeRoom({
           {priceChanged?<Button variant="primary" disabled={busy||rateLoading}
             onClick={()=>{if(!marketRate||rateError)refreshMatchPrice();else if(quote)ask("match");else setConfirmation(undefined);}}>
             {rateLoading?"Updating price…":rateError?"Retry price update":"Review current price"}
-          </Button>:financialReview&&!reviewChanged&&needsFunds?fundButton:<Button variant="primary" disabled={busy||reviewChanged||saleShort||!instructionsAccepted||!noteReady||!!financialReview&&(!fundingReady||(confirmation?.action==="match"?reviewedAmount:required)>BigInt(state.availableSats??"0"))}
+          </Button>:financialReview&&!reviewChanged&&needsFunds?fundButton:<Button variant="primary" disabled={busy||reviewChanged||!instructionsAccepted||!noteReady||!!financialReview&&(!fundingReady||(confirmation?.action==="match"?reviewedAmount:required)>BigInt(state.availableSats??"0"))}
             onClick={()=>{
               if(!confirmation||!instructionsAccepted||!noteReady)return;
               const status=currentReview.current(confirmation);
@@ -1556,12 +1553,6 @@ function ReadyTradeRoom({
           {confirmation&&<TradeSigningReview {...confirmation}/>}
           {financialReview?<>
             {financialReview.action==="publish"&&saleReserve&&<p>Your unlocked wallet can fund up to {sats(saleReserve)} sats for this listing only. You approve any increase and confirm payment before release.</p>}
-            {saleLimit&&!buyerPairing&&<p className="caption">{!automatic?
-              "Fund the sale manually when a buyer accepts.":saleShort?
-              "Your balance changed. Reopen this review to lock just the deposit.":
-              <>Automatic funding up to {sats(saleLimit)} sats. {confirmation?.deferSale&&saleGap>0n?
-                <span>Top up {sats(String(saleGap))} sats and unlock before a match.</span>:
-                "These sats stay spendable. Shared sats can fund one offer."}</>}</p>}
             {reviewedSecure&&<p>Lock {sats(String(reviewedAmount))} sats from your wallet together with your existing {sats(String(financialReview.lockedDeposit))}-sat deposit in escrow.</p>}
             {financialReview.action==="match"&&financialReview.trade.maker_role==="buyer"&&<p>You lock {sats(financialReview.trade.principal_sats)} sats for the sale and a {sats(financialReview.trade.taker_bond_sats)}-sat deposit together in escrow.</p>}
             {financialReview.action==="match"&&(
@@ -1616,7 +1607,9 @@ function ReadyTradeRoom({
               </label>
               {buyerPairing?<><p className="caption">By default, when a seller takes your offer, Arket and the Ark operator can move only your deposit into 2-of-3 escrow while you’re offline. Manual pairing waits for your unlocked wallet.</p>
                 <p className="caption">Either way, unlock Arket within {formatWindow(financialReview.terms.directFunding.fundingWindow)} of a match to verify the trade and avoid a deposit penalty.</p></>:
-                <p className="caption">Arket and the Ark operator can fund up to {sats(saleLimit)} sats while you’re offline. If you spend them first or the price exceeds the limit, fund manually before the deadline.</p>}
+                <p className="caption">{automatic?
+                  <>Only the deposit locks now. Your sale funds stay spendable. Arket and the Ark operator can fund up to {sats(saleLimit)} sats while you’re offline. If automatic funding is unavailable, fund the sale manually</>:
+                  "Fund the sale manually"} within {formatWindow(financialReview.terms.directFunding.fundingWindow)} of a match.</p>}
             </Disclosure>}
             {instructionsReview&&<section className="contract-description">
               <h3>Maker’s instructions</h3>

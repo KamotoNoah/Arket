@@ -819,12 +819,26 @@ export class PinnedArkProvider extends RestOperatorProvider {
       // A slow grant cannot give an old snapshot a new eligibility window.
       let selection=Date.now()>balance.value.until?await read():balance.value;
       const minimumChange=Math.max(action==="lock"?330:0,Number(info.vtxoMinAmount));
-      const max=Number(info.vtxoMaxAmount);
-      if(max>=0&&(action==="lock"?amount+Number(snapshot.maker_bond_sats):amount)>max)
-        throw new TradeFundsUnavailable("The escrow amount exceeds the provider’s maximum output.");
-      // A held coin must never be sent to maintenance for automatic renewal.
+      const max=Number(info.vtxoMaxAmount),deposit=Number(snapshot.maker_bond_sats);
       const terms=details(snapshot);
-      const assess=contributionCoverage(terms,snapshot.trade_window??0,action,amount,walletNetwork.offerPolicy);
+      const sale=action==="publish"&&snapshot.maker_role==="seller"&&terms.offlinePairing;
+      const required=sale?deposit:amount;
+      if(max>=0&&(action==="lock"?amount+deposit:required)>max)
+        throw new TradeFundsUnavailable("The escrow amount exceeds the provider’s maximum output.");
+      const assess=contributionCoverage(terms,snapshot.trade_window??0,action,required,walletNetwork.offerPolicy);
+      // Only the deposit is mandatory. The second output has its own provider
+      // limit and must never force a renewal or expand a deposit-only review.
+      const withSale=sale&&amount>deposit&&(max<0||amount-deposit<=max)
+        ?contributionCoverage(terms,snapshot.trade_window??0,action,amount,undefined):undefined;
+      const fresh=(coins:typeof selection.coins,check:typeof assess)=>{
+        try{
+          const choice=check(coins,Date.now(),false,minimumChange);
+          if("coins" in choice)return choice.coins;
+        }catch(error){if(!(error instanceof TradeFundsUnavailable))throw error;}
+      };
+      const selected=(coins:typeof selection.coins,sharedSale?:SharedSale,deferSale=false)=>
+        ({...selection,coins,admission:admission.value,sharedSale,deferSale});
+      // A held coin must never be sent to maintenance for automatic renewal.
       let allowRenewal=!!this.maintenance&&!selection.held&&!execution.automaticSale;
       const checkSelection=()=>{
         this.checkSession();
@@ -834,35 +848,29 @@ export class PinnedArkProvider extends RestOperatorProvider {
       };
       for(;;){
         checkSelection();
-        let funds=selection.coins,sharedSale:SharedSale|undefined,choose=assess;
+        let funds=selection.coins,sharedSale:SharedSale|undefined;
         if(action==="lock"&&!execution.automaticSale&&funds.some(c=>c.operatorKeyTweaks?.length)){
           // Preserve other listings when ordinary inputs suffice. Manual
           // funding may still use the sale coins if it actually needs them.
-          try{
-            const fresh=assess(funds.filter(c=>!c.operatorKeyTweaks?.length),Date.now(),false,minimumChange);
-            if("coins" in fresh)return {...selection,coins:fresh.coins,admission:admission.value,sharedSale};
-          }catch(error){if(!(error instanceof TradeFundsUnavailable))throw error;}
-        }else if(action==="publish"&&snapshot.maker_role==="seller"&&terms.offlinePairing&&funds.some(c=>c.operatorKeyTweaks?.length)){
-          const {ordinary,share}=await saleSources(wallet,funds);
-          checkSelection();
-          if(ordinary.length!==funds.length){
-            funds=ordinary;
-            const deposit=Number(snapshot.maker_bond_sats);
-            if(amount!==deposit){
-              try{
-                const fresh=assess(funds,Date.now(),false,minimumChange);
-                if("coins" in fresh)return {...selection,coins:fresh.coins,admission:admission.value,sharedSale};
-              }catch(error){if(!(error instanceof TradeFundsUnavailable))throw error;}
-            }
-            const size=Number(spendableSaleSats(terms.offlinePairing.limitSats));
-            const journal=this.journal();
-            if(journal)sharedSale=await share(snapshot,journal,size,contributionCoverage(terms,snapshot.trade_window??0,"publish",size,undefined));
+          const ordinary=fresh(funds.filter(c=>!c.operatorKeyTweaks?.length),assess);
+          if(ordinary)return selected(ordinary);
+        }else if(sale){
+          const sources=funds.some(c=>c.operatorKeyTweaks?.length)?await saleSources(wallet,funds):undefined;
+          if(sources){
             checkSelection();
-            if(sharedSale)choose=contributionCoverage(terms,snapshot.trade_window??0,"publish",deposit,walletNetwork.offerPolicy);
+            funds=sources.ordinary;
+          }
+          const independent=withSale&&fresh(funds,withSale);
+          if(independent)return selected(independent);
+          if(sources&&funds.length!==selection.coins.length){
+            const size=Number(spendableSaleSats(sale.limitSats));
+            const journal=this.journal();
+            if(journal)sharedSale=await sources.share(snapshot,journal,size,contributionCoverage(terms,snapshot.trade_window??0,"publish",size,undefined));
+            checkSelection();
           }
         }
-        const decision=choose(funds,Date.now(),allowRenewal,minimumChange);
-        if("coins" in decision)return {...selection,coins:decision.coins,admission:admission.value,sharedSale};
+        const decision=assess(funds,Date.now(),allowRenewal,minimumChange);
+        if("coins" in decision)return selected(decision.coins,sharedSale,!!sale&&!sharedSale);
         allowRenewal=false;
         const scope=[member.id,terms.generation,action,snapshot.revision].join(":");
         try{
@@ -982,7 +990,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
         return reservation;
       });
       const trade:FundingApproval={member,snapshot:checkpointTrade(snapshot),standing:selection.admission.proof,...(retryTag?{retryTag}:{}),
-        ...(selection.sharedSale?{sharedSale:selection.sharedSale}:execution.deferSale?{deferSale:true as const}:{}),
+        ...(selection.sharedSale?{sharedSale:selection.sharedSale}:selection.deferSale?{deferSale:true as const}:{}),
         ...(offlinePairing&&{offlinePairing})};
       const preparation:FundingPreparation={kind:"funding",trade,selection,execution:{funding,finalizing:execution.finalizing},
         observed:id=>{if(id===authorized)execution.observed?.(id);}};
@@ -990,7 +998,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       this.sdkSince=performance.now();
       const retry=fundingRetryPacket(trade);
       const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];
-      if(publication?.spendable&&!selection.sharedSale){
+      if(publication?.spendable&&!selection.sharedSale&&!selection.deferSale){
         const coin=await installSaleCoin(wallet,snapshot,member);
         this.checkSession();
         recipients.push({address:coin.address,amount:Number(publication.spendable),tapTree:coin.tapTree});

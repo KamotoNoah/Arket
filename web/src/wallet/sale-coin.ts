@@ -90,7 +90,7 @@ type SaleCoin=VirtualCoin & {operatorKeyTweaks?:Uint8Array[]};
 
 // A bundled parent is already in the encrypted journal. Activation transfers
 // use ordinary SDK dispatch and need one exact lookup on their first reuse.
-async function saleParent(wallet:Wallet,journal:FinancialJournal,snapshot:Trade,coin:SaleCoin,descriptor:string){
+async function saleParent(wallet:Wallet,journal:FinancialJournal,snapshot:Trade,coin:SaleCoin,descriptor:string,deferred:boolean){
   const direct=journal.operations.get(coin.txid);
   let transfer=false;
   for(const operation of direct?[direct]:journal.operations.values()){
@@ -110,6 +110,9 @@ async function saleParent(wallet:Wallet,journal:FinancialJournal,snapshot:Trade,
   }
   if(!transfer)return;
   const {txs,page}=await wallet.indexerProvider.getVirtualTxs([coin.txid]);
+  // An unindexed top-up cannot back this publication. Leave the existing
+  // background activation retry in charge of checking it again.
+  if(!deferred&&txs.length===0&&(!page||page.current>=page.total))return;
   if(txs.length!==1||page&&page.current<page.total)throw new TradeValidationError("The shared sale transfer is unavailable.");
   return txs[0];
 }
@@ -132,7 +135,7 @@ export async function saleSources<T extends SaleCoin>(wallet:Wallet,coins:T[],de
       try{assess([coin],Date.now(),false);}
       catch(error){if(error instanceof TradeFundsUnavailable)continue;throw error;}
       const descriptor=row.metadata!.signingDescriptor as string;
-      const signedArkTx=await saleParent(wallet,journal,snapshot,coin,descriptor);
+      const signedArkTx=await saleParent(wallet,journal,snapshot,coin,descriptor,deferred);
       if(!signedArkTx)continue;
       const shared:SharedSale={signedArkTx,vout:coin.vout as 0|1,descriptor};
       const {parent,value,tree}=checkSharedSale(snapshot,shared);

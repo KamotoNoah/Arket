@@ -65,6 +65,7 @@ for(const maker of ["buyer","seller"] as const){
    assert.equal(automaticPairingLimit({...draft,minimum_sats:"50000"},{...review.terms,minimumFiat:"5000"}),maker==="buyer"?"0":undefined);
    const approved=captureTradeReview(draft,draft.maker,"session",{action:"publish",availableSats:maker==="buyer"?"5000":"115330"});
    assert.equal(approved.autoPairLimitSats,limit);
+   const automatic=tradeSigningDiagram(approved)!;
    if(maker==="seller"){
     const short=captureTradeReview(draft,draft.maker,"session",{action:"publish",availableSats:"115329"});
     assert.equal(short.autoPairLimitSats,limit);
@@ -72,11 +73,17 @@ for(const maker of ["buyer","seller"] as const){
     assert.equal(approved.deferSale,false);
     assert.equal(short.publication!.required,5000n);
     assert.equal(short.automaticRequired,115330n);
+    const outputs=tradeSigningDiagram(approved,"outputs")!;
+    assert.deepEqual(outputs.inputs.map(i=>i.amount),["115330"]);
+    assert.deepEqual(outputs.outputs.map(o=>o.amount),["5000","110330"]);
+    assert.deepEqual(tradeSigningDiagram(short),automatic,"spendable sale funds do not change the deposit flow");
+    assert.equal(automatic.inputLabel,"From");
+    assert.equal(automatic.outputLabel,"To");
+    assert.equal(automatic.inputs[0].label,"Your wallet");
    }
    assert.equal(review.autoPairLimitSats,undefined,"a separate review cannot change the original approval");
-   const automatic=tradeSigningDiagram(approved)!;
-   assert.deepEqual(automatic.inputs.map(i=>i.amount),maker==="buyer"?["5000"]:["115330"]);
-   assert.deepEqual(automatic.outputs.map(o=>o.amount),maker==="buyer"?["5000"]:["5000","110330"]);
+   assert.deepEqual(automatic.inputs.map(i=>i.amount),[draft.maker_bond_sats]);
+   assert.deepEqual(automatic.outputs.map(o=>[o.label,o.amount]),[["Locked deposit",draft.maker_bond_sats]]);
    assert.equal(automatic.signers[1].when,"later");
    assert.match(automatic.outputs[0].spendApproval!.help,/Arket and the Ark provider.*escrow/);
    if(maker==="buyer"){

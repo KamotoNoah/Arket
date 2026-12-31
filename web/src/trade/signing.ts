@@ -129,7 +129,7 @@ export type SigningReview=TradeReview
  | {trade:Trade;actor:string;action:"ruling";allocation:Allocation;approvers?:RulingApprovers;saved?:boolean}
  | {trade:Trade;actor:string;action:"bitcoin_ruling"};
 
-export function tradeSigningDiagram(review:SigningReview):SigningDiagram|undefined{
+export function tradeSigningDiagram(review:SigningReview,publicationView:"deposit"|"outputs"="deposit"):SigningDiagram|undefined{
  const {trade,action,actor}=review;
  if(action==="paid")return;
  const d="terms" in review?review.terms:details(trade),taking=action==="match";
@@ -152,20 +152,25 @@ export function tradeSigningDiagram(review:SigningReview):SigningDiagram|undefin
   const total=review.amount;
   const publicationDeposit=action==="publish";
   const amounts=review.publication;
+  // The chart shows what locks. A detailed output review also covers the
+  // spendable sale funds that stay in the wallet.
+  const depositOnly=publicationView==="deposit"&&publicationDeposit&&role==="seller"&&!amounts?.reserved;
   const automatic=review.autoPairLimitSats!==undefined;
   const buyerPairing=trade.maker_role==="buyer"&&(automatic||taking&&!!d.offlinePairing);
   const penalty=buyerPairing?"After pairing, Arket enforces the deadline using the seller’s advance approval. The penalty has no timelock. ":"";
   const signs=automatic?role==="buyer"?"Lock and pair only your deposit on match":"Lock the deposit and authorize the sale on match":
    taking&&role==="seller"&&d.offlinePairing?"Lock your contribution and approve the buyer’s deposit split if they miss the deadline":"Fund your contribution";
   const source=action==="lock"&&role==="seller"&&!d.makerBondPaired?d.locks.find(l=>l.role==="maker_bond"):undefined;
-  return {inputs:[...(source?[input(source)]:[]),{label:"Your wallet VTXOs",person:own,detail:"Selected after approval",amount:String(amounts?.required??total)}],
+  return {...(depositOnly?{inputLabel:"From",outputLabel:"To"}:{}),
+   inputs:[...(source?[input(source)]:[]),depositOnly?{label:"Your wallet",person:own,amount:String(total)}:
+    {label:"Your wallet VTXOs",person:own,detail:"Selected after approval",amount:String(amounts?.required??total)}],
    outputs:[{label:publicationDeposit?"Locked deposit":role==="seller"?"Your sale and deposit":"Your deposit",amount:String(total+BigInt(source?.value??0)),
      spendApproval:publicationDeposit?{parties:[own,platform],help:buyerPairing?
        "Arket and the Ark provider can move only this deposit into the matched trade’s escrow.":
        automatic?
        "Arket and the Ark provider can move the approved funds into this trade’s escrow when matched. After the timelock they can settle a no-show claim.":
        "Normally, you and Arket both sign (2-of-2). After the timelock, Arket and the Ark provider can settle a no-show claim."}:pairedApproval},
-     ...(amounts?.spendable?[{label:"Spendable in your wallet",person:own,amount:String(amounts.spendable),detail:"Spending this output disables automatic funding."}]:[]),
+     ...(!depositOnly&&amounts?.spendable?[{label:"Spendable in your wallet",person:own,amount:String(amounts.spendable),detail:"Spending this output disables automatic funding."}]:[]),
      ...(amounts?.reserved?[{label:"Set aside in your wallet",person:own,amount:String(amounts.reserved)}]:[])],
    signers:[{...own,signs,when:"now"},...(source||automatic?[{...platform,signs:"Move the publication deposit",when:"later" as const}]:[])],effect:`Lock ${total.toLocaleString()} sats`,
    note:penalty+(role==="buyer"

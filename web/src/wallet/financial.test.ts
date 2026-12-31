@@ -299,10 +299,11 @@ for (const delegated of [false,true]) test(`SDK trade funding commits two local 
   } finally { await f.close(); }
 });
 
-for(const index of ["ready","delayed","offline"] as const)test(`one-shot funding requires exact outputs and never redispatches after restore (index: ${index})`,async t=>{
+for(const index of ["ready","delayed","offline","hint during stale read"] as const)test(`one-shot funding requires exact outputs and never redispatches after restore (index: ${index})`,async t=>{
   const f=await fixture({prepare:false});
   try{
     const {sdk,journal,id}=f;
+    const guard=t.mock.fn(()=>{});
     const provider=journaledOffchainProvider({
       async submitTx(tx,cps){
         const reply=await sdk.transport.submitTx(tx,cps);
@@ -312,16 +313,34 @@ for(const index of ["ready","delayed","offline"] as const)test(`one-shot funding
         return reply;
       },
       async finalizeTx(){assert.fail("One-shot must not send a second request");},
-    },journal,async(_,stage)=>{assert.equal(stage,"submit");},f.reconcile,f.observe);
+    },journal,async(_,stage)=>{assert.equal(stage,"submit");},f.reconcile,async(...args)=>{
+      const observed=await f.observe(...args);
+      if(index==="hint during stale read"){
+        f.observations.available=true;
+        await journal.reconcile(f.observe);
+        assert.equal(await journal.observe(id,f.observe,guard),false);
+        assert.equal(guard.mock.callCount(),0);
+        assert.equal(journal.operations.get(id)?.status,"uncertain");
+      }
+      return observed;
+    });
     if(index!=="ready"){
       f.observations.available=false;
       if(index==="offline")t.mock.method(f.indexer,"getVtxos",async()=>{throw new Error("index disconnected");},{times:1});
       await assert.rejects(f.send(provider,true),index==="offline"?/index disconnected/:ProviderConfirmationRequired);
-      assert.equal(journal.operations.get(id)?.status,"uncertain");
+      if(index==="hint during stale read"){
+        // Join the deferred pass. Only the original hint can prove the outputs.
+        await journal.reconcile(async()=>false);
+        assert.ok(guard.mock.callCount()>0,"the deferred observation keeps its own authority check");
+        assert.equal(f.observations.count,2);
+        assert.equal(journal.operations.get(id)?.status,"observed");
+      }else{
+        assert.equal(journal.operations.get(id)?.status,"uncertain");
+        f.observations.available=true;
+        await journal.reconcile(f.observe);
+      }
       assert.equal((await journal.saved(id,"finalize"))?.stage,"finalize");
       assert.equal((await recoveryRecord(f.account,`financial:${id}:finalize`))?.dispatch,undefined);
-      f.observations.available=true;
-      await journal.reconcile(f.observe);
     }else await f.send(provider,true);
     assert.equal(journal.operations.get(id)?.status,"observed");
     await resumeFinancial(await journal.phase(id,"submit"),provider,hex(sdk.operatorKey),async()=>assert.fail("No new signature"));
@@ -329,6 +348,39 @@ for(const index of ["ready","delayed","offline"] as const)test(`one-shot funding
     assert.equal(sdk.calls.pending,0);
     assert.equal((await f.audit(crypto.randomUUID()))[0].status,"observed");
   }finally{await f.close();}
+});
+
+test("a balance hint after the one-shot receipt cannot race the deposit observation commit",async t=>{
+  const f=await fixture({prepare:false});
+  t.after(()=>f.close());
+  const {sdk,journal,id}=f,phase=journal.phase.bind(journal);
+  let hinted=false;
+  t.mock.method(journal,"phase",async(...args:Parameters<typeof phase>)=>{
+    const loaded=await phase(...args);
+    if(!hinted&&args[1]==="observed"&&journal.operations.get(id)?.stages.has("finalize")){
+      // The exact output check passed. Deliver the wallet snapshot after
+      // reading an empty phase, before the foreground writer commits it.
+      hinted=true;
+      assert.equal(loaded.record,undefined);
+      await journal.reconcile(f.observe);
+    }
+    return loaded;
+  });
+  const provider=journaledOffchainProvider({
+    async submitTx(tx,cps){
+      const reply=await sdk.transport.submitTx(tx,cps);
+      sdk.finalized.add(id);
+      sdk.pending.delete(id);
+      return reply;
+    },
+    async finalizeTx(){assert.fail("One-shot must not send a second request");},
+  },journal,async()=>{},f.reconcile,f.observe);
+  await f.send(provider,true);
+  assert.ok(hinted);
+  assert.equal(f.observations.count,1);
+  assert.equal(sdk.calls.submit.length,1);
+  assert.equal(journal.operations.get(id)?.status,"observed");
+  assert.equal((await journal.saved(id,"observed"))?.stage,"observed");
 });
 
 test("a late index hint settles a lost one-shot reply in the same wallet session without redispatch",async t=>{

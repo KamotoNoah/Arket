@@ -7,7 +7,7 @@ import {TradeRoom,type TradeRoomActions} from "../src/trade/TradeRoom";
 import {wallet} from "../src/wallet/client";
 import {FinancialPending,PublishRefusal} from "../src/wallet/types";
 
-export type Scenario="live"|"expired"|"clock-entry"|"clock"|"preparing"|"clock-preparing"|"terms"|"session"|"actor"|
+export type Scenario="live"|"sale-balance"|"expired"|"clock-entry"|"clock"|"preparing"|"clock-preparing"|"terms"|"session"|"actor"|
  "return-open"|"return-seller"|"clock-return"|"return-preparing"|"clock-return-preparing"|"return-retry"|
  "retry"|"receive"|"receive-expired"|"reserved"|"pending"|"match"|"reprice"|"removed"|"pending-match"|"late-pairing"|
  "take-receive"|"take-revision"|"take-terms"|"take-session"|"take-actor"|"take-hidden"|"take-shortfall"|"take-repriced"|"take-unavailable"|"take-rate-error";
@@ -19,7 +19,8 @@ export async function fundingReviewProbe(scenario:Scenario){
  const returning=scenario.includes("return");
  const sellerReturn=scenario==="return-seller";
  const {trade,state,actor}=labFixture(sellerReturn?{scene:"matched",maker:"buyer",viewer:"seller"}:returning?{scene:"matched",maker:"seller",viewer:"buyer"}:
-  taking?{scene:"listed",maker:"seller",viewer:"buyer"}:{scene:"draft",maker:"buyer",viewer:"buyer"});
+  taking?{scene:"listed",maker:"seller",viewer:"buyer"}:scenario==="sale-balance"?{scene:"draft",maker:"seller",viewer:"seller"}:
+  {scene:"draft",maker:"buyer",viewer:"buyer"});
  const terms=details(trade),expiry=(returning?terms.fundingDeadline!:terms.draftExpiresAt!)*1000;
  const host=document.createElement("div");document.body.append(host);
  const root=createRoot(host);
@@ -183,6 +184,11 @@ export async function fundingReviewProbe(scenario:Scenario){
   await click(entry);
   if(scenario==="clock-entry")return snapshot();
   if(!snapshot().confirm)throw Error("Expected an open review.");
+  if(scenario==="sale-balance"){
+   await show({next:{...state,availableSats:"4999"}});
+   if(snapshot().confirm)throw Error("A short deposit must still block publication.");
+   await show({next:{...state,availableSats:"5000"}});
+  }
   if(scenario==="expired"){now=expiry;await show();return snapshot();}
   if(scenario==="clock")now=expiry;
   await click(confirm);

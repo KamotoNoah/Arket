@@ -8,7 +8,7 @@ import {uiCapture,uiReflow} from "./ui-review";
 import {deriveKeys} from "../src/wallet/keys";
 import {ESCROW_RESERVE} from "../src/trade/payment-timing";
 
-test("a seller with only the deposit sees the automatic funding shortfall and can choose manual funding",async({page})=>{
+test("a seller with only the deposit can publish and choose manual funding in Advanced",async({page})=>{
  const f=await boardingFixture();
  try{
   await page.goto(f.url);await createConnectedWallet(page);
@@ -22,14 +22,18 @@ test("a seller with only the deposit sees the automatic funding shortfall and ca
   await prepareOfferReview(page,{role:"seller"});await confirmOffer(page);
   await page.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true}).click();
   const dialog=page.getByRole("dialog");
-  const warning=dialog.getByText("Top up 110,330 sats and unlock before a match.",{exact:true});
-  await expect(warning).toBeVisible();
+  await expect(dialog.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true})).toBeEnabled();
+  await expect(dialog).not.toContainText("Top up");
+  const explanation=dialog.getByText(/Your sale funds stay spendable/);
+  await expect(explanation).toBeHidden();
   await openDisclosure(page,"Advanced");
+  await expect(explanation).toBeVisible();
+  await expect(explanation).toContainText("fund the sale manually within 3h of a match");
   const manual=dialog.getByRole("checkbox",{name:"Manual funding",exact:true});
   await expect(manual).not.toBeChecked();
   await manual.check();
   await expect(manual).toBeChecked();
-  await expect(warning).toBeHidden();
+  await expect(explanation).toBeHidden();
   await expect(dialog).toContainText("Fund the sale manually");
   await dialog.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true}).click();
   const id=await expectPublished(page,f);
@@ -57,7 +61,7 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page,{role:maker});
   await confirmOffer(page);
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
-  const room=page.locator("[data-trade-state]");await expect(room).toHaveAttribute("data-trade-state","listed");const id=(await room.getAttribute("data-trade-id"))!;
+  const room=page.locator("[data-trade-state]"),id=await expectPublished(page,f);
   const before=await f.trade(id),locked=JSON.parse(before.details!).locks;
   if(maker==="seller")expect(JSON.parse(before.details!).offlinePairing).toEqual({limitSats:"110000"});
   await fund(other);await navigate(other,"Market");await expect(other.locator(`[data-offer-id="${id}"]`)).toBeVisible();
@@ -295,10 +299,13 @@ test("short funded listing stays private and returns its bond through lost publi
 });
 
 for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day cash deposit chat with a ${days}-day deposit and ${batchDays}-day renewal`,async({browser})=>{
+ // Wallet setup and offer review can consume most of the default 30s.
+ // Keep the listing deadline below independent of that setup.
+ test.setTimeout(60000);
  const f=await boardingFixture({fundingLifetime:batchDays*86400}),context=await browser.newContext(),page=await context.newPage();
  f.setNextBatchExpiry(batchDays*86400);
  try{
-  await page.goto(f.url);await createWallet(page);await connectWallet(page);
+  await page.goto(f.url);await createConnectedWallet(page);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
   const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
   await page.keyboard.press("Escape");
@@ -331,11 +338,12 @@ for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day c
 });
 
 test("a Wise offer renews an executor-managed deposit and publishes once",async({browser})=>{
+ test.setTimeout(60000);
  const f=await boardingFixture({executor:true}),context=await browser.newContext();
  try{
   const executor=await routeExecutor(context,f.url+"/executor",f.info.signerPubkey);
   const page=await context.newPage();
-  await page.goto(f.url);await createWallet(page);await connectWallet(page);
+  await page.goto(f.url);await createConnectedWallet(page);
   await expect.poll(()=>executor.attempts.length).toBeGreaterThan(0);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
   const code=page.locator("[data-receive-code]").first();

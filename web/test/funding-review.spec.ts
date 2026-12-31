@@ -13,6 +13,7 @@ test("funding reviews recheck eligibility before and after wallet preparation",a
    expect(actual).toMatchObject(expected);
   });
   await check("live",{calls:["publish"],preparations:1});
+  await check("sale-balance",{calls:["publish"],preparations:1});
   await check("expired",{calls:[],preparations:0,expired:true,entry:false,confirm:false});
   await check("preparing",{calls:[],preparations:1,expired:true,entry:false,confirm:false});
   // The wall clock can cross the deadline before React runs a timer.
