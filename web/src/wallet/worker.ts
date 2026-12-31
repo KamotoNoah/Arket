@@ -1,7 +1,7 @@
 import {nativeTor} from "../tor-capability";
 import {lockedNotices} from "./locked-notices";
 import {CHAIN,DEPLOYMENT,knownSigner} from "../deployment";
-import {rulingUsesBitcoin, sameSignedRuling, details, binding, fundingTarget, roleOf, type TradeDetails, type TradeMember} from "../trade/model";
+import {rulingUsesBitcoin, sameSignedRuling, details, binding, roleOf, type TradeDetails, type TradeMember} from "../trade/model";
 import {escrowBacking} from "./escrow-backing";
 import {ServiceError,coordinator as rawCoordinator,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
 import {collectContracts,OnchainWallet,SingleKey,EsploraProvider,isVtxoExpiringSoon} from "@arkade-os/sdk";
@@ -47,11 +47,12 @@ import {
   all as allMarket,
   pendingCommands,
 } from "../trade/storage";
-import { connectArk, arkOnlyHistory, localArkSnapshot, configureWalletNetwork, readOfferPolicy, useCachedWalletNetwork, sdkContracts, sdkWalletRepository, sdkIntents, sdkPending, observeArkFinalization, onchainAddress, restoreSaleCoins, walletNetwork } from "./ark";
+import { connectArk, arkOnlyHistory, localArkSnapshot, configureWalletNetwork, readOfferPolicy, useCachedWalletNetwork, sdkContracts, sdkWalletRepository, sdkIntents, sdkPending, observeArkFinalization, fundingIndex, onchainAddress, restoreSaleCoins, walletNetwork } from "./ark";
 import { standingOwner, type StandingOwner } from "./standing-store";
 import {assertSdkOutpointsUnlocked} from "./input-exclusions";
 import {
   FinancialJournal,
+  approvedFundingTarget,
   financialOperations,
   localFinancialReservations,
 } from "./financial";
@@ -525,7 +526,7 @@ async function adopt(phrase: string) {
       useCachedWalletNetwork(savedNetwork.config,()=>keys===next,()=>{if(keys===next)void refreshConfigurationView(next);});
     const saved=settings.walletSnapshot?.accountID===next.accountID?settings.walletSnapshot:undefined;
     const journal=new FinancialJournal(next.accountID,next.recovery,recovered,
-      ()=>{if(recovery?.journal===journal)publishFinancialRecovery();},reservations);
+      ()=>{if(recovery?.journal===journal)publishFinancialRecovery();},reservations,fundingIndex);
     recovery=new RecoveryLocations(next.recovery,journal,settings.replicas,()=>walletNetwork.recoveryRelays,
       (journal,reader)=>createOutbox(next,journal,reader));
     diagnosticStage("session.adopt.records",at);diagnosticStage("session.adopt",started);
@@ -679,7 +680,7 @@ async function auditArchive(owner: WalletKeys, locations: RecoveryLocations, req
         else await saveRecovery(owner.accountID,copy,current,previous?.event.id??null);
       }
       const journal = new FinancialJournal(owner.accountID,owner.recovery,operations,
-        ()=>{if(recovery?.journal===journal)publishFinancialRecovery();},reservations);
+        ()=>{if(recovery?.journal===journal)publishFinancialRecovery();},reservations,fundingIndex);
       return {journal,heads};
     }, async (saved,heads) => {
       state = {...state,...saved,lightningSend:undefined};
@@ -992,10 +993,7 @@ function collectExits() {
     const submit=operation.stages.get("submit");
     if(submit?.stage!=="submit"||submit.protocol!=="arket.market.v1")continue;
     for(const input of parseSubmit(submit.request).inputs)consumed.add(`${input.txid}:${input.vout}`);
-    if(submit.funding){
-      const {snapshot,member}=submit.funding;
-      escrow.push({...fundingTarget(snapshot,member.actor),txid:operation.id});
-    }
+    if(submit.funding)escrow.push({...approvedFundingTarget(submit.funding),txid:operation.id});
   }
   exitCollector.update(observation?.coins??[],escrow.filter(target=>!consumed.has(`${target.txid}:${target.vout}`)));
 }
@@ -1435,10 +1433,12 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
   if(command.method==="send") {
     if(!recovery)throw new Error("Wallet records are unavailable. Reopen your wallet.");
     if(!connection) await handle({method:"connect"});
+    if(command.expiresAt!==undefined&&(!Number.isSafeInteger(command.expiresAt)||Date.now()>=command.expiresAt*1000))
+      throw new WalletRefusal("This Ark payment request expired. Review the address again.");
     const active=connection!,owner=keys;
     const sameSession=()=>connection===active&&keys===owner;
     try {
-      const address=command.address.trim(),id=await active.send(address,command.amount);
+      const address=command.address.trim(),id=await active.send(address,command.amount,command.expiresAt);
       if(!sameSession())throw new Error("Wallet session changed.");
       state={...state,ordinaryCheckNeeded:false,ordinaryOutcomeUnknown:false,payment:{id,address,amount:command.amount,observed:false}};
       self.postMessage({state});

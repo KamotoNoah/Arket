@@ -61,9 +61,9 @@ function contract(binding: EscrowBinding,reuse:boolean) {
     ?offerTree(contractKey(keys[binding.maker],keys.arbiter,keys.operator),arbiter,operator,delay,BigInt(penaltyAt!))
     :escrowTree(contractKey(keys.buyer,keys.arbiter,keys.operator),contractKey(keys.seller,keys.buyer,keys.arbiter,keys.operator),arbiter,operator,delay);
   if(binding.pairing){
-    if(!unpaired||(binding.pairing.maximum==="0")!==(binding.maker==="buyer"))
+    if(!unpaired||(binding.pairing.maximum==="0")!==(binding.maker==="buyer")||binding.pairing.joint&&binding.maker!=="buyer")
       throw new TradeValidationError("Automatic funding does not match this deposit.");
-    const sale=pairingTree(binding.pairing.owner,keys.arbiter,keys.operator,binding.delaySeconds);
+    const sale=pairingTree(binding.pairing.owner,keys.arbiter,keys.operator,binding.delaySeconds,binding.pairing.joint);
     tree=new VtxoScript([...tree.scripts,sale.functionByName("fill")!.leafScript]);
   }
   if(key){

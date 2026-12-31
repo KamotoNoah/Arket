@@ -61,6 +61,9 @@ func resetReturnedOffer(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, pre
 	direct := renewed.Rollover != nil
 	eligible := old.State == "withdrawn" && d.Outcome == "withdrawal"
 	if direct {
+		if err := checkJointOwner(ctx, tx, old, d, c); err != nil {
+			return false, err
+		}
 		eligible = (old.State == "listed" || old.State == "paused") && d.Outcome == "" && len(d.Funding) == 0 && len(d.Locks) == 1 && d.Rollover == nil
 	}
 	if !eligible || old.Taker != nil || d.Taker != nil || d.MakerBondPaired || old.Revision != c.ExpectedRevision || d.Generation != previous || !market.OfferExpired(d, time.Now().Unix()) || old.Maker != c.Actor || old.MakerRole != next.MakerRole || !d.ValidFundingTerms() || d.Operator != renewed.Operator || d.Arbiter != renewed.Arbiter || d.Maker.Address != renewed.Maker.Address || d.Maker.Appearance != renewed.Maker.Appearance || d.Maker.Chat != renewed.Maker.Chat || strings.EqualFold(d.Maker.Key, renewed.Maker.Key) {

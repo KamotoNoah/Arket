@@ -412,7 +412,18 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			return
 		}
 		requiredUntil = time.Unix(until, 0)
-		maker, err := fundingOutputs(t, d, d.Locks)
+		makerTrade, makerDetails := t, d
+		if take.Take.Joint != nil {
+			bond, e := market.JointBond(candidate, take.Locks[0])
+			if e != nil {
+				reject("the paired buyer deposit differs.")
+				return
+			}
+			makerTrade, makerDetails = candidate, terms
+			makerDetails.MakerBondPaired = true
+			makerDetails.Locks = []market.Lock{bond}
+		}
+		maker, err := fundingOutputs(makerTrade, makerDetails, makerDetails.Locks)
 		if err != nil {
 			reject("exact maker bond differs.")
 			return
@@ -452,6 +463,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			}
 		}
 		if err != nil || takeObservedUntil.Unix() <= 0 {
+			a.watchScript(scriptWatch{operation: take.Operation, script: taker[0].Script})
 			failure = &applicationError{409, "take_unobserved", "The exact take funding is not yet eligible. Check the saved contribution again."}
 			return
 		}
@@ -1141,12 +1153,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	// monitor can settle the taker's independent leg if the maker goes away.
 	returnDue := c.Action == "complete" && c.Actor == t.Maker && pendingAutomaticReturn(t, d)
 	if out.Status == 200 && (c.Action == "pair_bond" || c.Action == "match" && fundedTake.OfflineEligible || returnDue) && a.Service != nil {
-		// Only a committed approval can wake execution. The trade itself
-		// survives a restart or a full buffer for the periodic sweep.
-		select {
-		case a.Service.approvedSpends <- t.Id:
-		default:
-		}
+		a.wakeApprovedSpend(t.Id)
 	}
 	if out.Status == 200 && c.Action == "draft" && d.Rollover != nil {
 		advance, cancel := context.WithTimeout(ctx, 5*time.Second)

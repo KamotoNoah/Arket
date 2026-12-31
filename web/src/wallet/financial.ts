@@ -7,6 +7,7 @@ import {
   validateSubmissionResponse,
   verifySubmissionResponse,
   type PendingTx,
+  type SubmissionSigners,
   type Submit,
 } from "./psbt";
 import {
@@ -39,12 +40,14 @@ import {escrowSigner,sameEscrowLocks} from "../trade/lifecycle";
 import {sha256} from "@noble/hashes/sha2.js";
 import {checkSharedSale,ownedLocator,type OwnedType} from "./sale-coin";
 import {saleCoinContract} from "./offline-pairing-contract";
+import {jointSigners,validateJointFunding} from "./joint-funding";
 
 export type SharedSale={signedArkTx:string;vout:0|1;descriptor:string};
 export type FundingApproval = {
   member:TradeMember;snapshot:Trade;standing:StandingWindowEnvelope;retryTag?:string;
   // The offline grant binds the deposit and, for a seller, the sale output.
-  offlinePairing?:{limitSats:string};
+  offlinePairing?:{limitSats:string;joint?:boolean};
+  joint?:{checkpoints:string[];change:number};
   // Private approval to prepare this listing's sale output after a top-up.
   deferSale?:true;
   // A previously observed wallet output, independent of the new deposit.
@@ -67,20 +70,35 @@ export function finalRecord(request:Finalize,response:PendingTx){
 }
 function checkFinalization(parsed:ReturnType<typeof parseSubmit>,{request,response}:ReturnType<typeof finalRecord>){
   if(request.arkTxid!==parsed.tx.id)throw new Error("Financial finalization has a different transaction ID.");
-  validateSubmissionResponse(parsed,response);
   matchCheckpoints(parsed,request.finalCheckpointTxs);
+  return validateSubmissionResponse(parsed,response);
+}
+// Match the SDK's one-shot decision by checkpoint txid, leaf, key and exact
+// signature. An operator-only response still requires explicit finalization.
+function includesFundingSignatures(pairs:ReturnType<typeof matchCheckpoints>,maker?:Transaction){
+  return pairs.every(({local,server})=>{
+    const sent=local.getInput(0).tapScriptSig;
+    const received=server.getInput(0).tapScriptSig;
+    if(local===maker)return !sent?.length&&received?.length===2;
+    return sent?.length&&sent.every(([key,sig])=>received?.some(([other,value])=>
+      hex(key.pubKey)===hex(other.pubKey)&&hex(key.leafHash)===hex(other.leafHash)&&hex(sig)===hex(value)));
+  });
 }
 // Phrase/HD restore cannot reproduce unsent consent or its signature bytes.
 export type SubmitRecord = { stage:"submit"; protocol:"arket.market.v1"; request:Submit } & (
   | { funding:EscrowFunding; payment?:never }
   | { payment:TradePayment; funding?:never }
 );
+export function approvedFundingTarget({snapshot,member,joint}:FundingApproval){
+  const target=fundingTarget(snapshot,member.actor);
+  return joint?{...target,vout:1}:target;
+}
 export function contributionLocks(id:string,submit:SubmitRecord){
   const {funding}=submit;
   if(!funding)throw new TradeValidationError("The saved transaction is missing its trade contribution.");
   const tx=financialPSBT(submit.request.signedArkTx);
   if(tx.id!==id)throw new TradeValidationError("The saved transaction differs from the approved contribution.");
-  const {binding,value,vout}=fundingTarget(funding.snapshot,funding.member.actor);
+  const {binding,value,vout}=approvedFundingTarget(funding);
   return [{role:binding.role,txid:id,vout,value,script:hex(tx.getOutput(vout).script!)}];
 }
 export type FinancialRecord =
@@ -96,7 +114,8 @@ export class FundingAdmissionRefused extends Error {
   retired=false;
   constructor(cause:Error,readonly current:()=>void){super(cause.message,{cause});}
 }
-export type FinancialObserver = (request:Submit,response:PendingTx,saved?:SubmitRecord)=>Promise<boolean>;
+export type FinancialObserver = (request:Submit,response:PendingTx,saved?:SubmitRecord,retain?:()=>Promise<void>)=>Promise<boolean>;
+type FundingIndex = {reader:Pick<IndexerProvider,"getVirtualTxs">;active:string};
 
 // A response already signed before a provider change must be verified with
 // the key committed by the exact saved operation, never a key from the reply.
@@ -106,6 +125,13 @@ export function recordedOperator(saved:SubmitRecord|undefined,active:string){
   const signer=escrowSigner(details(trade.snapshot));
   if(!knownSigner(signer,active))throw new Error("Financial operation has an unknown provider key.");
   return signer;
+}
+export function recordedSigners(saved:SubmitRecord|undefined,active:string):SubmissionSigners{
+  const operator=recordedOperator(saved,active);
+  if(!saved?.funding?.joint)return operator;
+  const signers=jointSigners(details(saved.funding.snapshot));
+  if(signers.operator!==operator)throw new TradeValidationError("The buyer deposit belongs to another Ark operator.");
+  return signers;
 }
 const entityFor = (id: string, stage: string) => `financial:${id}:${stage}`;
 // SDK extension data distinguishes a freshly approved review when the same
@@ -123,10 +149,12 @@ export async function finalizationObserved(
   indexer: Pick<IndexerProvider, "getVtxos">,
   request: Submit,
   response: PendingTx,
-  operator: string,
+  operator: SubmissionSigners,
+  retain?:()=>Promise<void>,
 ) {
   const parsed=parseSubmit(request),{tx}=parsed;
   verifySubmissionResponse(parsed,response,operator);
+  if(retain)await retain();
   const outputs = Array.from({ length: tx.outputsLength }, (_, vout) => ({
     vout, output: tx.getOutput(vout),
   })).filter(({ output }) => {
@@ -160,19 +188,19 @@ function checkFundingFields(funding:EscrowFunding){
   if(!validStandingEnvelope(funding.standing))throw new Error("Financial funding requires the signed standing authorization.");
   if(!funding.contracts||typeof funding.contracts!=="object"||Array.isArray(funding.contracts)||
     funding.subdust!==undefined&&(!funding.subdust||typeof funding.subdust!=="object"||Array.isArray(funding.subdust))||
-    Object.keys(funding).some(key=>!["destination","contracts","subdust","snapshot","member","standing","retryTag","offlinePairing","deferSale","sharedSale"].includes(key)))
+    Object.keys(funding).some(key=>!["destination","contracts","subdust","snapshot","member","standing","retryTag","offlinePairing","deferSale","sharedSale","joint"].includes(key)))
     throw new Error("Financial funding requires exact wallet contracts and change.");
 }
 
 export function validateFunding(request: Submit, funding: EscrowFunding) {
-  const {tx,inputs}=parseSubmit(request);
+  const {tx,inputs}=parseSubmit(request,!!funding.joint);
   if(!funding.destination||!funding.member||!funding.snapshot)throw new TradeValidationError("Escrow funding requires a signed publication or take.");
   checkFundingFields(funding);
   const {snapshot,member}=funding;
-  const target=fundingTarget(snapshot,member.actor);
+  const target=approvedFundingTarget(funding);
   if(member.id!==snapshot.id||member.generation!==target.binding.generation)
     throw new TradeValidationError("Escrow funding differs from the signed publication or take.");
-  const script=escrowOutput({...target,txid:tx.id}),output=tx.getOutput(0);
+  const script=escrowOutput({...target,txid:tx.id}),output=tx.getOutput(target.vout);
   if(!output?.script||hex(output.script)!==script||output.amount!==BigInt(target.value))
     throw new TradeValidationError("Escrow funding output, trade or generation differs from the exact terms.");
   checkSaleOutput(funding,tx);
@@ -189,7 +217,8 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
       contracts[expected].descriptor!==member.descriptor)
       throw new TradeValidationError("The automatic sale differs from the approved offer.");
   }
-  const scripts=new Set(inputs.map(input=>input.script));
+  if(funding.joint!==undefined)validateJointFunding({tx,inputs},funding,target);
+  const scripts=new Set((funding.joint?inputs.slice(1):inputs).map(input=>input.script));
   for(const script of scripts)if(!Object.hasOwn(contracts,script))
     throw new Error("Financial funding input locators differ from exact inputs.");
   if(subdust&&(!Number.isInteger(subdust.vout)||subdust.vout<1||subdust.vout>=tx.outputsLength||
@@ -199,7 +228,10 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
   const retry=fundingRetryPacket(funding);
   const retryScript=retry?hex(Extension.create([{type:()=>retry.type,serialize:()=>retry.payload}]).txOut().script):undefined;
   let extensionSeen=false;
-  for(let i=1;i<tx.outputsLength;i++){
+  // The joint template already checked the exact change, emulator packet
+  // and anchor. Only spendable change needs a wallet locator.
+  const end=funding.joint?tx.outputsLength-2:tx.outputsLength;
+  for(let i=target.vout+1;i<end;i++){
     const out=tx.getOutput(i),script=hex(out.script!);
     if(subdust?.vout===i){
       if(script!==subdust.script||out.amount!==BigInt(subdust.value))throw new Error("Financial funding subdust change differs.");
@@ -226,7 +258,7 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
 // account inputs and may re-sign an existing final phase. This small adapter
 // retains saved requests and uses only public matching, verification and signing.
 export async function resumeFinancial({owner:journal,id,value:submit}:LoadedPhase,
-  provider: Pick<OperatorProvider,"submitTx"|"finalizeTx">,operator:string,
+  provider: ReturnType<typeof journaledOffchainProvider>,operator:string,
   signFunding:(tx:Transaction,descriptor:string)=>Promise<Transaction>) {
   if(journal.operations.get(id)?.status==="superseded")throw new Error("Financial approval was superseded by an observed settlement.");
   if(journal.operations.get(id)?.status==="refused"||!journal.operations.has(id)&&await journal.saved(id,"admission-refused"))
@@ -241,8 +273,19 @@ export async function resumeFinancial({owner:journal,id,value:submit}:LoadedPhas
     await provider.finalizeTx(id,final.request.finalCheckpointTxs);
     return;
   }
-  const response=await provider.submitTx(submit.request.signedArkTx,submit.request.checkpointTxs);
-  const {pairs}=verifySubmissionResponse(parsed,response,recordedOperator(submit,operator));
+  // Only an ordinary seller release can check the operator's reply while
+  // the exact receipt commits. A restore or a different reply verifies anew.
+  const verify=(reply:PendingTx)=>verifySubmissionResponse(parsed,reply,recordedSigners(submit,operator));
+  const payment=submit.payment,snapshot=payment?.snapshot;
+  const release=payment&&snapshot?.state==="releasing"&&!payment.takeFunding&&
+    payment.member.actor===(snapshot.maker_role==="seller"?snapshot.maker:snapshot.taker)&&details(snapshot);
+  let checked:{reply:PendingTx;value:ReturnType<typeof verify>}|undefined;
+  const response=await provider.submitTx(submit.request.signedArkTx,submit.request.checkpointTxs,
+    release&&release.makerBondPaired&&!release.outcome&&!release.renewedRelease&&!release.dispute&&!release.readinessProof&&!release.renewalHistory?.length
+      ?reply=>{checked={reply,value:verify(reply)};}:undefined);
+  if(submit.funding&&journal.operations.get(id)?.status==="observed")return;
+  if(submit.funding?.joint)throw new ProviderConfirmationRequired();
+  const {pairs}=checked?.reply===response?checked.value:verify(response);
   let checkpoints:string[];
   if(submit.funding){
     const {contracts}=submit.funding;
@@ -293,7 +336,7 @@ function pairingReceipt(parsed:ReturnType<typeof parseSubmit>,payment:TradePayme
 // Ark can retain signed transactions after losing a reply or dropping a
 // finalized pairing from the pending set. Import only operator signatures
 // onto the saved PSBTs. The indexer cannot supply new prevouts or leaves.
-export async function indexedSubmission(indexer:Pick<IndexerProvider,"getVirtualTxs">,parsed:ReturnType<typeof parseSubmit>,operator:string,current:()=>void):Promise<PendingTx>{
+export async function indexedSubmission(indexer:Pick<IndexerProvider,"getVirtualTxs">,parsed:ReturnType<typeof parseSubmit>,operator:SubmissionSigners,current:()=>void):Promise<PendingTx>{
   const originals=[parsed.tx,...parsed.inputs.map(input=>input.checkpoint)];
   const signed:string[]=[];
   for(let i=0;i<originals.length;i+=100){
@@ -307,8 +350,10 @@ export async function indexedSubmission(indexer:Pick<IndexerProvider,"getVirtual
       const remote=replies.get(original.id),tx=original.clone();
       if(!remote)throw new TradeValidationError("Ark returned a different transaction.");
       for(let j=0;j<tx.inputsLength;j++){
-        const shares=remote.getInput(j).tapScriptSig?.filter(([key])=>hex(key.pubKey)===operator);
-        if(shares?.length!==1)throw new TradeValidationError("The transaction is missing the Ark signature.");
+        const keys=typeof operator==="string"?[operator]:
+          j===0&&(original===parsed.tx||original===parsed.inputs[0].checkpoint)?operator.maker:[operator.operator];
+        const shares=remote.getInput(j).tapScriptSig?.filter(([key])=>keys.includes(hex(key.pubKey)));
+        if(shares?.length!==keys.length)throw new TradeValidationError("The transaction is missing the Ark signature.");
         tx.updateInput(j,{tapScriptSig:shares},true);
       }
       signed.push(psbtString(tx));
@@ -486,6 +531,7 @@ function financialOperation(id: string, stages: Map<string, FinancialRecord>,ver
         throw new TradeValidationError("Seller pairing refusal differs from the signed approval.");
       verifyTradePayment(submit.request,submit.payment);
     }else if(!submit.funding)throw new TradeValidationError("Funding refusal has no exact unsubmitted trade contribution.");
+    else if(submit.funding.joint&&!sameSubmit)validateFunding(submit.request,submit.funding);
   }
   if (observed?.stage === "observed" && (!finalize || observed.arkTxid !== id))
     throw new Error("Financial observation has no exact finalization.");
@@ -529,6 +575,7 @@ export class FinancialJournal {
   private reconciliationRequested = false;
   private queue: Promise<unknown> = Promise.resolve();
   private observations = new Map<string, Promise<boolean>>();
+  private activeSubmit?:string;
   private finalizeEpoch=0;
   private finalizeDispatch?:{id:string;check:()=>void};
   constructor(
@@ -537,6 +584,7 @@ export class FinancialJournal {
     recovered: FinancialOperation[] = [],
     private readonly changed: () => void = () => {},
     readonly reservations=new EscrowReservations(accountID,key),
+    private readonly fundingIndex?:()=>FundingIndex,
   ) {
     for (const operation of recovered) this.operations.set(operation.id, operation);
   }
@@ -545,6 +593,17 @@ export class FinancialJournal {
     const result = this.queue.then(()=>{timings.financialQueueMs+=performance.now()-queued;return action();});
     this.queue = result.catch(() => {});
     return result;
+  }
+  // A match can arrive before the wallet gets its submit reply. Only the
+  // current dispatch owns that lookup until it settles. Later index hints
+  // can reconcile an interrupted submit without reopening the wallet.
+  runSubmit(request:Submit,action:(parsed:ReturnType<typeof parseSubmit>,id:string)=>Promise<PendingTx>){
+    return this.run(async()=>{
+      const parsed=parseSubmit(request),id=parsed.tx.id;
+      this.activeSubmit=id;
+      try{return await action(parsed,id);}
+      finally{this.activeSubmit=undefined;}
+    });
   }
   async phase(id:string,stage:FinancialRecord["stage"]):Promise<LoadedPhase>{
     const record=await recoveryRecord(this.accountID,entityFor(id,stage));
@@ -689,7 +748,7 @@ export class FinancialJournal {
       throw new TradeValidationError("Invalid financial response receipt.");
     return decoded.payload.response as PendingTx;
   }
-  async saveResponse(id: string, response: PendingTx,retained?:SavedRecord) {
+  async saveResponse(id: string, response: PendingTx,retained?:SavedRecord,verify?:(reply:PendingTx)=>undefined) {
     const record = retained??await recoveryRecord(this.accountID, entityFor(id, "submit"));
     if (!record||record.entity!==entityFor(id,"submit")) throw new TradeValidationError("Recover the exact submission first.");
     // The SDK needs this response before it signs final checkpoints. Keep an
@@ -698,9 +757,14 @@ export class FinancialJournal {
       domain: "arket.recovery.v2", network: NETWORK,
       entity: `receipt:${id}`, revision: 1, parent: null, payload: { response },
     });
+    // A verification error must never abort the write or release the journal
+    // before the storage result is known. A failed commit takes precedence.
+    let refusal:{error:unknown}|undefined;
     await saveDispatch(this.accountID, record.entity, record.event.id,
-      { state: "attempted", response: event, ...(parts?{responseParts:parts}:{}) });
+      { state: "attempted", response: event, ...(parts?{responseParts:parts}:{}) },undefined,
+      verify?()=>{try{verify(response);}catch(error){refusal={error};}}:undefined);
     this.changed();
+    if(refusal)throw refusal.error;
   }
   async attempt(record: Awaited<ReturnType<FinancialJournal["prepare"]>>) {
     // Strict local commit immediately before the provider call. Audit may change
@@ -719,6 +783,25 @@ export class FinancialJournal {
     if(!eligible||!submit.funding||record.entity!==entityFor(id,"submit")||record.dispatch?.response)
       throw new TradeValidationError("Funding refusal needs the exact current submission.");
     await this.saveRefusal(id,submit,current,record);
+  }
+  // Only after the exact Take returned an authenticated terminal refusal.
+  // A seller's signed joint transaction cannot spend without the buyer fill.
+  // Lack of dispatch metadata on restore is neither proof nor a reason to retry.
+  async refuseJoint(id:string,submit:SubmitRecord,record:SavedRecord,current:()=>void){
+    await this.run(async()=>{
+      current();
+      const {dispatch,service}=record;
+      if(!submit.funding?.joint||record.entity!==entityFor(id,"submit")||
+        dispatch&&dispatch.state!=="prepared"&&dispatch.state!=="attempted"||
+        dispatch?.response||dispatch?.responseParts||service&&service.request.operation!=="execute")
+        throw new TradeValidationError("The joint refusal needs its exact unresolved submission.");
+      const saved=decodeRecovery(this.key,record.event,record.parts);
+      if(saved.entity!==record.entity||saved.revision!==1||saved.parent!==null||recoveryDigest(saved.payload)!==recoveryDigest(submit))
+        throw new TradeValidationError("The refused contribution differs from the signed joint submission.");
+      checkTradePhase(submit);
+      this.fundingBinding(id,submit.request,submit.funding);
+      await this.saveRefusal(id,submit,current,record);
+    });
   }
   // Only the receipt owner calls this after a definitive conflict. A restored
   // submit can lack local dispatch metadata. Never synthesize an observation.
@@ -790,6 +873,20 @@ export class FinancialJournal {
       await this.recordObservation(id,submit,current);
     });
   }
+  async observeFunding(id:string,submit:SubmitRecord,response:PendingTx,verify:FinancialObserver,current:()=>void,indexed:boolean,done?:LoadedPhase){
+    // Persist a complete signed reply before the first fallible output read.
+    // Index reconstruction uses local shares, so also require all outputs
+    // before marking that receipt observation-only.
+    const retain=async()=>{
+      const final=finalRecord({arkTxid:id,finalCheckpointTxs:response.signedCheckpointTxs},response);
+      await this.prepare(id,final,current,undefined,"observation");
+    };
+    if(!await verify(submit.request,response,submit,indexed?undefined:retain))return false;
+    if(indexed)await retain();
+    if(!this.operations.get(id)?.stages.has("finalize"))
+      throw new ProviderConfirmationRequired();
+    return this.recordObservation(id,submit,current,done);
+  }
   observe(id: string, observer: FinancialObserver,current:()=>void=()=>{},retained?:{submit:Extract<FinancialRecord,{stage:"submit"}>;final:Extract<FinancialRecord,{stage:"finalize"}>}): Promise<boolean> {
     const running = this.observations.get(id);
     if (running) return running;
@@ -808,9 +905,26 @@ export class FinancialJournal {
       await this.prepare(id, value,current,done);
       return true;
     }
-    const submit = retained?.submit ?? await this.saved(id, "submit");
+    const phase=retained?undefined:await this.phase(id,"submit");
+    const submit = retained?.submit ?? phase?.value;
     const final = retained?.final ?? await this.saved(id, "finalize");
-    if (submit?.stage !== "submit" || final?.stage !== "finalize") return false;
+    if (submit?.stage !== "submit") return false;
+    if(submit.funding?.joint)this.fundingBinding(id,submit.request,submit.funding);
+    if(!final && submit.funding && this.activeSubmit!==id && this.fundingIndex){
+      // Never query a known-unsent transaction. A replica or coordinator
+      // import may lack local dispatch metadata even after acceptance.
+      const dispatch=phase?.record?.dispatch;
+      if(this.operations.get(id)?.status==="refused"||dispatch && (dispatch.state!=="attempted"||dispatch.response))return false;
+      const parsed=parseSubmit(submit.request);
+      if(parsed.tx.id!==id||!parsed.inputs.every(({input},i)=>i===0&&submit.funding?.joint||input.tapScriptSig?.length))return false;
+      const {reader,active}=this.fundingIndex();
+      const response=await indexedSubmission(reader,parsed,recordedSigners(submit,active),current).catch(error=>{
+        if(!(error instanceof ProviderConfirmationRequired))throw error;
+      });
+      if(!response)return false;
+      return this.observeFunding(id,submit,response,observer,current,true,done);
+    }
+    if(final?.stage!=="finalize")return false;
     if (!(await observer(submit.request,final.response,submit))) return false;
     return this.recordObservation(id,submit,current,done);
   }
@@ -887,7 +1001,8 @@ export class FinancialJournal {
 // local receipt is never current authority; both pre-effect barriers remain.
 export function journaledOffchainProvider(
   provider: Pick<OperatorProvider, "submitTx" | "finalizeTx"> & {
-    submitIndex?:{reader:Pick<IndexerProvider,"getVirtualTxs">;active:string};
+    submitIndex?:FundingIndex;
+    watchFinalization?:(id:string,check:()=>void)=>()=>void;
   },
   journal: FinancialJournal,
   authorize: (id: string, stage: "submit" | "finalize", submit: SubmitRecord) => Promise<void>,
@@ -901,10 +1016,9 @@ export function journaledOffchainProvider(
   authorityScope?:()=>string,
 ) {
   return {
-    submitTx(signedArkTx: string, checkpointTxs: string[]) {
+    submitTx(signedArkTx: string, checkpointTxs: string[],duringCommit?:(reply:PendingTx)=>undefined) {
       const request = { signedArkTx, checkpointTxs: [...checkpointTxs] };
-      return journal.run(async () => {
-        const parsed=parseSubmit(request),id=parsed.tx.id;
+      return journal.runSubmit(request,async (parsed,id) => {
         const phase=await journal.phase(id,"submit");
         const saved=phase.value;
         if(saved?.stage!=="submit")
@@ -919,10 +1033,34 @@ export function journaledOffchainProvider(
           throw new TradeValidationError("An exact financial recovery record cannot be replaced.");
         const record = await journal.prepare(id,saved,undefined,phase);
         let response = await journal.response(id);
-        if (response) {
-          validateSubmissionResponse(parsed,response);
-          return response;
-        }
+        let indexed=false;
+        const accept=async(reply:PendingTx,save:boolean,verify?:typeof duringCommit)=>{
+          const pairs=validateSubmissionResponse(parsed,reply);
+          if(saved.funding&&includesFundingSignatures(pairs,saved.funding.joint?parsed.inputs[0].checkpoint:undefined)){
+            const scope=authorityScope?.();
+            const current=()=>{if(authorityScope?.()!==scope)throw new ProviderConfirmationRequired();};
+            if(!await journal.observeFunding(id,saved,reply,observe,current,indexed))
+              throw new ProviderConfirmationRequired();
+          }else if(saved.funding?.joint){
+            // No second submit or wallet signature can complete an absent
+            // buyer checkpoint. Retain every input for exact reconciliation.
+            throw new ProviderConfirmationRequired();
+          }else if(save){
+            // An older operator may return only its own signatures. Do
+            // not cache an incomplete or mixed response for resumption.
+            if(saved.funding&&parsed.inputs[0].input.tapScriptSig?.length){
+              if(pairs.some(({server})=>server.getInput(0).tapScriptSig?.length!==1))
+                throw new TradeValidationError("The Ark checkpoint signatures are incomplete.");
+              verifySubmissionResponse(parsed,reply,escrowSigner(details(saved.funding.snapshot)));
+            }
+            // Own a single snapshot across encryption, asynchronous commit
+            // and verification, even if the provider reuses its response.
+            if(verify)reply={...reply,signedCheckpointTxs:[...reply.signedCheckpointTxs]};
+            await journal.saveResponse(id,reply,record,verify);
+          }
+          return reply;
+        };
+        if(response)return accept(response,false);
         const fresh = record.dispatch?.state === "prepared";
         if (fresh) {
           try{await journal.measure(id,"submit authorization",()=>authorize(id,"submit",saved));}
@@ -940,6 +1078,7 @@ export function journaledOffchainProvider(
             if (!(error instanceof ProviderConfirmationRequired)) throw error;
           }
         }
+        const direct=response?duringCommit:undefined;
         if (!response) {
           // Prefer the original signed reply. Only resumption of an already
           // saved attempt can consult the guarded executor.
@@ -960,13 +1099,14 @@ export function journaledOffchainProvider(
           // Last resort for an ambiguous submit. Prove acceptance only, never
           // completion. Finalization still needs fresh authority and observation.
           if(!response && provider.submitIndex && authorityScope){
-            const {reader,active}=provider.submitIndex,operator=recordedOperator(saved,active);
+            const {reader,active}=provider.submitIndex,operator=recordedSigners(saved,active);
             const scope=authorityScope();
             const current=()=>{if(authorityScope()!==scope)throw new ProviderConfirmationRequired();};
             try{
               response=await journal.measure(id,"submit index recovery",async()=>{
                 const receipt=await indexedSubmission(reader,parsed,operator,current);
                 verifySubmissionResponse(parsed,receipt,operator);
+                indexed=true;
                 return receipt;
               });
             }catch{pendingLookupFailed=true;}
@@ -976,9 +1116,7 @@ export function journaledOffchainProvider(
             ? "Confirmation is unavailable. The funds for this payment stay reserved."
             : undefined);
         }
-        validateSubmissionResponse(parsed,response);
-        await journal.saveResponse(id, response,record);
-        return response;
+        return accept(response,true,direct);
       });
     },
     finalizeTx(arkTxid: string, finalCheckpointTxs: string[]) {
@@ -993,13 +1131,28 @@ export function journaledOffchainProvider(
         if (submit?.stage !== "submit" || !response)
           throw new TradeValidationError("Recover the exact submission before finalizing.");
         const finalValue = finalRecord(request,response);
-        checkFinalization(parseSubmit(submit.request),finalValue);
+        const parsed=parseSubmit(submit.request),pairs=checkFinalization(parsed,finalValue);
+        if(submit.funding&&final.value&&includesFundingSignatures(pairs,submit.funding.joint?parsed.inputs[0].checkpoint:undefined)){
+          if(!await journal.observe(arkTxid,observe))throw new ProviderConfirmationRequired();
+          return;
+        }
+        if(submit.funding?.joint)throw new ProviderConfirmationRequired();
         const record = await journal.prepare(arkTxid, finalValue,undefined,final);
         const authorizeFinal=()=>journal.finalizeBarrier(record,()=>journal.measure(arkTxid,"finalize authorization",()=>authorize(arkTxid,"finalize",submit)),authorityScope);
+        // Only the wallet actually dispatching this exact finalization can
+        // start a read early. A stream hint never advances the journal.
+        let proof:Promise<boolean>|undefined;
+        const dispatch=async(sender:Pick<OperatorProvider,"finalizeTx">)=>{
+          const stop=provider.watchFinalization?.(arkTxid,()=>{
+            proof??=observe(submit.request,response,submit).catch(()=>false);
+          });
+          try{await sender.finalizeTx(request.arkTxid,request.finalCheckpointTxs);}
+          finally{stop?.();}
+        };
         if (record.dispatch?.state === "prepared") {
           await authorizeFinal();
           await journal.attempt(record);
-          await journal.measure(arkTxid,"finalize SDK/coordinator",()=>provider.finalizeTx(request.arkTxid, request.finalCheckpointTxs)).then(
+          await journal.measure(arkTxid,"finalize SDK/coordinator",()=>dispatch(provider)).then(
             () => journal.acknowledge(record),
             error => {
               // A lost acknowledgement still allows the ordinary output check below.
@@ -1009,12 +1162,20 @@ export function journaledOffchainProvider(
         } else if (recoverEffect) {
           if(await journal.measure(arkTxid,"exact output recovery",()=>journal.observe(arkTxid,observe,undefined,{submit,final:finalValue}))) return;
           await authorizeFinal();
-          await journal.measure(arkTxid,"finalize SDK/coordinator recovery",()=>recoverEffect.finalizeTx(request.arkTxid,request.finalCheckpointTxs));
+          await journal.measure(arkTxid,"finalize SDK/coordinator recovery",()=>dispatch(recoverEffect));
           await journal.acknowledge(record);
         }
         // Acknowledged, interrupted and phrase-restored operations use this same
         // completion path. HTTP success alone never produces observed completion.
-        if (!(await journal.measure(arkTxid,"exact output observation",()=>journal.observe(arkTxid, observe,undefined,{submit,final:finalValue}))))
+        const verify:FinancialObserver=async(...args)=>{
+          if(proof&&await proof){
+            journal.checkFinalize(arkTxid);
+            return true;
+          }
+          // An early miss or failed read must not suppress the post-reply check.
+          return observe(...args);
+        };
+        if (!(await journal.measure(arkTxid,"exact output observation",()=>journal.observe(arkTxid,verify,undefined,{submit,final:finalValue}))))
           throw new ProviderConfirmationRequired();
       }).catch(error=>{journal.invalidateFinalize();throw error;});
     },

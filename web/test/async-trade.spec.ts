@@ -101,8 +101,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
   await prepareOfferReview(maker,{role:makerRole,contractDescription});
   if(contractDescription)await expect(maker.getByRole("dialog").locator(".contract-description-text")).toHaveText(contractDescription);
   await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:true});
-  await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
-  const id=(await maker.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
+  const id=await expectPublished(maker,f);
   const published=details(await f.trade(id)).locks[0];
   if(parkedChange)expect(f.coins.some(coin=>coin.outpoint.txid===published.txid&&coin.amount==="277"&&coin.script.startsWith("6a20"))).toBe(true);
   await taker.locator(`[data-offer-id="${id}"]`).click();
@@ -378,6 +377,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   await arbiter.goto(f.adminURL);await loginFixtureAdmin(arbiter,f.arbiterKey);
   await arbiter.getByLabel("Trade ID",{exact:true}).fill(id);await arbiter.getByRole("button",{name:"Review submissions",exact:true}).click();
   await reviewRuling(arbiter,{buyer:45,seller:50,arbiter:5},"either");await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
+  await expect.poll(async()=>details(await f.trade(id)).ruling,{timeout:30000,message:"Coordinator recorded the ruling"}).toBeDefined();
   await expect(arbiter.getByRole("heading",{name:"Exact ruling saved.",exact:true})).toBeVisible();
   const executing=executor==="seller"?maker:taker;
   await expect(executing.getByRole("button",{name:"Approve dispute payment",exact:true})).toBeEnabled();await executing.getByRole("button",{name:"Approve dispute payment",exact:true}).click();await executing.getByRole("dialog").getByRole("button",{name:"Confirm dispute payment",exact:true}).click();

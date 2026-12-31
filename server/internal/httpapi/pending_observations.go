@@ -26,7 +26,10 @@ func (a *API) checkPendingObservation(ctx context.Context) (bool, error) {
 			admission.observeOperation = job.Operation
 		}
 		// Only observe. Missing or partial outputs leave the command pending.
-		_, failure := a.applyAuthenticatedTrade(ctx, job.Signed, admission)
+		result, failure := a.applyAuthenticatedTrade(ctx, job.Signed, admission)
+		if job.SealedTake && (failure != nil || result.Status != 200) {
+			return false, a.observeJoint(ctx, job)
+		}
 		return failure != nil && (failure.Code == "take_expired" || failure.Code == "revision_changed"), nil
 	})
 }

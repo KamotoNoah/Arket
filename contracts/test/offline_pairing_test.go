@@ -33,6 +33,7 @@ func TestOfflinePairing(t *testing.T) {
 		Cases    []struct {
 			Name, Tx, Proof string
 			Checkpoints     []string
+			Programs        int
 			Valid           bool
 		}
 	}
@@ -69,7 +70,7 @@ func TestOfflinePairing(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(sign) != 2*len(f.Checkpoints) || len(sign) == 0 {
+			if err != nil || len(sign) != 2*f.Programs || len(sign) == 0 {
 				t.Fatalf("expected authorization of all inputs and checkpoints, got %d: %v", len(sign), err)
 			}
 			const lookup = `{"type":"get-pending-tx","expire_at":0}`
@@ -80,12 +81,19 @@ func TestOfflinePairing(t *testing.T) {
 			// checkpoint only permits the tweak for its own input.
 			skip := make(map[string][]*btcec.PublicKey)
 			for _, req := range sign {
+				if req.Packet == tx.ArkTx && req.InputIndex >= f.Programs {
+					t.Fatal("ordinary seller input requested a delegated signature")
+				}
 				key := arkade.ComputeArkadeScriptPublicKey(operator, req.ScriptHash)
 				if len(req.ClosurePubKeys) != 2 || !bytes.Equal(schnorr.SerializePubKey(req.ClosurePubKeys[1]), schnorr.SerializePubKey(key)) {
 					t.Fatal("operator key differs from the committed policy")
 				}
 				id := req.Packet.UnsignedTx.TxID()
 				skip[id] = append(skip[id], key)
+			}
+			for _, cp := range tx.Checkpoints[f.Programs:] {
+				skip[cp.UnsignedTx.TxID()] = []*btcec.PublicKey{operator}
+				skip[tx.ArkTx.UnsignedTx.TxID()] = append(skip[tx.ArkTx.UnsignedTx.TxID()], operator)
 			}
 			for _, packet := range append(tx.Checkpoints, tx.ArkTx) {
 				keys := skip[packet.UnsignedTx.TxID()]

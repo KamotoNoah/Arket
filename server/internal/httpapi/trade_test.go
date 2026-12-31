@@ -431,11 +431,156 @@ func fundedBuyerListing(t *testing.T, network *wire.WalletNetwork) (*API, *brows
 	return api, maker, a, b, listed, reader
 }
 
+func TestPublishWithSignedSubmit(t *testing.T) {
+	for _, mode := range []string{"immediate", "lost reply", "needs finalize"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			api, maker, _, _, draft, reader := buyerDraft(t, nil)
+			api.Service.watches = make(chan scriptWatch, 2)
+			transport := &executionTransport{fail: mode == "lost reply"}
+			api.Offchain = transport
+			d, _ := market.ReadDetails(draft)
+			script, err := market.ContractScript(draft, d, "maker_bond")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer := newWriter(t, maker.key)
+			writer.authority = api.TradeAuthority.PublicKey
+			writer.scope = scopedCommand(wire.WriterCommand{Key: maker.actor}, draft.Id).Scope
+			writer.scope.Generation = d.Generation
+			maker.call(t, "writer", writer.sign("claim", "0", "", "", ""), 200, nil)
+			wallet, err := market.NewAuthority("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sign := func(packet *psbt.Packet) string {
+				raw, err := packet.B64Encode()
+				if err != nil {
+					t.Fatal(err)
+				}
+				signed, err := wallet.Identity.SignTransaction(ctx, raw, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return signed
+			}
+			tx, cps, _ := twoKeyPackets(t, wallet.PublicKey, d.Operator, script)
+			id := tx.UnsignedTx.TxID()
+			lock := market.Lock{Role: "maker_bond", Txid: id, Vout: 1, Value: 10000, Script: hex.EncodeToString(script)}
+			deposit := market.TradePayload{Generation: d.Generation, Operation: id, Locks: []market.Lock{lock},
+				Standing: maker.standingPresentation(draft.Id, "open", &market.StandingPresentation{New: true})}
+			reserved := draft
+			revision, _ := market.Decimal(draft.Revision)
+			reserved.Revision = strconv.FormatInt(revision+1, 10)
+			funding := tradeSigned(maker, draft, "funding", deposit)
+			publish := tradeSigned(maker, reserved, "publish", deposit)
+			submission := writerSubmission{sign(tx), []string{sign(cps[1]), sign(cps[0])}}
+			bundle := func(s writerSubmission) wire.WriterExecution {
+				raw, _ := json.Marshal(s)
+				request := executionCommand(writer, "1", id, "submit", string(raw))
+				request.Preparation, request.Completion = &funding, &publish
+				return request
+			}
+			submit := bundle(submission)
+			coin := types.Vtxo{Outpoint: types.Outpoint{Txid: id, VOut: lock.Vout}, Amount: uint64(lock.Value), Script: lock.Script, ExpiresAt: time.Now().Add(30 * 24 * time.Hour)}
+			if mode == "immediate" {
+				// Reject malformed bundles before the reservation can commit.
+				partial, _ := cps[0].B64Encode()
+				for _, cp := range []string{partial, submission.CheckpointTxs[0]} {
+					maker.call(t, "execute", bundle(writerSubmission{submission.SignedArkTx, []string{submission.CheckpointTxs[0], cp}}), 400, nil)
+				}
+				wrong := deposit
+				wrong.Locks = slices.Clone(deposit.Locks)
+				wrong.Locks[0].Value++
+				archive := publish
+				archive.Recovery = funding.Recovery
+				bad := submit
+				bad.Preparation = nil
+				maker.call(t, "execute", bad, 400, nil)
+				bad.Preparation = &funding
+				for _, cmd := range []wire.SignedTradeCommand{funding, archive, tradeSigned(maker, draft, "publish", deposit), tradeSigned(maker, reserved, "publish", wrong)} {
+					bad.Completion = &cmd
+					maker.call(t, "execute", bad, 400, nil)
+				}
+				denied := deposit
+				denied.Standing = maker.standingPresentation(draft.Id, "join", nil)
+				rejected := tradeSigned(maker, draft, "funding", denied)
+				unused := tradeSigned(maker, reserved, "publish", denied)
+				bad.Preparation, bad.Completion = &rejected, &unused
+				var refusal wire.Failure
+				maker.call(t, "execute", bad, 409, &refusal)
+				if ok, err := api.Store.HasCoordinatorRecovery(ctx, *unused.Recovery); err != nil || ok || refusal.Code != "standing_admission" || transport.submits != 0 {
+					t.Fatal("refused admission retained publication or reached Ark", refusal.Code, err)
+				}
+				defer func() {
+					var replay wire.Failure
+					maker.call(t, "execute", bad, 409, &replay)
+					if replay != refusal || transport.submits != 1 {
+						t.Fatal("refusal became executable on replay")
+					}
+				}()
+				reader.coins = []types.Vtxo{coin}
+			}
+			if mode == "lost reply" {
+				maker.call(t, "execute", submit, 409, nil)
+				maker.call(t, "execute", submit, 409, nil)
+				maker.call(t, "receipt", publish, 404, nil)
+				reader.coins = []types.Vtxo{coin}
+				api.observationHint(ctx, requireScriptWatch(t, api, id, lock.Script))
+				if worked, err := api.checkPendingObservation(ctx); !worked || err != nil {
+					t.Fatal("lost submission did not resume from the observed deposit", err)
+				}
+			} else {
+				var receipts wire.WriterReceipts
+				first := maker.call(t, "execute", submit, 200, &receipts)
+				if receipts.Submission == nil || receipts.Submission.ArkTxid != id ||
+					receipts.Preparation == nil || receipts.Preparation.CommandId != funding.Command.CommandId ||
+					receipts.Recovery == nil || receipts.CompletionRecovery == nil ||
+					(receipts.Completion != nil) != (mode == "immediate") {
+					t.Fatal("wrong submit, reservation, publication or recovery acknowledgement")
+				}
+				key, _ := market.Key(api.TradeAuthority.PublicKey)
+				for record, signature := range map[*wire.CoordinatorRecovery]*string{funding.Recovery: receipts.Recovery, publish.Recovery: receipts.CompletionRecovery} {
+					hash := sha256.Sum256(market.RecoveryBytes(*record))
+					raw, _ := hex.DecodeString(*signature)
+					sig, err := schnorr.ParseSignature(raw)
+					if err != nil || !sig.Verify(hash[:], key) {
+						t.Fatal("incorrect recovery receipt for", record.Phase, err)
+					}
+				}
+				if again := maker.call(t, "execute", submit, 200, nil); string(first) != string(again) {
+					t.Fatal("signed submission replay changed its receipts")
+				}
+			}
+			if transport.submits != 1 || transport.finalizes != 0 {
+				t.Fatal("signed submission dispatched more than once")
+			}
+			if mode == "needs finalize" {
+				reader.coins = []types.Vtxo{coin}
+				checkpoints, _ := json.Marshal(submission.CheckpointTxs)
+				final := executionCommand(writer, "1", id, "finalize", `{"arkTxid":"`+id+`","finalCheckpointTxs":`+string(checkpoints)+`}`)
+				final.Completion = &publish
+				maker.call(t, "execute", final, 200, nil)
+				if transport.finalizes != 1 {
+					t.Fatal("explicit finalization failed to reuse the pending publication")
+				}
+			}
+			var receipt wire.Receipt
+			maker.call(t, "receipt", publish, 200, &receipt)
+			if receipt.CommandId != publish.Command.CommandId || receipt.Trade.State != "listed" {
+				t.Fatal("missing exact publication")
+			}
+		})
+	}
+}
+
 func TestPublishWithWriter(t *testing.T) {
 	for _, mode := range []string{"immediate", "lost finalize response", "indexer lag", "wallet wins claim", "wrong archive"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			api, maker, _, _, draft, reader := buyerDraft(t, nil)
+			api.Service.watches = make(chan scriptWatch, 2)
 			transport := &executionTransport{}
 			api.Offchain = transport
 			d, _ := market.ReadDetails(draft)
@@ -572,8 +717,11 @@ func TestPublishWithWriter(t *testing.T) {
 					t.Fatal("publication advanced before exact observation", err)
 				}
 				reader.coins[0] = coin
-				if tag, err := api.Store.Pool.Exec(t.Context(), `UPDATE arket_v1.pending_observations SET due=now() WHERE operation=$1 AND NOT (signed ? 'recovery')`, id); err != nil || tag.RowsAffected() != 1 {
-					t.Fatal("missing or duplicated publication consent", err)
+				watch := requireScriptWatch(t, api, id, lock.Script)
+				api.observationHint(t.Context(), watch)
+				var due bool
+				if err := api.Store.Pool.QueryRow(t.Context(), `SELECT count(*)=1 FROM arket_v1.pending_observations WHERE operation=$1 AND due<=now() AND NOT (signed ? 'recovery')`, id).Scan(&due); err != nil || !due {
+					t.Fatal("stream hint did not wake the exact publication", err)
 				}
 				switch mode {
 				case "wrong archive":

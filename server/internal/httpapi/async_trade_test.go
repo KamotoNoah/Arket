@@ -206,10 +206,12 @@ func TestPayoutPreparationIsImmutableAndReceiptSurvivesRestart(t *testing.T) {
 			if _, err = db.Pool.Exec(t.Context(), `ALTER TABLE arket_v1.pending_observations DROP CONSTRAINT fail_observation`); err != nil {
 				t.Fatal(err)
 			}
+			api.Service.watches = make(chan scriptWatch, 1)
 			var receipts wire.WriterReceipts
 			if err := json.Unmarshal(executeCall(t, server, finalCommand, 200), &receipts); err != nil {
 				t.Fatal(err)
 			}
+			requireScriptWatch(t, api, response.ArkTxid, d.Locks[0].Script)
 			receipt := receipts.Preparation
 			if receipt == nil || receipt.CommandId != command.Command.CommandId || receipt.Trade.Revision != afterPreparation.Revision ||
 				receipts.Recovery == nil || receipts.Completion != nil || transport.finalizes != 1 || reader.reads != 1 {

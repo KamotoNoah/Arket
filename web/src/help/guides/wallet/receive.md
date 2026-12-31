@@ -49,6 +49,8 @@ You can move several purchases to cold storage in one withdrawal. [Ark pays your
 
 Paste an Ark address into **Send** for a direct transfer. **Instant Ark** requires at least 330 sats and shows a fee of 0 sats.
 
-To pay over Lightning, paste an invoice, Lightning address or LNURL. Check the invoice amount, quoted swap fee and **Total cost** before you pay. Your Ark funds cover the invoice and fee.
+For a Lightning address or LNURL, choose **Check Lightning address**. If the recipient also accepts **Instant Ark**, you can send directly for 0 sats in fees. Check the Ark address and amount before you send.
+
+Choose **Lightning** or paste an invoice to pay over Lightning. Check the invoice amount, quoted swap fee and **Total cost** before you pay. Your Ark funds cover the invoice and fee.
 
 If you lose the connection after confirming, [check the original transfer](balance.md#did-my-wallet-payment-go-through) before sending again.

@@ -59,7 +59,7 @@ import { BitcoinWithdrawal } from "./BitcoinWithdrawal";
 import type {PaymentDestination} from "./destination";
 import { DefaultReceiveCode, ReceiveCode, ReceiveFeedback } from "./ReceiveCode";
 import {LightningReceipt,LightningReceiveDetails,LightningSendDetails} from "./LightningReceipt";
-import {LnurlPayment} from "./LnurlPayment";
+import {LnurlPayment,type DirectPayment} from "./LnurlPayment";
 import {RecipientField} from "./RecipientField";
 import {PaymentFunds} from "./PaymentFunds";
 import {usePaymentInput} from "./usePaymentInput";
@@ -252,21 +252,30 @@ export function WalletPanel({
   // but don't offer a new Lightning route in a mixed payment request.
   const destinations=newLightning||savedLightningReceipt?destinationChoices:destinationChoices.filter(choice=>choice.rail!=="lightning");
   const unavailableInvoice=!newLightning&&!savedLightningReceipt&&destinations.length===0&&destinationChoices.some(choice=>choice.rail==="lightning");
-  const sendRail=selectedLightningReceipt?.funding||(!newLightning&&savedLightningReceipt)||unavailableInvoice?"lightning":destinations.length===1?destinations[0].rail:selectedRail??"ark";
+  const selected=selectedLightningReceipt?.funding||(!newLightning&&savedLightningReceipt)||unavailableInvoice?"lightning":destinations.length===1?destinations[0].rail:selectedRail??"ark";
+  const target=destinations.find(choice=>choice.rail===selected);
+  // Only a standalone address can offer another rail. A Lightning choice
+  // inside a unified request must stay bound to that choice.
+  const [direct,setDirect]=useState<DirectPayment>();
+  const [previousPayment,setPreviousPayment]=useState<string>();
+  const destination:PaymentDestination|undefined=direct??target;
+  // Sending can rotate our HD address and clear the draft. Keep the new
+  // Ark receipt visible even when the original recipient was a Lightning address.
+  const transfer=state.payment?.id!==previousPayment?state.payment:undefined;
+  const sendRail=direct||transfer?"ark":selected;
   const choiceRequired=destinations.length>1&&!selectedRail;
-  const amount=destinations.find(choice=>choice.rail===sendRail)?.amount??enteredAmount;
+  const amount=destination?.amount??enteredAmount;
   let amountIssue="";
   if(amount){try{paymentAmount(amount);}catch(error){amountIssue=(error as Error).message;}}
   const [destinationError,setDestinationError]=useState("");
   const [imported,setImported]=useState("");
-  const [review, setReview] = useState(false),
-    [previousPayment, setPreviousPayment] = useState<string>();
-  const destination=destinations.find(choice=>choice.rail===sendRail);
+  const [review,setReview]=useState(false);
   const reviewing=review&&!!destination;
   useLayoutEffect(()=>{
     // A review grants no consent across wallet/session or HD-address changes.
     // Keep the draft; parsing will enable a fresh review in this session.
     setReview(false);
+    setDirect(undefined);
     setDestinationError("");
   },[state.accountID,state.sessionActor,state.address]);
   const [relayAddresses,setRelayAddresses]=useState(state.relays??["",""]);
@@ -373,6 +382,7 @@ export function WalletPanel({
   function readDestination(raw:string) {
     setImported("");
     setRecipient(raw);
+    setDirect(undefined);
     setReview(false);
     setDestinationError("");
     setSendRail(undefined);
@@ -393,6 +403,7 @@ export function WalletPanel({
   }
   function openSend(rail?: Rail) {
     setPreviousPayment(state.payment?.id);
+    setDirect(undefined);
     if(rail==="ark"&&state.payment)readDestination(state.payment.address);
     if(rail==="bitcoin"&&(state.withdrawal?.review?.address||state.withdrawal?.address))readDestination(state.withdrawal.review?.address??state.withdrawal.address!);
     if(rail==="lightning"&&state.lightningSend?.invoice)readDestination(state.lightningSend.invoice);
@@ -1140,7 +1151,7 @@ export function WalletPanel({
       >
         {state.marketRecoveryRequired&&accountRecovery()}
         <div ref={sendEntry} className="form-stack send-entry">
-        {!reviewing&&!settlingTransfer&&(!state.payment||state.payment.id===previousPayment)&&(
+        {!reviewing&&!settlingTransfer&&!transfer&&(
           <div className="form-stack">
             {imported&&recipient===imported&&<p className="caption">Shared request. Check the recipient and amount before you continue.</p>}
             <RecipientField key={`${send}:${state.accountID}:${state.sessionActor}`} value={recipient} onChange={readDestination} newLightning={newLightning}
@@ -1164,14 +1175,14 @@ export function WalletPanel({
           role="region"
           aria-label="Ark payment"
         >
-          {state.payment && !state.payment.observed && state.payment.id!==previousPayment ? (
+          {transfer && !transfer.observed ? (
             <div className="form-stack">
               <h3>Waiting for payment confirmation</h3>
               <strong className="amount-medium">
-                {sats(state.payment.amount)}
+                {sats(transfer.amount)}
                 <small> sats</small>
               </strong>
-              <code>{state.payment.address}</code>
+              <code>{transfer.address}</code>
               <p>
                 Check whether this payment completed. This checks the saved payment without sending another.
               </p>
@@ -1180,20 +1191,19 @@ export function WalletPanel({
                 disabled={!!pending.send}
                 onClick={() =>
                   void run("send", "Checking the saved payment…", () =>
-                    wallet.checkPayment(state.payment!.id),
+                    wallet.checkPayment(transfer.id),
                   )
                 }
               >
                 Check payment
               </Button>
             </div>
-          ) : state.payment?.observed &&
-            state.payment.id !== previousPayment ? (
+          ) : transfer ? (
             <div className="receipt" role="status">
               <PaymentMark/>
               <h3>Bitcoin sent</h3>
-              <strong>{sats(state.payment.amount)} sats</strong>
-              <code>{state.payment.address}</code>
+              <strong>{sats(transfer.amount)} sats</strong>
+              <code>{transfer.address}</code>
             </div>
           ) : (
             <form
@@ -1214,7 +1224,7 @@ export function WalletPanel({
                   "send",
                   "Sending your payment…",
                   async () => {
-                    await wallet.send(chosenDestination().address, amount);
+                    await wallet.send(chosenDestination().address, amount, direct?.expiresAt);
                     setReview(false);
                     // Keep the approved destination in the saved receipt.
                     setAmount("");
@@ -1227,7 +1237,8 @@ export function WalletPanel({
                 <>
                   <strong className="amount-medium">{sats(amount)}<small> sats to recipient</small></strong>
                   <dl className="value-list payment-review">
-                    <div><dt>Recipient</dt><dd><code>{destination.address}</code></dd></div>
+                    {direct&&<div><dt>Recipient</dt><dd><code>{target?.address}</code></dd></div>}
+                    <div><dt>{direct?"Ark address":"Recipient"}</dt><dd><code>{destination.address}</code></dd></div>
                     <div><dt>Fee</dt><dd>0 sats</dd></div>
                     <div><dt>Total cost</dt><dd>{sats(amount)} sats</dd></div>
                   </dl>
@@ -1251,14 +1262,14 @@ export function WalletPanel({
               <Button
                 type="submit"
                 variant="primary"
-                disabled={!!pending.send || !state.connected || reviewing&&!canSend || !destinationCurrent || !!amountIssue || !amount || choiceRequired || !destinations.some(choice=>choice.rail===sendRail)}
+                disabled={!!pending.send || !state.connected || reviewing&&!canSend || !destinationCurrent || !!amountIssue || !amount || choiceRequired || !destination}
               >
                 {reviewing ? `Send ${amount} sats` : "Review payment"}
               </Button>
               <Button
                 variant="quiet"
                 disabled={!!pending.send}
-                onClick={() => (reviewing ? setReview(false) : setSend(false))}
+                onClick={() => {if(reviewing){setReview(false);setDirect(undefined);}else setSend(false);}}
               >
                 {reviewing ? "Edit payment" : "Cancel"}
               </Button>
@@ -1272,8 +1283,13 @@ export function WalletPanel({
           aria-label="Lightning payment"
         >
           {!newLightning&&!savedLightningReceipt&&<Notice tone="caution">New Lightning payments are unavailable with this wallet’s provider. Ask for an Ark or Bitcoin address.</Notice>}
-          {newLightning&&destination?.lnurl&&(!selectedLightningReceipt||selectedLightningReceipt.phase==="paused"&&!selectedLightningReceipt.id)&&send&&<LnurlPayment key={JSON.stringify([destination.address,state.accountID,state.sessionActor])} state={state} target={destination.address} disabled={!!pending.send||!destinationCurrent||!!state.marketRecoveryRequired} onInvoice={invoice=>void run("send","Checking Lightning invoice and fee…",()=>wallet.quoteLightning(invoice,destination.address))}/>}
-          {newLightning&&!destination?.lnurl&&!selectedLightningReceipt && (
+          {newLightning&&!transfer&&target?.lnurl&&(!selectedLightningReceipt||selectedLightningReceipt.phase==="paused"&&!selectedLightningReceipt.id)&&send&&
+            <LnurlPayment key={JSON.stringify([recipient,state.accountID,state.sessionActor,state.address])} state={state} target={target.address}
+              allowArk={destinations.length===1&&!/^(bitcoin|lightning):/i.test(recipient.trim())}
+              disabled={!!pending.send||!destinationCurrent||!!state.marketRecoveryRequired||!!direct}
+              onArk={payment=>{setDirect(payment);setReview(true);}}
+              onInvoice={invoice=>void run("send","Checking Lightning invoice and fee…",()=>wallet.quoteLightning(invoice,target.address))}/>}
+          {newLightning&&!target?.lnurl&&!selectedLightningReceipt && (
             <form
               className="form-stack"
               onSubmit={(event) => {

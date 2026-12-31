@@ -43,7 +43,7 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
    if(request.operation!=="command"&&request.operation!=="execute")return;
    const payload=JSON.parse(request.payload),c=payload.completion?.command??payload.command;
    if(c?.action!=="publish"||c.trade_id!==id)return;publishIDs.add(c.command_id);
-   if(!ordinary&&phase==="reply"){lost=true;return false;}
+   if(!ordinary&&phase==="reply"&&(request.operation==="command"||payload.authorization.command.phase==="finalize")){lost=true;return false;}
   });
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer",{manualPairing:!ordinary});
   const feedbackDOMMs=Number(await page.locator("[data-trade-state]").getAttribute("data-feedback-ms"));

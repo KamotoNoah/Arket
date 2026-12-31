@@ -405,6 +405,13 @@ type FundingWindows struct {
 	Slow    FundingWindowPolicy `json:"slow"`
 }
 
+// JointContribution Signed seller contribution to an automatic buyer offer, with a full return of both contributions if the funding cannot become a valid match.
+type JointContribution struct {
+	Change      int64            `json:"change"`
+	Checkpoints []string         `json:"checkpoints"`
+	Refund      TakeReturnPayout `json:"refund"`
+}
+
 // ListingDisplay defines model for ListingDisplay.
 type ListingDisplay struct {
 	Appearance  *string  `json:"appearance,omitempty"`
@@ -463,6 +470,8 @@ type OfflineGrant struct {
 
 // OfflinePairing Optional offline maker approval. A buyer authorizes only the unchanged deposit (limitSats "0"). A fixed sale has a positive spendable limit. The coordinator adds operation only when the grant is exercised.
 type OfflinePairing struct {
+	// Joint The buyer deposit also permits joint funding with a seller contribution.
+	Joint     bool    `json:"joint,omitempty"`
 	LimitSats Decimal `json:"limitSats"`
 	Operation string  `json:"operation,omitempty"`
 }
@@ -696,10 +705,13 @@ type TakeStatusState string
 
 // TakeTerms defines model for TakeTerms.
 type TakeTerms struct {
-	AccountBinding string        `json:"accountBinding"`
-	Rail           TakeTermsRail `json:"rail"`
-	ReturnAddress  string        `json:"returnAddress"`
-	Role           TakeTermsRole `json:"role"`
+	AccountBinding string `json:"accountBinding"`
+
+	// Joint Signed seller contribution to an automatic buyer offer, with a full return of both contributions if the funding cannot become a valid match.
+	Joint         *JointContribution `json:"joint,omitempty"`
+	Rail          TakeTermsRail      `json:"rail"`
+	ReturnAddress string             `json:"returnAddress"`
+	Role          TakeTermsRole      `json:"role"`
 }
 
 // TakeTermsRail defines model for TakeTerms.Rail.
@@ -882,7 +894,7 @@ type WriterCommandAction string
 // WriterCommandPhase defines model for WriterCommand.Phase.
 type WriterCommandPhase string
 
-// WriterExecution A maker may accompany submit with a signed funding reservation and finalize with a signed publish command for that exact deposit. Payout finalization carries prepared and complete commands instead. Completion always requires independent observation.
+// WriterExecution A maker may accompany submit with a signed funding reservation. The signed publish command for the exact deposit can accompany a signed-checkpoint submission or a separate finalization. Payout finalization carries prepared and complete commands instead. Completion always requires independent observation.
 type WriterExecution struct {
 	Authorization SignedWriterCommand `json:"authorization"`
 	Completion    *SignedTradeCommand `json:"completion,omitempty"`
@@ -895,8 +907,11 @@ type WriterExecution struct {
 
 // WriterReceipts defines model for WriterReceipts.
 type WriterReceipts struct {
-	Completion  *Receipt `json:"completion,omitempty"`
-	Preparation *Receipt `json:"preparation,omitempty"`
+	Completion *Receipt `json:"completion,omitempty"`
+
+	// CompletionRecovery Separate publish recovery signature when funding and publish travel together
+	CompletionRecovery *string  `json:"completionRecovery,omitempty"`
+	Preparation        *Receipt `json:"preparation,omitempty"`
 
 	// Recovery Recovery signature for the accompanying funding, publish or prepared command
 	Recovery   *string `json:"recovery,omitempty"`

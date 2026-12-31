@@ -248,6 +248,8 @@ func applyWriter(ctx context.Context, tx pgx.Tx, key string, c wire.WriterComman
 // TradeDispatch binds the durable recovery to the check of the current payout.
 // CheckTrade only inspects the signed payload and the supplied participant view.
 type TradeDispatch struct {
+	PrepareJoint func(wire.Trade, wire.SignedTradeCommand, market.OfflineGrant) (market.Submission, error)
+	joint        *jointDispatch
 	wire.StoredCoordinatorRecovery
 	Completion *wire.SignedTradeCommand
 	CheckTrade func(trade wire.Trade, matchedTakeReturn bool) error
@@ -262,6 +264,9 @@ func (d *TradeDispatch) check(ctx context.Context, q rowQuerier, c wire.WriterCo
 		return err
 	}
 	if grant != nil {
+		if grant.Joint != "" && c.OperationId == grant.Funding {
+			return d.prepareJoint(ctx, q, c, grant.Joint)
+		}
 		standalone := c.OperationId != grant.Return
 		if !standalone {
 			var automatic bool
@@ -299,8 +304,9 @@ func (d *TradeDispatch) check(ctx context.Context, q rowQuerier, c wire.WriterCo
 // acknowledgement leaves durable attempted evidence; it never permits resending.
 func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatch TradeDispatch, ready func(context.Context) error, effect func(context.Context) ([]byte, error), inputs ...string) (returned Result, returnedErr error) {
 	if c.Action != "dispatch" || c.Scope == nil || dispatch.CheckTrade == nil || dispatch.Signature == "" ||
-		dispatch.Completion != nil && (c.Phase != "finalize" ||
-			dispatch.Completion.Command.Action != "complete" && dispatch.Completion.Command.Action != "publish") {
+		dispatch.Completion != nil &&
+			!(c.Phase == "finalize" && dispatch.Completion.Command.Action == "complete" ||
+				(c.Phase == "submit" || c.Phase == "finalize") && dispatch.Completion.Command.Action == "publish") {
 		return Result{}, errors.New("execution requires a trade dispatch, its recovery receipt and a payout check")
 	}
 	key := market.WriterKey(c)
@@ -377,6 +383,9 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatc
 		return out, nil
 	}
 	err = dispatch.check(ctx, conn, c, false)
+	if errors.Is(err, ErrTakeAdmission) {
+		return refuseJoint(ctx, conn, c)
+	}
 	if errors.Is(err, ErrObservedPairing) {
 		return result(409, wire.Failure{Code: "financial_uncertain", Message: "The paired deposit was recorded while the wallet was away. Check the exact Ark outputs."}), nil
 	}
@@ -389,6 +398,12 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatc
 	}
 	preflightTime := time.Since(sdkStart)
 	if err := armWriter(ctx, conn, key, c, dispatch); err != nil {
+		if errors.Is(err, errJointBusy) {
+			return result(503, wire.Failure{Code: "financial_not_started", Message: "The offer is being updated. The transaction is saved and has not been sent."}), nil
+		}
+		if errors.Is(err, ErrTakeAdmission) {
+			return refuseJoint(ctx, conn, c)
+		}
 		return Result{}, err
 	}
 	sdkStart = time.Now()

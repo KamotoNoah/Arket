@@ -167,7 +167,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    expect(prepared).toMatchObject({status:"funded dispute retained for Bitcoin acceptance",makerRole,approvers:makerRole,executorSelected:false,settlementSubmitted:false,bitcoinExecutionEnabled:false});
    const saved=await serviceRead<Trade>(pages[0],"trade",{id:prepared.trade as string}),before={...f.calls};
    expect(saved.state).toBe("disputed");expect(Object.keys(details(saved).rulingConsents??{})).toHaveLength(0);expect(details(saved).bitcoin).toBeUndefined();
-   expect(f.calls.submitArk).toBe(3);
+   expect(f.calls.submitArk).toBe(makerRole==="buyer"?2:3);
    for(const page of pages){await page.reload();await unlockWallet(page);await navigate(page,"Market");}
    await runTradeJourney(pages[0],pages[1],{...options,resume:true},value=>results.push(value));
    expect(results.at(-1)).toMatchObject({...prepared,resumed:true,samples:[]});
@@ -186,7 +186,8 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
   expect(f.serviceCalls.filter(call=>call.operation==="command"&&(call.action==="prepared"||call.command===complete.command_id))).toEqual([]);
   expect((await f.commandResult(complete)).trade.state).toBe(results.at(-1)!.tradeState);
   await expect(runTradeJourney(pages[0],pages[1],{...options,resume:true},()=>{})).rejects.toThrow(/No unfinished trade/);
-  // Publication, taker contribution, maker pairing and settlement.
-   expect(f.calls.submitArk).toBe(4);expect(f.calls.finalizeArk).toBe(f.calls.submitArk);expect(administrative).toEqual([]);
+  // A buyer offer combines the seller contribution and buyer pairing.
+  expect([f.calls.submitArk,f.calls.inlineArk,f.calls.finalizeArk]).toEqual(makerRole==="buyer"?[3,1,2]:[4,0,4]);
+  expect(administrative).toEqual([]);
  }finally{releasePairing();await Promise.all(contexts.map(context=>context.close()));await f.close();await a.close();await b.close();}
 });

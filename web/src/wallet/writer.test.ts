@@ -572,6 +572,114 @@ test(`Take admission preserves existing writer authority: ${outcome}`,async()=>{
 });
 }
 
+for(const fence of ["0","7","8"])test(`seller release lookup overlaps consent, then only claims the exact idle fence ${fence}`,async()=>{
+  const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply,actions:string[]=[];
+  const journal=savedTrade(scope),writer=session(keys,{scope,journal:()=>journal});
+  let answer!:()=>void;
+  serviceReply=async(_url,options)=>{
+    const {command}=JSON.parse(options!.body as string);
+    actions.push(command.action+":"+command.expected_fence);
+    if(command.action==="status")return new Promise(resolve=>{answer=()=>resolve(Response.json({
+      device:fence==="0"?"":fence==="8"?writer.publicKey:"old",fence,active_operation:"",
+      expires_at:fence==="0"?"":new Date(fence==="8"?Date.now()+20000:0).toISOString()}));});
+    return Response.json({device:command.device,fence:"8",active_operation:"",expires_at:new Date(Date.now()+120_000).toISOString()});
+  };
+  try{
+    const approved=writer.prepareRelease("payout");
+    assert.ok(approved);
+    await entered(()=>!!answer);
+    assert.deepEqual(actions,["status:0"]);
+    answer();
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    approved(true);
+    assert.equal(writer.dispatchFence(),undefined);
+    assert.equal(await writer.acquire("payout"),true);
+    assert.equal(writer.dispatchFence("payout"),"8");
+    assert.equal(writer.prepareRelease("payout"),undefined,"a known device needs no speculative request");
+    assert.deepEqual(actions,["status:0","claim:"+fence]);
+  }finally{writer.close();serviceReply=original;}
+});
+
+for(const change of ["refusal","other payout","journal replaced","active","live","lost status","newer status"]){
+test(`seller release lookup cannot confer device authority after ${change}`,async()=>{
+  const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply,actions:string[]=[];
+  let journal=savedTrade(scope);
+  const writer=session(keys,{scope,journal:()=>journal}),future=new Date(Date.now()+120_000).toISOString();
+  serviceReply=async(_url,options)=>{
+    const {command}=JSON.parse(options!.body as string);
+    actions.push(command.action);
+    if(actions.length===1){
+      if(change==="lost status")return Response.json({message:"Unavailable",code:"unavailable"},{status:503});
+      return Response.json({device:change==="live"?"other":command.device,fence:"7",active_operation:change==="active"?"payout":"",
+        expires_at:change==="live"?future:new Date(0).toISOString()});
+    }
+    return Response.json({device:"other",fence:"8",active_operation:"",expires_at:future});
+  };
+  try{
+    const handoff=writer.prepareRelease("payout");
+    assert.ok(handoff);
+    await entered(()=>actions.length>0);
+    if(change==="newer status")await writer.status();
+    handoff(change!=="refusal");
+    if(change==="journal replaced")journal=savedTrade(scope);
+    assert.equal(writer.dispatchFence("payout"),undefined);
+    assert.equal(await writer.acquire(change==="other payout"?"other":"payout"),false);
+    assert.deepEqual(actions,change==="newer status"?["status","status","status"]:["status","status"]);
+  }finally{writer.close();serviceReply=original;}
+});
+}
+
+for(const reason of ["stalled","transport failure","stale"] as const)
+test("seller release lookup adds no wait or retry on "+reason,async t=>{
+  const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply,actions:string[]=[];
+  const journal=savedTrade(scope),writer=session(keys,{scope,journal:()=>journal});
+  let now=Date.now(),finish:(()=>void)|undefined;
+  t.mock.method(Date,"now",()=>now);
+  serviceReply=async(_url,options)=>{
+    const {command}=JSON.parse(options!.body as string);
+    actions.push(command.action+":"+command.expected_fence);
+    if(actions.length===1){
+      if(reason==="stalled")await new Promise<void>(resolve=>{finish=resolve;});
+      if(reason==="transport failure")throw Error("disconnected");
+      return Response.json({device:"",fence:"0",active_operation:"",expires_at:""});
+    }
+    return Response.json({device:"another device",fence:"8",active_operation:"",expires_at:new Date(now+120_000).toISOString()});
+  };
+  try{
+    const deliver=writer.prepareRelease("payout")!;
+    await entered(()=>actions.length>0);
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.deepEqual(actions,["status:0"]);
+    if(reason==="stale")now+=2000;
+    deliver(true);
+    const acquired=writer.acquire("payout");
+    await entered(()=>actions.length>1);
+    assert.deepEqual(actions,["status:0","status:0"]);
+    assert.equal(await acquired,false);
+    assert.equal(writer.dispatchFence("payout"),undefined);
+  }finally{finish?.();writer.close();serviceReply=original;}
+});
+
+test("seller release lookup never retries a stale claim on another fence",async()=>{
+  const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply,actions:string[]=[];
+  const journal=savedTrade(scope),writer=session(keys,{scope,journal:()=>journal});
+  serviceReply=async(_url,options)=>{
+    const {command}=JSON.parse(options!.body as string);
+    actions.push(command.action+":"+command.expected_fence);
+    if(command.action==="status")return Response.json({device:"old",fence:"7",active_operation:"",expires_at:new Date(0).toISOString()});
+    return Response.json({code:"writer_stale",message:"Fence changed."},{status:409});
+  };
+  try{
+    const handoff=writer.prepareRelease("payout");
+    assert.ok(handoff);
+    await entered(()=>actions.length===1);
+    handoff(true);
+    await assert.rejects(writer.acquire("payout"),{code:"writer_stale"});
+    assert.equal(writer.dispatchFence(),undefined);
+    assert.deepEqual(actions,["status:0","claim:7"]);
+  }finally{writer.close();serviceReply=original;}
+});
+
 test("a seller can reclaim its released take lease only at the exact idle fence",async()=>{
   const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply;
   const journal=savedTrade(scope),writer=session(keys,{scope,journal:()=>journal}),calls:string[]=[];

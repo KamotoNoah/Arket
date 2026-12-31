@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	arkv1 "github.com/arkade-os/arkd/api-spec/protobuf/gen/ark/v1"
 	"github.com/arkade-os/arkd/pkg/client-lib/indexer"
 	grpcindexer "github.com/arkade-os/arkd/pkg/client-lib/indexer/grpc"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
@@ -16,12 +17,15 @@ import (
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 )
 
 // One fixed Ark reader, never a client-selected provider or a Bitcoin reader.
 // An observed transaction may already be spent: completion is not spendability.
 type Observer struct {
-	Indexer interface {
+	Notifications arkv1.IndexerServiceClient
+	Indexer       interface {
 		GetVtxos(context.Context, ...indexer.GetVtxosOption) (*indexer.VtxosResponse, error)
 		GetVirtualTxs(context.Context, []string, ...indexer.PageOption) (*indexer.VirtualTxsResponse, error)
 	}
@@ -146,7 +150,22 @@ func NewObserver() (*Observer, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &Observer{Indexer: reader}, reader.Close, nil
+	observer := &Observer{Indexer: reader}
+	host, tls := strings.CutPrefix(deployment.ArkURL, "https://")
+	if !tls {
+		return observer, reader.Close, nil
+	}
+	// The SDK's reconnecting reader can block sending after cancellation
+	// and its connection is private. Use a lazy TLS channel for short-lived
+	// subscriptions only. No connection is made until the first request.
+	conn, err := grpc.NewClient(host+":443", grpc.WithTransportCredentials(credentials.NewTLS(nil)),
+		grpc.WithDisableServiceConfig(), grpc.WithIdleTimeout(30*time.Second))
+	if err != nil {
+		reader.Close()
+		return nil, nil, err
+	}
+	observer.Notifications = arkv1.NewIndexerServiceClient(conn)
+	return observer, func() { _ = conn.Close(); reader.Close() }, nil
 }
 
 func (o *Observer) Completed(ctx context.Context, id string) (bool, error) {

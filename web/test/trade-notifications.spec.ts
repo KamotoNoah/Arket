@@ -4,6 +4,9 @@ import {noticeTag} from "../src/trade/notice-target";
 import type {NoticeScene} from "./trade-notifications-browser";
 
 test.use({native:true});
+// A portrait can still be in flight after the last notification assertion.
+// Finish serving it before Playwright disposes the context's fetch responses.
+test.afterEach(async({page})=>{await page.unrouteAll({behavior:"wait"});});
 
 type BrowserPermission=NotificationPermission|"unsupported";
 

@@ -125,11 +125,11 @@ func TestPairingRefusesWalletDispatchEvenWithExactApproval(t *testing.T) {
 		trade.MakerRole = role
 		for _, actor := range []string{trade.Maker, taker} {
 			command.Scope.Actor, command.Phase = actor, "submit"
-			if matchesTradeSpend(trade, d, command, &submit) || checkTradePayout(trade, false, command, submit, nil, nil) == nil {
+			if _, err := checkTradePayout(trade, false, command, submit, nil, nil); matchesTradeSpend(trade, d, command, &submit) || err == nil {
 				t.Fatalf("%s trade: %s could submit the pairing", role, actor)
 			}
 			command.Phase = "finalize"
-			if checkTradePayout(trade, false, command, writerSubmission{}, submit.CheckpointTxs, nil) == nil {
+			if _, err := checkTradePayout(trade, false, command, writerSubmission{}, submit.CheckpointTxs, nil); err == nil {
 				t.Fatalf("%s trade: %s could finalize the pairing", role, actor)
 			}
 		}

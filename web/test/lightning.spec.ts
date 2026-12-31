@@ -6,7 +6,7 @@ import {
   receiveArkAddress,openBitcoinRecovery,createWallet as createTestWallet,unlockWallet,restoreWallet,
   configureRecovery,waitForExitCoverage,
 } from "./helpers";
-import {ArkAddress,OnchainWallet,SingleKey,ArkadeContractHandler} from "@arkade-os/sdk";
+import {ArkAddress,BIP21,OnchainWallet,SingleKey,ArkadeContractHandler} from "@arkade-os/sdk";
 import {test,expect,type Page} from "@playwright/test";
 import jsQR from "jsqr";
 import {mkdir} from "node:fs/promises";
@@ -471,6 +471,71 @@ test(`SDK Lightning exact ${boundary} recovery after reload`,async({browser})=>{
  }finally{release();await context.unrouteAll({behavior:"ignoreErrors"});await context.close();await f.close();}
 });
 
+test("a compatible Lightning address pays exactly the reviewed Ark destination, without a swap",async({browser})=>{
+ const f=await fixture(),context=await browser.newContext({viewport});
+ try{
+  await f.routes(context);
+  const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
+  await page.getByRole("button",{name:"Receive",exact:true}).click();
+  const own=ArkAddress.decode(receiveArkAddress((await page.locator("[data-receive-code]").textContent())!));
+  await f.fundVirtual(own.pkScript,42000);await page.keyboard.press("Escape");
+  await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
+  const key=await SingleKey.fromRandomBytes().xOnlyPublicKey();
+  const recipient=new ArkAddress(own.serverPubKey,key,own.hrp),address=recipient.encode();
+  const bad=new ArkAddress(key,own.serverPubKey,own.hrp).encode();
+  const host="https://example.org",name="alice@example.org";
+  const callbacks:string[]=[];
+  let destination=bad,amount=1000;
+  await context.route(host+"/**",route=>{
+    const url=new URL(route.request().url());
+    const json=(value:unknown)=>route.fulfill({json:value,headers:{"access-control-allow-origin":"*"}});
+    if(url.pathname==="/.well-known/lnurlp/alice")return json({tag:"payRequest",callback:host+"/pay",minSendable:330000,maxSendable:10000000,
+      metadata:"[]",paymentOptions:[{type:"lightning",id:"lightning"},{type:"arkade",id:"arkade"}]});
+    if(url.pathname!=="/pay")return route.abort();
+    callbacks.push(url.search);
+    return json({paymentOption:"arkade",paymentDestination:destination,expiresAt:Math.floor(Date.now()/1000)+3600,
+      paymentURI:BIP21.create({ark:destination,amount:amount/1e8})});
+  });
+  await page.getByRole("button",{name:"Send",exact:true}).click();
+  const send=page.getByRole("dialog",{name:"Send Bitcoin",exact:true});
+  const recipientField=send.getByLabel("Recipient",{exact:true});
+  await recipientField.fill("lightning:"+name);
+  await send.getByRole("button",{name:"Check Lightning address"}).click();
+  await expect(send.getByRole("button",{name:"Review Lightning payment"})).toBeVisible();
+  await expect(send.getByRole("button",{name:"Instant Ark",exact:true})).toHaveCount(0);
+  await recipientField.fill(name);
+  await send.getByRole("button",{name:"Check Lightning address"}).click();
+  await send.getByRole("button",{name:"Lightning",exact:true}).click();
+  await expect(send.getByRole("button",{name:"Review Lightning payment"})).toBeVisible();
+  await send.getByRole("button",{name:"Instant Ark",exact:true}).click();
+  await send.getByLabel("Amount in sats",{exact:true}).fill("1000");
+  const review=send.getByRole("button",{name:"Review Ark payment"});
+  for([destination,amount] of [[bad,1000],[address,1500]] as const){
+    await review.click();
+    await expect(send.getByRole("alert")).toContainText("Ark address or amount");
+    await expect(send.getByRole("button",{name:"Send 1000 sats"})).toHaveCount(0);
+  }
+  amount=1000;
+  await review.click();
+  await expect(send.getByText(name,{exact:true})).toBeVisible();
+  await expect(send.getByText(address,{exact:true})).toBeVisible();
+  await expect(send.getByText("0 sats",{exact:true})).toBeVisible();
+  await send.getByRole("button",{name:"Edit payment"}).click();
+  await expect(send.getByLabel("Amount in sats",{exact:true})).toHaveValue("1000");
+  await review.click();
+  const pay=send.getByRole("button",{name:"Send 1000 sats",exact:true});
+  await expect(pay).toBeEnabled();
+  expect(f.calls.submitArk).toBe(0);
+  destination=bad; // A fresh callback would now point elsewhere.
+  await pay.click();
+  await expect(send.getByRole("heading",{name:"Bitcoin sent",exact:true})).toBeVisible();
+  await expect(send.getByText(address,{exact:true})).toBeVisible();
+  expect(callbacks).toEqual(Array(4).fill("?amount=1000000&paymentOption=arkade"));
+  expect(f.quotes()).toBe(0);expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
+  expect(f.coins.some(c=>c.script===Buffer.from(recipient.pkScript).toString("hex")&&c.amount==="1000")).toBe(true);
+ }finally{await context.close();await f.close();}
+});
+
 test("a unified request keeps the Lightning quote bound to its selected LNURL",async({browser})=>{
  const f=await fixture(),context=await browser.newContext({viewport});
  try{
@@ -480,7 +545,8 @@ test("a unified request keeps the Lightning quote bound to its selected LNURL",a
   await context.route(host+"/**",route=>{
     const url=new URL(route.request().url());
     const json=(value:unknown)=>route.fulfill({json:value,headers:{"access-control-allow-origin":"*"}});
-    if(url.pathname==="/receiver")return json({tag:"payRequest",callback:host+"/invoice",minSendable:330000,maxSendable:10000000,metadata});
+    if(url.pathname==="/receiver")return json({tag:"payRequest",callback:host+"/invoice",minSendable:330000,maxSendable:10000000,metadata,
+      paymentOptions:[{type:"lightning",id:"lightning"},{type:"arkade",id:"arkade"}]});
     if(url.pathname==="/invoice"&&url.searchParams.get("amount")==="1000000")
       return json({pr:fixtureInvoice("c1".repeat(32),1000,undefined,undefined,metadata),routes:[]});
     return route.abort();

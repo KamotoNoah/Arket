@@ -100,7 +100,7 @@ func (a *Authority) ValidateTakeReturn(offer wire.Trade, signed wire.SignedTrade
 		return t, d, p, errors.New("take return has no authenticated contribution")
 	}
 	d.Locks = p.Locks
-	outputs, err := takeReturnOutputs(t, d)
+	outputs, err := contributionReturn(t, d, p.Take.Joint != nil)
 	if err != nil {
 		return t, d, p, err
 	}
@@ -113,12 +113,22 @@ func (a *Authority) ValidateTakeReturn(offer wire.Trade, signed wire.SignedTrade
 	spend := d
 	spend.Outcome = "take_return"
 	err = validatePayout(t, spend, *p.Payout, a.CheckpointScript, outputs, executor, spend.Taker.Key)
+	if err == nil && p.Take.Joint != nil {
+		err = a.validateJointReturns(t, d, signed, p)
+	}
 	return t, d, p, err
 }
 
 func takeReturnOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
+	return contributionReturn(t, d, false)
+}
+
+func contributionReturn(t wire.Trade, d TradeDetails, joint bool) ([]*btcwire.TxOut, error) {
 	target, err := takeContributionTarget(t, d)
-	if err != nil || d.Taker == nil || len(d.Locks) != 1 || !ValidKey(d.Locks[0].Txid) || d.Locks[0].Vout != 0 ||
+	if joint {
+		target.Vout = 1
+	}
+	if err != nil || d.Taker == nil || len(d.Locks) != 1 || !ValidKey(d.Locks[0].Txid) || d.Locks[0].Vout != target.Vout ||
 		d.Locks[0].Role != target.Role || d.Locks[0].Script != target.Script || d.Locks[0].Value != target.Value {
 		return nil, errors.New("take return requires the exact contribution")
 	}
@@ -293,6 +303,9 @@ func (f FundedTake) Commit(ctx context.Context, current wire.Trade, listed Trade
 // The caller serializes this decision with match and observes the outputs
 // first. A different winner must have an authenticated match.
 func (r TakeReview) losingTake(current wire.Trade, d TradeDetails, signed wire.SignedTradeCommand, p TradePayload, funding takeFunding, now time.Time) bool {
+	if p.Take != nil && p.Take.Joint != nil {
+		return false
+	}
 	switch r.fundedEligibility(current, d, signed.Command.ExpectedRevision, funding, now) {
 	case TakeExpired, TakeRetiredSigner, TakeDust:
 	default:
@@ -347,7 +360,7 @@ func (a *Authority) CheckOutbidReturn(winner, candidate wire.Trade, d TradeDetai
 	current, err := ReadDetails(winner)
 	if err != nil || current.Arbiter != a.PublicKey || current.Generation != d.Generation ||
 		!differentWinningTake(winner, current, p.Operation) || d.Taker == nil || *winner.Taker == d.Taker.Actor ||
-		!p.ReturnIfOutbid || p.Payout == nil || p.Take == nil {
+		!p.ReturnIfOutbid || p.Payout == nil || p.Take == nil || p.Take.Joint != nil {
 		return nil, errors.New("missing authorized outbid take")
 	}
 	d.Outcome = "take_return"

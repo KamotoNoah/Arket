@@ -163,7 +163,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
         if(phase!=="request")return;
         const data=JSON.parse(request.payload);
         if(request.operation==="writer"&&data.command.action==="claim"){atCheck=true;await checking;}
-        if(request.operation==="execute"&&data.completion?.command.action==="publish"){
+        if(request.operation==="execute"&&data.authorization.command.phase==="finalize"&&data.completion?.command.action==="publish"){
           // Keep the coordinator's first observation behind the wallet's.
           // The same signed publication must still work once it catches up.
           atDeposit=true;await finalizing;f.coordinatorVtxoOutage(true);

@@ -34,7 +34,7 @@ add("wallet.check-payments","Check and finalize pending Ark payments",{},{},true
 add("balance","Show available, reserved and recoverable sats");
 add("history","Read wallet activity, including transfers and trade locks",{},{before:"Next cursor from history"});
 add("receive","Show the wallet's Ark address");
-add("send","Send sats to an Ark address",{...address,...amount},{},true);
+add("send","Send sats directly over Ark",{address:"Ark address, compatible Lightning address or LNURL",...amount},{},true);
 add("payment","Check a previously submitted Ark payment",{},{id:"Payment transaction ID"});
 add("lightning.receive","Create a Lightning invoice",amount,{},true);
 add("lightning.lnurl","Create or look up a reusable Lightning receiving code",{},{},true);

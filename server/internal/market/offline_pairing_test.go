@@ -125,7 +125,7 @@ func TestOfflinePairing(t *testing.T) {
 	check(err)
 	outs := []*btcwire.TxOut{out(escrowTree(buyer, maker, arbiter, operator, delay), 105000), out(change, 10330)}
 	build := func(query string) (Submission, error) {
-		return buildOfflinePairing(hex.EncodeToString(unroll), bond, sale, points, outs, []fillInput{{program, witness}, {program, witness}}, OfflineGrant{Publication: publication.Bytes(), PendingProof: query})
+		return buildOfflinePairing(hex.EncodeToString(unroll), bond, sale, points, outs, []fillInput{{program, witness}, {program, witness}}, OfflineGrant{Publication: publication.Bytes(), PendingProof: query}, nil)
 	}
 	approved, err := build(proof)
 	check(err)
@@ -205,7 +205,9 @@ func TestOfflinePairing(t *testing.T) {
 	}
 }
 
-func TestOfflineBuyerPairing(t *testing.T) {
+func TestOfflineBuyerPairing(t *testing.T) { testBuyerPairing(t, false) }
+
+func testBuyerPairing(t *testing.T, joint bool) {
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -243,10 +245,11 @@ func TestOfflineBuyerPairing(t *testing.T) {
 	d.Maker = Participant{Actor: trade.Maker, Key: public(1), PayoutKey: public(4)}
 	d.Maker.Address, err = ReceivingAddress(d.Maker.PayoutKey, d.Operator)
 	check(err)
-	d.OfflinePairing = &OfflinePairing{LimitSats: "0"}
+	d.OfflinePairing = &OfflinePairing{LimitSats: "0", Joint: joint}
 	d.MakerConsent = sign(buyer, "draft", TradePayload{Person: &d.Maker, MakerRole: "buyer", Generation: d.Generation,
 		Principal: maximum, Fiat: fiat, MinimumFiat: d.MinimumFiat, Currency: trade.FiatCurrency, Policy: trade.PolicyId,
 		LatestMatchAt: d.LatestMatchAt, DirectFunding: &d.DirectFunding})
+	trade.Revision = "2"
 	policy, err := offlinePolicy(trade, d)
 	check(err)
 	if _, err := policy.coin("", SaleSource{}); err == nil {
@@ -271,7 +274,7 @@ func TestOfflineBuyerPairing(t *testing.T) {
 	check(err)
 	outs := []*btcwire.TxOut{btcwire.NewTxOut(points[0].Value, pk)}
 	build := func(inputs []Lock, outputs []*btcwire.TxOut) (Submission, error) {
-		return buildOfflinePairing(arb.CheckpointScript, bond, nil, inputs, outputs, []fillInput{{policy.program, [][]byte{{1}}}}, OfflineGrant{Publication: source.Bytes(), PendingProof: lookup})
+		return buildOfflinePairing(arb.CheckpointScript, bond, nil, inputs, outputs, []fillInput{{policy.program, [][]byte{{1}}}}, OfflineGrant{Publication: source.Bytes(), PendingProof: lookup}, nil)
 	}
 	unsigned, err := build(points, outs)
 	check(err)
@@ -347,6 +350,10 @@ func TestOfflineBuyerPairing(t *testing.T) {
 		Policy: trade.PolicyId, DirectFunding: &d.DirectFunding, Rate: d.AcceptedRate, PaymentOptions: d.PaymentOptions, PaymentMethod: d.PaymentMethod,
 		LatestMatchAt: d.LatestMatchAt, Reserve: d.Reserve, Locks: d.Locks[1:], Payout: &Submission{},
 		TimeoutReturn: &TimeoutReturnApproval{ID: "e9c7b5be-33a2-4b01-b286-30b11573491b"}}
+	if joint {
+		testJointTake(t, arb, trade, d, g, payload, seller)
+		return
+	}
 	take := sign(seller, "match", payload)
 	d.TakerConsent = &take
 	PutDetails(&trade, d)
@@ -500,7 +507,7 @@ func TestOfflineSaleActivation(t *testing.T) {
 	}
 	grant := OfflineGrant{Publication: publication, SalePublication: salePublication, PendingProof: raw}
 	outputs := []*btcwire.TxOut{btcwire.NewTxOut(105000, policy.change), btcwire.NewTxOut(10330, policy.change)}
-	template, err := buildOfflinePairing(arb.CheckpointScript, bond, policy.sale, points, outputs, []fillInput{{policy.program, [][]byte{{1}}}, {policy.program, [][]byte{{1}}}}, grant)
+	template, err := buildOfflinePairing(arb.CheckpointScript, bond, policy.sale, points, outputs, []fillInput{{policy.program, [][]byte{{1}}}, {policy.program, [][]byte{{1}}}}, grant, nil)
 	check(err)
 	digest := sha256.New()
 	digest.Write(policy.scope[:])

@@ -257,7 +257,9 @@ test("short funded listing stays private and returns its bond through lost publi
   expect(f.calls.submitArk).toBe(0);
   const stop=f.serviceHook(async(request,phase)=>{
     if(request.operation!=="execute")return;
-    const command=JSON.parse(request.payload).completion?.command;
+    const execution=JSON.parse(request.payload);
+    if(execution.authorization.command.phase!=="finalize")return;
+    const command=execution.completion?.command;
     if(command?.action!=="publish")return;
     if(phase==="reply")return false;
     if(phase==="request")lock=JSON.parse(command.payload).locks[0];

@@ -70,5 +70,28 @@ test("Lightning invoice, approved fee, incoming sats and outgoing receipt",{
   await expect.poll(async()=>(await receiver.call<Status>("lightning.status",{id})).lightning?.phase,{timeout:30_000}).toBe("ready");
   await expect.poll(()=>balance(receiver)).toBe("900");
   assert.equal(network.calls.submitArk,2);
+  // The CLI and MCP share the same confirmation binding. Resolving an
+  // address is preview-only, and confirmation must not repeat the callback.
+  const recipient=await receiver.call<{address:string}>("receive");
+  let callbacks=0;
+  await reopened.context.route("https://example.org/**",route=>{
+    const url=new URL(route.request().url());
+    const json=(value:unknown)=>route.fulfill({json:value,headers:{"access-control-allow-origin":"*"}});
+    if(url.pathname==="/.well-known/lnurlp/test")return json({tag:"payRequest",callback:"https://example.org/pay",
+      minSendable:330000,maxSendable:10000000,metadata:"[]",paymentOptions:[{type:"arkade",id:"arkade"}]});
+    if(url.pathname!=="/pay"||url.searchParams.get("paymentOption")!=="arkade")return route.abort();
+    callbacks++;
+    return json({paymentOption:"arkade",paymentDestination:recipient.address,expiresAt:Math.floor(Date.now()/1000)+3600});
+  });
+  const direct={address:"test@example.org",amount:"1000"};
+  const approval=await reopened.call<{review:unknown;bind:Record<string,string>}>("send",direct);
+  assert.deepEqual(approval.review,{recipient:direct.address,to:recipient.address,sendSats:"1000",fee:0});
+  await assert.rejects(reopened.call("send",{...direct,...approval.bind,expiresAt:"1",confirm:"true"}),/expired/);
+  assert.equal(network.calls.submitArk,2);
+  const sent=await reopened.call<{address:string;amount:string}>("send",{...direct,...approval.bind,confirm:"true"});
+  assert.equal(sent.address,recipient.address);assert.equal(sent.amount,"1000");
+  assert.equal(callbacks,1);
+  await expect.poll(()=>balance(receiver)).toBe("1900");
+  assert.equal(network.calls.submitArk,3);
   assert.deepEqual(network.errors,[]);
 });

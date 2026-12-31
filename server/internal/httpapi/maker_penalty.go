@@ -130,12 +130,16 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 		}
 		p.TimelockRetryAt = 0
 	}
+	payout, err := market.ParsePSBT(p.ArkTx)
+	if err != nil {
+		return err
+	}
 	if err = a.Offchain.FinalizeTx(ctx, p.Operation, []string{p.FinalCheckpoint}); err != nil {
 		return recheck(err)
 	}
 	// If indexing is already complete, publish the result on this pass.
 	// Otherwise the saved checkpoint and operation stay with the monitor.
-	if done, _ := a.Ark.Completed(ctx, p.Operation); done {
+	if done, _ := a.Ark.CompletedPayout(ctx, p.Operation, payout.UnsignedTx); done {
 		return observed()
 	}
 	return a.clearMakerWait(ctx, id, p, ctx.Err())
@@ -188,7 +192,7 @@ func (a *API) registerMakerCheckpoint(ctx context.Context, t wire.Trade, d marke
 		if err != nil {
 			return "", false, err
 		}
-		final, cps, err = a.submitOffchainTx(ctx, p.Operation, p.ArkTx, []*psbt.Packet{checkpoint})
+		final, cps, err = a.submitOffchainTx(ctx, p.Operation, p.ArkTx, []*psbt.Packet{checkpoint}, submitPolicy{allowed: true})
 		if err != nil {
 			return "", false, err
 		}

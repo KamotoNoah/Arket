@@ -345,7 +345,7 @@ and display. Ordinary Ark/Lightning payments, renewal, swept recovery, boarding 
 cooperative withdrawal have no Arket coordinator lease, mandatory public-relay
 readback, account-audit or complete-exit prerequisite. One wallet serves every flow.
 Arket configures explicit Bitcoin synchronization so SDK startup neither imports
-old Bitcoin rows nor waits for the explorer. Ark submissions keep checkpoint
+old Bitcoin rows nor waits for the explorer. Ordinary Ark sends keep checkpoint
 signatures for the separate finalize request so the provider cannot finalize at
 the first disclosure.
 
@@ -354,10 +354,15 @@ the first disclosure.
   independent exact-recipient output observation are distinct: confirmation shares one
   read outside the financial queue, woken by owned SDK events or reconnect, with one
   coalesced follow-up for hints during a read. Failure retains the operation ID and never
-  initiates a replacement.
+  initiates a replacement. A standalone Lightning address or LNURL can advertise
+  a direct Ark destination. Arket validates the selected option, network, operator,
+  amount and expiry and binds review to the resolved address. Confirmation never
+  repeats the callback. Explicit Lightning requests still use the invoice flow.
 - **Lightning.** The worker uses Swap's Solver Discovery for outgoing quotes and
   the Arkade Money receiver for new invoices. The wallet checks the unified HTLC
-  before funding. For an outstanding funded send, [the backup worker](web/src/wallet/lightning.ts)
+  before funding. The [weekly watch](scripts/solver-watch.mjs) compares the signed
+  Lightning terms and registry on both networks against reviewed values. It
+  cannot change wallet routing. For an outstanding funded send, [the backup worker](web/src/wallet/lightning.ts)
   saves the swap terms and prepares a separate Bitcoin refund for output 0.
   It reuses verified input ancestry and signed funding checkpoints when available.
   Otherwise collection depends on the indexer and Bitcoin reader. A swap record
@@ -1184,7 +1189,39 @@ while the maker may be offline. Preparation leaves the listing visible and
 open to other takers. Take admission saves the signed Match
 command and recovery reference in PostgreSQL before the wallet funds. Funding finalization
 wakes a coordinator worker. The worker also retries on a timer and resumes after restart,
-so the taker can disconnect once funding completes. The coordinator observes the exact
+so the taker can disconnect once funding completes.
+
+The SDK sends signed checkpoints with an approved publish or take after
+the wallet journals the exact inputs. A maker includes both
+[signed commands](api/signing.md) so the coordinator can observe the deposit
+and publish even after a disconnect. The coordinator receives the authorized
+transaction when it checks the reservation. A dishonest coordinator could
+report a refusal and still submit that exact deposit without listing the
+offer. It cannot change the approved outputs. For
+automatic pairing the coordinator can do the same with a verified offline
+permit. [arkd](https://github.com/arkade-os/arkd/blob/v0.9.29/internal/core/application/service.go#L1468-L1514)
+can finalize these transactions during submission. This gives the operator
+the checkpoint signatures before it returns the signed successor. If it
+withholds that transaction and confirms the checkpoints on Bitcoin, its
+delayed reclaim can cover the full selected inputs, including change.
+The two-step path remains in place for payouts, returns and manual pairing.
+
+The wallet matches every signature to the saved checkpoint, key and leaf.
+An operator-only receipt follows normal finalization. A complete receipt
+creates an observation-only journal entry before the output read. If the
+wallet closed before the reply, it can recover the operator signatures from
+the index and verify every output against the saved transaction. This
+recovery never submits the transaction or unlocks inputs on a missing reply.
+
+For delayed publication, take, pairing and payout observations the coordinator
+temporarily shares a [bounded Ark subscription](server/internal/httpapi/observation_stream.go)
+across pending operations. Only a matching transaction ID and admitted escrow
+script can wake a check. The wallet can also start exact output verification
+from its existing stream during a funding or payout finalization. It rechecks
+after the reply if the early read failed or returned incomplete results. Neither
+side treats a notification as proof of completion.
+
+The coordinator observes the exact
 contribution and commits one winner under the offer lock (`arket.take-observation.v1`),
 while losing takes recover their full contribution independently (`takeReturnTemplate`).
 For takes signed with `returnIfOutbid`, the existing pending observation job
@@ -1295,7 +1332,7 @@ authorizes dispatch on its own.
 
 Before submission the coordinator checks for the exact output, a pending
 transaction and fresh evidence that each original input is spendable.
-Before finalization it verifies the returned transaction and checkpoints
+It verifies the returned transaction and checkpoints
 and retains just the operator signatures in approved input order. A private
 maker detail read carries those signatures so the maker can verify the
 local transaction and checkpoints even if the indexer omits signatures.

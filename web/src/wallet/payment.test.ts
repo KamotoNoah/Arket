@@ -16,23 +16,89 @@ import {arkOnly, arkSnapshot,fundingOwnership,onchainAddress,PinnedArkProvider,r
 import {newPhrase,signTrade} from "./keys";
 import {coordinatorRecovery} from "./coordinator-recovery";
 import {recoveryBundle} from "./recovery";
+import {recoveryRecord,saveRecovery} from "./recovery-store";
 import {makerDeposit,savedMakerDeposit} from "./maker-deposit";
 import {writeCommand} from "../trade/storage";
-import {escrowSigner,installOwnedContract,newTradeMember,signPairedPenalty,signSellerPairing,signTakeReturn} from "./trade";
+import {escrowSigner,installOwnedContract,newTradeMember,signJointRefund,signPairedPenalty,signSellerPairing,signTakeReturn} from "./trade";
 import {approveOfflinePairing} from "./offline-pairing-approval";
 import {installSaleCoin,isOwnedContract,saleInputs} from "./sale-coin";
 import {saleApprovalUntil} from "./sale-reserve";
 import {walletContractSigner} from "./contract-signing";
 import {escrowContract} from "./contracts";
-import {contributionLocks,FinancialJournal,finalRecord,localFinancialReservations,validateFunding,type SharedSale} from "./financial";
+import {contributionLocks,FinancialJournal,finalRecord,journaledOffchainProvider,localFinancialReservations,validateFunding,
+  finalizationObserved,recordedSigners,type FinancialObserver,type SharedSale,type SubmitRecord} from "./financial";
+import {signJointFunding} from "./joint-funding";
 import {prepareSavedOwnedExit,verifyExitGraph} from "./exit";
 import {startExitVerifier} from "../../test/owned-exit-fixture";
 import {tradeCommandSlot,tradeCommandPayload,tradeCommandBytes,details,fundingTarget,pairedPenaltyTemplate,settlementPlan,validatePayoutBundle,verifyMixedPayment} from "../trade/model";
 import {canCloseMakerTimeout} from "../trade/lifecycle";
 import {automaticPairingLimit} from "../trade/terms";
 import {paymentAddress} from "./destination";
-import {requireFreshInputs} from "./payment";
-import {psbtString,financialPSBT,parseSubmit} from "./psbt";
+import {prefetchReleaseInputs,requireFreshInputs} from "./payment";
+import {psbtString,financialPSBT,parseSubmit,verifySubmissionResponse,withholdCheckpoints} from "./psbt";
+
+test("a fresh release shares its in-flight input observation once and checks eligibility at use",async t=>{
+  const f=await tradeCryptoFixture();t.after(f.close);
+  const request=withholdCheckpoints(f.early),{tx,inputs}=parseSubmit(request);
+  const plan=settlementPlan(f.trade,{state:"releasing",released:f.early});
+  const payment={snapshot:plan.snapshot(),member:f.sellerMember,destination:f.sellerMember.address,
+    pendingProof:f.early.pendingProof,checkpointTxs:f.early.checkpointTxs};
+  const original=inputs.map(i=>({txid:i.txid,vout:i.vout,script:i.script,value:Number(i.value),createdAt:new Date(),
+    status:{confirmed:true},isPreconfirmed:false,isSpent:false,isSwept:false,isUnrolled:false})) as VirtualCoin[];
+  let reads=0,coins=original,paginated=false,fail=false,now=Date.now();
+  t.mock.method(Date,"now",()=>now);
+  let go!:()=>void;
+  const wait=new Promise<void>(resolve=>{go=resolve;});
+  const wallet={indexerProvider:{async getVtxos(query:{outpoints:unknown[]}){
+    reads++;
+    assert.deepEqual(query.outpoints,plan.locks.map(({txid,vout})=>({txid,vout})));
+    await wait;
+    if(fail)throw new Error("Indexer outage");
+    return {vtxos:coins,...(paginated?{page:{current:0,total:1}}:{})};
+  }}} as unknown as Wallet;
+  const start=()=>prefetchReleaseInputs(wallet,plan,tx.id);
+  const hint=start();
+  assert.equal(reads,1);
+  now+=8000;
+  const checked=requireFreshInputs(wallet,request,undefined,hint,payment);
+  assert.equal(reads,1,"a slow provider still has only one request");
+  go();await checked;
+  await requireFreshInputs(wallet,request,undefined,hint,payment);
+  assert.equal(reads,2,"resumption cannot reuse this read");
+  const stale=start();
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  now+=2000;
+  coins=[{...original[0],isSpent:true},original[1]];
+  await assert.rejects(requireFreshInputs(wallet,request,undefined,stale,payment),/not currently eligible/);
+  assert.equal(reads,4,"a stale successful read cannot hide a later spend");
+  for(const patch of [{isSwept:true},{value:1},{script:"5120"+"00".repeat(32)},{assets:[{assetId:"ab".repeat(32),amount:1n}]}]){
+    coins=[original[0],{...original[1],...patch}];
+    await assert.rejects(requireFreshInputs(wallet,request,undefined,start(),payment),/not currently eligible/);
+  }
+  coins=[original[0],original[0]];
+  await assert.rejects(requireFreshInputs(wallet,request,undefined,start(),payment),/incomplete or duplicated/);
+  coins=original;paginated=true;
+  await assert.rejects(requireFreshInputs(wallet,request,undefined,start(),payment),/incomplete or duplicated/);
+  paginated=false;fail=true;
+  await assert.rejects(requireFreshInputs(wallet,request,undefined,start(),payment),/Indexer outage/);
+  assert.equal(reads,11,"an error is never retried into success");
+  const failed=start();
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  now+=2000;
+  fail=false;
+  await requireFreshInputs(wallet,request,undefined,failed,payment);
+  assert.equal(reads,13,"a failure before suspension does not block a fresh observation");
+  const old=reads;
+  await requireFreshInputs(wallet,request,undefined,prefetchReleaseInputs(wallet,plan,"00".repeat(32)),payment);
+  await requireFreshInputs(wallet,request,undefined,start(),{...payment,member:{...f.sellerMember,generation:"other"}});
+  await requireFreshInputs(wallet,request,undefined,start(),{...payment,snapshot:{...payment.snapshot,revision:"other"}});
+  await requireFreshInputs({...wallet} as Wallet,request,undefined,start(),payment);
+  assert.equal(reads,old+8,"operation, generation, revision and wallet changes force independent reads");
+  assert.equal(prefetchReleaseInputs(wallet,settlementPlan(f.trade),tx.id),undefined);
+  assert.equal(prefetchReleaseInputs(wallet,settlementPlan(plan,{outcome:"refund"}),tx.id),undefined);
+  assert.equal(prefetchReleaseInputs(wallet,settlementPlan(plan,{parsed:{...plan.details,renewedRelease:true}}),tx.id),undefined);
+  assert.equal(reads,old+8,"no speculative reads for review, refunds or renewed releases");
+});
 
 test("saved input observation checks exact eligibility without selecting its own reserved coins",async()=>{
   const sdk=await offchainFixture(),inputs=parseSubmit(sdk.request).inputs;
@@ -222,6 +288,155 @@ test("offline buyer pairing authorizes just the deposit and gives the seller an 
   assert.equal(canCloseMakerTimeout(matched,sellerMember.actor,d.fundingDeadline!*1000),true);
   const other={...candidate,details:JSON.stringify({...terms,locks:[{...locks[0],txid:"cd".repeat(32)}]})};
   await assert.rejects(signPairedPenalty(sender,seller,sellerMember,other,take),/another deposit/);
+});
+
+test("one joint take signs only seller HD coins and recovers both locks after a lost submit reply",async t=>{
+  const f=await fixture();t.after(f.close);
+  const market=await tradeCryptoFixture("buyer",undefined,undefined,undefined,false,f.operator);t.after(market.close);
+  const {sender,receiver,coins,operator}=f,{trade,data:d,buyer,seller,arbiter}=market;
+  const maker=await newTradeMember(receiver,buyer,trade.id,d.generation,d.arbiter);
+  const taker=await newTradeMember(sender,seller,trade.id,d.generation,d.arbiter);
+  d.maker={...d.maker,address:maker.address,payoutKey:maker.params.pubKey};
+  d.taker={...d.taker!,address:taker.address,payoutKey:taker.params.pubKey};
+  d.directFunding.autoPairBuyer=true;
+  d.acceptedRate={...d.rate,as_of:new Date().toISOString()};
+  await signDirectFixture(market);
+  const offlinePairing={limitSats:"0",joint:true};
+  const snapshot={...trade,state:"draft" as const,taker:undefined,details:JSON.stringify({...d,offlinePairing,locks:[],
+    taker:undefined,takerConsent:undefined,matchedAt:undefined,fundingDeadline:undefined,matchProof:undefined,
+    acceptedRate:undefined,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined})};
+  const input=DefaultContractHandler.createScript(maker.params);
+  const deposit=buildOffchainTx([{txid:"ad".repeat(32),vout:0,value:5000,tapTree:input.encode(),tapLeafScript:input.forfeit()}],
+    [{script:escrowContract(fundingTarget(snapshot,maker.actor).binding).pkScript,amount:5000n}],receiver.serverUnrollScript);
+  const signed=await (await receiver.signerForDescriptor(maker.descriptor)).sign(deposit.arkTx);
+  const request={signedArkTx:psbtString(signed),checkpointTxs:deposit.checkpoints.map(psbtString)};
+  const funding={member:maker,snapshot,standing:fixtureStanding(trade.id,maker.actor),destination:await onchainAddress(receiver.identity),
+    offlinePairing,...await fundingOwnership(receiver,parseSubmit(request))};
+  validateFunding(request,funding);
+  assert.throws(()=>validateFunding(request,{...funding,offlinePairing:{limitSats:"0"}}),/approved buyer/);
+  const approval={stage:"submit",protocol:"arket.market.v1",request,funding} as const;
+  const locks=contributionLocks(signed.id,approval);
+  const grant=await approveOfflinePairing(receiver,buyer,approval,locks);
+  const buyerPermit=JSON.parse(grant.consent.command.payload).permit;
+  const terms={...d,locks,offlinePairing,buyerPermit,takerConsent:undefined,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined};
+  const candidate={...trade,state:"listed" as const,details:JSON.stringify(terms)};
+  // Two different HD keys with a third address for change.
+  coins[0].expiresAt=new Date(Date.now()+30*86400_000);
+  const [other]=await sender.getNewAddresses({forceNew:true});
+  coins.push({...coins[0],txid:"bc".repeat(32),value:70000,script:hex(ArkAddress.decode(other.address).pkScript)});
+  const observed=[{...coins[0],...locks[0]}];
+  const journal=new FinancialJournal(seller.accountID,seller.recovery);
+  const prior=walletNetwork.signer;
+  walletNetwork.signer="02"+d.operator;
+  t.after(()=>{walletNetwork.signer=prior;});
+  let dispatches=0,record:SubmitRecord|undefined,held=false;
+  const transport=new PinnedArkProvider(walletNetwork,()=>journal,seller.accountID,{
+    escrowOwner:async()=>d.taker!.key,
+    tradeWriter:()=>({dispatchFence:()=>"scope",execute:async()=>{dispatches++;throw new Error("lost reply");}}),
+  } as never);
+  transport.wallet=sender;
+  await assert.rejects(transport.fundTrade(taker,candidate,async()=>fixtureStanding(candidate.id,taker.actor),{
+    authorize:async()=>observed,funding:async(_,saved)=>{record=saved;held=coins.every(c=>sender.isVtxoReserved(c));},
+  }),/couldn’t confirm/);
+  assert.ok(held);assert.ok(!coins.some(c=>sender.isVtxoReserved(c)));
+  assert.equal(dispatches,1);assert.equal(f.calls.submit,0);
+  assert.ok(record?.funding?.joint);
+  const {request:take,funding:approved}=record;
+  const {tx,inputs}=parseSubmit(take,true),id=tx.id;
+  const joint=approved.joint!;
+  assert.deepEqual(joint,{change:7000,checkpoints:inputs.slice(1).map(c=>c.checkpoint.id)});
+  assert.equal(inputs[0].txid,signed.id);
+  assert.equal(approved.contracts[locks[0].script],undefined);
+  assert.equal(Object.keys(approved.contracts).length,3);
+  assert.equal(tx.getInput(0).tapScriptSig,undefined);
+  assert.equal(inputs[0].input.tapScriptSig,undefined);
+  const sellerLocks=contributionLocks(id,record);
+  assert.deepEqual(sellerLocks,[{role:"taker_bond",txid:id,vout:1,value:105000,script:hex(tx.getOutput(0).script!)}]);
+  const payout=await signJointRefund(sender,seller,taker,candidate,sellerLocks);
+  const refund=parseSubmit(payout,true);
+  assert.deepEqual(refund.inputs.map(c=>[c.txid,c.vout]),[[id,0],[id,1]]);
+  for(const [i,m] of [maker,taker].entries()){
+    verifyTapscriptSignatures(refund.tx,i,[d.taker!.key]);
+    assert.equal(hex(refund.tx.getOutput(i).script!),hex(ArkAddress.decode(m.address).pkScript));
+    assert.equal(refund.tx.getOutput(i).amount,refund.inputs[i].value);
+  }
+  const {bond,penalty}=await signPairedPenalty(sender,seller,taker,candidate,sellerLocks);
+  assert.equal(bond.txid,id);assert.equal(parseSubmit(penalty).inputs[0].vout,0);
+  assert.equal(parseSubmit(await signTakeReturn(sender,seller,taker,candidate,sellerLocks)).inputs[0].vout,1);
+  for(const altered of [{...joint,change:0},{...joint,checkpoints:[...joint.checkpoints].reverse()},undefined])
+    assert.throws(()=>validateFunding(take,{...approved,joint:altered}));
+  assert.throws(()=>validateFunding({...take,checkpointTxs:[...take.checkpointTxs].reverse()},approved));
+  assert.throws(()=>validateFunding(withholdCheckpoints(take),approved));
+  // No change is valid. Subdust change and alternate signing paths must
+  // leave the inputs untouched for the SDK's ordinary contribution instead.
+  const [coin]=await sender.getSpendableVtxos({requireSynced:true});
+  const target=fundingTarget(candidate,taker.actor);
+  const build=(value:number,script=coin.script)=>signJointFunding(sender,approved,target,terms,[{...coin,value,script}],approved.contracts);
+  const exact=await build(target.value);
+  assert.equal(exact?.joint.change,0);
+  assert.equal(await build(target.value+1),undefined);
+  assert.equal(await build(target.value,locks[0].script),undefined);
+  const {signFixtureTransfer}=await import("../../test/boarding-fixture");
+  const cps=inputs.map(i=>i.checkpoint);
+  cps[0]=await arbiter.sign(cps[0],[0]);
+  const result=await signFixtureTransfer(operator,d.arbiter,await arbiter.sign(tx,[0]),cps);
+  const response={arkTxid:id,finalArkTx:psbtString(result.tx),signedCheckpointTxs:result.signed.map(psbtString).reverse()};
+  const signers=recordedSigners(record,d.operator);
+  verifySubmissionResponse(parseSubmit(take),response,signers);
+  assert.throws(()=>verifySubmissionResponse(parseSubmit(take),response,d.operator));
+  assert.throws(()=>verifySubmissionResponse(parseSubmit(take),{...response,finalArkTx:take.signedArkTx},signers));
+  const virtual=[...response.signedCheckpointTxs,response.finalArkTx];
+  const reader={getVirtualTxs:async()=>({txs:virtual})};
+  const reopened=new FinancialJournal(seller.accountID,seller.recovery,await localFinancialReservations(seller.accountID,seller.recovery),
+    undefined,undefined,()=>({reader,active:d.operator}));
+  const results=[0,1,2].map(vout=>({...coins[0],txid:id,vout,value:Number(tx.getOutput(vout).amount),script:hex(tx.getOutput(vout).script!)}));
+  const verify:FinancialObserver=(req,reply,saved,retain)=>finalizationObserved({getVtxos:async()=>({vtxos:results})},
+    req,reply,recordedSigners(saved,d.operator),retain);
+  const check=()=>reopened.observe(id,verify);
+  const change=results.pop()!;
+  assert.equal(await check(),false);
+  assert.equal(await reopened.saved(id,"finalize"),undefined);
+  results.push(change);
+  assert.equal(await check(),true);
+  assert.equal(reopened.operations.get(id)?.status,"observed");
+  assert.equal(dispatches,1);
+  // Replay the same fixture with a delivered one-shot response instead.
+  const delivered=new FinancialJournal(crypto.randomUUID(),seller.recovery);
+  await delivered.prepareFunding(take,approved);
+  const provider=journaledOffchainProvider({submitTx:async()=>response,finalizeTx:async()=>assert.fail("second effect")},
+    delivered,async()=>{},async()=>assert.fail("unsolicited lookup"),verify);
+  await provider.submitTx(take.signedArkTx,take.checkpointTxs);
+  assert.equal(delivered.operations.get(id)?.status,"observed");
+  const attempted=(await journal.phase(id,"submit")).record!;
+  const original={stage:record.stage,protocol:record.protocol,request:take,funding:approved};
+  for(const scenario of ["attempted","restored","response raced","finalization raced"]){
+    await t.test("authenticated joint refusal · "+scenario,async()=>{
+      const account=crypto.randomUUID(),key=seller.recovery;
+      const saved=await saveRecovery(account,scenario==="restored"?{...attempted,dispatch:undefined}:attempted);
+      const fresh=new FinancialJournal(account,key,await localFinancialReservations(account,key));
+      const refuse=()=>fresh.refuseJoint(id,original,saved,()=>{});
+      await assert.rejects(fresh.refuseJoint(id,approval,saved,()=>{}),/exact unresolved/);
+      await assert.rejects(fresh.refuseJoint(id,{...original,funding:{...approved,joint:{...joint,change:1}}},saved,()=>{}),/differs/);
+      if(scenario==="response raced"){
+        await fresh.saveResponse(id,response);
+        await assert.rejects(refuse(),/dispatch changed/);
+      }else if(scenario==="finalization raced"){
+        const other=new FinancialJournal(account,key);
+        await other.prepare(id,finalRecord({arkTxid:id,finalCheckpointTxs:response.signedCheckpointTxs},response));
+        await assert.rejects(refuse(),/conflicts with finalization/);
+      }else{
+        await refuse();
+        assert.equal((await recoveryRecord(account,saved.entity))!.dispatch?.state,"refused");
+        assert.equal((await localFinancialReservations(account,key))[0].status,"refused");
+        await assert.rejects(fresh.saveResponse(id,response),/dispatch evidence/);
+        const other=new FinancialJournal(account,key);
+        await assert.rejects(other.prepare(id,finalRecord({arkTxid:id,finalCheckpointTxs:response.signedCheckpointTxs},response)),/conflicts with finalization/);
+        return;
+      }
+      assert.equal(fresh.operations.get(id)?.status,"uncertain");
+      assert.equal(await fresh.saved(id,"admission-refused"),undefined);
+    });
+  }
 });
 
 test("an approved offline sale survives restore, can exit and spends with its HD owner while listed",async t=>{

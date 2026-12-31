@@ -427,9 +427,8 @@ test("pausing conversion during durable marker persistence permits a normal revi
 
 for(const width of [1440,390])test(`conversion approval accepts reordered equal deposits through normal UI: ${width}`,async({browser})=>{
  test.setTimeout(60000);
- const {observeWallet,walletState}=await import("../../scripts/live-lightning");
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width,height:width===390?844:900}});
- await observeWallet(context);await context.route("https://**",route=>route.abort());
+ await context.route("https://**",route=>route.abort());
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");f.info.fees.intentFee.onchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
@@ -437,9 +436,9 @@ for(const width of [1440,390])test(`conversion approval accepts reordered equal 
   await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible(depositDiscovery);await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});await expect(panel).toHaveAttribute("data-conversion-phase","review");f.reverseDeposits(address);
   await panel.getByRole("button",{name:"Approve 200-sat fee & convert",exact:true}).click();
-  await expect.poll(async()=>["completed","paused"].includes((await walletState(page)).conversion?.phase??"")).toBe(true);
+  await expect(panel).toHaveAttribute("data-conversion-phase","completed",{timeout:30000});
   await uiCapture(page,"conversion-edge-cases","reordered-after-approval",true);
-  await expect(panel).toHaveAttribute("data-conversion-phase","completed");await expect(panel).toContainText("46,800");expect(f.calls.register).toBe(1);expect(f.calls.finalize).toBe(1);
+  await expect(panel).toContainText("46,800");expect(f.calls.register).toBe(1);expect(f.calls.finalize).toBe(1);
  }finally{await context.close();await f.close();}
 });
 

@@ -180,6 +180,12 @@ func (s *Store) advanceExpiredOffer(ctx context.Context, t wire.Trade, arbiter s
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `SELECT id FROM arket_v1.trades WHERE id=$1 FOR UPDATE`, t.Id); err != nil {
+		return false, err
+	}
+	if owner, e := jointOwner(ctx, tx, t.Id); e != nil || owner != "" {
+		return false, e
+	}
 	previous := t.State
 	err = tx.QueryRow(ctx, `UPDATE arket_v1.trades SET state=$4,details=$3,revision=revision+1
 		WHERE id=$1 AND revision=$2 AND `+pendingExpiredOffer+`

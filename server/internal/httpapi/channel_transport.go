@@ -238,8 +238,9 @@ type ServiceChannel struct {
 	routes          []*serviceRoute
 	publicationWake chan struct{}
 	observationWake chan struct{}
+	watches         chan scriptWatch
 	approvedSpends  chan string
-	pairingChecks   chan pairingCheck
+	pairingChecks   chan *pairingCheck
 }
 
 type serviceRoute struct {
@@ -289,7 +290,7 @@ func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []
 }
 func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, relays []string) *ServiceChannel {
 	channel := &ServiceChannel{secret: secret, api: a, observationWake: make(chan struct{}, 1), approvedSpends: make(chan string, 32)}
-	channel.pairingChecks = make(chan pairingCheck, cap(channel.approvedSpends))
+	channel.pairingChecks = make(chan *pairingCheck, cap(channel.approvedSpends))
 	channel.Connection = wire.ServiceConnection{Coordinator: market.Coordinator, Network: market.Network, Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
 	// Read relay metadata in parallel once at startup. Unavailable metadata
 	// leaves expiry disabled on that route; service traffic can still proceed.
@@ -310,9 +311,11 @@ func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, r
 	}
 	channel.Connection.ExpirationRelays = &supported
 	a.Service = channel
-	go channel.run(ctx)
-	go channel.notify(ctx)
 	if a.Store != nil && a.TradeAuthority != nil && a.Ark != nil {
+		if a.Offchain != nil && a.Ark.Notifications != nil {
+			channel.watches = make(chan scriptWatch, 128)
+			go a.runObservationStream(ctx, channel.watches)
+		}
 		go a.runPendingObservations(ctx, channel.observationWake)
 		if a.Offchain != nil {
 			// Keep a slow provider off the command and match observation paths.
@@ -322,6 +325,8 @@ func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, r
 			}
 		}
 	}
+	go channel.run(ctx)
+	go channel.notify(ctx)
 	return channel
 }
 

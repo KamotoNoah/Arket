@@ -35,12 +35,16 @@ const encode=(tx:Transaction)=>Buffer.from(tx.toPSBT()).toString("base64");
 
 // Check the input-specific operator tweaks here. The independent contracts/test
 // suite executes the programs and verifies both owner approvals in Arkade.
-async function signFixtureTransfer(operator:SingleKey,arbiter:string,tx:Transaction,checkpoints:Transaction[]){
-  const entries=tx.outputsLength>=3&&Extension.isExtension(tx.getOutput(tx.outputsLength-2).script!)&&
-    Extension.fromTx(tx).getEmulatorPacket()?.entries;
+function emulatorEntries(tx:Transaction){
+  if(tx.outputsLength>=3&&Extension.isExtension(tx.getOutput(tx.outputsLength-2).script!))
+    return Extension.fromTx(tx).getEmulatorPacket()?.entries;
+}
+export async function signFixtureTransfer(operator:SingleKey,arbiter:string,tx:Transaction,checkpoints:Transaction[],entries=emulatorEntries(tx)){
   if(!entries)return {tx:await operator.sign(tx),signed:await Promise.all(checkpoints.map(cp=>operator.sign(cp)))};
-  if(![1,2].includes(entries.length)||tx.inputsLength!==entries.length||checkpoints.length!==entries.length||
-    tx.outputsLength!==entries.length+2)throw new Error("Unexpected pairing input count");
+  const joint=entries.length===1&&tx.inputsLength>1;
+  if(checkpoints.length!==tx.inputsLength||(joint?![4,5].includes(tx.outputsLength):
+    ![1,2].includes(entries.length)||tx.inputsLength!==entries.length||tx.outputsLength!==entries.length+2))
+    throw new Error("Unexpected pairing input count");
   if(entries.length===2){
     // Both permissions describe the same fill, even for a sale approved
     // under a different wallet key. Only the permit itself may differ.
@@ -62,10 +66,23 @@ async function signFixtureTransfer(operator:SingleKey,arbiter:string,tx:Transact
       [input,spend].some(item=>hex(item.tapLeafScript![0][1].slice(0,-1))!==hex(leaf)))
       throw new Error("Unexpected sale checkpoint or covenant");
     verifyTapscriptSignatures(tx,i,[arbiter]);
+    if(joint||input.tapScriptSig?.length)verifyTapscriptSignatures(cp,0,[arbiter]);
     const signer=SingleKey.fromPrivateKey(Fn.toBytes(Fn.add(even,Fn.fromBytes(arkade.arkadeScriptHash(entry.script)))));
     if(hex(await signer.xOnlyPublicKey())!==hex(tweaked))throw new Error("Unexpected sale signer");
     tx=await signer.sign(tx,[i]);
     signed.push(await signer.sign(cp,[0]));
+  }
+  // Only the buyer deposit has an emulator entry. The seller's HD inputs
+  // must already be signed on both transactions for a one-shot submission.
+  for(let i=entries.length;i<tx.inputsLength;i++){
+    const cp=checkpoints[i],leaf=cp.getInput(0).tapLeafScript![0][1];
+    const keys=MultisigTapscript.decode(leaf.slice(0,-1)).params.pubkeys;
+    if(cp.id!==hex(tx.getInput(i).txid!)||keys.length!==2||hex(keys[1])!==hex(await operator.xOnlyPublicKey())||
+      hex(tx.getInput(i).tapLeafScript![0][1])!==hex(leaf))throw new Error("Unexpected joint seller input");
+    verifyTapscriptSignatures(tx,i,[hex(keys[0])]);
+    verifyTapscriptSignatures(cp,0,[hex(keys[0])]);
+    tx=await operator.sign(tx,[i]);
+    signed.push(await operator.sign(cp,[0]));
   }
   return {tx,signed};
 }
@@ -77,6 +94,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   /** Fixture-only business-clock shift in seconds (isolated tests only). */
   clockOffset?:number;extraServiceRelays?:string[];bitcoinDisputes?:boolean;telegram?:boolean;webPush?:boolean;
   verifyArkScripts?:boolean;
+  oneShot?:boolean;
   afterArkFinalize?:(txid:string)=>void;
   signedSwapCheckpoint?:(script:string)=>boolean;
   beforeArkFinalize?:()=>Promise<void>;
@@ -133,7 +151,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   const requiresForfeit=(coin:typeof coins[number])=>!coin.isSwept&&!coin.isUnrolled;
   const stream=new Set<ServerResponse>(),hints=new Set<ServerResponse>();
   const bitcoinRequests:string[]=[];
-  const calls={register:0,confirm:0,nonces:0,signatures:0,finalize:0,abort:0,bitcoin:0,boardingProbes:0,maturity:0,vtxos:0,coordinatorVtxos:0,submitArk:0,finalizeArk:0,pendingArk:0,bitcoinBroadcast:0,unexpected:[] as string[],errors:[] as string[]};
+  const calls={register:0,confirm:0,nonces:0,signatures:0,finalize:0,abort:0,bitcoin:0,boardingProbes:0,maturity:0,vtxos:0,coordinatorVtxos:0,submitArk:0,inlineArk:0,finalizeArk:0,pendingArk:0,bitcoinBroadcast:0,unexpected:[] as string[],errors:[] as string[]};
   let medianTime=Math.floor(Date.now()/1000),maturityUnavailable=false,bitcoinUnavailable=false,lostBitcoin=false;
   let lostBitcoinTx:string|undefined;
   const bitcoinSpends=new Map<string,string>();
@@ -326,32 +344,43 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
           interruptArk=undefined;
           return response.destroy();
         }
+        let inline=false;
         if(url.pathname==="/v1/tx/submit"){
           calls.submitArk++;
           if(arkSubmitGate&&(!arkSubmitAmount||Array.from({length:decode(data.signedArkTx).outputsLength},(_,i)=>decode(data.signedArkTx).getOutput(i).amount).includes(BigInt(arkSubmitAmount)))){arkSubmitEntered?.();await arkSubmitGate;}
+          const submitted=decode(data.signedArkTx),entries=emulatorEntries(submitted);
+          const joint=entries?.length===1&&submitted.inputsLength>1;
           const checkpoints:Transaction[]=data.checkpointTxs.map((value:string)=>{
             const checkpoint=decode(value);
             const input=checkpoint.getInput(0);
             if(input.tapScriptSig?.length){
-              if(!input.witnessUtxo||!options.signedSwapCheckpoint?.(hex(input.witnessUtxo.script)))
-                throw new Error("fixture refuses checkpoint spend signatures before finalization");
-              checkpoint.updateInput(0,{tapScriptSig:undefined},true);
+              const swap=input.witnessUtxo&&options.signedSwapCheckpoint?.(hex(input.witnessUtxo.script));
+              if(!swap){
+                const leaves=input.tapLeafScript;
+                const keys=leaves?.length===1?MultisigTapscript.decode(leaves[0][1].slice(0,-1)).params.pubkeys:[];
+                if(keys.length!==2||input.tapScriptSig.length!==1)throw new Error("Payout signatures must wait for finalization");
+                verifyTapscriptSignatures(checkpoint,0,[hex(keys[0])]);
+              }
+              if(swap||!options.oneShot&&!joint)checkpoint.updateInput(0,{tapScriptSig:undefined},true);
             }
             return checkpoint;
           });
-          const {tx,signed}=await signFixtureTransfer(operator,serviceRecipient,decode(data.signedArkTx),checkpoints);
+          const {tx,signed}=await signFixtureTransfer(operator,serviceRecipient,submitted,checkpoints,entries);
           // The public provider may return checkpoints in any order. Exercise
           // transaction-identity matching through the real coordinator route.
           const result={arkTxid:tx.id,finalArkTx:encode(tx),signedCheckpointTxs:signed.map(encode).reverse()};
           pending.set(tx.id,result);virtual.set(tx.id,result.finalArkTx);arkTransactions.add(tx.id);
-          if(dropArkSubmit){
-            dropArkSubmit=false;
-            throw new Error("fixture lost Ark submit reply");
+          inline=checkpoints.every(cp=>cp.getInput(0).tapScriptSig?.length);
+          if(!inline){
+            if(dropArkSubmit){dropArkSubmit=false;throw new Error("fixture lost Ark submit reply");}
+            return json(result);
           }
-          return json(result);
+          data.arkTxid=tx.id;
+          data.finalCheckpointTxs=result.signedCheckpointTxs;
         }
         if(options.beforeArkFinalize)await options.beforeArkFinalize();
-        calls.finalizeArk++;const result=pending.get(data.arkTxid);
+        if(inline)calls.inlineArk++;else calls.finalizeArk++;
+        const result=pending.get(data.arkTxid);
         if(!result)throw new Error("missing pending Ark claim");
         const tx=decode(result.finalArkTx),now=Math.floor(Date.now()/1000);
         if(options.verifyArkScripts){
@@ -382,6 +411,10 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
         }
         options.afterArkFinalize?.(tx.id);
         pending.delete(tx.id);hint();
+        if(inline){
+          if(dropArkSubmit){dropArkSubmit=false;throw new Error("fixture lost Ark submit reply");}
+          return json(result);
+        }
         if(dropArkFinalize){dropArkFinalize=false;throw new Error("fixture lost Ark finalize reply");}
         return json({});
       }

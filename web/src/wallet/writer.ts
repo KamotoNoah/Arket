@@ -21,7 +21,7 @@ const leaseMarginMs=90_000;
 type SignedTradeCommand=components["schemas"]["SignedTradeCommand"];
 type WriterReceipts=components["schemas"]["WriterReceipts"];
 export type ReservationAuthorization={
-  commands:{preparation:SignedTradeCommand};
+  commands:{preparation:SignedTradeCommand;completion?:SignedTradeCommand};
   receive:(receipts:WriterReceipts)=>Promise<PendingTx>;
   refused:(error:ServiceError,attempt:{id:string;digest:string})=>Promise<never>;
 };
@@ -30,7 +30,7 @@ export type FinalizationAuthorization={
   receive:(receipts:WriterReceipts)=>Promise<void>;
 };
 type WriterRequest =
-  | {operation:"writer"; body:components["schemas"]["SignedWriterCommand"]}
+  | {operation:"writer"; body:components["schemas"]["SignedWriterCommand"]; probe?:AbortSignal}
   | {operation:"execute"; body:components["schemas"]["WriterExecution"]; event:string; refused?:ReservationAuthorization["refused"]};
 export const writerBytes = (c: WriterCommand) =>
   new TextEncoder().encode(
@@ -68,6 +68,7 @@ export class WriterSession {
   private cleared=new Set<string>();
   private clearing:Promise<void>|undefined;
   private reconciled?:{operation:string;order:number;state:WriterState};
+  private releaseStatus?:{operation:string;journal:FinancialJournal;order:number;fence:string;at:number};
   private requested=false;
   private requestOrder=0;
   private acceptedOrder=0;
@@ -114,7 +115,8 @@ export class WriterSession {
   }
   private async post(request:WriterRequest,beforeSend?:()=>void) {
     const guard=()=>{if(this.closed)throw new Error("Writer coordination: wallet session changed.");};
-    const authorize=()=>{guard();beforeSend?.();};
+    const probe=request.operation==="writer"?request.probe:undefined;
+    const authorize=()=>{guard();probe?.throwIfAborted();beforeSend?.();};
     guard();
     // Transport interruptions retry the exact signed command. A semantic
     // conflict needs a new explicit action, never an automatic device takeover.
@@ -130,12 +132,14 @@ export class WriterSession {
         const {operation_id,phase}=request.body.authorization.command;
         await retainServiceAttempt(this.keys.accountID,`financial:${operation_id}:${phase}`,request.event,snapshot());
       }
-      for(let attempt=0;attempt<2;attempt++){
+      for(let attempt=0;attempt<(probe?1:2);attempt++){
         // A retry may be the first disclosure. Check authority on each transmission.
         authorize();
         const started=performance.now();
         try{
-          const reply=await measured(this.keys.accountID,"service","writer reply "+operation,()=>send(AbortSignal.timeout(20_000),authorize));
+          const timeout=AbortSignal.timeout(20_000);
+          const reply=await measured(this.keys.accountID,"service","writer reply "+operation,
+            ()=>send(probe?AbortSignal.any([probe,timeout]):timeout,authorize));
           serviceTiming(reply,performance.now()-started);
           return reply;
         }catch{ /* Retry this exact attempt once on transport failure. */ }
@@ -230,9 +234,33 @@ export class WriterSession {
     this.accept(writer,order);
     return this.matches(writer)&&!!this.dispatchFence(operation);
   }
+  // Overlap only a cold device lookup with release consent. Keep its response
+  // private until the caller verifies the exact seller receipt. No lease is
+  // claimed, resumed or published by starting or accepting this lookup.
+  prepareRelease(operation:string){
+    const journal=this.options.journal?.();
+    if(!operation||!journal||!this.options.scope||this.closed||this.clearing||this.view)return;
+    const order=++this.requestOrder,abort=new AbortController();
+    // This lookup can only use the time already spent obtaining consent.
+    // If it loses that race, acquire() takes its normal path without waiting.
+    let idle:{fence:string;at:number}|undefined;
+    void this.post({operation:"writer",body:this.signed("status","0"),probe:abort.signal}).then((state:WriterState)=>{
+      // An idle lease on this device can be renewed at its exact fence.
+      // Active work and another live device still require normal resolution.
+      if(!state.active_operation&&(!state.device||this.owns(state)||Date.parse(state.expires_at)<=Date.now()))
+        idle={fence:state.fence,at:Date.now()};
+    }).catch(()=>{});
+    return (approved:boolean)=>{
+      abort.abort();
+      if(approved&&idle&&this.current(journal)&&this.requestOrder===order&&!this.view)
+        this.releaseStatus={operation,journal,order,...idle};
+    };
+  }
   // The margin applies when starting work. An active operation can
   // continue under its exact dispatch fence.
   async acquire(operation?:string,mode?:TradeWriterMode){
+    const release=this.releaseStatus;
+    this.releaseStatus=undefined;
     const journal=this.options.journal?.();
     if(!journal||!this.options.scope)return false;
     await this.waitReconcile();
@@ -242,9 +270,14 @@ export class WriterSession {
     // Ownership is decided under the coordinator lock. A stale fence or an
     // intervening operation stops this pass, including after a local release.
     const view=this.view;
-    if(mode!=="take"&&view&&!view.operationID&&(view.owned||Date.parse(view.expiresAt)<=Date.now())){
+    let idle=mode!=="take"&&view&&!view.operationID&&(view.owned||Date.parse(view.expiresAt)<=Date.now())?view.fence:undefined;
+    if(!mode&&!view&&release&&release.operation===operation&&release.journal===journal&&release.order===this.requestOrder){
+      const age=Date.now()-release.at;
+      if(age>=0&&age<2_000)idle=release.fence;
+    }
+    if(idle!==undefined){
       try{
-        const renewed=await this.command("claim",view.fence);
+        const renewed=await this.command("claim",idle);
         return this.current(journal)&&this.matches(renewed)&&!!this.dispatchFence(operation);
       }catch(error){
         if(this.view===view)this.unavailable();
@@ -347,8 +380,8 @@ export class WriterSession {
     if(this.view.leaseExpired)return;
     this.view={...this.view,leaseExpired:true};this.options.publish?.(this.view);
   }
-  unavailable(){clearTimeout(this.timer);this.view=undefined;if(!this.closed)this.options.publish?.(undefined);}
-  close(){this.closed=true;clearTimeout(this.timer);this.cleared.clear();this.device.fill(0);}
+  unavailable(){clearTimeout(this.timer);this.releaseStatus=undefined;this.view=undefined;if(!this.closed)this.options.publish?.(undefined);}
+  close(){this.closed=true;clearTimeout(this.timer);this.releaseStatus=undefined;this.cleared.clear();this.device.fill(0);}
   async waitReconcile(){if(this.clearing)await this.clearing;}
   private takeReconciled(operation:string){
     const result=this.reconciled;

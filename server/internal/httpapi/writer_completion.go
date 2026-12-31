@@ -32,12 +32,14 @@ func (a *API) authorizeWriterCompletion(c wire.WriterCommand, signed *wire.Signe
 		return nil
 	}
 	cmd := signed.Command
-	valid := c.Action == "dispatch" && c.Phase == "finalize" && c.Scope != nil &&
+	valid := c.Action == "dispatch" && c.Scope != nil &&
+		(c.Phase == "finalize" || c.Phase == "submit" && cmd.Action == "publish") &&
 		signed.TakeObservation == nil && cmd.Actor == c.Scope.Actor && cmd.TradeId == c.Scope.TradeId
 	if valid && cmd.Action == "publish" {
 		p, ok := depositCommand(c, signed)
 		valid = ok
-		if ok {
+		// A bundled reservation authenticates the identical standing proof.
+		if ok && c.Phase == "finalize" {
 			_, refusal := a.privateStanding(cmd, p.Standing)
 			valid = refusal == ""
 		}

@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {watch} from './dependency-watch.mjs';
+import {checkSolver} from './solver-watch.mjs';
+import mainnet from '../web/src/wallet/mainnet-solver.json' with {type: 'json'};
 
 const pin = 'v0.0.0-20261215190139-4872f4e99036';
 const newer = 'v0.0.0-20261218234439-c102cd5491ff';
 
 function scan({
-  upstream = pin, inspect = () => assert.fail('Unexpected module download'),
+  upstream = pin, inspect = () => assert.fail('Unexpected module download'), solver = async () => [],
   peer = '^5.x', latestPeer = '^5.x', results = [{}, {}, {}],
 } = {}) {
   const generator = (version, typescript) => ({version, peerDependencies: {typescript}});
   return watch({
-    pin, inspect,
+    pin, inspect, solver,
     packages: {
       'node_modules/openapi-typescript': generator('7.13.0', peer),
       'node_modules/typescript': {version: '5.9.3'},
@@ -76,4 +78,31 @@ test('reject missing results and untrusted Markdown', async () => {
   await assert.rejects(scan({results: []}), /Incomplete OSV/);
   await assert.rejects(scan({results: [{}, {vulns: [{id: 'x](bad)\n@someone'}]}, {}]}), /Invalid OSV/);
   await assert.rejects(scan({upstream: newer + '\n@someone'}), /Invalid dependency version/);
+});
+
+function solverCheck({network = 'bitcoin', card = mainnet, author = mainnet.discovery_pubkey,
+  markets = [], unavailable = false} = {}) {
+  return checkSolver(network, {
+    readIndex: async () => ({ok: true, index: {markets, generated_at: Math.floor(Date.now() / 1000)}}),
+    transport: ({relays}) => ({async discover(context) {
+      assert.deepEqual(relays, ['wss://nostr.arkade.sh']);
+      assert.equal(context.network, network);
+      if (unavailable) throw Error('upstream @untrusted');
+      return {cards: [{pubkey: author, card}]};
+    }}),
+  });
+}
+
+test('weekly scan reports only reviewed Lightning routes and signed cards for each network', async () => {
+  assert.deepEqual(await solverCheck(), []);
+  const tampered = structuredClone(mainnet);
+  tampered.markets[0].fee_bps++;
+  for (const options of [{card: tampered}, {author: '00'.repeat(32)}, {card: null}])
+    assert.match((await solverCheck(options))[0], /no fresh valid card/);
+  const findings = await scan({solver: network => solverCheck({network, unavailable: true, markets: mainnet.markets})});
+  assert.match(findings.join(' '), /Mainnet Lightning solver relay unavailable/);
+  assert.match(findings.join(' '), /Mutinynet Lightning solver relay unavailable/);
+  assert.match(findings.join(' '), /Review Mainnet Lightning routes/);
+  assert.match(findings.join(' '), /Review Mutinynet Lightning routes/);
+  assert.doesNotMatch(findings.join(' '), /@untrusted/);
 });

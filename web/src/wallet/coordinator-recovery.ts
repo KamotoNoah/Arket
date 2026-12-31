@@ -9,7 +9,7 @@ import {takeAccountBinding,verifiedTraderCommandBytes,tradeCommandSlot,type Sign
 import {retainMatchReceipt,verifyMatchReceipt,type VerifiedMatch} from "./match-receipts";
 import {pendingCommands,retainRestoredCommand,retainMatchReceipts} from "../trade/storage";
 import type {ServiceResponse} from "../service";
-import {recoveryImportProgress,commitRecoveryImport,nextRecoveryImport,localRecovery,sameRecoveryValue,type SavedRecord} from "./recovery-store";
+import {recoveryImportProgress,commitRecoveryImport,nextRecoveryImport,importedPhase,localRecovery,sameRecoveryValue,type SavedRecord} from "./recovery-store";
 import {financialOperations,type FinancialOperation,type FinancialRecord} from "./financial";
 import type {TradeMember} from "../trade/model";
 import {RecoveryFailure} from "./types";
@@ -251,9 +251,42 @@ export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string
     let takeSubmit=false;
     const phases=head.record.payload.phases;
     if(phases!==undefined&&(!Array.isArray(phases)||phases.length>2))throw new RecoveryFailure("invalid");
+    // Only a seller's prepared payout can refer to an earlier acknowledged
+    // submission. The signed event ID binds its ciphertext and all part IDs.
+    const ref=head.record.payload.submitEvent;
+    let prepared:{operation:string;preparation:unknown}|undefined;
+    if(ref!==undefined){
+      if(typeof ref!=="string"||!/^[0-9a-f]{64}$/.test(ref)||!member||signed?.command.action!=="prepared"||
+        !Array.isArray(phases)||phases.length!==1)throw new RecoveryFailure("invalid");
+      const {operation,generation,preparation}=JSON.parse(signed.command.payload);
+      if(typeof operation!=="string"||!/^[0-9a-f]{64}$/.test(operation)||generation!==member.generation)
+        throw new RecoveryFailure("invalid");
+      const entity=`financial:${operation}:submit`;
+      const saved=records.get(entity)??await importedPhase(keys.accountID,authority,entity);
+      guard();
+      if(!saved)throw new RecoveryFailure("incomplete");
+      if(saved.event.id!==ref)throw new RecoveryFailure("invalid");
+      const original=decodeRecovery(keys.recovery,saved.event,saved.parts);
+      const submit=original.payload as FinancialRecord;
+      const payment=submit.stage==="submit"?submit.payment:undefined;
+      if(original.entity!==entity||original.revision!==1||original.parent!==null||original.payload.protocol!=="arket.market.v1"||
+        !payment||payment.purpose||payment.takeFunding||payment.snapshot.id!==member.id||
+        payment.member.coordinator.authority!==authority||payment.member.coordinator.network!==NETWORK||
+        payment.member.id!==member.id||payment.member.generation!==generation||payment.member.actor!==member.actor||
+        payment.snapshot.state!=="releasing"||member.actor!==(payment.snapshot.maker_role==="seller"?payment.snapshot.maker:payment.snapshot.taker))
+        throw new RecoveryFailure("invalid");
+      prepared={operation,preparation};
+    }
     for(const bundle of [head,...(phases as RecoveryBundle[]??[])]){
       const record=bundle===head?head.record:decodeRecovery(keys.recovery,bundle.event,bundle.parts);
       if(record.payload.protocol!=="arket.market.v1")throw new RecoveryFailure("invalid");
+      if(prepared&&bundle!==head){
+        const final=record.payload as FinancialRecord;
+        if(record.entity!==`financial:${prepared.operation}:finalize`||final.stage!=="finalize"||
+          final.request.arkTxid!==prepared.operation||
+          !sameRecoveryValue(prepared.preparation,{response:final.response,checkpoints:final.request.finalCheckpointTxs}))
+          throw new RecoveryFailure("invalid");
+      }
       if(!record.entity.startsWith("financial:"))continue;
       const match=/^financial:([0-9a-f]{64}):(submit|finalize)$/.exec(record.entity);
       if(!match||record.revision!==1||record.parent!==null||record.payload.stage!==match[2])throw new RecoveryFailure("invalid");

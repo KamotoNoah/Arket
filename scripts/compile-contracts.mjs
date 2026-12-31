@@ -203,34 +203,41 @@ export const releasePolicy = {
 // Only opt-in pairing adds a programmable leaf. The compiler groups
 // covenants first. Keep the ordinary spend and exit at their SDK indexes.
 const offline = arkade.programFromArtifact(await compilePolicy("OfflinePairing"), { singleOperatorKey: true });
-const { spend, exit, fill } = offline.functions;
-assert.deepEqual(Object.keys(offline.functions).sort(), ["exit", "fill", "spend"]);
+const { spend, exit, fill, joint } = offline.functions;
+assert.deepEqual(Object.keys(offline.functions).sort(), ["exit", "fill", "joint", "spend"]);
 assert.deepEqual(fill.tapscript.signers, ["$arbiter", { tweak: "$operatorKey", fn: "verifyFill" }]);
+assert.deepEqual(joint.tapscript.signers, ["$arbiter", { tweak: "$operatorKey", fn: "verifyJoint" }]);
+assert.deepEqual(joint.arkadeScript.inputs, fill.arkadeScript.inputs);
+assert.deepEqual(joint.arkadeScript.witness, fill.arkadeScript.witness);
 assert.deepEqual(spend.tapscript.signers, ["$owner", "$operatorKey"]);
 assert.deepEqual(exit.tapscript.signers, ["$owner"]);
 const program = arkade.stringifyProgram({ ...offline, functions: { spend, exit, fill } });
+// Install one fill leaf per offer. Only new buyer deposits opt into joint.
+const jointFill = JSON.parse(arkade.stringifyProgram(offline)).functions.joint;
 // Encode the fixed opcode runs once with the SDK. At runtime the Go side
 // only inserts minimal pushes of the contract parameters between them.
-const chunks = [];
-let run = [];
-function encodeRun() {
-  if (run.length) chunks.push(Buffer.from(arkade.ArkadeScript.encode(run)).toString("hex"));
-  run = [];
-}
-for (const token of fill.arkadeScript.asm) {
-  if (typeof token === "string" && token.startsWith("$")) {
-    encodeRun();
-    chunks.push(token);
-  } else run.push(token);
-}
-encodeRun();
-go += `
-var offlinePairingTemplate = []string{
+for (const [name, policy] of [["offlinePairing", fill], ["jointPairing", joint]]) {
+  const chunks = [];
+  let run = [];
+  function encodeRun() {
+    if (run.length) chunks.push(Buffer.from(arkade.ArkadeScript.encode(run)).toString("hex"));
+    run = [];
+  }
+  for (const token of policy.arkadeScript.asm) {
+    if (typeof token === "string" && token.startsWith("$")) {
+      encodeRun();
+      chunks.push(token);
+    } else run.push(token);
+  }
+  encodeRun();
+  go += `
+var ${name}Template = []string{
 ${chunks.map(part => "\t" + JSON.stringify(part) + ",").join("\n")}
 }
 `;
+}
 for (const [path, source] of [
-  ["web/src/wallet/offline-pairing.gen.ts", `${header}\nexport const offlinePairing = ${program} as const;\n`],
+  ["web/src/wallet/offline-pairing.gen.ts", `${header}\nexport const offlinePairing = ${program} as const;\nexport const jointFill = ${JSON.stringify(jointFill)} as const;\n`],
   ["web/src/wallet/contracts.gen.ts", ts],
   ["server/internal/market/contracts.gen.go", go],
 ]) {

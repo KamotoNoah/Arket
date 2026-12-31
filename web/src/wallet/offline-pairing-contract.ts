@@ -1,4 +1,4 @@
-import {buildOffchainTx,EmulatorPacket,Extension,type VtxoScript,type Transaction,ArkAddress,arkade,type Wallet} from "@arkade-os/sdk";
+import {buildOffchainTx,EmulatorPacket,Extension,P2A,type VtxoScript,Transaction,ArkAddress,arkade,type Wallet} from "@arkade-os/sdk";
 import {RawWitness,ScriptNum} from "@scure/btc-signer";
 import {schnorr} from "@noble/curves/secp256k1.js";
 import {sha256} from "@noble/hashes/sha2.js";
@@ -6,34 +6,37 @@ import {COORDINATOR,NETWORK,TradeValidationError,hex,unhex,type Trade} from "../
 import type {TradeDetails,TradeMember} from "../trade/model";
 import {makerBondMaturity} from "../trade/lifecycle";
 import {publishedSaleLimit,spendableSaleSats} from "../trade/terms";
-import {offlinePairing} from "./offline-pairing.gen";
+import {jointFill,offlinePairing} from "./offline-pairing.gen";
+import {MAX_ARK_INPUTS} from "./psbt";
 
-let program:arkade.Program|undefined;
-export function offlinePairingProgram(){
+let program:arkade.Program|undefined,jointProgram:arkade.Program|undefined;
+export function offlinePairingProgram(joint=false){
+  if(joint)return jointProgram??=arkade.parseProgram({...offlinePairing,functions:{...offlinePairing.functions,fill:jointFill}});
   return program??=arkade.parseProgram(offlinePairing);
 }
 
-export type PairingBinding={owner:string;change:string;maker:string;cutoff:number;bond:string;maximum:string};
+export type PairingBinding={owner:string;change:string;maker:string;cutoff:number;bond:string;maximum:string;joint?:boolean};
 export type SharedInput={owner:string;value:number;vout:0|1;permit:string};
 export type SaleSource={saleTxid?:string;shared?:SharedInput};
 type UnsignedSource={saleTxid?:string;shared?:Omit<SharedInput,"permit">};
 
 export function pairingBinding(trade:Trade,d:TradeDetails):PairingBinding{
   const cutoff=makerBondMaturity(d),limit=d.offlinePairing?.limitSats;
-  const buyer=trade.maker_role==="buyer";
+  const buyer=trade.maker_role==="buyer",joint=d.offlinePairing?.joint;
   if(!cutoff||!limit||d.directFunding.autoPairSellerMaxSats||!!d.directFunding.autoPairBuyer!==buyer||
+    joint!==undefined&&(typeof joint!=="boolean"||joint&&!buyer)||
     !buyer&&(!trade.maximum_sats||trade.minimum_sats!==trade.maximum_sats||
       d.minimumFiat!==trade.fiat_minor||trade.maximum_fiat_minor!==trade.fiat_minor))
     throw new TradeValidationError("This offer does not support automatic funding.");
   if(limit!==(buyer?"0":publishedSaleLimit(trade)))throw new TradeValidationError("The automatic funding limit differs from the offer.");
   return {owner:d.maker.payoutKey,change:hex(ArkAddress.decode(d.maker.address).pkScript.slice(2)),maker:d.maker.key,
-    cutoff,bond:trade.maker_bond_sats,maximum:limit};
+    cutoff,bond:trade.maker_bond_sats,maximum:limit,...(joint&&{joint})};
 }
 
 const scope=()=>sha256(new TextEncoder().encode(["arket.offline-pairing.v2",NETWORK,COORDINATOR].join("|")));
-export function pairingTree(owner:string,arbiter:string,operator:string,delaySeconds:number){
+export function pairingTree(owner:string,arbiter:string,operator:string,delaySeconds:number,joint=false){
   const operatorKey=unhex(operator),delay=BigInt(4194304+delaySeconds/512);
-  return new arkade.ArkadeProgramScript(offlinePairingProgram(),{
+  return new arkade.ArkadeProgramScript(offlinePairingProgram(joint),{
     owner:unhex(owner),arbiter:unhex(arbiter),provider:operatorKey,scope:scope(),delay,
     operatorKey,OPERATOR_EXIT_DELAY:delay
   },{operatorKey,emulatorKey:operatorKey});
@@ -80,9 +83,7 @@ export function permissionHash(bound:PairingBinding,checkpoints:Transaction[]){
   return hash.update(unhex(bound.maker)).update(num(bound.cutoff)).update(num(bound.maximum)).digest();
 }
 
-// Rebuild the exact transaction before trusting the coordinator's receipt.
-export function offlineOperation(wallet:Pick<Wallet,"serverUnrollScript">,bound:PairingBinding,
-  deposit:Tree,bond:VtxoScript,escrow:VtxoScript,publication:string,
+function pairingPlan(bound:PairingBinding,deposit:Tree,bond:VtxoScript,escrow:VtxoScript,publication:string,
   peer:string,principal:string,permit:string,source:SaleSource={},sale:Tree=deposit){
   const {inputs,scripts}=pairingInputs(bound,deposit,bond,publication,source,sale);
   const price=BigInt(principal);
@@ -96,10 +97,65 @@ export function offlineOperation(wallet:Pick<Wallet,"serverUnrollScript">,bound:
   ])})));
   const outputs=[{script:escrow.pkScript,amount:BigInt(bound.bond)+price}];
   if(price)outputs.push({script:Uint8Array.of(0x51,0x20,...unhex(bound.change)),amount:BigInt(inputs[1].value)-price});
-  const {arkTx,checkpoints}=buildOffchainTx(inputs,[...outputs,Extension.create([packet]).txOut()],wallet.serverUnrollScript);
-  const digest=permissionHash(bound,checkpoints);
-  if(!schnorr.verify(unhex(permit),digest,unhex(bound.owner))||
-    source.shared&&!schnorr.verify(unhex(source.shared.permit),digest,unhex(source.shared.owner)))
-    throw new TradeValidationError("The approval belongs to another deposit.");
+  function verify(checkpoints:Transaction[]){
+    const digest=permissionHash(bound,checkpoints);
+    if(!schnorr.verify(unhex(permit),digest,unhex(bound.owner))||
+      source.shared&&!schnorr.verify(unhex(source.shared.permit),digest,unhex(source.shared.owner)))
+      throw new TradeValidationError("The approval belongs to another deposit.");
+  }
+  return {inputs,outputs,trailer:Extension.create([packet]).txOut(),verify};
+}
+
+// Rebuild the exact transaction before trusting the coordinator's receipt.
+export function offlineOperation(wallet:Pick<Wallet,"serverUnrollScript">,bound:PairingBinding,
+  deposit:Tree,bond:VtxoScript,escrow:VtxoScript,publication:string,
+  peer:string,principal:string,permit:string,source:SaleSource={},sale:Tree=deposit){
+  const {inputs,outputs,trailer,verify}=pairingPlan(bound,deposit,bond,escrow,publication,peer,principal,permit,source,sale);
+  const {arkTx,checkpoints}=buildOffchainTx(inputs,[...outputs,trailer],wallet.serverUnrollScript);
+  verify(checkpoints);
   return arkTx.id;
+}
+
+function jointPlan(bound:PairingBinding,deposit:Tree,bond:VtxoScript,escrow:VtxoScript,publication:string,
+  peer:string,permit:string,count:number,takerValue:number,changeScript:Uint8Array,change:number){
+  if(!bound.joint||bound.maximum!=="0"||count<1||count>=MAX_ARK_INPUTS||!Number.isSafeInteger(takerValue)||takerValue<990||
+    !Number.isSafeInteger(change)||change>21e14||change!==0&&(change<330||changeScript.length!==34||changeScript[0]!==0x51||changeScript[1]!==32))
+    throw new TradeValidationError("The joint contribution differs from the approved offer.");
+  const plan=pairingPlan(bound,deposit,bond,escrow,publication,peer,"0",permit);
+  plan.outputs.push({script:escrow.pkScript,amount:BigInt(takerValue)});
+  if(change)plan.outputs.push({script:changeScript,amount:BigInt(change)});
+  return plan;
+}
+
+// The grant binds only the buyer's checkpoint. The seller independently
+// signs every one of their inputs over both escrow outputs and any change.
+export function jointFunding(wallet:Pick<Wallet,"serverUnrollScript">,bound:PairingBinding,
+  deposit:Tree,bond:VtxoScript,escrow:VtxoScript,publication:string,peer:string,permit:string,
+  takerInputs:Parameters<typeof buildOffchainTx>[0],takerValue:number,changeScript:Uint8Array,change:number){
+  const {inputs,outputs,trailer,verify}=jointPlan(bound,deposit,bond,escrow,publication,peer,permit,takerInputs.length,takerValue,changeScript,change);
+  if(takerInputs.reduce((sum,input)=>sum+BigInt(input.value),0n)!==BigInt(takerValue)+BigInt(change))
+    throw new TradeValidationError("The selected inputs do not cover the exact joint contribution.");
+  const tx=buildOffchainTx([...inputs,...takerInputs],[...outputs,trailer],wallet.serverUnrollScript);
+  verify([tx.checkpoints[0]]);
+  return tx;
+}
+
+// A restored buyer needs only the ordered seller checkpoint IDs to
+// reconstruct the funding txid. No seller wallet data belongs in the offer.
+export function jointOperation(wallet:Pick<Wallet,"serverUnrollScript">,bound:PairingBinding,
+  deposit:Tree,bond:VtxoScript,escrow:VtxoScript,publication:string,peer:string,permit:string,
+  checkpoints:string[],takerValue:number,changeScript:Uint8Array,change:number){
+  if(!Array.isArray(checkpoints))throw new TradeValidationError("The joint funding checkpoints are missing.");
+  const {inputs,outputs,trailer,verify}=jointPlan(bound,deposit,bond,escrow,publication,peer,permit,checkpoints.length,takerValue,changeScript,change);
+  const maker=buildOffchainTx(inputs,[outputs[0]],wallet.serverUnrollScript).checkpoints;
+  verify(maker);
+  const ids=[maker[0].id,...checkpoints];
+  if(new Set(ids).size!==ids.length||ids.some(id=>typeof id!=="string"||!/^[0-9a-f]{64}$/.test(id)))
+    throw new TradeValidationError("The joint funding checkpoints are invalid.");
+  const tx=new Transaction({version:3});
+  for(const txid of ids)tx.addInput({txid,index:0});
+  for(const output of outputs)tx.addOutput(output);
+  tx.addOutput(trailer);
+  tx.addOutput(P2A);
+  return tx.id;
 }

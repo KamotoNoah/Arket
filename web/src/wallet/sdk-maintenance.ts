@@ -341,7 +341,8 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
   function showReview(plan:ConversionPlan,stage="Review this Bitcoin conversion before approving its fee"){
     conversionReview=plan;publishConversion({phase:"review",review:plan.review,stage});
   }
-  function maintain(params:Parameters<Wallet["settle"]>[0],callback?:Parameters<Wallet["settle"]>[1],withdrawal?:WithdrawalPlan,conversion?:ConversionPlan,hooks?:Parameters<Wallet["settle"]>[2],scope?:string):Promise<string>{
+  function maintain(params:Parameters<Wallet["settle"]>[0],callback?:Parameters<Wallet["settle"]>[1],withdrawal?:WithdrawalPlan,conversion?:ConversionPlan,hooks?:Parameters<Wallet["settle"]>[2],trade?:{scope:string;renewing?:(active:boolean)=>void}):Promise<string>{
+    const scope=trade?.scope;
     if(work)return Promise.reject(new Error("Wallet maintenance is already running."));
     reviewVersion++;
     let completedBoarding=false;
@@ -426,6 +427,7 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
         tradePreparation={scope,params};
       }
       await dispatchGuard();
+      trade?.renewing?.(true);
       if(!withdrawal)options.changed({phase:"running",stage:boarding?"Converting received Bitcoin into Ark":"Renewing your wallet funds"});
       if(boarding)options.boardingChanged?.({pendingSats:String(boardingValue),stage:"Converting Bitcoin into Ark"});
       round=new AbortController();
@@ -435,6 +437,7 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
         return callback?.(event);
       }:callback,hooks);
       guard();
+      trade?.renewing?.(false);
       completedBoarding=boarding;
       if(!withdrawal)options.changed({phase:"ready",stage:boarding?"Bitcoin conversion completed":"Renewal completed"});
       const consumed=new Set(params.inputs.map(coin=>`${coin.txid}:${coin.vout}`));
@@ -609,7 +612,7 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
         guard();if(balance.recoverable>0n&&!work&&options.allowed())return started.recoverVtxos();
       }).catch(()=>{});
     },
-    async prepareTradeFunds(points:ReadonlySet<string>, thresholdSeconds:number, scope:string){
+    async prepareTradeFunds(points:ReadonlySet<string>, thresholdSeconds:number, scope:string, renewing?:(active:boolean)=>void){
       guard();
       if(work)throw new FinancialPending("A wallet operation is already running.");
       // Scan the existing SDK journal only when the selected funds need preparation.
@@ -636,7 +639,7 @@ export function sdkMaintenance(wallet:Wallet,provider:OperatorProvider,repositor
       if(!inputs.length||inputs.length!==points.size)return;
       const amount=inputs.reduce((sum,coin)=>sum+BigInt(coin.value),0n);
       const address=await wallet.renewalAddress(amount,inputs.map(coin=>coin.script));
-      return maintain({inputs,outputs:[{address,amount}]},undefined,undefined,undefined,undefined,scope);
+      return maintain({inputs,outputs:[{address,amount}]},undefined,undefined,undefined,undefined,{scope,renewing});
     },
     async renew(){
       guard();if(work)return work;

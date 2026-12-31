@@ -2,7 +2,7 @@
 // Expose only the selected views, never raw WalletReply or WalletState.
 import {TxType} from "@arkade-os/sdk";
 import {subscribeWallet,wallet} from "../web/src/wallet/client";
-import {payer,recipientInvoice} from "../web/src/wallet/lnurl-payer";
+import {payer,recipientArk,recipientInvoice} from "../web/src/wallet/lnurl-payer";
 import {FinancialPending,receivingFee,WalletStorageError,type LightningDetails} from "../web/src/wallet/types";
 import {market} from "./market";
 import {takeRecoveries} from "./market-view";
@@ -114,10 +114,20 @@ async function operation(op:string,a:Args):Promise<unknown>{
       if(!s.address)throw Error("Receiving address unavailable.");
       return {address:s.address};
     case "send":{
-      const destination=(await wallet.destination(a.address)).destinations?.find(d=>d.rail==="ark");
-      if(!destination||destination.address!==a.address)throw Error("Use a plain Ark address.");
+      // Confirmation consumes the reviewed address, never a second callback.
+      const address=confirm?a.toArk??a.address:a.address;
+      const {destinations}=await wallet.destination(address);
+      const destination=destinations?.length===1?destinations[0]:undefined;
+      if(!confirm&&destination?.lnurl&&!/^bitcoin:/i.test(address.trim())){
+        try{
+          const payment=await wallet.reviewLnurlArk(await recipientArk(await payer.resolve(destination.address),Number(a.amount)));
+          return {review:{recipient:a.address,to:payment.address,sendSats:payment.amount,fee:0},
+            bind:{toArk:payment.address,...payment.expiresAt!==undefined&&{expiresAt:String(payment.expiresAt)}}};
+        }catch{throw Error("Could not obtain a matching Ark destination. Use an Ark address or choose lightning pay.");}
+      }
+      if(destination?.rail!=="ark"||destination.address!==address)throw Error("Use a plain Ark address or a compatible Lightning address or LNURL.");
       if(!confirm)return {review:{sendSats:a.amount,to:a.address},bind:{}};
-      const payment=(await wallet.send(a.address,a.amount)).state?.payment;
+      const payment=(await wallet.send(address,a.amount,a.expiresAt===undefined?undefined:Number(a.expiresAt))).state?.payment;
       if(!payment)throw Error("Payment outcome unknown. Check history before sending again.");
       return payment;
     }

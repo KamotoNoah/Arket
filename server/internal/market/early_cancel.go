@@ -63,6 +63,16 @@ func timeoutConsents(t wire.Trade, d TradeDetails, original []Lock) (ordinary, r
 	c := match
 	c.Action, c.ExpectedRevision, c.CommandId, c.Payload = "cancel_early", strconv.FormatInt(rev+1, 10), p.TimeoutReturn.ID, string(payload)
 	ordinary = wire.SignedTradeCommand{Command: c, Signature: p.TimeoutReturn.Signature}
+	if p.Take != nil && p.Take.Joint != nil {
+		// The match already contains both paired outputs. There is no
+		// subsequent pairing or conflict revision to authorize.
+		if !d.MakerBondPaired || d.OfflinePairing == nil || !d.OfflinePairing.Joint ||
+			original[0].Txid != p.Operation || original[0].Vout != 0 || original[1].Txid != p.Operation || original[1].Vout != 1 ||
+			d.OfflinePairing.Operation != p.Operation || p.TimeoutReturn.PairedSignature != "" || p.TimeoutReturn.ConflictSignature != "" {
+			return wire.SignedTradeCommand{}, wire.SignedTradeCommand{}
+		}
+		return ordinary, wire.SignedTradeCommand{}
+	}
 	if d.OfflinePairing != nil {
 		c.ExpectedRevision = strconv.FormatInt(rev+2, 10)
 		if d.pairedBuyer(t) {

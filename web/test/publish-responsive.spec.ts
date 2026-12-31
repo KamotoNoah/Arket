@@ -90,8 +90,7 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   const releaseAt=await clickAt(seller,()=>release.click());
   await expect.poll(async()=>Number((await walletState(buyer))?.availableSats),{timeout:30000}).toBeGreaterThan(300000);
   const releaseToBuyerBalanceMs=Date.now()-releaseAt;
-  expect(f.calls.submitArk).toBe(4);
-  expect(f.calls.finalizeArk).toBe(f.calls.submitArk);
+  expect([f.calls.submitArk,f.calls.inlineArk,f.calls.finalizeArk]).toEqual(role==="buyer"?[3,1,2]:[4,0,4]);
   console.info(JSON.stringify({fixture:'publish responsiveness',role,acceptFeedbackMs,lockFeedbackMs,paymentReadyMs,lockToPaymentMs,sentToReleaseReviewMs,matchRequests,releaseToBuyerBalanceMs,publishMs,contributionMs,chatReadyMs,publishedAt,acceptedAt,trace:trace.filter(t=>t.phase!=='setup'),publish,accept,makerAccept,submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
  }finally{await Promise.all(contexts.map(c=>c.close()));await f.close();await Promise.all(relays.map(r=>r.close()));}
 });
@@ -105,7 +104,10 @@ function holdRequest(){
 
 test('buyer maker keeps trade terms in place while funds are secured',async({browser})=>{
  test.setTimeout(90000);
- const f=await boardingFixture(),contexts=await Promise.all([browser.newContext({viewport:{width:1280,height:720}}),browser.newContext()]);
+ const confirming=holdRequest();
+ let taking=false;
+ const f=await boardingFixture({beforeArkFinalize:async()=>{if(taking)await confirming.hold();}});
+ const contexts=await Promise.all([browser.newContext({viewport:{width:1280,height:720}}),browser.newContext()]);
  const [maker,taker]=await Promise.all(contexts.map(c=>c.newPage()));
  const pairing=holdRequest(),payout=holdRequest(),openingChat=holdRequest(),writer=holdRequest(),fallback=holdRequest();
  let takerActor="",takerSession:string|undefined;
@@ -153,7 +155,13 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   const chat=maker.getByRole('region',{name:'Chat',exact:true});
   const paid=maker.getByRole('button',{name:/^I've sent /});
   await expect(chat).toHaveCount(0);
+  taking=true;
   funding.release();
+  await test.step("Wait for the taker’s finalization",()=>confirming.entered,{timeout:15000});
+  await expect(taker.locator('#trade-next-action')).toHaveText('Confirming your lock…');
+  await expect(taker.locator('[data-trade-id]').getByRole('progressbar')).toHaveAttribute('aria-valuetext','Step 3 of 3');
+  await expect(taker.getByRole('region',{name:'Chat',exact:true})).toHaveCount(0);
+  confirming.release();
   await test.step("Wait for the taker’s writer reconciliation",()=>writer.entered,{timeout:15000});
   const sellerChat=taker.getByRole('region',{name:'Chat',exact:true});
   expect(takerSession).toBeTruthy();
@@ -208,7 +216,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   expect(await composer.boundingBox()).toEqual(position);
   expect(f.calls.submitArk).toBe(3);expect(f.calls.finalizeArk).toBe(3);
  }finally{
-  funding?.release();fallback.release();writer.release();pairing.release();payout.release();openingChat.release();
+  funding?.release();confirming.release();fallback.release();writer.release();pairing.release();payout.release();openingChat.release();
   await Promise.all(contexts.map(c=>c.close()));await f.close();
  }
 });
@@ -252,8 +260,10 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
    }
   }):undefined;
   try{
-   // These cases inspect both deposits before the seller funds the sale.
-   await confirmTradeAction(maker,'Lock 5,000 sats and publish offer',{manualPairing:mode==='lost acceptance'||mode==='offer paused'});
+   // The withdrawal race requires independent deposits. A joint dispatch
+   // claims the listing before Ark can receive either contribution.
+   const manualPairing=mode==='lost acceptance'||mode==='offer paused'||mode==='withdrawal and lost refund reply';
+   await confirmTradeAction(maker,'Lock 5,000 sats and publish offer',{manualPairing});
    if(stopPublish){
     await expect.poll(()=>!!confirming).toBe(true);
     await expect(maker.locator("#trade-next-action")).toHaveText("Confirming your deposit…");
@@ -432,7 +442,8 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
   }
   await expect(taker.getByRole('region',{name:'Chat',exact:true})).toBeVisible({timeout:30000});expect(matchIDs.size).toBe(1);
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe('funded');
-  const before={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};expect(before.submit).toBe(3);expect(before.finalize).toBe(before.submit);
+  const before={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
+  expect([before.submit,f.calls.inlineArk,before.finalize]).toEqual(role==="buyer"?[2,1,1]:[3,0,3]);
   await taker.reload();await unlockWallet(taker);await openSavedTrade(taker,id);await expect(taker.getByRole('region',{name:'Chat',exact:true})).toBeVisible({timeout:30000});
   expect(f.calls.submitArk).toBe(before.submit);expect(f.calls.finalizeArk).toBe(before.finalize);
   if(mode==='lost acceptance'){
@@ -482,10 +493,11 @@ async function fundedDraft(page:Page,f:Awaited<ReturnType<typeof boardingFixture
  return {room,id:(await room.getAttribute('data-trade-id'))!};
 }
 
-test('approved publication finishes with the wallet closed during deposit finalization',async({page,context})=>{
+for(const oneShot of [false,true])test(`approved publication finishes with the wallet closed during deposit finalization (one-shot: ${oneShot})`,async({page,context})=>{
+ await observeWallet(context);
  const finalize=holdRequest();
  let txid='';
- const f=await boardingFixture({beforeArkFinalize:()=>finalize.hold(),afterArkFinalize:id=>{txid=id;}});
+ const f=await boardingFixture({oneShot,beforeArkFinalize:()=>finalize.hold(),afterArkFinalize:id=>{txid=id;}});
  try{
   const {id}=await fundedDraft(page,f,true);
   await confirmTradeAction(page,'Lock 5,000 sats and publish offer');
@@ -501,7 +513,8 @@ test('approved publication finishes with the wallet closed during deposit finali
   await expect(reopened.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed');
   await navigate(reopened,'Home');
   await expect(reopened.locator('[data-wallet-balance]')).toContainText('175,056');
-  expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([1,1]);
+  await expect.poll(async()=>(await walletState(reopened))?.financialRecovery?.unresolved,{timeout:30000}).toBe(0);
+  expect([f.calls.submitArk,f.calls.inlineArk,f.calls.finalizeArk]).toEqual(oneShot?[1,1,0]:[1,0,1]);
  }finally{finalize.release();await f.close();}
 });
 

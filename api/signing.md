@@ -138,6 +138,18 @@ after checking the current fence. A durable attempt without a result remains
 uncertain. Preflight failures stay never started. The separate `receipt` service
 operation reads saved marketplace commands.
 
+A maker can include both `funding` and `publish` in one `submit` request
+when every checkpoint already carries a signature. The wallet signs the
+reservation at the current revision and publication at the next revision.
+Both bind the same operation, deposit and standing proof. Only the reservation
+carries the offline grant. The coordinator checks admission before dispatch,
+but already has the signed deposit at that point. A refusal therefore relies
+on the coordinator honoring that decision. The response
+binds `recovery` to the reservation and `completionRecovery` to publication.
+The coordinator can publish after observing the exact deposit even when
+the wallet disconnects. An operator-only checkpoint reply still needs a
+separate `finalize`, which reuses the same signed publication.
+
 A payout `finalize` may also carry two separately signed trade commands.
 The wallet saves them before sending the request.
 
@@ -414,14 +426,35 @@ The maker authorizes offline pairing when publishing. The app selects it
 by default for eligible buy offers and new fixed-amount sales. The CLI,
 MCP and API require an explicit opt-in for either role.
 
-For a buyer, the signed `funding` and `publish` commands include
-`offlinePairing: {limitSats: "0"}`.
-This authorizes one input and one escrow output of the same value, even
-for a partial fill. No sale input, fee or change is allowed. The listing
-includes the scoped signature in `buyerPermit` so an accepting seller
-can reconstruct the future deposit outpoint before signing the timeout.
-The buyer must still verify the locks and approve the payout before
-payment opens.
+For a new automatic buy offer the wallet signs `funding` and `publish` with
+`offlinePairing: {limitSats: "0", joint: true}`. The deposit commits to the
+joint fill program. Omitting `joint` selects the original single-input
+program. Both require the entire buyer deposit in escrow output 0, even
+for a partial fill. The listing exposes `buyerPermit` so the seller can
+reconstruct that output before signing. The buyer must still verify the
+locks and approve the payout before payment opens.
+
+**Joint take.** The buyer’s deposit is input 0. Its emulator witness keeps
+both `price` and `maximum` at zero. The seller signs all
+additional inputs and their checkpoints. Output 1 holds the full seller
+deposit and principal under the same escrow script as output 0. Return
+nonzero change of at least 330 sats to the signed seller address at output
+2. Append the emulator packet and anchor. The signed `match` includes
+`operation` (this transaction ID), `locks` (output 1 only), and these
+fields in `take.joint`.
+
+- `checkpoints` lists the seller’s 1–99 checkpoint txids in input order.
+- `change` is the integer change in sats, zero if absent.
+- `refund` is a seller-signed two-input payout through the seller and
+  arbitrator branch. It returns both contributions at full value to their
+  respective addresses, buyer first. Use it only when funding settled
+  without a valid match. A completed return retains the signed take and
+  publication grant consent in `jointReturn` on the withdrawn offer.
+
+Both wallets reconstruct the transaction ID from the signed take and
+publication grant. If the seller’s inputs cannot use the joint path, omit
+`take.joint` and fund a separate take before pairing. A joint-capable
+deposit still allows this single-input pairing.
 
 For a fixed sale the maker can add `offlinePairing: {limitSats}` to the
 signed `funding` reservation and repeat it on `publish`. The limit is
@@ -448,7 +481,9 @@ Compute the scope as SHA256 of the UTF-8 pipe-separated sequence
 Schnorr signature over SHA256 of the concatenation of the following bytes
 in order.
 
-1. The 32-byte scope and each fill checkpoint txid in input order, in wire byte order.
+1. The 32-byte scope and each maker fill checkpoint txid in input order,
+   in wire byte order. A buyer signs only the deposit checkpoint, including
+   for a joint-capable offer.
 2. For sellers only, the 32-byte change witness program.
 3. The maker’s 32-byte escrow key, the cutoff (latest match time plus funding window)
    and the limit. Encode the last two as minimal Bitcoin Script numbers without
@@ -474,11 +509,10 @@ replacement funds at the same revision after checking status again.
 
 The winning match consumes the permission once. Arket checks the taker
 contribution, rate, amount, unspent inputs and deadlines. The Ark operator
-checks the [spending program](../contracts/OfflinePairing.ark). Each input
+checks the [spending program](../contracts/OfflinePairing.ark). Each maker fill input
 requires the arbiter and the tweaked operator. Together these signers
-could bypass the program. The transfer places only the deposit plus
-agreed price into the original two-of-three escrow, with all change
-to the signed maker address. Wallets reconstruct the operation in
+could bypass the program. On automatic sales the transfer places the deposit
+plus agreed price into escrow and pays change to the maker. Wallets reconstruct the operation in
 `offlinePairing.operation` from that approval and the winning taker key.
 An ineligible match leaves the maker to fund manually. No approval
 covers fiat confirmation, release or dispute.
@@ -569,7 +603,7 @@ recovery for the original command. Changed outpoints require fresh review.
 
 ### Early cancellation and independent returns
 
-The taker signs two independent permissions in `match`, both scoped to the
+For a separate take the taker signs two permissions in `match`, both scoped to the
 same exact `payout` back to their wallet.
 
 - `returnIfOutbid: true` lets the pending observation job return a funded
@@ -588,14 +622,20 @@ using that ID and the listing revision plus one. The payload fields in order
 are `makerTimeout` (true), `generation`, `previousState` ("matched"), `locks`
 (original maker then taker, each in role, txid, vout, value, script order),
 and the exact take `payout` (signedArkTx, checkpointTxs, pendingProof).
-Only an offer with `offlinePairing` may include a second `conflictSignature` in
+A joint take signs this one timeout over both **paired** locks at revision
+plus one. It includes `pairedPenalty` and `returnIfCancelled`, omits
+`returnIfOutbid` and uses neither `pairedSignature` nor `conflictSignature`.
+The timeout payout spends only output 1. The neutral refund spends both
+outputs and is ineligible once matched.
+
+Only a separate take on an offer with `offlinePairing` may include a second `conflictSignature` in
 `timeoutReturn`. It covers the identical command at listing revision plus two.
 Both timeout signatures must verify before the coordinator can start
 automatic pairing. Otherwise the maker wallet handles pairing. The extra revision
 is eligible after a proven spend of the sale output with both deposits intact,
 or after independently observing the exact maker timeout spend.
 
-For a delegated buyer deposit the seller also signs `pairedSignature` at
+For a separate take on a delegated buyer deposit the seller also signs `pairedSignature` at
 listing revision plus two with the **paired** maker lock in place of the
 publication lock. The match carries `pairedPenalty`, a separate seller-signed
 submission spending only that paired deposit to the exact agreed penalty

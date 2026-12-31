@@ -19,8 +19,9 @@ Review and apply dependency updates manually.
 
 After changing Go dependencies, run `go mod tidy` and `go mod verify` in `server/`. Commit changes to `go.mod` and `go.sum` together. CI checks the module graph and verifies the downloaded modules.
 
-The [weekly dependency watch](.github/workflows/dependency-watch.yml) keeps one GitHub issue for Nostr revisions, compatible TypeScript majors and OSV advisories on the three watched packages. Run `node scripts/dependency-watch.mjs` after `npm ci` to see the same report locally without writing to GitHub.
+The [weekly dependency watch](.github/workflows/dependency-watch.yml) keeps one GitHub issue for Lightning solver changes, Nostr revisions, compatible TypeScript majors and OSV advisories on the three watched packages. Run `node scripts/dependency-watch.mjs` after `npm ci` to see the same report locally without writing to GitHub.
 
+- **Lightning** — Compare the SDK registry and fresh signed announcements against the [bundled mainnet card](web/src/wallet/mainnet-solver.json) and the [Mutinynet review baseline](scripts/solver-watch.mjs). Review signer, relay, fees and bounds before updating either. Keep the mainnet card intact because its signature covers all markets. Arket uses only its Lightning route. Test with `node --test scripts/dependency-watch.test.mjs` and `node --import tsx --test web/src/wallet/receiving.test.ts`.
 - **Nostr** — Run `node scripts/nostr-upstream.mjs <version>` to check how the [subscription patch](patches/nostr-subscription.patch) applies. Review the upstream change before updating the [pin](patches/nostr-subscription.json), `server/go.mod` and the patched subset under `server/third_party/nostr`. Run the script without arguments to verify the upstream checksum, patched tree and subset. Run the [offline Go checks](docs/setup.md#tests), including the close-during-dispatch regression test against the patched client.
 - **TypeScript** — Review the compiler and `openapi-typescript` together. Check the new pair with `npm ci`, `npm run generate` and `npm run typecheck`.
 

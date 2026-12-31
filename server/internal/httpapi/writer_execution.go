@@ -14,6 +14,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/psbt"
 	"google.golang.org/grpc/status"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -60,6 +61,18 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		checkpoints = final.FinalCheckpointTxs
 	}
 	valid = valid && bytes.Equal(canonical, []byte(request.Payload)) && len(checkpoints) > 0 && len(checkpoints) <= 100
+	signedSubmit := c.Phase == "submit"
+	publishing := signedSubmit && request.Completion != nil
+	// Only a signed maker deposit can carry publication on submit. Bind each
+	// signed checkpoint to one Ark input, regardless of checkpoint order.
+	var inputs map[[32]byte]bool
+	if publishing && valid {
+		inputs = make(map[[32]byte]bool, len(checkpoints))
+		for i, in := range submission.UnsignedTx.TxIn {
+			inputs[in.PreviousOutPoint.Hash] = in.PreviousOutPoint.Index == 0 && len(submission.Inputs[i].TaprootScriptSpendSig) > 0
+		}
+		valid = len(inputs) == len(submission.Inputs) && len(inputs) == len(checkpoints)
+	}
 	for _, encoded := range checkpoints {
 		if len(encoded) > ark.MaxFinancialPSBTChars {
 			valid = false
@@ -70,6 +83,12 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 			valid = false
 			break
 		}
+		signedSubmit = signedSubmit && len(packet.Inputs) == 1 && len(packet.Inputs[0].TaprootScriptSpendSig) > 0
+		if publishing {
+			id := packet.UnsignedTx.TxHash()
+			valid = valid && inputs[id] && signedSubmit
+			delete(inputs, id)
+		}
 		for _, input := range packet.UnsignedTx.TxIn {
 			points = append(points, input.PreviousOutPoint.String())
 		}
@@ -79,22 +98,21 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		failure = &applicationError{400, "invalid_financial_payload", "The payload must match the exact signed phase, transaction and digest."}
 		return
 	}
+	if publishing && (request.Preparation == nil || request.Preparation.Command.Action != "funding" || request.Completion.Command.Action != "publish") {
+		return applicationResult{}, &applicationError{400, "invalid_completion", "A publication requires its signed funding reservation."}
+	}
 	if failure = a.authorizeWriterCompletion(c, request.Completion); failure != nil {
 		return
 	}
 	if failure = a.writerScopeCall(ctx, c, &submit); failure != nil {
 		return
 	}
-	if a.TradeAuthority == nil || request.Recovery.Account != c.Key ||
-		market.ValidateRecovery(request.Recovery, a.TradeAuthority.PublicKey) != nil ||
-		request.Recovery.Actor != c.Scope.Actor || request.Recovery.TradeId != c.Scope.TradeId || request.Recovery.Generation != c.Scope.Generation ||
-		request.Recovery.OperationId != c.OperationId || request.Recovery.Phase != string(c.Phase) || request.Recovery.RequestDigest != c.Digest {
+	if request.Recovery.Account != c.Key {
 		failure = &applicationError{400, "recovery_invalid", "Current trade execution requires its exact encrypted recovery and scoped authority."}
 		return
 	}
-	recovery, err := a.TradeAuthority.RecoveryReceipt(ctx, request.Recovery)
-	if err != nil {
-		failure = internalError(err)
+	recovery, failure := a.prepareRecovery(ctx, recoveryInput{&request.Recovery, c.Scope.Actor, c.Scope.TradeId, c.Scope.Generation, c.OperationId, string(c.Phase), c.Digest})
+	if failure != nil {
 		return
 	}
 	if a.Offchain == nil {
@@ -102,6 +120,14 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		return
 	}
 	var receipts wire.WriterReceipts
+	var publication wire.StoredCoordinatorRecovery
+	if signed := request.Completion; signed != nil && signed.Command.Action == "publish" {
+		cmd := signed.Command
+		publication, failure = a.prepareRecovery(ctx, recoveryInput{signed.Recovery, cmd.Actor, cmd.TradeId, c.Scope.Generation, cmd.CommandId, "publish", market.TradeDigest(cmd)})
+		if failure != nil {
+			return
+		}
+	}
 	if signed := request.Preparation; signed != nil {
 		cmd := signed.Command
 		if cmd.Actor != c.Scope.Actor || cmd.TradeId != c.Scope.TradeId ||
@@ -122,6 +148,13 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 			if output.Value != lock.Value || hex.EncodeToString(output.PkScript) != lock.Script {
 				return applicationResult{}, &applicationError{400, "invalid_preparation", "The submission differs from the reserved deposit."}
 			}
+			if publishing {
+				approved, ok := depositCommand(c, request.Completion)
+				p.OfflineGrant = nil // Only the reservation installs the grant.
+				if !ok || !reflect.DeepEqual(p, approved) {
+					return applicationResult{}, &applicationError{400, "invalid_completion", "Publication must match the exact funding reservation."}
+				}
+			}
 			preparation.Submission = &recovery
 		} else {
 			p, err := market.DecodeTradePayload(cmd.Payload)
@@ -129,10 +162,12 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 				err != nil || p.Operation != c.OperationId || p.Generation != c.Scope.Generation || p.Preparation == nil || !slices.Equal(p.Preparation.Checkpoints, checkpoints) {
 				return applicationResult{}, &applicationError{400, "invalid_preparation", "Preparation must match the exact operation and final checkpoints."}
 			}
+		}
+		if request.Completion != nil {
 			next := request.Completion.Command
-			revision, _ := market.Decimal(cmd.ExpectedRevision)
-			after, _ := market.Decimal(next.ExpectedRevision)
-			if after != revision+1 || next.CommandId == cmd.CommandId {
+			revision, beforeErr := market.Decimal(cmd.ExpectedRevision)
+			after, afterErr := market.Decimal(next.ExpectedRevision)
+			if beforeErr != nil || afterErr != nil || after != revision+1 || next.CommandId == cmd.CommandId {
 				return applicationResult{}, &applicationError{400, "invalid_completion", "Completion must follow the signed preparation."}
 			}
 		}
@@ -150,13 +185,17 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		receipts.Preparation = &receipt
 		receipts.Recovery = &prepared.Recovery.Signature
 	}
-	if signed := request.Completion; signed != nil && signed.Command.Action == "publish" {
-		cmd := signed.Command
-		archive, failure := a.saveRecovery(ctx, recoveryInput{signed.Recovery, cmd.Actor, cmd.TradeId, c.Scope.Generation, cmd.CommandId, "publish", market.TradeDigest(cmd)})
+	// A refused reservation must leave no publish command to resume.
+	if publication.Signature != "" {
+		archive, failure := a.persistRecovery(ctx, publication)
 		if failure != nil {
 			return applicationResult{}, failure
 		}
-		receipts.Recovery = &archive.Signature
+		if publishing {
+			receipts.CompletionRecovery = &archive.Signature
+		} else {
+			receipts.Recovery = &archive.Signature
+		}
 	}
 	// Admission may stop with its caller. Only a durably started effect needs
 	// to outlive that wait.
@@ -169,13 +208,31 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		defer func() { sdkTime += time.Since(start) }()
 		return a.Offchain.Ready(ctx)
 	}
+	var script string
 	dispatch := store.TradeDispatch{
 		StoredCoordinatorRecovery: recovery,
-		Completion:                request.Completion,
+		PrepareJoint: func(t wire.Trade, signed wire.SignedTradeCommand, grant market.OfflineGrant) (market.Submission, error) {
+			packet, err := a.prepareJoint(ctx, c, t, signed, grant, submit)
+			if err == nil {
+				submit = writerSubmission{SignedArkTx: packet.SignedArkTx, CheckpointTxs: packet.CheckpointTxs}
+				signedSubmit = true
+			}
+			return packet, err
+		},
+		Completion: request.Completion,
 		CheckTrade: func(trade wire.Trade, matchedTakeReturn bool) error {
-			return checkTradePayout(trade, matchedTakeReturn, c, submit, final.FinalCheckpointTxs, request.Completion)
+			var err error
+			script, err = checkTradePayout(trade, matchedTakeReturn, c, submit, final.FinalCheckpointTxs, request.Completion)
+			return err
 		},
 	}
+	var stalled *time.Timer
+	watch := func() { a.watchScript(scriptWatch{operation: c.OperationId, script: script}) }
+	defer func() {
+		if stalled != nil && stalled.Stop() && receipts.Completion == nil {
+			watch()
+		}
+	}()
 	out, err := a.Store.ExecuteWriter(ctx, c, dispatch, ready, func(admission context.Context) (body []byte, err error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(admission), 15*time.Second)
 		defer cancel()
@@ -194,6 +251,11 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 				slog.Warn("Ark payment reply missing", "phase", c.Phase, "rpc_code", code.String(), "reason", string([]byte(reason[:min(len(reason), 240)])), "elapsed_ms", elapsed.Milliseconds())
 			}
 		}()
+		// The exact completion is now durable. Fast successful replies need
+		// no stream. Watch a slow call while the response is still missing.
+		if script != "" && a.Service != nil && a.Service.watches != nil {
+			stalled = time.AfterFunc(time.Second, watch)
+		}
 		if c.Phase == "submit" {
 			id, tx, cps, e := a.Offchain.SubmitTx(ctx, submit.SignedArkTx, submit.CheckpointTxs)
 			if e != nil {
@@ -225,7 +287,7 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 			// The writer has persisted its result and released the dispatch locks.
 			// A delayed observation cannot change or erase an accepted Ark effect.
 			receipts.Completion = a.applyWriterCompletion(ctx, c, request.Completion)
-			if receipts.Completion == nil && !out.Replayed && c.Phase == "finalize" {
+			if receipts.Completion == nil && !out.Replayed {
 				// The wallet may have disconnected after the accepted effect.
 				wake, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 				err := a.Store.AdvanceWriterObservation(wake, request.Completion.Command, c.OperationId)
@@ -234,15 +296,9 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 					slog.Warn("could not advance pending trade observation", "error", err)
 				}
 			}
-		} else if c.Phase == "finalize" && a.Service != nil {
-			if pending, err := a.Store.WakePendingObservation(ctx, c.OperationId); err != nil {
-				slog.Warn("could not advance pending trade observation", "error", err)
-			} else if pending {
-				select {
-				case a.Service.observationWake <- struct{}{}:
-				default:
-				}
-			}
+		} else if a.Service != nil && (c.Phase == "finalize" || signedSubmit && request.Preparation == nil) {
+			// A signed submit may have finalized inline. Wake the exact-output check.
+			a.wakePendingObservation(ctx, c.OperationId)
 		}
 		if request.Preparation != nil || request.Completion != nil {
 			out.Body, err = json.Marshal(receipts)
@@ -289,63 +345,70 @@ func (a *API) recordFundingRefusal(ctx context.Context, signed wire.SignedTradeC
 }
 
 // Recheck the signed phase against the participant view read under the dispatch locks.
-func checkTradePayout(trade wire.Trade, matchedTakeReturn bool, c wire.WriterCommand, submit writerSubmission, finalCheckpoints []string, completion *wire.SignedTradeCommand) error {
+func checkTradePayout(trade wire.Trade, matchedTakeReturn bool, c wire.WriterCommand, submit writerSubmission, finalCheckpoints []string, completion *wire.SignedTradeCommand) (string, error) {
 	d, err := market.ReadDetails(trade)
 	if err != nil || d.Generation != c.Scope.Generation {
-		return errors.New("payout generation changed")
+		return "", errors.New("payout generation changed")
 	}
 	// The monitor may have finished this exact spend while the writer was
 	// waiting on its input lock. Recover via observation, never dispatch again.
 	if d.MakerBondPaired && c.Scope.Actor == trade.Maker && slices.ContainsFunc(d.Locks, func(l market.Lock) bool {
 		return l.Role == "maker_bond" && l.Txid == c.OperationId && l.Vout == 0
 	}) {
-		return store.ErrObservedPairing
+		return "", store.ErrObservedPairing
 	}
 	if d.EarlyCancellation != nil && d.EarlyCancellation.Returns[c.Scope.Actor].Automatic {
-		return errors.New("the coordinator is executing the signed return")
+		return "", errors.New("the coordinator is executing the signed return")
 	}
 	if err := checkWriterCompletion(trade, d, c, completion, finalCheckpoints); err != nil {
-		return err
+		return "", err
 	}
 	if matchedTakeReturn {
 		if d.Outcome != "early_refund" || d.EarlyCancellation == nil ||
 			trade.Taker == nil || c.Scope.Actor != *trade.Taker {
-			return errors.New("the exact take return has no coordinator authorization")
+			return "", errors.New("the exact take return has no coordinator authorization")
 		}
 		leg := d.EarlyCancellation.Returns[c.Scope.Actor]
 		tx, err := market.ParsePSBT(leg.Payout.SignedArkTx)
 		if err != nil || tx.UnsignedTx.TxID() != c.OperationId {
-			return errors.New("the exact take return differs from the committed cancellation")
+			return "", errors.New("the exact take return differs from the committed cancellation")
 		}
 		if c.Phase == "submit" {
 			// The returning taker adds their signature after the coordinator commits this leg.
 			signed, err := market.ParsePSBT(submit.SignedArkTx)
 			if err != nil || market.VerifyPreparedTransaction(signed, tx, d.EscrowSigner()) != nil ||
 				!sameCheckpointTransactions(submit.CheckpointTxs, leg.Payout.CheckpointTxs) {
-				return errors.New("the signed take return differs from the committed cancellation")
+				return "", errors.New("the signed take return differs from the committed cancellation")
 			}
 		}
 	}
 
+	if c.Phase == "submit" && !matchesTradeSpend(trade, d, c, &submit) {
+		return "", errors.New("the submission differs from the authorized trade transaction")
+	}
+	if completion != nil && completion.Command.Action == "publish" {
+		return d.Funding[trade.Maker].Locks[0].Script, nil
+	}
 	if c.Phase == "submit" {
-		if !matchesTradeSpend(trade, d, c, &submit) {
-			return errors.New("the submission differs from the authorized trade transaction")
-		}
-		return nil
+		return "", nil
 	}
 	if d.Outcome == "early_refund" {
 		d, err = market.EarlyReturnPlan(trade, d, c.Scope.Actor)
 		if err != nil {
-			return err
+			return "", err
 		}
 	}
 	if d.Released != nil && d.Outcome != "withdrawal" {
 		tx, err := market.ParsePSBT(d.Released.SignedArkTx)
 		if err != nil || tx.UnsignedTx.TxHash().String() != c.OperationId || market.Role(trade, c.Scope.Actor) != market.Executor(d) || d.Preparation == nil || !slices.Equal(finalCheckpoints, d.Preparation.Checkpoints) {
-			return errors.New("exact payout preparation must be committed before finalization")
+			return "", errors.New("exact payout preparation must be committed before finalization")
 		}
 	}
-	return nil
+	// Payouts consume escrow. Never subscribe to a payout destination.
+	if completion != nil && len(d.Locks) > 0 {
+		return d.Locks[0].Script, nil
+	}
+	return "", nil
 }
 
 func matchesTradeSpend(trade wire.Trade, d market.TradeDetails, c wire.WriterCommand, submit *writerSubmission) bool {

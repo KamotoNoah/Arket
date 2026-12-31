@@ -16,7 +16,11 @@ function received(trade:Trade,payout:ActivityPayout,role:"buyer"|"seller",d=deta
  let amount=0;for(let i=0;i<tx.outputsLength;i++){const out=tx.getOutput(i);if(out.script&&hex(out.script)===script)amount+=Number(out.amount??0n);}
  if(!Number.isSafeInteger(amount)||amount<0)throw new Error("Invalid observed trade amount.");return amount;
 }
-const submittedPayout=(trade:Trade,d=details(trade))=>{if(d.outcome==="dispute"&&rulingUsesBitcoin(trade,d))return;return d.released??(d.outcome==="dispute"&&d.executor&&d.rulingSelection?rulingBundle(trade,d):undefined);};
+function submittedPayout(trade:Trade,d:TradeDetails):ActivityPayout|undefined{
+ if(d.outcome==="dispute"&&rulingUsesBitcoin(trade,d))return;
+ if(d.jointReturn)return JSON.parse(d.jointReturn.take.command.payload).take.joint.refund;
+ return d.released??(d.outcome==="dispute"&&d.executor&&d.rulingSelection?rulingBundle(trade,d):undefined);
+}
 type ReturnLeg={batch?:true;observed?:string;payout:ActivityPayout};
 
 // The taker's timeout return and the timelocked maker penalty are independent
@@ -62,6 +66,7 @@ function inspectTradeBindings(trade:Trade):CachedTradeBinding|undefined{
   }
   for(const payout of candidates){const id=financialPSBT(payout.signedArkTx).id;covered.push(id);ids.push(id);
    const checkpoints=payout.checkpointTxs.map(financialPSBT);
+   if(parsed.jointReturn)covered.push(hex(checkpoints[0].getInput(0).txid!));
    spends.push({id,trade:trade.id,inputs:checkpoints.map(tx=>{const input=tx.getInput(0);return {txid:hex(input.txid??new Uint8Array()),vout:input.index!,script:hex(input.witnessUtxo?.script??new Uint8Array()),spender:tx.id};})});
   }
  }catch{/* Unsupported retained evidence has no executable display outcome. */}

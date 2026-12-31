@@ -28,6 +28,8 @@ type interruptedPairing struct {
 	indexLag  bool
 	lookupErr error
 	lookups   int
+
+	submitDeadline, finalizeDeadline time.Time
 }
 
 func (p *interruptedPairing) PendingOffchainTx(ctx context.Context, operation, proof string) (string, []string, error) {
@@ -42,6 +44,7 @@ func (p *interruptedPairing) PendingOffchainTx(ctx context.Context, operation, p
 }
 
 func (p *interruptedPairing) SubmitTx(ctx context.Context, tx string, checkpoints []string) (string, string, []string, error) {
+	p.submitDeadline, _ = ctx.Deadline()
 	p.submits++
 	if p.pending || tx != p.approval.SignedArkTx || len(checkpoints) != len(p.approval.CheckpointTxs) {
 		return "", "", nil, errors.New("unexpected pairing submission")
@@ -90,7 +93,8 @@ func (p *interruptedPairing) operatorReply(ctx context.Context) (string, []strin
 	return tx, checkpoints, nil
 }
 
-func (p *interruptedPairing) FinalizeTx(_ context.Context, operation string, checkpoints []string) error {
+func (p *interruptedPairing) FinalizeTx(ctx context.Context, operation string, checkpoints []string) error {
+	p.finalizeDeadline, _ = ctx.Deadline()
 	p.finalizes++
 	if operation != p.operation || market.VerifyFinalCheckpoints(checkpoints, p.approval.CheckpointTxs) != nil {
 		return errors.New("unexpected final checkpoints")
@@ -156,7 +160,8 @@ func testUnattendedPairing(t *testing.T, role string) {
 	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, Offchain: transport, WalletNetwork: &wire.WalletNetwork{Signer: "02" + d.Operator}}
 	server := httptest.NewServer(api.testHandler(nil))
 	api.Service.approvedSpends = make(chan string, 1)
-	api.Service.pairingChecks = make(chan pairingCheck, 2)
+	api.Service.pairingChecks = make(chan *pairingCheck, 2)
+	api.Service.watches = make(chan scriptWatch, 1)
 	defer server.Close()
 	maker, taker := newBrowser(t, server), newBrowser(t, server)
 	f.Trade.Maker, f.Trade.Taker = maker.actor, &taker.actor
@@ -177,8 +182,17 @@ func testUnattendedPairing(t *testing.T, role string) {
 	}
 	tick := func() {
 		t.Helper()
+		lookups := transport.lookups
 		if after := api.advanceDueEscrows(ctx, ""); after != "" {
 			t.Fatal("expected short monitor page")
+		}
+		if transport.lookups != lookups {
+			t.Fatal("the sweep ran Ark recovery inline")
+		}
+		if work := api.Service.approvedSpends; len(work) > 0 {
+			close(work)
+			api.runApprovedSpends(ctx, work)
+			api.Service.approvedSpends = make(chan string, 1)
 		}
 	}
 	tick()
@@ -298,19 +312,30 @@ func testUnattendedPairing(t *testing.T, role string) {
 	}
 	reader.coins = reader.coins[:len(reader.coins)-1]
 	// The maker closed after approving but before submitting to Ark. The
-	// monitor must finish both roles well before the funding deadline.
+	// worker and recovery monitor must finish both roles before cutoff.
 	if api.now() >= signed.FundingDeadline {
 		t.Fatal("expected a live funding window")
 	}
 	transport.fail = role == "seller"
 	transport.indexLag = role == "buyer"
+	started := time.Now()
 	tick()
+	checkDeadline := func(phase string, deadline time.Time) {
+		t.Helper()
+		if deadline.Before(started.Add(pairingAttemptTimeout)) || deadline.After(time.Now().Add(pairingAttemptTimeout)) {
+			t.Fatalf("%s did not receive the pairing attempt budget: %v", phase, deadline)
+		}
+	}
+	checkDeadline("submit", transport.submitDeadline)
 	if transport.fail {
 		if !transport.pending || transport.submits != 1 || transport.finalizes != 0 {
 			t.Fatal("expected one interrupted submission before cutoff")
 		}
 		tick()
+	} else if !transport.submitDeadline.Equal(transport.finalizeDeadline) {
+		t.Fatal("the two Ark calls must share one bounded attempt")
 	}
+	checkDeadline("finalize", transport.finalizeDeadline)
 	if transport.indexLag {
 		// The provider acknowledged finalization and dropped its pending
 		// result. The indexer still shows the original inputs as spendable.
@@ -373,6 +398,18 @@ func testUnattendedPairing(t *testing.T, role string) {
 		defer guard.Rollback(context.Background())
 		if _, err = guard.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,2))`, d.Locks[0].Txid+":0"); err != nil {
 			t.Fatal(err)
+		}
+		close(api.Service.pairingChecks)
+		api.runPairingChecks(ctx, api.Service.pairingChecks)
+		api.Service.pairingChecks = make(chan *pairingCheck, 1)
+		select {
+		case watch := <-api.Service.watches:
+			if watch.operation != lock.Txid || watch.script != lock.Script || watch.pairing == nil || watch.pairing.revision != trade.Revision {
+				t.Fatal("late observation must identify the exact acknowledged pairing")
+			}
+			api.observationHint(ctx, watch)
+		default:
+			t.Fatal("the still unindexed pairing needs a watch")
 		}
 		reader.coins = append(reader.coins, transport.coin)
 		reads, lookups := reader.reads, transport.lookups

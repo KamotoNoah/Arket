@@ -136,6 +136,12 @@ func (a *Authority) pairedPenalty(t wire.Trade, d TradeDetails, lock Lock) (*Sub
 	if !d.pairedBuyer(t) || lock.Txid != d.OfflinePairing.Operation || lock.Vout != 0 || !validEscrows(t, d, d.Locks) {
 		return nil, errors.New("paired timeout deposit differs")
 	}
+	return a.checkPairedPenalty(t, d)
+}
+
+// A joint take must supply the same timeout protection before its funding
+// is signed. Execution still requires the independent match stamp above.
+func (a *Authority) checkPairedPenalty(t wire.Trade, d TradeDetails) (*Submission, error) {
 	consent, _ := timeoutConsents(t, d, d.Locks)
 	if !signedTimeout(consent) {
 		return nil, errPairedApproval

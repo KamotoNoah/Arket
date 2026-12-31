@@ -38,6 +38,8 @@ import {
   settlementPlan,
   pairedDeposit,
   pairedPenaltyTemplate,
+  jointMakerBond,
+  jointRefundTemplate,
   takeReturnTemplate,
   validateDisputeRefresh,
   validatePayoutBundle,
@@ -276,6 +278,10 @@ export async function signTakeReturn(wallet:Wallet,keys:WalletKeys,member:TradeM
   return signTakeTemplate(keys,member,candidate,takeReturnTemplate(wallet,candidate,member.actor,locks));
 }
 
+export async function signJointRefund(wallet:Wallet,keys:WalletKeys,member:TradeMember,candidate:Trade,locks:LockedOutput[]):Promise<Payout>{
+  return signTakeTemplate(keys,member,candidate,jointRefundTemplate(wallet,candidate,locks));
+}
+
 // The seller's timeout signature covers only the prospective buyer deposit.
 // The seller's own return spends a different output.
 export async function signPairedPenalty(wallet:Wallet,keys:WalletKeys,member:TradeMember,candidate:Trade,locks:LockedOutput[]){
@@ -283,7 +289,7 @@ export async function signPairedPenalty(wallet:Wallet,keys:WalletKeys,member:Tra
   if(candidate.state!=="listed"||candidate.maker_role!=="buyer"||candidate.taker!==member.actor||
     !d.buyerPermit||d.offlinePairing?.operation||d.makerBondPaired||d.locks.length!==1)
     throw new TradeValidationError("The buyer’s deposit approval is missing.");
-  const bond=pairedDeposit(wallet,candidate,d,d.locks[0],d.buyerPermit);
+  const bond=locks[0]?.vout===1?jointMakerBond(candidate,locks[0]):pairedDeposit(wallet,candidate,d,d.locks[0],d.buyerPermit);
   if(bond.script!==locks[0]?.script)throw new TradeValidationError("The paired deposit differs from the approved escrow.");
   const {template}=pairedPenaltyTemplate(wallet,candidate,d,bond);
   return {bond,penalty:await signTakeTemplate(keys,member,candidate,template)};

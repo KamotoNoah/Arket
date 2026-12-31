@@ -101,7 +101,8 @@ has three standard spending paths.
 | Direct Bitcoin spend after its CSV delay | Maker + A |
 | Optional automatic pairing before the cutoff | A + P using the maker’s permit and the operator-checked program |
 
-After a funded match, `pair_bond` moves the deposit into the paired contract.
+`pair_bond` authorizes moving the deposit into the paired contract.
+A buyer can authorize that step at publication and include it in a seller’s take.
 A buyer-maker moves the same amount. A seller-maker adds wallet inputs for
 the sale and receives any spendable change at the agreed address. The wallet
 owner and provider sign the added inputs for manual funding.
@@ -166,8 +167,8 @@ draft -> listed -> matched -> funded -> payment_sent -> releasing -> completed
          observed  accepted   for fiat                  in progress
 ```
 
-The maker posts a deposit first. The taker funds one output before competing
-for the offer. Pairing secures the maker's side. Only verified funding and
+The maker posts a deposit first. The taker funds one output. Pairing secures
+the maker’s side, sometimes in the same transaction. Only verified funding and
 the buyer's signed payout and renewal permission open fiat payment.
 
 ### Step 1. Create and publish the offer
@@ -218,10 +219,25 @@ The buyer taking a sale locks one deposit. The seller taking a buy offer locks
 the deposit and the full sale in one output. The worker prepares the exact
 contribution and a payer-signed full return. The coordinator
 admits the standing declaration and retains the encrypted checkpoint before the scoped
-writer can submit the SDK transaction. The offer remains visible and anyone can still take it during preparation. Only a verified funded match takes it off the market.
+writer can submit the SDK transaction.
 
-Match independently verifies the taker's exact script, value and outpoint and
-checks the maker's bond in one bounded provider read. Under the offer row lock, the coordinator rechecks remaining
+**Joint funding.** For a new automatic buy offer, a seller using ordinary
+wallet inputs can fund both sides in one Ark transaction. The buyer’s
+publication deposit moves to output 0 at full value. Output 1 holds the
+seller’s deposit and principal under the same escrow script. The seller
+signs every additional input and any change goes to the seller’s address.
+The buyer’s permit covers only the original deposit. Older deposits and
+ineligible inputs keep the separate funding and pairing steps.
+
+Both wallets can reconstruct the transaction from the buyer’s permit and
+the [signed take](api/signing.md#automatic-maker-pairing), even after the
+escrow renews. If the transaction settles too late for a valid match, a
+separate seller-signed return pays both contributions back in full. The
+coordinator must verify the return before closing that offer as `withdrawn`.
+Once matched, the ordinary deadline and cancellation rules apply.
+
+Match independently verifies both contributions in one bounded provider read.
+Under the offer row lock, the coordinator rechecks remaining
 coverage, commits one winner, and retains its signed observation with the accepted
 consent and receipt. There is no separate Observe request. Not-yet-eligible funding
 keeps the same take pending; only affirmative loss can authorize its exact return.
@@ -430,7 +446,7 @@ remains separate from the locked commit.
 | `releasing` | `release` (seller) | `complete` → `completed`, after the payout's exact Ark observation | The seller approved; the payout is being finalized. |
 | `completed` | `complete` | Nothing; terminal | The normal payout is observed. |
 | `withdrawing` | Maker `withdraw` or timed return of an expired unmatched deposit | Verified return → `withdrawn`. A confirmed sweep before automatic registration can restore `paused`. | The deposit return is being finalized. |
-| `withdrawn` | Observed withdrawal | Ends this offer generation. An expired offer can be renewed in a fresh generation. | The full maker deposit is back. |
+| `withdrawn` | Observed withdrawal or full joint return before matching | Ends this offer generation. An expired offer can be renewed in a fresh generation. | The full maker deposit is back. |
 | `cancelling` | Either trader's `cancel` from `matched`, `funded` or `payment_sent` | `decline` or `retract` → previous state, `refund` → `refunding`, or `dispute` → `disputed` | An observed renewal retires an unaccepted cancellation proposal and restores the prior payment state. |
 | `refunding` | Peer `refund` or unilateral `cancel_early` | All required returns observed → `refunded` | Each early return can complete independently. A maker timeout also requires the separate penalty settlement. |
 | `refunded` | Observed returns | Terminal | All authorized returns are observed. |

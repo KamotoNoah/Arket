@@ -57,7 +57,7 @@ test("publication progress follows the reservation, checked submission and obser
   assert.equal(starting.status?.step?.current,1);
   assert.equal(starting.message,tradeProgressText.publish);
   assert.equal(starting.control,undefined);
-  for(const [milestone,stage,step] of [["prepared","Locking your deposit…",2],["submitted","Confirming your deposit…",3]] as const){
+  for(const [milestone,stage,step] of [[undefined,"Renewing your Ark funds…",1],["prepared","Locking your deposit…",2],["submitted","Confirming your deposit…",3]] as const){
     const waiting=project("draft",{command,feedback:{stage,milestone,pending:true,intent:"publish",funding:true}});
     assert.equal(waiting.status?.step?.current,step);
     assert.equal(waiting.message,stage);
@@ -98,8 +98,12 @@ test("a draft reservation arriving before its writer reply keeps the exact depos
 test("an approval advances on funding or execution, never on passive chat work",()=>{
   const first={current:1,total:2},second={current:2,total:2};
   const take={viewer:"buyer",command:{action:"match",phase:"listed"}} as const;
-  assert.deepEqual(project("listed",take).status?.step,first);
-  assert.deepEqual(project("listed",{...take,feedback:{intent:"match",pending:true,funding:true,stage:"Securing"}}).status?.step,second);
+  assert.deepEqual(project("listed",take).status?.step,{current:1,total:3});
+  for(const [milestone,stage,step] of [[undefined,"Renewing your Ark funds…",2],["submitted","Confirming your lock…",3]] as const){
+    const waiting=project("listed",{...take,feedback:{intent:"match",pending:true,funding:true,milestone,stage}});
+    assert.deepEqual(waiting.status?.step,{current:step,total:3});
+    assert.equal(waiting.message,stage);
+  }
   assert.deepEqual(project("buyer-funded",{command:lock}).status?.step,first);
   const funding={...securing,funding:true};
   assert.deepEqual(project("buyer-funded",{command:lock,feedback:funding}).status?.step,second);

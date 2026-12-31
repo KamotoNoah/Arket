@@ -35,7 +35,7 @@ Rabbit’s wallet signs the payout and both checkpoints before Rabbit sends the 
 
 By the time the provider can use the checkpoints, Owl’s wallet has a fully signed payout. Enforcing it on Bitcoin still requires the [saved transaction history](../wallet/backups.md) and network fees. The payout must confirm before the provider claims either output.
 
-With **one-step submission**, the wallet sends all the signatures together. The provider can finish even if the wallet disconnects. The traders have to trust the provider to sign and return the payout because each transaction needs its own signature. A dishonest provider could sign and publish only the checkpoints, then claim the funds after the delay.
+When you publish or take an offer, Arket uses **one-step submission** where supported. Automatic pairing works the same way. The provider gets the checkpoint signatures up front and can finish even if your wallet disconnects. If it publishes only the checkpoints and withholds the next signed transaction, it could claim the selected inputs, including change, after the delay. Payouts keep the two steps above.
 
 ## What if the connection drops?
 

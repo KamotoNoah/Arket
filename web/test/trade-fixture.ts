@@ -149,11 +149,15 @@ export async function signDirectFixture(f:Awaited<ReturnType<typeof tradeCryptoF
   const locks=d.locks.filter(lock=>lock.role==="taker_bond");
   const take=renewalConsent(f,taker,"match",{...terms,person:d.taker,paymentMethod:d.paymentMethod,principal:trade.principal_sats,fiat:trade.fiat_minor,rate:d.acceptedRate,
     locks,operation:locks[0].txid,take:{role:taker,rail:"ark",returnAddress:d.taker!.address,accountBinding:takeAccountBinding(trade.taker!,trade.id,d.generation)}});
-  const observedAt=d.matchedAt!,usableUntil=observedAt+30*86400;
+  d.takerConsent=await observeTakeFixture(f,take);
+  trade.details=JSON.stringify(d);
+}
+
+export async function observeTakeFixture(f:RenewalFixture,take:SignedTradeCommand){
+  const observedAt=f.data.matchedAt!,usableUntil=observedAt+30*86400;
   const body=["arket.take-observation.v1",hex(sha256(tradeCommandBytes(take.command))),String(observedAt),String(usableUntil)];
   const signature=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(JSON.stringify(body)))));
-  d.takerConsent={...take,take_observation:{observedAt,usableUntil,signature}};
-  trade.details=JSON.stringify(d);
+  return {...take,take_observation:{observedAt,usableUntil,signature}};
 }
 
 export async function withdrawalCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbiterKey?:string){

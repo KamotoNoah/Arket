@@ -30,10 +30,9 @@ func (s *Store) ResumePairing(ctx context.Context, t wire.Trade, d market.TradeD
 		return false, errors.New("missing original pairing input")
 	}
 	return s.withApprovedSpend(ctx, t, d.Locks[0], lock.Txid, finalizedPairing(lock.Txid), func(conn *pgxpool.Conn, finalized bool) (bool, bool, error) {
-		// Save just the operator signatures before finalization can remove the
-		// pending response. The maker already has the complete signed templates.
-		// This receipt is evidence for independent verification, never authority
-		// to spend or a claim that the transaction was finalized.
+		// Save the verified operator signatures from a one-shot response or
+		// before explicit finalization removes the pending entry. This receipt
+		// is evidence for the maker, never authority or proof of finalization.
 		retain := func(proof []byte) error {
 			_, err := conn.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
 			VALUES ($1,$2,$3,200,$4) ON CONFLICT DO NOTHING`,

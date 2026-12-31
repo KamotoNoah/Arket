@@ -103,7 +103,30 @@ func commitFundedTake(ctx context.Context, tx pgx.Tx, current wire.Trade, d mark
 	if failure.Code != "" {
 		return current, failure, nil
 	}
-	if grant != nil && take.CanPairAt(at) {
+	if payload.Take != nil && payload.Take.Joint != nil {
+		if grant == nil || d.OfflinePairing == nil || !d.OfflinePairing.Joint {
+			return current, wire.Failure{}, errors.New("missing joint pairing approval")
+		}
+		matched, e := market.ReadDetails(next)
+		if e != nil {
+			return current, wire.Failure{}, e
+		}
+		bond, e := market.JointBond(next, matched.Locks[1])
+		if e != nil {
+			return current, wire.Failure{}, e
+		}
+		paired := *d.OfflinePairing
+		paired.Operation = payload.Operation
+		matched.OfflinePairing, matched.PairingConsent = &paired, &grant.Consent
+		market.RecordPairing(&matched, bond)
+		if e = take.Authority.ValidatePairedTimeout(next, matched, bond); e != nil {
+			return current, wire.Failure{}, e
+		}
+		market.PutDetails(&next, matched)
+		if e = removeJoint(ctx, tx, c); e != nil {
+			return current, wire.Failure{}, e
+		}
+	} else if grant != nil && take.CanPairAt(at) {
 		matched, err := market.ReadDetails(next)
 		if err != nil {
 			return current, wire.Failure{}, err
@@ -234,6 +257,9 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				return Result{}, err
 			}
 			inserted, err = resetReturnedOffer(ctx, tx, c, payload.RenewFrom, next, windowValue)
+			if errors.Is(err, errJointPending) {
+				return result(409, wire.Failure{Code: "funding_pending", Message: err.Error()}), nil
+			}
 		} else {
 			tag, insertErr := tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details,minimum_sats,maximum_sats,maximum_fiat_minor,trade_window,economics)
    VALUES ($1,'draft',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING`, c.TradeId, next.MakerRole, c.Actor, next.PrincipalSats, next.FiatCurrency, next.FiatMinor, market.PolicyID, next.Fixture, next.Details, next.MinimumSats, next.MaximumSats, next.MaximumFiatMinor, windowValue, next.Economics)
@@ -255,6 +281,12 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 		}
 		currentDetails, err := market.ReadDetails(current)
 		if err != nil && c.Action != "draft" {
+			return Result{}, err
+		}
+		if err := checkJointOwner(ctx, tx, current, currentDetails, c); err != nil {
+			if errors.Is(err, errJointPending) {
+				return result(409, wire.Failure{Code: "funding_pending", Message: err.Error()}), nil
+			}
 			return Result{}, err
 		}
 		lockedAt := time.Now().Unix()
@@ -617,16 +649,22 @@ func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTrade
 	// The exact return authorization permanently excludes this take from
 	// matching. Settle its standing reservation without an earned point;
 	// the separate financial return still uses its original journal.
-	var key string
-	err = tx.QueryRow(ctx, `SELECT window_key FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2 AND operation=$3 AND outcome IS NULL`, c.TradeId, c.Actor, operation).Scan(&key)
-	if err == nil {
-		if err := finishStandingWindowTrade(ctx, tx, key, c.TradeId, c.Actor, standingPreserve); err != nil {
-			return payout, err
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	if err = preserveTakeStanding(ctx, tx, c, operation); err != nil {
 		return payout, err
 	}
 	return payout, tx.Commit(ctx)
+}
+func preserveTakeStanding(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, operation string) error {
+	var key string
+	err := tx.QueryRow(ctx, `SELECT window_key FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2 AND operation=$3 AND outcome IS NULL`, c.TradeId, c.Actor, operation).Scan(&key)
+	if err == nil {
+		if err := finishStandingWindowTrade(ctx, tx, key, c.TradeId, c.Actor, standingPreserve); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return nil
 }
 
 // The coordinator has observed the saved batch retirement and return output.

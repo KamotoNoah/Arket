@@ -134,7 +134,7 @@ func offlineExtension(fills []fillInput) (*btcwire.TxOut, error) {
 
 // The caller derives the trees, policy, witness and destinations from
 // the authorized offer and winning match. Never sign a peer-supplied fill.
-func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsVtxoScript, points []Lock, outputs []*btcwire.TxOut, fills []fillInput, grant OfflineGrant) (Submission, error) {
+func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsVtxoScript, points []Lock, outputs []*btcwire.TxOut, fills []fillInput, grant OfflineGrant, joint *jointContribution) (Submission, error) {
 	var empty Submission
 	trees := []*script.TapscriptsVtxoScript{bond}
 	if sale != nil {
@@ -185,13 +185,8 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 			return empty, errors.New("offline pairing source differs from approval")
 		}
 		output := source.TxOut[origin.Index]
-		tapKey, tree, err := contract.TapTree()
-		if err != nil {
-			return empty, err
-		}
-		pk, err := script.P2TRScript(tapKey)
-		if err != nil || !matchesPayoutInput(output, points[i], true) || !bytes.Equal(output.PkScript, pk) {
-			return empty, errors.New("offline pairing input differs from contract")
+		if !matchesPayoutInput(output, points[i], true) {
+			return empty, errors.New("offline pairing input differs from publication")
 		}
 		operator, err := offlineOperatorKey(provider, fills[i].program)
 		if err != nil {
@@ -202,20 +197,14 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 		if err != nil {
 			return empty, err
 		}
-		scripts, err := contract.Encode()
-		if err != nil || scripts[len(scripts)-1] != hex.EncodeToString(leaf) {
+		inputs[i], err = pairingInput(contract, len(contract.Closures)-1, origin, output)
+		if err != nil || !bytes.Equal(inputs[i].Tapscript.RevealedScript, leaf) {
 			return empty, errors.New("offline pairing fill path differs")
 		}
-		proof, err := tree.GetTaprootMerkleProof(txscript.NewBaseTapLeaf(leaf).TapHash())
-		if err != nil {
-			return empty, err
-		}
-		ctrl, err := txscript.ParseControlBlock(proof.ControlBlock)
-		if err != nil {
-			return empty, err
-		}
-		inputs[i] = offchain.VtxoInput{Outpoint: btcwire.NewOutPoint(&origin.Hash, origin.Index), Amount: points[i].Value,
-			Tapscript: &waddrmgr.Tapscript{ControlBlock: ctrl, RevealedScript: leaf}, RevealedTapscripts: scripts}
+	}
+	if joint != nil {
+		inputs = append(inputs, joint.inputs...)
+		outputs = append(slices.Clip(outputs), joint.outputs...)
 	}
 	packet, err := offlineExtension(fills)
 	if err != nil {
@@ -233,20 +222,49 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 	for i, cp := range cps {
 		// The SDK's PrevArkTxField is on the Ark input, not its checkpoint.
 		// The fill's own tweak is already committed by the extension above.
-		in := &tx.Inputs[i]
-		in.Unknowns = append(in.Unknowns, &psbt.Unknown{
-			Key: append([]byte{txutils.ArkPsbtFieldKeyType}, "prevarktx"...), Value: parents[i],
-		})
+		if i < len(points) {
+			in := &tx.Inputs[i]
+			in.Unknowns = append(in.Unknowns, &psbt.Unknown{
+				Key: append([]byte{txutils.ArkPsbtFieldKeyType}, "prevarktx"...), Value: parents[i],
+			})
+		}
 		s.CheckpointTxs[i], err = cp.B64Encode()
 		if err != nil {
 			return empty, err
 		}
 	}
 	s.SignedArkTx, err = tx.B64Encode()
-	if err != nil || len(s.SignedArkTx) > 128_000-704 {
+	if err != nil || len(s.SignedArkTx)+352*len(cps) > 128_000 {
 		return empty, errors.New("offline pairing exceeds signed transaction size")
 	}
 	return s, nil
+}
+
+func pairingInput(contract *script.TapscriptsVtxoScript, index int, origin btcwire.OutPoint, output *btcwire.TxOut) (offchain.VtxoInput, error) {
+	var empty offchain.VtxoInput
+	tapKey, tree, err := contract.TapTree()
+	if err != nil {
+		return empty, err
+	}
+	pk, err := script.P2TRScript(tapKey)
+	if err != nil || !bytes.Equal(output.PkScript, pk) {
+		return empty, errors.New("pairing input differs from contract")
+	}
+	scripts, err := contract.Encode()
+	if err != nil {
+		return empty, err
+	}
+	leaf := mustKeyBytes(scripts[index])
+	proof, err := tree.GetTaprootMerkleProof(txscript.NewBaseTapLeaf(leaf).TapHash())
+	if err != nil {
+		return empty, err
+	}
+	ctrl, err := txscript.ParseControlBlock(proof.ControlBlock)
+	if err != nil {
+		return empty, err
+	}
+	return offchain.VtxoInput{Outpoint: &origin, Amount: output.Value,
+		Tapscript: &waddrmgr.Tapscript{ControlBlock: ctrl, RevealedScript: leaf}, RevealedTapscripts: scripts}, nil
 }
 
 // Reconstruct the unsigned request before resuming. Signatures do not
@@ -256,53 +274,68 @@ func verifyOfflinePairing(approved, signed Submission, tweakedOperators ...strin
 	if count < 1 || count > 2 || len(signed.CheckpointTxs) != count || len(tweakedOperators) != 1 && len(tweakedOperators) != count {
 		return errors.New("missing offline pairing checkpoints")
 	}
-	expectedPackets := append([]string{approved.PendingProof, approved.SignedArkTx}, approved.CheckpointTxs...)
-	actualPackets := append([]string{signed.PendingProof, signed.SignedArkTx}, signed.CheckpointTxs...)
+	if err := verifySignedLookup(approved.PendingProof, signed.PendingProof, count); err != nil {
+		return err
+	}
+	expectedPackets := append([]string{approved.SignedArkTx}, approved.CheckpointTxs...)
+	actualPackets := append([]string{signed.SignedArkTx}, signed.CheckpointTxs...)
 	for i, expected := range expectedPackets {
-		actual := actualPackets[i]
-		p, err := ParsePSBT(actual)
+		p, err := ParsePSBT(actualPackets[i])
 		if err != nil {
 			return err
 		}
 		q, err := ParsePSBT(expected)
-		if err != nil || len(p.Inputs) != len(q.Inputs) {
-			return errors.New("offline pairing inputs differ")
-		}
-		if i == 0 {
-			var owner script.MultisigClosure
-			if !matchesIntentProof(p, count, 1) {
-				return errors.New("invalid signed pairing lookup")
-			}
-			ok, err := owner.Decode(p.Inputs[1].TaprootLeafScript[0].Script)
-			if err != nil || !ok || len(owner.PubKeys) != 3 {
-				return errors.New("invalid signed pairing lookup path")
-			}
-			if err := intent.Verify(actual, offlineLookupMessage, owner.PubKeys[2:]); err != nil {
-				return err
-			}
-		} else {
-			// A checkpoint has only one owner. Never skip the other input's
-			// operator signature on that packet.
-			skip := tweakedOperators
-			if i >= 2 && len(skip) == count {
-				skip = skip[i-2 : i-1]
-			}
-			if err := VerifyPreparedTransaction(p, q, skip...); err != nil {
-				return err
-			}
-		}
-		for j := range p.Inputs {
-			p.Inputs[j].TaprootScriptSpendSig = nil
-			q.Inputs[j].TaprootScriptSpendSig = nil
-		}
-		a, err := p.B64Encode()
 		if err != nil {
 			return err
 		}
-		b, err := q.B64Encode()
-		if err != nil || a != b {
-			return errors.New("offline pairing signing material differs")
+		// A checkpoint has only one owner. Never skip the other input's
+		// operator signature on that packet.
+		skip := tweakedOperators
+		if i > 0 && len(skip) == count {
+			skip = skip[i-1 : i]
 		}
+		if err := VerifyPreparedTransaction(p, q, skip...); err != nil {
+			return err
+		}
+		if err := samePairingMaterial(p, q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifySignedLookup(expected, actual string, count int) error {
+	p, err := ParsePSBT(actual)
+	if err != nil || !matchesIntentProof(p, count, 1) {
+		return errors.New("invalid signed pairing lookup")
+	}
+	q, err := ParsePSBT(expected)
+	if err != nil || len(p.Inputs) != len(q.Inputs) {
+		return errors.New("offline pairing inputs differ")
+	}
+	var owner script.MultisigClosure
+	ok, err := owner.Decode(p.Inputs[1].TaprootLeafScript[0].Script)
+	if err != nil || !ok || len(owner.PubKeys) != 3 {
+		return errors.New("invalid signed pairing lookup path")
+	}
+	if err := intent.Verify(actual, offlineLookupMessage, owner.PubKeys[2:]); err != nil {
+		return err
+	}
+	return samePairingMaterial(p, q)
+}
+
+func samePairingMaterial(p, q *psbt.Packet) error {
+	for j := range p.Inputs {
+		p.Inputs[j].TaprootScriptSpendSig = nil
+		q.Inputs[j].TaprootScriptSpendSig = nil
+	}
+	a, err := p.B64Encode()
+	if err != nil {
+		return err
+	}
+	b, err := q.B64Encode()
+	if err != nil || a != b {
+		return errors.New("offline pairing signing material differs")
 	}
 	return nil
 }

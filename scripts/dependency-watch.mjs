@@ -2,6 +2,7 @@
 import {appendFileSync, readFileSync} from 'node:fs';
 import semver from 'semver';
 import {inspectNostr} from './nostr-upstream.mjs';
+import {checkSolver} from './solver-watch.mjs';
 
 const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url)));
 
@@ -64,11 +65,11 @@ function compatibleUpgrades(current, pinned, latest, registry) {
 export async function watch({
   pin = read('../patches/nostr-subscription.json').version,
   packages = read('../package-lock.json').packages,
-  get = getJSON, inspect = inspectNostr,
+  get = getJSON, inspect = inspectNostr, solver = checkSolver,
 } = {}) {
   const generator = packages['node_modules/openapi-typescript'];
   const ts = version(packages['node_modules/typescript'].version);
-  const [upstream, latest, registry, findings] = await Promise.all([
+  const [upstream, latest, registry, findings, mainnet, mutinynet] = await Promise.all([
     get('https://proxy.golang.org/fiatjaf.com/nostr/@latest'),
     get('https://registry.npmjs.org/openapi-typescript/latest'),
     get('https://registry.npmjs.org/typescript', {headers: {Accept: 'application/vnd.npm.install-v1+json'}}),
@@ -77,13 +78,14 @@ export async function watch({
       {package: {ecosystem: 'npm', name: 'typescript'}, version: ts},
       {package: {ecosystem: 'npm', name: 'openapi-typescript'}, version: version(generator.version)},
     ]),
+    solver('bitcoin'), solver('mutinynet'),
   ]);
   if (semver.gt(version(upstream.Version), pin)) {
     const {status} = inspect(upstream.Version);
     if (!['applies', 'already-applied', 'needs-rebase'].includes(status)) throw Error('Unexpected patch status');
     findings.push(`Review fiatjaf.com/nostr ${pin} → ${upstream.Version}. Subscription patch status — ${status}.`);
   }
-  findings.push(...compatibleUpgrades(ts, generator, latest, registry));
+  findings.push(...compatibleUpgrades(ts, generator, latest, registry), ...mainnet, ...mutinynet);
   return findings;
 }
 

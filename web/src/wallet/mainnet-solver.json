@@ -23,12 +23,32 @@
         "ticker": "BTC",
         "decimals": 8
       },
-      "fee_bps": 30,
-      "min_base_amount": "500",
-      "max_base_amount": "100000",
-      "min_quote_amount": "500",
-      "max_quote_amount": "100000"
+      "fee_bps": 35,
+      "min_base_amount": "335",
+      "max_base_amount": "400000",
+      "min_quote_amount": "335",
+      "max_quote_amount": "400000"
+    },
+    {
+      "base_asset": {
+        "id": "arkade:bitcoin/slip44:0",
+        "name": "Bitcoin",
+        "ticker": "BTC",
+        "decimals": 8
+      },
+      "quote_asset": {
+        "id": "bitcoin:bitcoin/slip44:0",
+        "name": "Bitcoin",
+        "ticker": "BTC",
+        "decimals": 8
+      },
+      "fee_bps": 40,
+      "fee_flat": "3000",
+      "min_base_amount": "0",
+      "max_base_amount": "0",
+      "min_quote_amount": "10000",
+      "max_quote_amount": "500000"
     }
   ],
-  "sig": "7f41233b597eaeb7f697cc1d66a7841df5f262e7977f3a40b00598a68cb34cacf17854a7cf6d86277ad4ba2b364cf1e89185d13f62c57d2db5e4d11367dcbbd4"
+  "sig": "4e7e339324c6dfc883b94dad8154eada1a4713f71de8e4eaa247c3ddebe85585bf1cc4a33f867676c49a52309242dcdd7a9b5e19f2e64eb7a2959e90dd09998b"
 }

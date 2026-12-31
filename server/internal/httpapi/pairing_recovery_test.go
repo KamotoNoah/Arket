@@ -6,17 +6,23 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"arket/server/internal/ark"
 	"arket/server/internal/market"
 	"arket/server/internal/store"
+	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
+	"github.com/arkade-os/arkd/pkg/ark-lib/offchain"
 	"github.com/arkade-os/arkd/pkg/ark-lib/script"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil/psbt"
+	"github.com/btcsuite/btcd/txscript"
+	btcwire "github.com/btcsuite/btcd/wire"
+	"github.com/btcsuite/btcwallet/waddrmgr"
 )
 
 func TestPairingSignaturesUseEachInputsOperator(t *testing.T) {
@@ -57,6 +63,152 @@ func TestPairingSignaturesUseEachInputsOperator(t *testing.T) {
 	cps[1].Inputs[0].TaprootScriptSpendSig = append(sigs, sigs[0])
 	if _, err := pairingSignatures(tx, cps); err == nil {
 		t.Fatal("accepted an ambiguous operator signature")
+	}
+}
+
+type oneShotPairing struct {
+	interruptedPairing
+	final  string
+	signed []string
+}
+
+func (p *oneShotPairing) SubmitTx(_ context.Context, tx string, checkpoints []string) (string, string, []string, error) {
+	p.submits++
+	if p.pending || tx != p.approval.SignedArkTx || !slices.Equal(checkpoints, p.approval.CheckpointTxs) {
+		return "", "", nil, errors.New("expected the exact signed pairing")
+	}
+	if p.fail {
+		p.pending = true
+		return "", "", nil, errDroppedPairing
+	}
+	return p.operation, p.final, p.signed, nil
+}
+
+func twoKeyPackets(t *testing.T, owner, operator string, deposit []byte) (*psbt.Packet, []*psbt.Packet, *tradeIndexer) {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := market.Key(owner)
+	check(err)
+	o, err := market.Key(operator)
+	check(err)
+	fill := &script.MultisigClosure{PubKeys: []*btcec.PublicKey{a, o}}
+	leaf, err := fill.Script()
+	check(err)
+	key, tree, err := (&script.TapscriptsVtxoScript{Closures: []script.Closure{fill}}).TapTree()
+	check(err)
+	pk, err := script.P2TRScript(key)
+	check(err)
+	proof, err := tree.GetTaprootMerkleProof(txscript.NewBaseTapLeaf(leaf).TapHash())
+	check(err)
+	control, err := txscript.ParseControlBlock(proof.ControlBlock)
+	check(err)
+	unroll, err := (&script.CSVMultisigClosure{
+		MultisigClosure: script.MultisigClosure{PubKeys: []*btcec.PublicKey{o}},
+		Locktime:        arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: 86016},
+	}).Script()
+	check(err)
+	var inputs []offchain.VtxoInput
+	reader := &tradeIndexer{filterPoints: true}
+	for i, value := range []int64{5000, 110000} {
+		point := &btcwire.OutPoint{Index: uint32(i)}
+		point.Hash[0] = 1
+		inputs = append(inputs, offchain.VtxoInput{Outpoint: point, Amount: value, Tapscript: &waddrmgr.Tapscript{
+			ControlBlock: control, RevealedScript: leaf,
+		}, RevealedTapscripts: []string{hex.EncodeToString(leaf)}})
+		reader.coins = append(reader.coins, types.Vtxo{Outpoint: types.Outpoint{Txid: point.Hash.String(), VOut: point.Index}, Amount: uint64(value), Script: hex.EncodeToString(pk)})
+	}
+	if deposit == nil {
+		deposit = pk
+	}
+	tx, cps, err := offchain.BuildTxs(inputs, []*btcwire.TxOut{btcwire.NewTxOut(105000, pk), btcwire.NewTxOut(10000, deposit)}, unroll)
+	check(err)
+	return tx, cps, reader
+}
+
+func TestOfflinePairingOneShot(t *testing.T) {
+	ctx := t.Context()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Exercise the transport with real two-key fill signatures. The market
+	// tests independently check the maker permit and tweaked signing keys.
+	arbiter, err := market.NewAuthority("")
+	check(err)
+	operator, err := market.NewAuthority("")
+	check(err)
+	tx, cps, reader := twoKeyPackets(t, arbiter.PublicKey, operator.PublicKey, nil)
+	sign := func(p *psbt.Packet) (string, string) {
+		raw, err := p.B64Encode()
+		check(err)
+		approved, err := arbiter.Identity.SignTransaction(ctx, raw, nil)
+		check(err)
+		full, err := operator.Identity.SignTransaction(ctx, approved, nil)
+		check(err)
+		return approved, full
+	}
+	p := &oneShotPairing{}
+	p.operation, p.operator, p.indexLag = tx.UnsignedTx.TxID(), operator, true
+	p.approval.PendingProof = "approved lookup"
+	p.approval.SignedArkTx, p.final = sign(tx)
+	for _, cp := range cps {
+		approved, full := sign(cp)
+		p.approval.CheckpointTxs = append(p.approval.CheckpointTxs, approved)
+		p.signed = append(p.signed, full)
+	}
+	slices.Reverse(p.signed)
+	api := &API{Offchain: p, Ark: &ark.Observer{Indexer: reader}, TradeAuthority: operator}
+	policy := submitPolicy{allowed: true, before: time.Now().Unix() + 300, offlinePairing: true}
+	var receipts int
+	run := func() error {
+		return api.recoverPairing(ctx, p.operation, p.approval, policy, func(proof []byte) error {
+			if len(proof) != 256 {
+				t.Fatal("missing checkpoint or Ark signature")
+			}
+			receipts++
+			return nil
+		})
+	}
+	if run() == nil || p.submits != 0 {
+		t.Fatal("forwarded a checkpoint without this arbiter's approval")
+	}
+	api.TradeAuthority = arbiter
+	if err := run(); err != nil || receipts != 1 || p.submits != 1 || p.finalizes != 0 {
+		t.Fatal("signed submission required an extra round trip", err)
+	}
+	_, legacy, err := p.operatorReply(ctx)
+	check(err)
+	full := p.signed
+	wrong, err := market.ParsePSBT(full[1])
+	check(err)
+	wrong.Inputs[0].WitnessUtxo.Value++
+	changed, err := wrong.B64Encode()
+	check(err)
+	for _, invalid := range [][]string{{full[0], full[0]}, {full[0], legacy[1]}, {full[0]}, {full[0], changed}} {
+		p.signed = invalid
+		if run() == nil || receipts != 1 || p.finalizes != 0 {
+			t.Fatal("accepted incomplete or inconsistent operator evidence")
+		}
+	}
+	p.signed = legacy
+	if err := run(); err != nil || receipts != 2 || p.finalizes != 1 {
+		t.Fatal("operator-only checkpoints must still be finalized", err)
+	}
+	p.fail = true
+	if err := run(); !errors.Is(err, errDroppedPairing) || receipts != 2 || p.finalizes != 1 {
+		t.Fatal("lost reply was mistaken for an acknowledgement", err)
+	}
+	policy.allowed = false
+	submits := p.submits
+	if err := run(); err != nil || receipts != 3 || p.submits != submits || p.finalizes != 2 {
+		t.Fatal("failed to recover the interrupted registration after cutoff", err)
 	}
 }
 
@@ -125,6 +277,54 @@ func TestOfflineTimeoutRequiresObservedBondSpend(t *testing.T) {
 	api.Ark.Indexer = returnedBondIndexer{reader, p.ArkTx}
 	if err := api.resolveOfflineTimeout(ctx, proof, p); err != (store.OfflinePairingClosed{TimeoutSpend: p.Operation}) || transport.submits != 1 {
 		t.Fatal("the indexed bond spend must displace only its own sale", err)
+	}
+}
+
+func TestJointRecoveryRechecksPendingBondExpiry(t *testing.T) {
+	ctx := t.Context()
+	api, _, seller, offer, packet, _ := listedOffer(t, "buyer")
+	listed, err := api.Store.PublicTrade(ctx, offer.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := market.ReadDetails(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := d.LatestMatchAt + d.DirectFunding.FundingWindow
+	expiry, err := api.TradeAuthority.PrepareExpiredReturn(ctx, listed, d, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the lookup path is exercised. Use a distinct transaction spending
+	// the same bond so Ark reports a pending input on the first lookup.
+	tx, err := market.ParsePSBT(packet.SignedArkTx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := tx.UnsignedTx.TxID()
+	consent := signFixtureTrade(seller, listed, "match", market.TradePayload{Operation: id})
+	d.TakerConsent, d.AcceptedRate = &consent, &d.Rate
+	d.OfflinePairing = &market.OfflinePairing{Joint: true}
+	review := market.TakeReview{Candidate: listed, Terms: d, ActiveSigner: d.Operator}
+	if _, err = api.Store.Pool.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
+ VALUES('escrow-reservation',$1,$2,202,$3)`, "joint:"+listed.Id, market.TradeDigest(consent.Command), []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	for _, now := range []int64{at - 60, at} {
+		api.FixtureOnlyClockOffset = now - time.Now().Unix()
+		transport := &pendingExecutionTransport{otherPending: true, err: ark.ErrPendingInput}
+		api.Offchain = transport
+		if err := api.resumeJoint(ctx, listed, review, id, packet); err != nil {
+			t.Fatal(err)
+		}
+		want := id
+		if now == at {
+			want = expiry.Operation
+		}
+		if transport.operation != want || transport.submits != 0 || transport.finalizes != 0 {
+			t.Fatal("a busy bond must allow only the exact timeout lookup at maturity")
+		}
 	}
 }
 
@@ -202,8 +402,10 @@ func TestRecoverOrSubmitKeepsCheckpointAuthorityUntilFinalize(t *testing.T) {
 	cp.Inputs[0].TaprootScriptSpendSig = []*psbt.TaprootScriptSpendSig{share}
 	index := &tradeIndexer{filterPoints: true}
 	api := &API{Offchain: &executionTransport{}, Ark: &ark.Observer{Indexer: index}}
+	var cutoff int64
 	resume := func(allowSubmit bool) (string, []string, error) {
-		return api.recoverOrSubmit(t.Context(), id, saved.SignedArkTx, "bound proof", []*psbt.Packet{cp}, allowSubmit)
+		result, err := api.recoverOrSubmit(t.Context(), id, saved.SignedArkTx, "bound proof", []*psbt.Packet{cp}, submitPolicy{allowed: allowSubmit, before: cutoff})
+		return result.tx, result.checkpoints, err
 	}
 	if _, _, err = resume(true); err == nil {
 		t.Fatal("submitted without a pending lookup")
@@ -243,6 +445,17 @@ func TestRecoverOrSubmitKeepsCheckpointAuthorityUntilFinalize(t *testing.T) {
 	if tx, _, err := resume(false); !errors.Is(err, errPairingNotPending) || tx != "" || transport.submits != 0 {
 		t.Fatal("a pre-cutoff observation submitted the maker transaction", err)
 	}
+	// Admission allowed the spend, but the window closed before dispatch.
+	cutoff = time.Now().Unix()
+	reads := index.reads
+	if _, _, err := resume(true); !errors.Is(err, errPairingNotPending) || index.reads != reads+1 || transport.submits != 0 {
+		t.Fatal("offline cutoff must be checked after observing the inputs", err)
+	}
+	transport.final = "pending transaction"
+	if tx, _, err := resume(true); err != nil || tx != transport.final || index.reads != reads+1 || transport.submits != 0 {
+		t.Fatal("the cutoff must not block pending recovery", err)
+	}
+	cutoff, transport.final = 0, ""
 	if tx, cps, err := resume(true); err != nil || tx != saved.SignedArkTx || len(cps) != 1 || cps[0] != unsigned || transport.submits != 1 || transport.pendingChecks != 0 {
 		t.Fatal("registration must withhold the retained signature", err)
 	}

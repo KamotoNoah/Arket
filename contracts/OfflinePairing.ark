@@ -1,7 +1,7 @@
 pragma arkade ^0.3.0;
 
 // The owner's normal spend or exit consumes this permission. The operator
-// checks verifyFill before co-signing the extra leaf on each publication input.
+// checks the one fill policy selected at publication before co-signing.
 contract OfflinePairing(
     pubkey owner, pubkey arbiter, pubkey provider, bytes32 scope, int delay
 ) {
@@ -55,14 +55,25 @@ contract OfflinePairing(
         return substr(point, 1, 32);
     }
 
-    // Each input checks its own owner's permission over both ordered
-    // checkpoints. A different offer may use the same sale coin, but only
-    // with a separate signature for its own deposit, terms and change.
-    private function verifyFill(pubkey peer, int price, signature permit, bytes point, pubkey maker, int cutoff, int maximum) {
+    private function checkParties(pubkey maker, pubkey peer, int cutoff) {
         require(cutoff >= 500000000 && size(bytes(cutoff)) == 4 && !checkTime(cutoff));
         require(maker != owner && maker != arbiter && maker != provider);
         require(peer != maker && peer != owner && peer != arbiter && peer != provider);
         require(tweakVerify(bytes32(peer), 0x0000000000000000000000000000000000000000000000000000000000000000, 0x02 + peer));
+    }
+
+    private function checkTrailer(int packetIndex) {
+        let packet = tx.outputs[packetIndex].script;
+        let anchor = tx.outputs[packetIndex + 1].script;
+        require(tx.outputs[packetIndex].value == 0 && packet.version == -1);
+        require(tx.outputs[packetIndex + 1].value == 0 && anchor.version == 1 && anchor.program == 0x4e73);
+    }
+
+    // Each input checks its own owner's permission over both ordered
+    // checkpoints. A different offer may use the same sale coin, but only
+    // with a separate signature for its own deposit, terms and change.
+    private function verifyFill(pubkey peer, int price, signature permit, bytes point, pubkey maker, int cutoff, int maximum) {
+        checkParties(maker, peer, cutoff);
         let bond = tx.inputs[0].value;
         require(tx.version == 3 && bond >= 330);
         let deposit = tx.inputs[0].outpoint;
@@ -88,13 +99,44 @@ contract OfflinePairing(
         let escrow = tx.outputs[0].script;
         require(escrow.version == 1 && escrow.program == destination(maker, peer, point, maximum));
         require(tx.outputs[0].value == bond + price);
-        let packet = tx.outputs[packetIndex].script;
-        let anchor = tx.outputs[packetIndex + 1].script;
-        require(tx.outputs[packetIndex].value == 0 && packet.version == -1);
-        require(tx.outputs[packetIndex + 1].value == 0 && anchor.version == 1 && anchor.program == 0x4e73);
+        checkTrailer(packetIndex);
+    }
+
+    // New buyer deposits allow either a standalone fill or a joint fill.
+    // Only input zero may delegate. The seller signs their exact amount
+    // and change, and the buyer's entire deposit must stay in escrow.
+    private function verifyJoint(pubkey peer, int price, signature permit, bytes point, pubkey maker, int cutoff, int maximum) {
+        checkParties(maker, peer, cutoff);
+        require(tx.version == 3 && this.activeInputIndex == 0 && tx.inputs.length <= 100);
+        require(price == 0 && maximum == 0);
+        let deposit = tx.inputs[0].outpoint;
+        require(deposit.vout == 0);
+        require(checkSigFromStack(permit, owner, sha256(scope + deposit.txid + maker + bytes(cutoff))));
+        let bond = tx.inputs[0].value;
+        let escrow = destination(maker, peer, point, maximum);
+        let first = tx.outputs[0].script;
+        require(first.version == 1 && first.program == escrow);
+        require(bond >= 330 && tx.outputs[0].value == bond);
+        int packetIndex = 1;
+        if (tx.inputs.length > 1) {
+            let second = tx.outputs[1].script;
+            require(second.version == 1 && second.program == escrow && tx.outputs[1].value >= 990);
+            packetIndex = 2;
+            if (tx.outputs.length == 5) {
+                let change = tx.outputs[2].script;
+                require(change.version == 1 && size(change.program) == 32 && tx.outputs[2].value >= 330);
+                packetIndex = 3;
+            }
+        }
+        require(tx.outputs.length == packetIndex + 2);
+        checkTrailer(packetIndex);
     }
 
     function fill(signature a, signature op) tapscript {
         require(checkMultisig([arbiter, tweak(operator, verifyFill)], [a, op]));
+    }
+
+    function joint(signature a, signature op) tapscript {
+        require(checkMultisig([arbiter, tweak(operator, verifyJoint)], [a, op]));
     }
 }

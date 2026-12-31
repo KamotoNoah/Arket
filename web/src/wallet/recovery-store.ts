@@ -132,6 +132,17 @@ export async function commitRecoveryImport(account:string,authority:string,recor
   });}finally{db.close();}
   for(const record of committed)for(const changed of listeners.get(account)??[])changed(record);
 }
+// The coordinator assigns archive positions in commit order. A submission
+// referenced by a later command can be staged on a previous page or admitted.
+export async function importedPhase(account:string,authority:string,entity:string):Promise<SavedRecord|undefined>{
+  const db=await dbFor(account);
+  try{return await new Promise((resolve,reject)=>{
+    const tx=db.transaction(["imports","records"]);
+    const staged=tx.objectStore("imports").get(`${authority}:${entity}`),local=tx.objectStore("records").get(entity);
+    tx.oncomplete=()=>resolve(staged.result?.record??local.result);
+    tx.onabort=()=>reject(tx.error);
+  });}finally{db.close();}
+}
 export async function recoveryImportProgress(account:string,authority:string):Promise<SavedRecord|undefined>{
   const db=await dbFor(account);
   try{return await new Promise((resolve,reject)=>{
@@ -193,7 +204,8 @@ export async function saveRecovery(
         // Check both directions in the transaction that inserts the phase.
         const phase=!previous&&/^(financial:[0-9a-f]{64}:)(admission-refused|finalize)$/.exec(record.entity);
         if(phase){
-          const other=records.getKey(phase[1]+(phase[2]==="finalize"?"admission-refused":"finalize"));
+          const other=records.getKey(phase[2]==="finalize"?phase[1]+"admission-refused":
+            IDBKeyRange.bound(phase[1]+"finalize",phase[1]+"observed"));
           other.onsuccess=()=>{
             if(other.result!==undefined){failure=new Error("Financial refusal conflicts with finalization.");tx.abort();}
           };
@@ -204,11 +216,12 @@ export async function saveRecovery(
             if(refusedSubmit){
               const previousSubmit=submit?.result as SavedRecord|undefined;
               const dispatch=previousSubmit?.dispatch,request=previousSubmit?.service?.request;
-              const eligible=dispatch?.state==="prepared"||dispatch?.state==="attempted"&&
-                request?.operation==="execute"&&request.digest===refusedSubmit.service?.request.digest;
+              // Compare exactly the dispatch the journal vetted. A restored
+              // joint contribution may have neither local marker nor request.
               if(!previousSubmit||previousSubmit.event.id!==refusedSubmit.event.id||
-                !eligible||dispatch.state!==refusedSubmit.dispatch?.state||dispatch.response||
-                request?.id!==refusedSubmit.service?.request.id)
+                dispatch&&dispatch.state!=="prepared"&&dispatch.state!=="attempted"||
+                dispatch?.state!==refusedSubmit.dispatch?.state||dispatch?.response||dispatch?.responseParts||
+                !sameRecoveryValue(request,refusedSubmit.service?.request))
                 throw new TradeValidationError("Funding dispatch changed before refusal was saved.");
               refused={...previousSubmit,dispatch:{state:"refused"}};
               records.put(refused);
@@ -352,6 +365,7 @@ export async function saveDispatch(
   eventID: string,
   dispatch: LocalDispatch,
   expected?: LocalDispatch["state"],
+  duringCommit?:()=>undefined,
 ) {
   const db = await dbFor(actor);
   let committed:SavedRecord|undefined;
@@ -362,12 +376,18 @@ export async function saveDispatch(
       const request = records.get(entity);
       request.onsuccess = () => {
         const current = request.result as SavedRecord | undefined;
-        if (!current || current.event.id !== eventID ||
+        if (!current || current.event.id !== eventID || current.dispatch?.state==="refused" ||
           (expected !== undefined && current.dispatch?.state !== expected)) {
           tx.abort();
           return;
         }
         committed={ ...current, dispatch };records.put(committed);
+        // Start the strict commit before independent local verification.
+        // Engines without explicit commit use the normal serial path.
+        if(duringCommit&&typeof tx.commit==="function"){
+          tx.commit();
+          duringCommit();
+        }
       };
       tx.oncomplete = () => resolve();
       tx.onabort = tx.onerror = () => reject(new TradeValidationError("Could not save financial dispatch evidence."));
@@ -520,7 +540,7 @@ export async function retainServiceAttempt(account:string,entity:string,eventID:
  const db=await dbFor(account);
  try{await new Promise<void>((resolve,reject)=>{
   const tx=db.transaction("records","readwrite",{durability:"strict"}),store=tx.objectStore("records"),read=store.get(entity);
-  read.onsuccess=()=>{const current=read.result as SavedRecord|undefined;if(!current||current.event.id!==eventID){tx.abort();return;}store.put({...current,service:attempt});};
+  read.onsuccess=()=>{const current=read.result as SavedRecord|undefined;if(!current||current.event.id!==eventID||current.dispatch?.state==="refused"){tx.abort();return;}store.put({...current,service:attempt});};
   tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(new TradeValidationError("Could not retain the exact service attempt. No request was sent."));
  });}finally{db.close();}
 }

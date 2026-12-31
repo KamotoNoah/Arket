@@ -88,7 +88,7 @@ func (a *API) executeAutomaticReturn(ctx context.Context, operation string, payo
 		}
 		// A lost finalization reply may already have removed the pending
 		// entry. Only an independently observed payout completes this leg.
-		if seen, err := a.Ark.Completed(ctx, operation); seen || finalized {
+		if seen, err := a.Ark.CompletedPayout(ctx, operation, payout); seen || finalized {
 			return seen, false, err
 		}
 	} else if finalized {
@@ -131,11 +131,20 @@ func (a *API) prepareAutomaticReturn(ctx context.Context, operation string, plan
 		return nil, err
 	}
 	saved := plan.Released
-	cp, err := market.ParsePSBT(saved.CheckpointTxs[0])
-	if err != nil {
-		return nil, err
+	if len(saved.CheckpointTxs) == 0 || len(saved.CheckpointTxs) > market.EscrowLockCount {
+		return nil, errors.New("invalid return checkpoint count")
 	}
-	final, signed, err := a.recoverOrSubmit(ctx, operation, saved.SignedArkTx, saved.PendingProof, []*psbt.Packet{cp}, true)
+	packets := make([]*psbt.Packet, len(saved.CheckpointTxs))
+	retained := make(map[string]*psbt.Packet, len(packets))
+	for i, encoded := range saved.CheckpointTxs {
+		cp, err := market.ParsePSBT(encoded)
+		if err != nil || len(cp.Inputs) != 1 {
+			return nil, errors.New("invalid return checkpoint")
+		}
+		packets[i] = cp
+		retained[cp.UnsignedTx.TxID()] = cp
+	}
+	result, err := a.recoverOrSubmit(ctx, operation, saved.SignedArkTx, saved.PendingProof, packets, submitPolicy{allowed: true})
 	if err == errSweptRecoveryInput {
 		// The exact operation was absent. Also rule out a different pending
 		// spend of the same input and any indexed taker payout, even when
@@ -159,11 +168,11 @@ func (a *API) prepareAutomaticReturn(ctx context.Context, operation string, plan
 	if err != nil {
 		return nil, err
 	}
-	merged, err := mergeOperatorCheckpoints(map[string]*psbt.Packet{cp.UnsignedTx.TxID(): cp}, signed)
+	merged, _, err := mergeOperatorCheckpoints(retained, result.checkpoints, false)
 	if err != nil {
 		return nil, err
 	}
-	response, err := json.Marshal(map[string]any{"arkTxid": operation, "finalArkTx": final, "signedCheckpointTxs": signed})
+	response, err := json.Marshal(map[string]any{"arkTxid": operation, "finalArkTx": result.tx, "signedCheckpointTxs": result.checkpoints})
 	if err != nil {
 		return nil, err
 	}

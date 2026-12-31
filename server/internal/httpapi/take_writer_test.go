@@ -131,6 +131,15 @@ func TestTakePreparationClaimsOnlyTheAdmittedWriter(t *testing.T) {
 	if current != *prepared.Writer {
 		t.Fatal("a competing device changed the initial writer lease")
 	}
+	coins := reader.coins
+	reader.coins = coins[:1]
+	taker.api.Service.watches = make(chan scriptWatch, 1)
+	if worked, err := taker.api.checkPendingObservation(t.Context()); err != nil || !worked {
+		t.Fatal("initial take check did not run", err)
+	}
+	reader.coins = coins
+	coin := coins[len(coins)-1]
+	taker.api.observationHint(t.Context(), requireScriptWatch(t, taker.api, coin.Txid, coin.Script))
 	if worked, err := taker.api.checkPendingObservation(t.Context()); err != nil || !worked {
 		t.Fatal("pending funding observation did not run", err)
 	}

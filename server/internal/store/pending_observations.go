@@ -21,16 +21,16 @@ func observationConsent(signed wire.SignedTradeCommand) wire.SignedTradeCommand 
 	return wire.SignedTradeCommand{Command: signed.Command, Signature: signed.Signature}
 }
 
-// A Take is observable from admission until its quote expires. Keep the row
-// in the same transaction as the writer grants and the command archive.
-func queueMatch(ctx context.Context, tx pgx.Tx, signed wire.SignedTradeCommand, r wire.CoordinatorRecovery, funding, quotedAt string) error {
+// A joint take cannot exist at Ark until arm updates this row. Schedule
+// only expiry cleanup until then. Independent takes can arrive immediately.
+func queueMatch(ctx context.Context, tx pgx.Tx, signed wire.SignedTradeCommand, r wire.CoordinatorRecovery, grant TakeWriterGrant, quotedAt string) error {
 	asOf, err := time.Parse(time.RFC3339Nano, quotedAt)
 	if err != nil {
 		return err
 	}
 	c := signed.Command
-	_, err = tx.Exec(ctx, insertObservation+` VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,DEFAULT)`,
-		c.Actor, c.CommandId, c.TradeId, c.ExpectedRevision, funding, observationConsent(signed), r.Account, market.RecoveryID(r), asOf.Add(market.RateQuoteLifetime))
+	_, err = tx.Exec(ctx, insertObservation+` VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $10 THEN $9 ELSE now() END)`,
+		c.Actor, c.CommandId, c.TradeId, c.ExpectedRevision, grant.Funding, observationConsent(signed), r.Account, market.RecoveryID(r), asOf.Add(market.RateQuoteLifetime), grant.Joint != "")
 	return err
 }
 
@@ -40,6 +40,9 @@ const (
 )
 
 func armWriter(ctx context.Context, conn *pgxpool.Conn, key string, c wire.WriterCommand, dispatch TradeDispatch) error {
+	if dispatch.joint != nil {
+		return dispatch.joint.arm(ctx, conn, key, c)
+	}
 	// Autocommit before transport. The operation remains fenced even if this
 	// process disappears immediately after the write or during the SDK call.
 	start := `UPDATE arket_v1.writer_operations SET effect_started=true WHERE key=$1 AND operation_id=$2 AND phase=$3 AND NOT effect_started`
@@ -56,6 +59,14 @@ func armWriter(ctx context.Context, conn *pgxpool.Conn, key string, c wire.Write
 				return errors.New("publication needs its own recovery archive")
 			}
 			recovery = *signed.Recovery
+			// A provider that only countersigned the submitted checkpoints
+			// still needs finalize. Re-arm only the identical publication.
+			if c.Phase == "finalize" {
+				start += ` WHERE true ON CONFLICT (actor,command_id) DO UPDATE
+ SET expires_at=EXCLUDED.expires_at,due=EXCLUDED.due
+ WHERE pending_observations.operation=EXCLUDED.operation AND pending_observations.signed=EXCLUDED.signed
+ AND pending_observations.account=EXCLUDED.account AND pending_observations.recovery_id=EXCLUDED.recovery_id`
+			}
 		}
 		consent := observationConsent(*signed)
 		args = append(args, cmd.Actor, cmd.CommandId, cmd.TradeId, cmd.ExpectedRevision, consent, recovery.Account, market.RecoveryID(recovery))
@@ -90,9 +101,9 @@ func (s *Store) AdvanceWriterObservation(ctx context.Context, c wire.TradeComman
 // PendingObservation is bound to the original command and its stored archive.
 // The caller must authenticate the command and independently observe outputs.
 type PendingObservation struct {
-	Signed                wire.SignedTradeCommand
-	Generation, Operation string
-	OtherWinner           bool
+	Signed                  wire.SignedTradeCommand
+	Generation, Operation   string
+	OtherWinner, SealedTake bool
 }
 
 // ObservePending claims one due record without holding a connection across
@@ -117,9 +128,9 @@ func (s *Store) ObservePending(ctx context.Context, authority string, check func
  CASE WHEN j.action IN ('match','publish') AND (j.current_revision=j.revision OR j.other_winner) AND j.expires_at>now() THEN r.result END,
  (j.expires_at<=now() OR r.command_id IS NULL OR NOT j.other_winner AND
   (j.current_revision IS DISTINCT FROM j.revision OR (j.action='match' AND j.state<>'listed') OR (j.action='publish' AND j.state<>'draft'))),
- j.other_winner
+ j.other_winner, j.action='match' AND NOT j.other_winner AND j.expires_at='infinity'
  FROM decision j LEFT JOIN arket_v1.commands r ON r.actor=j.account AND r.command_id=j.recovery_id AND r.status=202`).Scan(
-		&actor, &id, &trade, &revision, &operation, &account, &recoveryID, &raw, &archive, &obsolete, &job.OtherWinner)
+		&actor, &id, &trade, &revision, &operation, &account, &recoveryID, &raw, &archive, &obsolete, &job.OtherWinner, &job.SealedTake)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

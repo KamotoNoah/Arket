@@ -644,7 +644,10 @@ IDBObjectStore.prototype.put=function(value,...args){
           const restored=await restoredContext.newPage();
           await restored.goto(f.url);
           await restoreWallet(restored,buyerPhrase);
-          await openSavedTrade(restored,id);
+          // Recovery can settle the ruling before the active list renders.
+          // Let the unlocked wallet finish and open the settled receipt.
+          await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("resolved");
+          await openSavedTrade(restored,id,true);
           await expect(restored.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","resolved",{timeout:30000});
           expect(f.calls.pendingArk).toBeGreaterThan(beforePayout.pending);
           expect(f.calls.register).toBe(1);
@@ -778,7 +781,12 @@ IDBObjectStore.prototype.put=function(value,...args){
     // background capture/maintenance and is not a routine-path attribution.
     expect(f.calls.bitcoinBroadcast).toBe(0);
     if(!backups)expect(a.records.size+b.records.size).toBe(0);
-    expect(f.calls.submitArk).toBe(4);expect(f.calls.finalizeArk).toBe(f.calls.submitArk);
+    // An automatic buyer deposit and the seller contribution share one
+    // inline Ark submission. The two-party payout still finalizes separately.
+    const joint=makerRole==="buyer";
+    expect(f.calls.submitArk).toBe(joint?3:4);
+    expect(f.calls.inlineArk).toBe(joint?1:0);
+    expect(f.calls.finalizeArk).toBe(joint?2:4);
     expect(errors).toEqual([]);
     expect(graphReads).toBeGreaterThan(0);
     console.info(JSON.stringify({fixture:"current marketplace dispute and settlement",readableBackups:!!backups,makerRole,outcome,profile:profile??"baseline",samples:1,

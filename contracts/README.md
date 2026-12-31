@@ -4,7 +4,7 @@ Arket compiles its deposit, escrow, automatic funding and settlement policies wi
 
 | Source | Use |
 | --- | --- |
-| `OfflinePairing.ark` | Pair one buyer deposit or fund a sale from an exact deposit and spendable sale output |
+| `OfflinePairing.ark` | Pair a buyer deposit alone or with the seller's contribution, or fund a sale from a deposit and spendable sale output |
 | `Offer.ark` | The maker's publication deposit, including its fixed timeout |
 | `Escrow.ark` | The taker's contribution from funding and the maker's contribution after pairing |
 | `Release.ark` | The exact two-input sale payout, including release after renewal |
@@ -26,6 +26,8 @@ Installing the implicit `settle` leaf would let the operator key satisfy that Bi
 ## From publication to payout
 
 [Automatic pairing](../api/signing.md#automatic-maker-pairing) adds a fill leaf to the deposit. A seller also approves a spendable wallet output. When two offers share that output, its owner signs a separate permit for each deposit. Each permit binds both checkpoints, the maker, change destination, cutoff and limit. The provider checks the program before signing. The arbiter and provider together could bypass it. Integration qualification runs the program in the Arkade emulator, using a separate test module to keep it out of application dependencies. Run `cd contracts/test && go test -mod=readonly -count=1 .`.
+
+A buyer deposit marked `joint` uses a different fill leaf. Only the first input can use that permit. The buyer’s deposit stays intact at output 0. A seller joining the transaction signs for the exact sale amount, deposit and any change. Output 1 holds the seller’s contribution under the same escrow script. The wallet and coordinator check the agreed price and deposit. The buyer can still use the same leaf for an independent pairing. Earlier deposits retain their original script.
 
 Before pairing, the maker and arbitrator co-sign the publication deposit with the provider. Its timeout is fixed at the latest permitted match time plus the funding window. After that time the arbitrator and provider can spend it together. Arket checks whether the deposit returns to an unmatched maker or covers an admitted no-show claim. The seller can still spend the sale amount until funding, including when they approved automatic funding for that offer.
 

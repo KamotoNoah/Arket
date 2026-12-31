@@ -139,6 +139,8 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
     f.coins.find(c=>c.outpoint.txid===other)!.expiresAt=String(Math.floor(Date.now()/1000)+120);
     await (await wallet.getContractManager()).refreshVtxos({includeInactive:true,after:0});
     const points=new Set([id+":0"]),scope="fixture-trade:take:4";
+    const progress:boolean[]=[];
+    const prepare=(inputs:ReadonlySet<string>)=>maintenance.prepareTradeFunds(inputs,86400,scope,active=>progress.push(active));
     if(interruption==="trade fee changed"||interruption==="trade fee unavailable"){
       const getInfo=raw.getInfo.bind(raw);
       t.mock.method(raw,"getInfo",async()=>{
@@ -146,14 +148,17 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
         const info=await getInfo();
         return validating?{...info,fees:{...info.fees,intentFee:{...info.fees.intentFee,offchainInput:"20.0"}}}:info;
       });
-      await assert.rejects(maintenance.prepareTradeFunds(points,86400,scope),/fee|quote/);
+      await assert.rejects(prepare(points),/fee|quote/);
+      assert.deepEqual(progress,[]);
       assert.equal(f.calls.register,0);
     }else{
-      await maintenance.prepareTradeFunds(points,86400,scope);
+      await prepare(points);
+      assert.deepEqual(progress,[true,false]);
       const [batch]=await collectBatchRegistrations(stored);
       assert.deepEqual(batch.proofInputs.map(input=>input.txid),[id]);
       assert.equal(batch.state,"batch_succeeded");
-      await maintenance.prepareTradeFunds(new Set([other+":0"]),86400,scope);
+      await prepare(new Set([other+":0"]));
+      assert.deepEqual(progress,[true,false]);
       assert.equal(f.calls.register,1);
     }
     return;

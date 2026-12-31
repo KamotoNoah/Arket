@@ -9,7 +9,7 @@ import "fake-indexeddb/auto";
 import {needsTradeDetails,pendingMakerPairing,pendingOfferChange,tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
 import {tradeFollowUp} from "./trade-follow-up";
 import {pendingTakeFor} from "./pending-takes";
-import {PairingObservationPending,type TradeProgress} from "./types";
+import {PairingObservationPending,RecoveryFailure,type TradeProgress} from "./types";
 import {tradeProgressText} from "../trade/view";
 import {deriveKeys,newPhrase,tradeIdentity,signTrade} from "./keys";
 import {pendingCommands,all,read,writeCommand,writeMember} from "../trade/storage";
@@ -36,14 +36,14 @@ import {stampPaymentReady,paidTradeFixture,tradeCryptoFixture,disputeCryptoFixtu
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {arbiterCommand} from "./dispute";
 import {walletNetwork} from "./ark";
-import {recordedTimings} from "./recovery-store";
+import {localRecovery,recordedTimings} from "./recovery-store";
 import {sellerPairingConsent,sellerPairingFixture} from "../../test/seller-pairing-fixture";
-import {FinancialJournal,localFinancialReservations} from "./financial";
+import {FinancialJournal,financialOperations,localFinancialReservations} from "./financial";
 import {financialPSBT, psbtString, withholdCheckpoints} from "./psbt";
 import {signDisputeRefresh,signPayout} from "./trade";
 import {ed25519} from "@noble/curves/ed25519.js";
-import {coordinatorRecoveryBytes} from "./coordinator-recovery";
-import {decodeRecovery,type RecoveryBundle} from "./recovery";
+import {coordinatorRecovery,coordinatorRecoveryBytes,restoreCoordinatorHistory,type StoredCoordinatorRecovery} from "./coordinator-recovery";
+import {decodeRecovery,recoveryBundle,recoveryDigest,recoveryHeads,type RecoveryBundle} from "./recovery";
 import {sha256} from "@noble/hashes/sha2.js";
 import {classifyCommandError,commandAdmission,walletErrorMessage} from "./command-admission";
 
@@ -1952,10 +1952,13 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
  let releaseReceipt:Response|undefined;
  const device=crypto.getRandomValues(new Uint8Array(32)),devicePub=hex(ed25519.getPublicKey(device));
  let chatReads=0,unblock:(()=>void)|undefined,hold:Promise<void>|undefined;
-
+ let grants=0,lookups=0,unlockProbe!:()=>void;
+ const started=new Promise<void>(done=>{unlockProbe=done;});
+ const notify=()=>{if(grants&&lookups&&lockReads)unlockProbe();};
  const channel=serviceUnit(async(operation,options)=>{
   if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
-  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="authorize"){grants++;notify();return new Response(null,{status:204});}
+  if(operation==="writer"&&JSON.parse(options.body as string).command.action==="status"){lookups++;notify();}
   if(operation==="receipt"){
    const signed=JSON.parse(options.body as string) as SignedTradeCommand;
    if(reopen){
@@ -2008,7 +2011,7 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
  const stages:TradeProgress[]=[];
  const wallet={
   ...f.wallet,
-  indexerProvider:{async getVtxos(){lockReads++;if(hold)await hold;return {vtxos:f.data.locks.slice(missingLock?1:0).map(lock=>({...lock,createdAt:new Date(),expiresAt:new Date(Date.now()+3600000),status:{confirmed:true}}))};}},
+  indexerProvider:{async getVtxos(){lockReads++;notify();if(hold)await hold;return {vtxos:f.data.locks.slice(missingLock?1:0).map(lock=>({...lock,createdAt:new Date(),expiresAt:new Date(Date.now()+3600000),status:{confirmed:true}}))};}},
   identity:f.seller.bitcoin,
   operatorPubkey:await f.operator.xOnlyPublicKey(),
   async signerForDescriptor(){return f.seller.bitcoin;},
@@ -2027,17 +2030,19 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
    async getLockedVtxoOutpoints(){return [];},
    async tradePayout(_m:TradeMember,snapshot:Trade,payout:import("../trade/model").Payout,_take:undefined,execution:import("./ark").TradeExecution){
     const id=financialPSBT(payout.signedArkTx).id;
-    await journal.preparePayment(
+    assert.equal(!!execution.releaseInputs,fresh,"only a new, verified release can overlap the second input check");
+    if(fresh)assert.equal(lockReads,2,"pre-consent and dispatch must use separate observations");
+    const submitted=await journal.preparePayment(
      withholdCheckpoints(payout),
      {destination:f.data.maker.address,member,snapshot:checkpointTrade(snapshot),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs},
     );
-    await journal.prepare(id,{
+    const final=await journal.prepare(id,{
      stage:"finalize",
      protocol:"arket.market.v1",
      request:{arkTxid:id,finalCheckpointTxs:prepared.preparation.checkpoints},
      response:prepared.preparation.response,
     });
-    const authorization=await execution.payout!(id,checkpointTrade(snapshot));
+    const authorization=await execution.payout!(id,checkpointTrade(snapshot),fresh?submitted.event.id:undefined);
     const prep=authorization.commands.preparation;
     completion=authorization.commands.completion;
     assert.ok(prep?.recovery&&completion);
@@ -2054,6 +2059,63 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
     }
     finalizations++;
     const recovery=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(prep.recovery))));
+    const envelope=JSON.parse(prep.recovery.payload) as RecoveryBundle;
+    const preparedHead=decodeRecovery(f.seller.recovery,envelope.event,envelope.parts);
+    const {payload}=preparedHead;
+    assert.equal(payload.submitEvent,fresh?submitted.event.id:undefined);
+    assert.deepEqual((payload.phases as RecoveryBundle[]).map(b=>b.event.id),
+      fresh?[final.event.id]:[submitted.event.id,final.event.id]);
+    if(fresh){
+     const key=f.seller.recovery,authority=f.data.arbiter;
+     const phases=[submitted,final];
+     const [fromRelay]=financialOperations(recoveryHeads(key,phases.flatMap(p=>[p.event,...p.parts??[]])));
+     assert.equal(fromRelay.id,id);
+     assert.equal(fromRelay.stages.size,2);
+     // Crash after preparation. No standalone finalize receipt exists yet.
+     const decoded=decodeRecovery(key,submitted.event,submitted.parts);
+     const archive=async(bundle:RecoveryBundle)=>{
+      const recovery=coordinatorRecovery(f.seller,authority,{trade_id:member.id,generation:member.generation,
+       operation_id:id,phase:"submit",request_digest:recoveryDigest(decoded.payload.request as Record<string,unknown>)},bundle);
+      return {recovery,signature:hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(recovery))))};
+     };
+     const first=await archive(submitted),second={recovery:prep.recovery,signature:recovery};
+     const cursor=(n:number)=>n?n.toString(16).padStart(64,"0"):"";
+     for(const scenario of ["same page","resume","missing","substituted","different checkpoints"] as const)await t.test(scenario,async()=>{
+      const keys={...f.seller,accountID:crypto.randomUUID()};
+      const records:StoredCoordinatorRecovery[]=scenario==="missing"?[second]:
+       [scenario==="substituted"?await archive(recoveryBundle(key,decoded)):first,second];
+      if(scenario==="different checkpoints"){
+       const changed=decodeRecovery(key,final.event,final.parts);
+       (changed.payload.request as {finalCheckpointTxs:string[]}).finalCheckpointTxs.reverse();
+       const bundle=recoveryBundle(key,{...preparedHead,payload:{...payload,phases:[recoveryBundle(key,changed)]}});
+       const {trade_id,generation,operation_id,phase,request_digest}=second.recovery;
+       const recovery=coordinatorRecovery(keys,authority,{trade_id,generation,operation_id,phase,request_digest},bundle);
+       records[1]={recovery,signature:hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(recovery))))};
+      }
+      let admitted=0,interrupt=scenario==="resume";
+      const restore=()=>restoreCoordinatorHistory(keys,authority,async after=>{
+       const offset=after?parseInt(after,16):0;
+       if(interrupt&&offset){interrupt=false;throw new Error("Connection lost");}
+       const end=interrupt?1:records.length,complete=end===records.length;
+       return {account:keys.coordinationPublicKey,network:NETWORK,coordinator:COORDINATOR,authority,
+        records:records.slice(offset,end),head:cursor(records.length),cursor:cursor(end),complete,...(complete?{}:{next:cursor(end)})};
+      },()=>{},async()=>{},async operation=>{
+       assert.equal(operation.id,id);
+       assert.deepEqual(operation.stages,fromRelay.stages);
+       admitted++;
+      });
+      const fails=async(kind:string)=>{
+       await assert.rejects(restore(),e=>e instanceof RecoveryFailure&&e.issue.kind===kind);
+       assert.equal(admitted,0);
+       assert.deepEqual(await localRecovery(keys.accountID,"financial:"),[]);
+      };
+      if(scenario==="missing")return fails("incomplete");
+      if(scenario==="substituted"||scenario==="different checkpoints")return fails("invalid");
+      if(interrupt)await fails("unavailable");
+      await restore();
+      assert.equal(admitted,1);
+     });
+    }
     const admitted={...currentTrade,revision:"16",details:JSON.stringify({...details(currentTrade),preparation:prepared.preparation})};
     currentTrade=mode==="missing completion"?admitted:{...admitted,state:"completed",revision:"17"};
     if(reopen){
@@ -2165,7 +2227,19 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
   if(mode==="lost reply"||mode==="missing receipt"){
    trade={...f.trade,state:"payment_sent"};
    await assert.rejects(session.action({trade:trade,action:"release"}),/Fixture lost release reply/);
-  }else if(fresh)trade=await session.action({trade:{...f.trade,state:"payment_sent"},action:"release"});
+  }else if(fresh){
+   hold=new Promise<void>(done=>{unblock=done;});
+   const attempt=session.action({trade:{...f.trade,state:"payment_sent"},action:"release"});
+   // Test ordering without setting a speed target. The gated indexer read
+   // cannot answer until both independent lookups have entered the service.
+   const deadline=setTimeout(()=>unblock!(),10000);
+   try{await Promise.race([started,attempt]);}finally{clearTimeout(deadline);unblock!();}
+   const during={grants,lookups,lockReads,releaseCommands,finalizations};
+   trade=await attempt;
+   assert.deepEqual(during,{grants:1,lookups:1,lockReads:1,releaseCommands:0,finalizations:0});
+   assert.equal(grants,1,"the command reused the signed membership grant");
+   assert.equal(lockReads,1,"the next observation needs a verified receipt and an empty journal");
+  }
   if(mode==="invalid recovery"||mode==="wrong completion"){
    await assert.rejects(session.action({trade,action:"sync"}),mode==="invalid recovery"?/recovery|receipt/i:/exact saved command/);
    assert.ok(completion);

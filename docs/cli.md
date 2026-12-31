@@ -69,6 +69,8 @@ Run each command below after `./arket-cli`. Use positive whole sats. Replace upp
 | Lightning | `lightning receive 1000` or `lightning lnurl` | `lightning pay INVOICE` or `lightning pay ADDRESS --amount 1000` | `lightning status --id ID` |
 | Bitcoin on-chain | `bitcoin receive` | `bitcoin withdraw ADDRESS 20000` | `bitcoin status` or `bitcoin status --id WITHDRAWAL_ID` |
 
+For a Lightning address or LNURL, `send ADDRESS 12000` requests a direct Ark transfer. Check the resolved Ark address before approval. If the recipient has no compatible Ark address, use `lightning pay ADDRESS --amount 12000` for a separate Lightning quote. The same choice applies to MCP.
+
 `balance` shows available, reserved, recoverable and total Ark sats. Lightning payments and Bitcoin withdrawals use the same Ark funds. Lightning receipts credit Ark. CLI and MCP report the invoiced `payAmount`, quoted `expectedAmount` and receiving `fee` in sats. A null fee means the provider supplied no usable net quote. An incoming Lightning invoice issued through LNURL can be tracked by ID in the issuing session. After reopening, check incoming Ark transfers in `history`.
 
 `bitcoin receive` enables automatic conversion of eligible deposits at zero fee while the wallet is running. Use `bitcoin pause` to pause it and `bitcoin convert` to review a conversion, including any fee. `bitcoin status` checks deposits and confirmations without enabling conversion. Once receiving has been configured, `balance` also shows pending Bitcoin, including the confirmed portion. These deposits become spendable in Ark after conversion.

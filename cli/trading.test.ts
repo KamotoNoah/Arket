@@ -96,7 +96,7 @@ test(outcome === "offline" ? (role==="buyer"
   assert.equal(validate("trade.wait", ref).effect, false);
   const transfers = () => [fixture.calls.submitArk, fixture.calls.finalizeArk, fixture.calls.bitcoinBroadcast];
   if (outcome === "offline") {
-    // Both wallets are closed. Only the coordinator can pair the deposit.
+    // Neither wallet needs to stay open for pairing.
     await fixture.monitorEscrow();
     if(role==="buyer"){
       await expect.poll(async()=>readTradeDetails(await fixture.trade(ref.id)).makerBondPaired,{timeout:30_000}).toBe(true);
@@ -128,9 +128,16 @@ test(outcome === "offline" ? (role==="buyer"
   if (outcome === "offline") {
     const funded=readTradeDetails(await fixture.trade(ref.id));
     assert.ok(funded.makerBondPaired);
-    assert.deepEqual(funded.offlinePairing,{limitSats:role==="buyer"?"0":"110000",operation:funded.locks[0].txid});
+    const operation=funded.locks[0].txid;
+    if(role==="buyer"){
+      assert.deepEqual(funded.offlinePairing,{limitSats:"0",joint:true,operation});
+      assert.deepEqual(funded.locks.map(({txid,vout})=>[txid,vout]),[[operation,0],[operation,1]]);
+      assert.equal(fixture.calls.submitArk,beforeTake+1);
+    }else{
+      assert.deepEqual(funded.offlinePairing,{limitSats:"110000",operation});
+      assert.equal(fixture.calls.submitArk,beforeTake+2);
+    }
     assert.equal(fixture.serviceCalls.some(c=>c.trade===ref.id&&c.operation==="command"&&c.action==="pair_bond"),false);
-    assert.equal(fixture.calls.submitArk,beforeTake+2);
     assert.deepEqual(fixture.calls.errors,[]);
     return;
   }

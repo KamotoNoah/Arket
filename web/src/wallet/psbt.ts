@@ -90,9 +90,32 @@ export function validateSubmissionResponse(parsed:ReturnType<typeof parseSubmit>
   return matchCheckpoints(parsed,response.signedCheckpointTxs);
 }
 
-export function verifySubmissionResponse(parsed:ReturnType<typeof parseSubmit>,response:PendingTx,operator:string){
+export type SubmissionSigners=string|{operator:string;maker:string[]};
+
+export function verifySubmissionResponse(parsed:ReturnType<typeof parseSubmit>,response:PendingTx,operator:SubmissionSigners,
+  arkSigners?:(tx:Transaction,index:number)=>string[]){
   const pairs=validateSubmissionResponse(parsed,response),signed=financialPSBT(response.finalArkTx);
-  for(let i=0;i<signed.inputsLength;i++) verifyTapscriptSignatures(signed,i,[operator]);
-  for(const {server} of pairs) verifyTapscriptSignatures(server,0,[operator]);
+  // A transaction ID does not bind PSBT prevouts or signing leaves. A
+  // checkpoint signed up front already identifies the approved spend path.
+  function check(local:Transaction,server:Transaction,i:number,maker:boolean,signers?:string[]){
+    const input=local.getInput(i),expected=input.witnessUtxo,received=server.getInput(i).witnessUtxo;
+    if(!expected||!received||received.amount!==expected.amount||hex(received.script)!==hex(expected.script))
+      throw new TradeValidationError("The Ark response differs from the approved input.");
+    const leaf=input.tapScriptSig?.[0]?.[0];
+    let required:string[];
+    if(typeof operator==="string")required=signers?[operator,...signers]:[operator];
+    else{
+      const remote=server.getInput(i);
+      if(!maker&&!leaf||remote.tapScriptSig?.length!==2||input.tapLeafScript?.length!==1||
+        remote.tapLeafScript?.length!==1||hex(input.tapLeafScript[0][1])!==hex(remote.tapLeafScript[0][1]))
+        throw new TradeValidationError("The joint funding response differs from the selected signing path.");
+      required=maker?operator.maker:[operator.operator,hex(leaf!.pubKey)];
+    }
+    verifyTapscriptSignatures(server,i,required,[],undefined,leaf?.leafHash);
+  }
+  // The SDK verifies every signature in one pass. Only the final Ark inputs
+  // need the participant shares here. Operator checkpoints are still partial.
+  for(let i=0;i<signed.inputsLength;i++)check(parsed.tx,signed,i,i===0,arkSigners?.(signed,i));
+  for(const {local,server} of pairs)check(local,server,0,local===parsed.inputs[0].checkpoint);
   return {signed,pairs};
 }

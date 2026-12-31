@@ -123,7 +123,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
         :"Your offer expired. Arket will return your deposit automatically. You can close the app.";
       if(batchWithdrawal)return "Deposit return approved.";
       if(delegatedReturn)return leg.automatic?"Your funds will return automatically.":"Return approved.";
-      if(savedTake||progress?.pending&&progress.milestone)return progress?.stage;
+      if(savedTake||progress?.pending&&(progress.milestone||progress.funding&&progress.intent===local))return progress?.stage;
       if(verifyingSecurity){
         if(failed)return "Securing this trade is paused.";
         if(pairingSubmitted)return "Lock approved. Arket will finish in the background.";
@@ -182,8 +182,10 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     // when the signed approval is recorded. Passive waits have no steps.
     function actionStep():ActionStep|undefined{
       if(publishing)return {current:publicationSteps.get(milestone)??1,total:4};
-      if(!role&&!savedTake&&(local==="match"||progress?.pending&&progress.intent==="match"))
-        return {current:progress?.intent==="match"&&progress.funding?2:1,total:2};
+      if(!role&&!savedTake&&(local==="match"||progress?.pending&&progress.intent==="match")){
+        const funding=progress?.intent==="match"&&progress.funding;
+        return {current:!funding?1:progress.milestone==="submitted"?3:2,total:3};
+      }
       if(role!=="seller")return;
       if(local==="lock")
         return {current:progress?.intent==="secure"&&progress.funding?2:1,total:2};

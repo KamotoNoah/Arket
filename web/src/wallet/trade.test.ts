@@ -2,9 +2,10 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import {FinancialJournal,resumeFinancial} from "./financial";
 import assert from "node:assert/strict";
-import {paidTradeFixture,tradeCryptoFixture,withdrawalCryptoFixture,refundCryptoFixture} from "../../test/trade-fixture";
+import {paidTradeFixture,preparedPayoutFixture,tradeCryptoFixture,withdrawalCryptoFixture,refundCryptoFixture} from "../../test/trade-fixture";
 import {
   validatePayoutBundle,
+  verifyPayoutPreparation,
   payoutTemplate,
   verifyReleaseConsent,
   releaseApproval,
@@ -23,6 +24,26 @@ import {signPayout} from "./trade";
 import {psbtString, financialPSBT, parseSubmit, verifySubmissionResponse, withholdCheckpoints} from "./psbt";
 import {MultisigTapscript,verifyTapscriptSignatures,combineTapscriptSigs} from "@arkade-os/sdk";
 import {hex} from "../protocol";
+
+test("payout preparation requires all final Ark signers and independently completed checkpoints",async()=>{
+  const f=await paidTradeFixture();
+  try{
+    const {preparation}=await preparedPayoutFixture(f),{response}=preparation;
+    const verify=(finalArkTx:string)=>verifyPayoutPreparation(f.wallet,f.trade,{...preparation,response:{...response,finalArkTx}});
+    verify(response.finalArkTx);
+    for(const [i,onlyOperator] of [[0,true],[1,false]] as const){
+      const tx=financialPSBT(response.finalArkTx);
+      const shares=tx.getInput(i).tapScriptSig!.filter(([key])=>(hex(key.pubKey)===f.data.operator)===onlyOperator);
+      assert.ok(shares.length);
+      tx.updateInput(i,{tapScriptSig:undefined},true);
+      tx.updateInput(i,{tapScriptSig:shares},true);
+      assert.equal(tx.id,response.arkTxid);
+      assert.throws(()=>verify(psbtString(tx)),/Missing signatures from/);
+    }
+    // The operator's partial checkpoints are valid in its reply only.
+    assert.throws(()=>verifyPayoutPreparation(f.wallet,f.trade,{response,checkpoints:response.signedCheckpointTxs}),/Missing signatures from/);
+  }finally{f.close();}
+});
 
 test("range funding keeps the maximum maker bond separate from the selected taker bond",async()=>{
  const f=await tradeCryptoFixture("buyer");try{

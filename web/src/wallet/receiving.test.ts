@@ -210,16 +210,20 @@ test(`mainnet Lightning routes through the bundled solver within its limits (${s
  // A local pin is trusted configuration. A registry pointer requires the signed card to supply the market.
  const card=source==="tampered"?{...mainnetSolver,sig:"00".repeat(64)}:mainnetSolver;
  const client=createSwapClient({wallet:{getOperatorInfo:async()=>({network,signerPubkey:"02"+"12".repeat(32)})} as never,
+  corridors:{onchain:{chain:null}},
   discovery:{network,localCards:source==="offline"?[{network,card}]:[],
    fetchImpl:async()=>source==="offline"?new Response(null,{status:503}):Response.json({
     version:0,network,generated_at:now,commit:"01".repeat(20),markets:[],solvers:[{name,discovery_pubkey,transports}]}),
    transportCards:source==="offline"?null:{fetch:async()=>[{pubkey:discovery_pubkey,createdAt:now,card}]}}});
  try{
-  for(const amount of [499n,500n,100000n,100001n]){
+  for(const amount of [334n,335n,100001n,400000n,400001n]){
    const choices=await client.candidates({take:"bolt11:bitcoin/slip44:0",amount,amountOn:"take"});
-   const eligible=source!=="tampered"&&amount>=500n&&amount<=100000n;
+   const eligible=source!=="tampered"&&amount>=335n&&amount<=400000n;
    assert.deepEqual(choices.map(c=>[c.backend,c.card.discovery_pubkey]),eligible?[["rfq",discovery_pubkey]]:[],`${amount} sats`);
   }
+  // The signature covers both markets. The wallet disables the on-chain swap route.
+  await assert.rejects(client.quote({to:"bc1qzzdzp5c443vsetzatf2ra6hku322y7e5aq50rs",amount:20000n}),
+   {name:"MissingCorridorDep",corridor:"onchain",dep:"chain source"});
  }finally{await client[Symbol.asyncDispose]();}
 });
 

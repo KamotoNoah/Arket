@@ -270,6 +270,38 @@ test("ordinary send delegates selection and zero-fee change policy to the SDK",a
   assert.equal(calls,1);assert.equal(provider.preparing,false);
 });
 
+test("a direct payment expiring during the last input read releases only its own unsent marker",async t=>{
+  const sdk=await offchainFixture(),walletRepository=new InMemoryWalletRepository();
+  const provider=new PinnedArkProvider(walletNetwork,()=>({operations:new Map()} as FinancialJournal),"fixture");
+  const transport=t.mock.method(RestOperatorProvider.prototype,"submitTx",async()=>assert.fail("expired submission"));
+  const expires=Math.floor(Date.now()/1000)+60;
+  let marked=false,now=expires*1000-1;
+  t.mock.method(Date,"now",()=>now);
+  provider.wallet={
+    walletRepository,network:{hrp:"tark"},isTransactionBusy:()=>false,
+    intentRepository:{
+      getLockedVtxoOutpoints:async()=>[],
+      getBatchRegistrationsPage:async()=>{if(marked)now++;return {items:[]};},
+    },
+    send:async({validUntil}:{validUntil:number})=>{
+      assert.equal(validUntil,expires);
+      return provider.submitWithRecovery(sdk.request.signedArkTx,sdk.request.checkpointTxs,async owner=>{
+        assert.equal(owner,"wallet");
+        assert.ok(now<expires*1000);
+        await walletRepository.saveWalletState({settings:{hasPendingTx:true},lastSyncTime:42});
+        marked=true;
+      });
+    },
+  } as unknown as Wallet;
+  const recipient=new ArkAddress(Uint8Array.from(Buffer.from(walletNetwork.signer.slice(2),"hex")),sdk.script.pkScript.slice(2),"tark").encode();
+  await assert.rejects(provider.send(recipient,"1000",expires),/request expired/);
+  assert.equal(transport.mock.callCount(),0);
+  assert.deepEqual(await walletRepository.getWalletState(),{settings:{hasPendingTx:false},lastSyncTime:42});
+  await walletRepository.saveWalletState({settings:{hasPendingTx:true}});
+  await assert.rejects(provider.send(recipient,"1000",expires+60),/still needs provider confirmation/);
+  assert.equal(await provider.ordinaryPending(),true);
+});
+
 test("incomplete Arket reservation restore refuses a new ordinary send before SDK preparation",async()=>{
   let effects=0;
   const provider=new PinnedArkProvider(walletNetwork,()=>({operations:new Map()} as FinancialJournal),"fixture",{

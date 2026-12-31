@@ -39,60 +39,102 @@ func pairingInput(cp *psbt.Packet) (ark.FundingOutput, error) {
 
 var errSweptRecoveryInput = errors.New("original Ark contribution was swept")
 
+// Applies only to a fresh registration. An existing pending transaction
+// can still be recovered after the offline funding window closes.
+type submitPolicy struct {
+	allowed        bool
+	before         int64
+	offlinePairing bool
+	joint          bool
+}
+
+type arkRegistration struct {
+	tx          string
+	checkpoints []string
+	oneShot     bool // only a fresh request with signed checkpoints, never a pending lookup
+}
+
 // The pending result may disappear before the new output is indexed. Only
 // submit after a successful empty lookup and fresh evidence that the exact
 // original inputs are still spendable. This is recovery, never wallet dispatch.
-func (a *API) recoverOrSubmit(ctx context.Context, operation, tx, proof string, checkpoints []*psbt.Packet, allowSubmit bool) (string, []string, error) {
+func (a *API) recoverOrSubmit(ctx context.Context, operation, tx, proof string, checkpoints []*psbt.Packet, submit submitPolicy) (arkRegistration, error) {
 	final, signed, err := a.pendingOffchainTx(ctx, operation, proof)
 	if err != nil || final != "" {
-		return final, signed, err
+		return arkRegistration{tx: final, checkpoints: signed}, err
 	}
 	if len(signed) != 0 {
-		return "", nil, errors.New("incomplete pending Ark transaction")
+		return arkRegistration{}, errors.New("incomplete pending Ark transaction")
 	}
-	if !allowSubmit {
-		return "", nil, errPairingNotPending
+	if !submit.allowed {
+		return arkRegistration{}, errPairingNotPending
 	}
 	inputs := make([]ark.FundingOutput, len(checkpoints))
 	for i, cp := range checkpoints {
 		if inputs[i], err = pairingInput(cp); err != nil {
-			return "", nil, err
+			return arkRegistration{}, err
 		}
 	}
 	coins, err := a.Ark.ExactUnspent(ctx, inputs)
 	if err != nil {
-		return "", nil, err
+		return arkRegistration{}, err
 	}
 	for _, v := range coins {
 		if v.SpentBy != "" || v.SettledBy != "" || v.ArkTxid != "" {
-			return "", nil, errors.New("Ark funding observation has conflicting spend information")
+			return arkRegistration{}, errors.New("Ark funding observation has conflicting spend information")
 		}
 	}
 	// A timestamp alone can make IsRecoverable true. Only an explicit
 	// sweep of the exact, unspent input permits a wallet batch review.
 	if len(coins) == 1 && coins[0].Swept && coins[0].IsRecoverable() {
-		return "", nil, errSweptRecoveryInput
+		return arkRegistration{}, errSweptRecoveryInput
 	}
 	if _, err = fundingExpiry(coins, time.Time{}, false); err != nil {
-		return "", nil, err
+		return arkRegistration{}, err
 	}
-	return a.submitOffchainTx(ctx, operation, tx, checkpoints)
+	final, signed, err = a.submitOffchainTx(ctx, operation, tx, checkpoints, submit)
+	return arkRegistration{tx: final, checkpoints: signed, oneShot: submit.offlinePairing}, err
 }
 
-func (a *API) submitOffchainTx(ctx context.Context, operation, tx string, checkpoints []*psbt.Packet) (string, []string, error) {
-	unsigned := make([]string, len(checkpoints))
+func (a *API) submitOffchainTx(ctx context.Context, operation, tx string, checkpoints []*psbt.Packet, submit submitPolicy) (string, []string, error) {
+	request := make([]string, len(checkpoints))
 	for i, cp := range checkpoints {
-		encoded, err := market.UnsignedCheckpoint(cp)
+		var err error
+		if submit.offlinePairing {
+			// Joint seller shares have already been verified against every
+			// signed input and output. All other fills use the arbiter alone.
+			if submit.before == 0 || a.TradeAuthority == nil || len(cp.Inputs) != 1 || len(cp.Inputs[0].TaprootScriptSpendSig) != 1 ||
+				(!submit.joint || i == 0) && hex.EncodeToString(cp.Inputs[0].TaprootScriptSpendSig[0].XOnlyPubKey) != a.TradeAuthority.PublicKey {
+				return "", nil, errors.New("missing offline checkpoint approval")
+			}
+			request[i], err = cp.B64Encode()
+		} else {
+			request[i], err = market.UnsignedCheckpoint(cp)
+		}
 		if err != nil {
 			return "", nil, err
 		}
-		unsigned[i] = encoded
 	}
-	id, final, signed, err := a.Offchain.SubmitTx(ctx, tx, unsigned)
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	// The pending lookup and input checks may have crossed the cutoff.
+	if !submit.allowed || submit.before != 0 && time.Now().Unix() >= submit.before {
+		return "", nil, errPairingNotPending
+	}
+	id, final, signed, err := a.Offchain.SubmitTx(ctx, tx, request)
 	if err == nil && id != operation {
 		return "", nil, errors.New("unexpected Ark transaction id")
 	}
 	return final, signed, err
+}
+
+// The trade is the durable queue. If both workers are busy and their
+// buffer is full, the periodic sweep will offer the approval again.
+func (a *API) wakeApprovedSpend(id string) {
+	select {
+	case a.Service.approvedSpends <- id:
+	default:
+	}
 }
 
 func (a *API) runApprovedSpends(ctx context.Context, approvals <-chan string) {
@@ -110,7 +152,7 @@ func (a *API) runApprovedSpends(ctx context.Context, approvals <-chan string) {
 				var d market.TradeDetails
 				d, err = market.ReadDetails(t)
 				if err == nil && t.State == "matched" && d.Outcome == "pairing" {
-					err = a.advanceSavedPairing(run, t, d)
+					err = a.advanceSavedPairing(ctx, t, d)
 				} else if err == nil && pendingAutomaticReturn(t, d) {
 					err = a.advanceAutomaticReturn(run, t, d)
 				}
@@ -130,9 +172,10 @@ type pairingCheck struct {
 	id, revision string
 	lock         market.Lock
 	at           time.Time
+	observed     bool // read and written only by the single check worker
 }
 
-func (a *API) runPairingChecks(ctx context.Context, checks <-chan pairingCheck) {
+func (a *API) runPairingChecks(ctx context.Context, checks <-chan *pairingCheck) {
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
@@ -140,6 +183,9 @@ func (a *API) runPairingChecks(ctx context.Context, checks <-chan pairingCheck) 
 		case check, ok := <-checks:
 			if !ok {
 				return
+			}
+			if check.observed {
+				continue
 			}
 			select {
 			case <-ctx.Done():
@@ -150,6 +196,7 @@ func (a *API) runPairingChecks(ctx context.Context, checks <-chan pairingCheck) 
 			seen, err := a.observePairing(run, check.lock)
 			if err == nil && seen {
 				err = a.Store.RecordFinalizedPairing(run, check.id, check.revision, check.lock)
+				check.observed = err == nil
 			}
 			cancel()
 			if err != nil && ctx.Err() == nil {
@@ -159,9 +206,15 @@ func (a *API) runPairingChecks(ctx context.Context, checks <-chan pairingCheck) 
 	}
 }
 
-// Recover only a committed pairing, approved either for the exact match
-// or for the two exact publication outputs by the seller in advance.
+// Share one bounded attempt across submission, any required finalization
+// and the indexer checks.
+const pairingAttemptTimeout = 45 * time.Second
+
+// Recover only a committed pairing approved for the exact match or
+// authorized in advance by the maker's offline grant.
 func (a *API) advanceSavedPairing(ctx context.Context, t wire.Trade, d market.TradeDetails) error {
+	ctx, cancel := context.WithTimeout(ctx, pairingAttemptTimeout)
+	defer cancel()
 	lock, err := market.PairingLock(t, d)
 	if err != nil {
 		return err
@@ -202,8 +255,12 @@ func (a *API) resumePairing(ctx context.Context, t wire.Trade, d market.TradeDet
 		// Before cutoff only a worker can submit. After cutoff the offline
 		// path can recover a pending operation but cannot initiate one.
 		expired := time.Now().Unix() >= d.FundingDeadline
-		allowSubmit := monitor && !expired || expired && !d.OfflinePaired()
-		recoveryErr := a.recoverPairing(ctx, lock.Txid, *d.Released, allowSubmit, retain)
+		submit := submitPolicy{allowed: monitor && !expired || expired && !d.OfflinePaired()}
+		if d.OfflinePaired() {
+			submit.before = d.FundingDeadline
+			submit.offlinePairing = true
+		}
+		recoveryErr := a.recoverPairing(ctx, lock.Txid, *d.Released, submit, retain)
 		absent := errors.Is(recoveryErr, errPairingNotPending)
 		busy := errors.Is(recoveryErr, ark.ErrPendingInput)
 		if !absent && !busy {
@@ -243,8 +300,12 @@ func (a *API) resumePairing(ctx context.Context, t wire.Trade, d market.TradeDet
 		return false, false, recoveryErr
 	})
 	if recheck && a.Service != nil {
+		// The acknowledgement is durable. The timed read covers a missed
+		// event and a later hint can wake exactly this read again.
+		check := &pairingCheck{id: t.Id, revision: t.Revision, lock: lock, at: time.Now().Add(250 * time.Millisecond)}
+		a.watchScript(scriptWatch{operation: lock.Txid, script: lock.Script, pairing: check})
 		select {
-		case a.Service.pairingChecks <- pairingCheck{t.Id, t.Revision, lock, time.Now().Add(250 * time.Millisecond)}:
+		case a.Service.pairingChecks <- check:
 		default:
 		}
 	}
@@ -266,14 +327,14 @@ func (a *API) resolveOfflineTimeout(ctx context.Context, proof string, p *market
 	if err != nil {
 		return err
 	}
-	final, cps, err := a.recoverOrSubmit(ctx, p.Operation, p.ArkTx, p.Proof, []*psbt.Packet{cp}, !pending)
+	result, err := a.recoverOrSubmit(ctx, p.Operation, p.ArkTx, p.Proof, []*psbt.Packet{cp}, submitPolicy{allowed: !pending})
 	if errors.Is(err, errPairingNotPending) || errors.Is(err, ark.ErrPendingInput) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	signed, err := a.TradeAuthority.FinishMakerPenalty(ctx, *p, final, cps)
+	signed, err := a.TradeAuthority.FinishMakerPenalty(ctx, *p, result.tx, result.checkpoints)
 	if err != nil {
 		return err
 	}
@@ -285,7 +346,7 @@ var errPairingNotPending = errors.New("pairing not pending at Ark")
 
 // Resume the exact co-signed pairing admitted under the trade lock. The
 // provider may return checkpoints in any order, including on a lost reply.
-func (a *API) recoverPairing(ctx context.Context, operation string, saved market.Submission, allowSubmit bool, retain func([]byte) error) error {
+func (a *API) recoverPairing(ctx context.Context, operation string, saved market.Submission, submit submitPolicy, retain func([]byte) error) error {
 	arkTx, err := market.ParsePSBT(saved.SignedArkTx)
 	if err != nil || arkTx.UnsignedTx.TxID() != operation || len(saved.CheckpointTxs) == 0 || len(saved.CheckpointTxs) != len(arkTx.Inputs) {
 		return errors.New("pairing operation differs")
@@ -304,26 +365,36 @@ func (a *API) recoverPairing(ctx context.Context, operation string, saved market
 	if err := a.Offchain.Ready(ctx); err != nil {
 		return err
 	}
-	final, checkpoints, err := a.recoverOrSubmit(ctx, operation, saved.SignedArkTx, saved.PendingProof, packets, allowSubmit)
+	result, err := a.recoverOrSubmit(ctx, operation, saved.SignedArkTx, saved.PendingProof, packets, submit)
 	if err != nil {
 		return err
 	}
-	actual, err := market.ParsePSBT(final)
+	actual, err := market.ParsePSBT(result.tx)
 	if err != nil || market.VerifyPreparedTransaction(actual, arkTx) != nil {
 		return errors.New("invalid pairing submit response")
 	}
-	merged, err := mergeOperatorCheckpoints(retained, checkpoints)
+	merged, complete, err := mergeOperatorCheckpoints(retained, result.checkpoints, submit.offlinePairing)
 	if err != nil {
 		return err
 	}
 	if err := market.VerifyFinalCheckpoints(merged, saved.CheckpointTxs); err != nil {
 		return err
 	}
-	proof, err := pairingSignatures(actual, packets)
-	if err != nil {
-		return err
+	if retain != nil {
+		proof, err := pairingSignatures(actual, packets)
+		if err != nil {
+			return err
+		}
+		if err := retain(proof); err != nil {
+			return err
+		}
 	}
-	if err := retain(proof); err != nil {
+	// A pending registration still needs finalization, as does a legacy
+	// operator-only reply. A one-shot receipt only authorizes observation.
+	if result.oneShot && complete {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return a.Offchain.FinalizeTx(ctx, operation, merged)
@@ -355,31 +426,46 @@ func pairingSignatures(actual *psbt.Packet, packets []*psbt.Packet) ([]byte, err
 	return proof, nil
 }
 
-// The provider may reorder the checkpoints. Add its signatures to the
-// corresponding original packets; callers verify the complete signed set.
-func mergeOperatorCheckpoints(retained map[string]*psbt.Packet, checkpoints []string) ([]string, error) {
+// Match by txid in case of reordering. Only offline fills can arrive fully
+// signed. Callers verify the complete set before using a single signature.
+func mergeOperatorCheckpoints(retained map[string]*psbt.Packet, checkpoints []string, offlinePairing bool) ([]string, bool, error) {
 	if len(checkpoints) != len(retained) {
-		return nil, errors.New("operator checkpoint count differs")
+		return nil, false, errors.New("operator checkpoint count differs")
 	}
+	var complete bool
 	merged := make([]string, len(checkpoints))
 	for i, encoded := range checkpoints {
 		operator, err := market.ParsePSBT(encoded)
 		if err != nil || len(operator.Inputs) != 1 {
-			return nil, errors.New("invalid operator checkpoint")
+			return nil, false, errors.New("invalid operator checkpoint")
 		}
 		id := operator.UnsignedTx.TxID()
 		cp := retained[id]
 		if cp == nil {
-			return nil, errors.New("unexpected operator checkpoint")
+			return nil, false, errors.New("unexpected operator checkpoint")
 		}
 		delete(retained, id)
-		cp.Inputs[0].TaprootScriptSpendSig = append(cp.Inputs[0].TaprootScriptSpendSig, operator.Inputs[0].TaprootScriptSpendSig...)
+		sigs := operator.Inputs[0].TaprootScriptSpendSig
+		if offlinePairing {
+			if len(sigs) != 1 && len(sigs) != 2 || i > 0 && complete != (len(sigs) == 2) {
+				return nil, false, errors.New("inconsistent offline checkpoint signatures")
+			}
+			complete = len(sigs) == 2
+			if complete {
+				// Verify the returned packets themselves, including their
+				// prevouts and signing leaves, against the saved approval.
+				cp.Inputs[0].TaprootScriptSpendSig = sigs
+				merged[i] = encoded
+				continue
+			}
+		}
+		cp.Inputs[0].TaprootScriptSpendSig = append(cp.Inputs[0].TaprootScriptSpendSig, sigs...)
 		merged[i], err = cp.B64Encode()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return merged, nil
+	return merged, complete, nil
 }
 
 // A seller can spend a wallet input outside Arket after signing. Only retire

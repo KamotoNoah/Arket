@@ -574,6 +574,16 @@ export const wallet = {
   reveal: (password: string) => rpc({ method: "reveal", password }),
   connect: () => rpc({ method: "connect" }),
   destination:(value:string)=>rpc({method:"destination",value}),
+  async reviewLnurlArk({address,uri,amount,expiresAt}:Awaited<ReturnType<typeof import("./lnurl-payer").recipientArk>>){
+    // Parse once in the connected wallet. The callback cannot substitute
+    // another address or amount via a URI, or add another payment method.
+    const {destinations}=await rpc({method:"destination",value:uri??address});
+    const target=destinations?.[0];
+    if(destinations?.length!==1||target?.rail!=="ark"||target.address!==address||
+      target.amount!==(uri===undefined?undefined:amount))
+      throw new Error("The Ark destination differs from the requested payment.");
+    return {rail:"ark" as const,address,amount,expiresAt};
+  },
   activity:(request:import("./activity").ActivityRequest)=>rpc({method:"activity",...request}),
   receiveBitcoin:(enabled?:boolean)=>rpc({method:"receiveBitcoin",enabled}),
   bitcoinDeposits:()=>rpc({method:"bitcoinDeposits"}),
@@ -593,7 +603,7 @@ export const wallet = {
   bitcoinRecovery:(action:"review"|"quote"|"prepare"|"sponsor"|"execute"|"stop",relays:string[],outpoint?:string,maxFee?:string,parent?:string,sponsorships?:string[],display?:(reply:WalletReply)=>void)=>
     send({method:"bitcoinRecovery",action,relays,outpoint,maxFee,parent,sponsorships},[],display),
   prepareExits: () => rpc({ method: "prepareExits" }),
-  send: (address:string,amount:string) => rpc({method:"send",address,amount}),
+  send: (address:string,amount:string,expiresAt?:number) => rpc({method:"send",address,amount,expiresAt}),
   checkPayment: (id:string) => rpc({method:"checkPayment",id}),
   prepareTradeExit: (request: import("./contracts").EscrowExitRequest) => rpc({ method:"prepareTradeExit",request }),
   webPush:async(request:import("./types").WebPushRequest)=>{

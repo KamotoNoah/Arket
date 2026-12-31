@@ -43,6 +43,7 @@ WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202)`,
 var ErrTakeAdmission = errors.New("the listing or standing pass is no longer available")
 
 type TakeWriterGrant struct {
+	Joint   string `json:",omitempty"`
 	Actor   string
 	Funding string
 	Return  string
@@ -118,7 +119,14 @@ func (s *Store) PrepareTake(ctx context.Context, signed wire.SignedTradeCommand,
 		return receipt, err
 	}
 	d, err := market.ReadDetails(current)
-	if err != nil || d.Generation != r.Generation || review.Eligibility(current, d, c.ExpectedRevision, time.Now()) != market.TakeEligible {
+	var claimed string
+	if err == nil && d.OfflinePairing != nil && d.OfflinePairing.Joint {
+		var e error
+		if claimed, e = jointOwner(ctx, tx, current.Id); e != nil {
+			return value, e
+		}
+	}
+	if err != nil || claimed != "" || d.Generation != r.Generation || review.Eligibility(current, d, c.ExpectedRevision, time.Now()) != market.TakeEligible {
 		if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES($1,$2,$3,409,$4)`,
 			c.Actor, refusalID, commandDigest, []byte("{}")); err != nil {
 			return value, err
@@ -137,7 +145,11 @@ func (s *Store) PrepareTake(ctx context.Context, signed wire.SignedTradeCommand,
 		}
 		return value, err
 	}
-	raw, err := json.Marshal(TakeWriterGrant{Actor: c.Actor, Funding: funding, Return: returnID})
+	grant := TakeWriterGrant{Actor: c.Actor, Funding: funding, Return: returnID}
+	if payload, e := market.DecodeTradePayload(c.Payload); e == nil && payload.Take != nil && payload.Take.Joint != nil {
+		grant.Joint = c.CommandId
+	}
+	raw, err := json.Marshal(grant)
 	if err != nil {
 		return value, err
 	}
@@ -156,7 +168,7 @@ ON CONFLICT(actor,command_id) DO UPDATE SET status=excluded.status WHERE arket_v
 	if tag.RowsAffected() != 2 {
 		return value, errors.New("the take writer has conflicting exact operation bytes")
 	}
-	if err := queueMatch(ctx, tx, signed, r, funding, review.Terms.AcceptedRate.AsOf); err != nil {
+	if err := queueMatch(ctx, tx, signed, r, grant, review.Terms.AcceptedRate.AsOf); err != nil {
 		return value, err
 	}
 	value, err = saveCoordinatorRecovery(ctx, tx, value)

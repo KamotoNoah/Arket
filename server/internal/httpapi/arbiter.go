@@ -585,7 +585,13 @@ func (a *API) advanceDueEscrows(ctx context.Context, after string) string {
 			var d market.TradeDetails
 			d, err = market.ReadDetails(t)
 			if err == nil && t.State == "matched" && d.Outcome == "pairing" {
-				err = a.advanceSavedPairing(run, t, d)
+				// Recovery needs the same two Ark calls as the initial approval.
+				// Keep them off the short, sequential scan of all escrows.
+				if a.Service != nil && a.Service.approvedSpends != nil {
+					a.wakeApprovedSpend(id)
+				} else {
+					err = a.advanceSavedPairing(ctx, t, d)
+				}
 			} else if err == nil && t.State == "matched" {
 				err = a.startAutomaticReturn(run, t, d)
 			} else if err == nil && pendingAutomaticReturn(t, d) {

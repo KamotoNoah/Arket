@@ -67,6 +67,15 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		if err != nil {
 			return nil, internalError(err)
 		}
+		if status.State == "prepared" && p.Take.Joint != nil && status.AwaitingMatch == nil {
+			closed, e := a.Store.CloseUnsentJoint(ctx, c, *r, p.Operation)
+			if e != nil {
+				return nil, internalError(e)
+			}
+			if closed {
+				status.State = "refused"
+			}
+		}
 		return status, nil
 	}
 	if c.Action != "match" {

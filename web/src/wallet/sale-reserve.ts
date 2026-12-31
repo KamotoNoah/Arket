@@ -66,7 +66,9 @@ export function checkSaleOutput(funding:EscrowFunding,tx:ReturnType<typeof finan
     throw new TradeValidationError("Only an approved sale can share sale funds.");
   if(funding.offlinePairing!==undefined){
     const approval=funding.offlinePairing;
-    if(!approval||!d.offlinePairing||Object.keys(approval).length!==1||typeof approval.limitSats!=="string"||
+    if(!approval||!d.offlinePairing||Object.keys(approval).some(key=>key!=="limitSats"&&key!=="joint")||
+      typeof approval.limitSats!=="string"||approval.joint!==d.offlinePairing.joint||
+      approval.joint!==undefined&&(funding.snapshot.maker_role!=="buyer"||approval.joint!==true)||
       funding.member.actor!==funding.snapshot.maker||
       funding.member.address!==d.maker.address||approval.limitSats!==automaticPairingLimit(funding.snapshot,d))
       throw new TradeValidationError(funding.snapshot.maker_role==="seller"?

@@ -230,7 +230,13 @@ type PaymentOption struct {
 	ChatSeconds int64      `json:"chatSeconds,omitempty"`
 }
 
+type JointReturn struct {
+	Take     wire.SignedTradeCommand `json:"take"`
+	Approval wire.SignedTradeCommand `json:"approval"`
+}
+
 type TradeDetails struct {
+	JointReturn             *JointReturn                       `json:"jointReturn,omitempty"`
 	OfflinePairing          *OfflinePairing                    `json:"offlinePairing,omitempty"`
 	BuyerPermit             string                             `json:"buyerPermit,omitempty"`
 	PaymentReport           *wire.SignedTradeCommand           `json:"paymentReport,omitempty"`

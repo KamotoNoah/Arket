@@ -301,7 +301,7 @@ export interface components {
             route: string;
             hours: number;
         };
-        /** @description A maker may accompany submit with a signed funding reservation and finalize with a signed publish command for that exact deposit. Payout finalization carries prepared and complete commands instead. Completion always requires independent observation. */
+        /** @description A maker may accompany submit with a signed funding reservation. The signed publish command for the exact deposit can accompany a signed-checkpoint submission or a separate finalization. Payout finalization carries prepared and complete commands instead. Completion always requires independent observation. */
         WriterExecution: {
             authorization: components["schemas"]["SignedWriterCommand"];
             /** @description Exact saved JSON request bytes bound by the authorization digest */
@@ -319,6 +319,8 @@ export interface components {
             preparation?: components["schemas"]["Receipt"];
             /** @description Recovery signature for the accompanying funding, publish or prepared command */
             recovery?: string;
+            /** @description Separate publish recovery signature when funding and publish travel together */
+            completionRecovery?: string;
             completion?: components["schemas"]["Receipt"];
         };
         CoordinatorRecovery: {
@@ -492,6 +494,8 @@ export interface components {
         /** @description Optional offline maker approval. A buyer authorizes only the unchanged deposit (limitSats "0"). A fixed sale has a positive spendable limit. The coordinator adds operation only when the grant is exercised. */
         OfflinePairing: {
             limitSats: components["schemas"]["Decimal"];
+            /** @description The buyer deposit also permits joint funding with a seller contribution. */
+            joint?: boolean;
             operation?: string;
         };
         /** @description Private authorization for a single deposit. Never included in public offers. */
@@ -543,6 +547,14 @@ export interface components {
             /** @enum {string} */
             rail: "ark";
             returnAddress: string;
+            joint?: components["schemas"]["JointContribution"];
+        };
+        /** @description Signed seller contribution to an automatic buyer offer, with a full return of both contributions if the funding cannot become a valid match. */
+        JointContribution: {
+            checkpoints: string[];
+            /** Format: int64 */
+            change: number;
+            refund: components["schemas"]["TakeReturnPayout"];
         };
         TakeObservation: {
             /** Format: int64 */

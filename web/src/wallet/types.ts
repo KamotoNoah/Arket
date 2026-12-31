@@ -252,7 +252,7 @@ export type WalletCommand =
   | { method:"renew" }
   | {method:"withdrawal";action:"review"|"send"|"check";address?:string;amount?:string;id?:string}
   | { method:"bitcoinRecovery";action:"review"|"quote"|"prepare"|"sponsor"|"execute"|"stop";relays:string[];outpoint?:string;maxFee?:string;parent?:string;sponsorships?:string[] }
-  | { method: "send"; address:string; amount:string }
+  | { method: "send"; address:string; amount:string; expiresAt?:number }
   | { method: "checkPayment"; id:string }
   | { method: "exportExits"; relays: string[] }
   | { method: "prepareTradeExit"; request: import("./contracts").EscrowExitRequest }
