@@ -331,7 +331,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
             {fundingWindow&&<div className="caption">
               {role==="seller"
                 ?`Once someone accepts, you have ${formatWindow(fundingWindow)} to lock the Bitcoin you’re selling in escrow.`
-                :`Once someone accepts, open your wallet within ${formatWindow(fundingWindow)} and leave it unlocked until it secures your deposit automatically.`}
+                :`With automatic joint funding, chat and the payment clock start at match, even while you’re offline. If the funds lock separately, unlock your wallet within ${formatWindow(fundingWindow)} to approve the payout and avoid a deposit penalty.`}
               {" "}<HelpTip label="deposit penalty">
                 If you miss the deadline, the penalty is {percentText(economics.slashBps)}% of your matched deposit. The taker receives {percentText(10000-economics.slashPlatformBps)}% of the penalty and the platform receives {percentText(economics.slashPlatformBps)}%.
               </HelpTip>
@@ -411,6 +411,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
                 <Button variant="quiet" className="icon-button" aria-label="Edit timing" title="Edit timing" onClick={()=>edit(TIMING)}><Pencil aria-hidden="true"/></Button>
               </header>
               {listingSummary}
+              {role==="buyer"&&<p className="caption">With automatic joint funding, the payment window starts at match, even while you’re offline. Wait for your wallet to approve the payout before paying.</p>}
               <header className="offer-review-heading">
                 <h4>Time to pay and confirm</h4>
                 <Button variant="quiet" className="icon-button" aria-label="Edit payment windows" onClick={()=>edit(PAYMENT)}><Pencil aria-hidden="true"/></Button>

@@ -24,4 +24,6 @@ Say Owl offers a range of $50 to $100 at the same rate as above. Rabbit chooses 
 
 You get your full deposit back if you close an unmatched offer or both agree to cancel. [Cancelling alone](../problems/cancel-dispute.md#can-i-get-my-deposit-back) or [missing the funding deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you the deposit.
 
+If a new [automatic buy offer](create-offer.md#can-i-pair-my-deposit-while-offline) funds both sides in one transaction, the payment window opens immediately. The seller gets no automatic compensation if the buyer stays offline. To recover the funds, agree to cancel or [open a dispute](../problems/cancel-dispute.md) when available.
+
 For a range offer, the maker’s penalty depends on the accepted amount and the minimum penalty. A [dispute ruling](../problems/cancel-dispute.md#who-approves-the-ruling) shows its own fee. There’s no separate trading fee.

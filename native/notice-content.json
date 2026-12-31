@@ -1,7 +1,7 @@
 {
   "accepted": ["Offer accepted", "Open Arket to secure your trade."],
   "paired": ["Escrow needs verification", "Open Arket to check the seller’s funds. Wait for the payment window."],
-  "ready": ["Ready for payment", "Open your trade to review the payment details."],
+  "ready": ["Payment window open", "Open your trade to review the payment details."],
   "reported": ["Payment reported", "Check your account before releasing funds."],
   "funding_due": ["Funding deadline soon", "Open Arket to check your trade funding."],
   "payment_due": ["Payment window ending", "Review your trade before the deadline."],

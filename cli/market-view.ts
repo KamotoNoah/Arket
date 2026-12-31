@@ -98,6 +98,11 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
     case "funding":
       next="Run trade sync to finish securing escrow and allow the buyer wallet to authorize payout. Do not pay yet.";
       break;
+    case "await-payout":next="Run trade sync to check both escrow outputs and sign the payout before paying. Report any payment already sent.";break;
+    case "await-release-approval":
+      next=role==="buyer"?"Run trade sync to approve the payout. Your report stands. Do not pay again.":
+        "The buyer reported payment. Check your account and wait for payout approval.";
+      break;
     case "share-instructions":next="Share payment instructions in chat and wait for the buyer to report payment.";break;
     case "wait-report":next="Chat is read-only. Wait for the buyer to report payment.";break;
     case "review-payment":next=paymentConflict(t,d,conflicts)??"Check the payment details in chat. Only report a payment after sending it.";break;
@@ -204,7 +209,8 @@ export function signing(review:TradeReview){
     outputs:plan?.outputs.map(({label,amount,detail})=>({label,sats:amount,detail})),
     ...(autoPairLimitSats==="0"?{automaticPairing:true,
       authorization:"Arket and the Ark provider can move only your deposit into escrow on match, even offline.",
-      next:"Run trade sync before the funding deadline to verify escrow and approve the payout. Missing the deadline costs a deposit penalty."}:
+      next:review.jointTerms?"Run trade sync to verify escrow and approve the payout before paying.":
+        "Run trade sync before the funding deadline to verify escrow and approve the payout. Missing the deadline costs a deposit penalty."}:
     autoPairLimitSats&&{autoPairLimitSats,
       ...(review.deferSale&&{prepareAfterTopUp:true,requiredSats:String(review.automaticRequired),
         next:`After locking the deposit, you need ${spendableSaleSats(autoPairLimitSats)} sats available. Keep this wallet unlocked after topping up so it can prepare the sale once funds are available.`}),

@@ -73,6 +73,7 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   const buyer=role==='buyer'?maker:taker,seller=role==='seller'?maker:taker;
   const paid=buyer.getByRole('button',{name:/^I've sent /});
   await expect(paid).toBeEnabled({timeout:30000});
+  if(role==="buyer")await expect(buyer.getByRole("button",{name:"Copy payment amount"})).toBeVisible({timeout:30000});
   const readyAt=Date.now(),paymentReadyMs=readyAt-acceptedAt,lockToPaymentMs=lockedAt===undefined?undefined:readyAt-lockedAt;
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
   expect(details(await f.trade(id)).locks).toHaveLength(2);

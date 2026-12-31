@@ -351,7 +351,7 @@ func testBuyerPairing(t *testing.T, joint bool) {
 		LatestMatchAt: d.LatestMatchAt, Reserve: d.Reserve, Locks: d.Locks[1:], Payout: &Submission{},
 		TimeoutReturn: &TimeoutReturnApproval{ID: "e9c7b5be-33a2-4b01-b286-30b11573491b"}}
 	if joint {
-		testJointTake(t, arb, trade, d, g, payload, seller)
+		testJointTake(t, arb, trade, d, g, payload, buyer, seller)
 		return
 	}
 	take := sign(seller, "match", payload)

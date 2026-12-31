@@ -20,11 +20,10 @@ func JointBond(t wire.Trade, contribution Lock) (Lock, error) {
 	return Lock{Role: "maker_bond", Txid: contribution.Txid, Value: value, Script: contribution.Script}, nil
 }
 
-// Before either contribution moves, the seller authorizes both possible
-// outcomes: a neutral return if no match is possible and the existing paired
-// buyer penalty if the observed match subsequently misses its deadline.
+// The neutral return is always required. Only a match that still waits for
+// buyer approval can have a timeout and a paired buyer penalty.
 func (a *Authority) validateJointReturns(t wire.Trade, d TradeDetails, signed wire.SignedTradeCommand, p TradePayload) error {
-	if d.OfflinePairing == nil || !d.OfflinePairing.Joint || d.BuyerPermit == "" || p.ReturnIfOutbid || p.TimeoutReturn == nil || p.PairedPenalty == nil {
+	if d.OfflinePairing == nil || !d.OfflinePairing.Joint || d.BuyerPermit == "" || p.ReturnIfOutbid {
 		return errors.New("missing joint return authorizations")
 	}
 	terms := p.Take.Joint
@@ -47,7 +46,14 @@ func (a *Authority) validateJointReturns(t wire.Trade, d TradeDetails, signed wi
 	approval := *d.OfflinePairing
 	approval.Operation = p.Operation
 	d.OfflinePairing = &approval
-	if _, err := a.checkPairedPenalty(t, d); err != nil {
+	if d.DirectFunding.ReadyOnJoint {
+		if signed.Command.ExpectedRevision != t.Revision {
+			return errors.New("joint renewal differs from the listing revision")
+		}
+		if err := validateJointRenewal(t, d, p); err != nil {
+			return err
+		}
+	} else if _, err := a.checkPairedPenalty(t, d); err != nil {
 		return err
 	}
 	_, err = a.jointRefund(t, d, p, nil)

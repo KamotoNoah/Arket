@@ -1952,7 +1952,8 @@ self.onmessage = (
         self.postMessage({id,result:{recipientRecoveryRequired:required}});return;
       }
       const trade=command.trade;
-      if(trade.state==="matched")trading?.observeMatch(trade);
+      // A joint Take can enter funded on the very first match receipt.
+      if(trade.state==="matched"||trade.state==="funded")trading?.observeMatch(trade);
       rememberSaleFills([trade]);
       observeTrade(trade);
       await tradeFollowUpFor(owner,session).observe(trade);

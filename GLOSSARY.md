@@ -131,10 +131,10 @@ The taker's pre-signed return of their full contribution if their funded take lo
 The coordinator's atomic commitment of one take, which fixes the accepted terms. The time of the final eligibility check starts the funding window. Payment readiness starts the payment window.
 
 **Pairing**:
-The maker's transfer of the full publication bond into trade escrow after a match. A seller-maker adds the principal in the same transaction. A seller-taker already supplied it when taking the offer.
+The transfer of the full publication bond into trade escrow at or after a match. A seller-maker adds the principal in the same transaction. A seller-taker already supplied it when taking the offer.
 
 **Automatic pairing**:
-The buyer’s advance approval to move only their offer deposit into escrow when a seller accepts, even with the wallet closed. The buyer still needs to unlock before the funding deadline for payment to open.
+The buyer’s advance approval to move only their offer deposit into escrow when a seller accepts, even with the wallet closed. On new offers, a single transaction funding both sides can also open the payment window while the buyer is away.
 
 **Automatic funding**:
 A seller’s advance approval for Arket and the Ark operator to fund one fixed-amount sale up to a limit. Only the deposit locks at publication. Once the wallet prepares the sale funds, the seller can go offline. Spending those funds leaves the seller to fund manually.
@@ -152,7 +152,7 @@ The taker's signed claim to recover their full contribution if the maker misses 
 The [absolute time lock](ARCHITECTURE.md#funding-deadline-and-returns) on the unpaired maker bond. After the last possible match time plus the funding window, the arbitrator and provider can spend that bond together. This can be later than the matched trade's funding deadline.
 
 **Payment readiness**:
-The verified point at which all three contributions, pairing and the payout authorization are secured. It starts the payment window and permits the buyer's payment report.
+The point when verified escrow starts the payment and chat clocks and cancellation requires both traders. It starts at a jointly funded match under the new signed terms, otherwise at acceptance of the buyer’s payout authorization.
 
 **Payment window**:
 The agreed time for the buyer to send fiat and the seller to receive, check and confirm it. At least four hours, running only from payment readiness, and shown as "Payment and confirmation".
@@ -229,7 +229,7 @@ A backup write whose acknowledgement must arrive before explicit Bitcoin executi
 The exact transaction that distributes escrowed funds to their recipients.
 
 **Payout authorization**:
-The buyer's signed authorization of the exact normal payout, saved before disclosure. Its acceptance records payment readiness.
+The buyer's signed authorization of the exact normal payout, saved before disclosure. The buyer’s wallet verifies the escrow outputs and supplies it before prompting the buyer to pay.
 
 **Payment report**:
 The buyer's signed statement that they sent fiat. It authorizes the same payout after verified escrow renewal. It moves no funds. The seller checks receipt separately.

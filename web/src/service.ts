@@ -706,8 +706,8 @@ export class CoordinatorChannel{
       // A sender's detail alone is never a receipt. Only substitute the
       // exact live result after the wallet has verified and saved it.
       const receipt=response.matchReceipt,trade=receipt?.trade;
-      if(retainMatch&&receipt&&trade?.state==="matched"&&event.change.kind==="trade_changed"&&
-        update?.source==="you"&&update.action==="match"&&update.state==="matched"&&
+      if(retainMatch&&receipt&&(trade?.state==="matched"||trade?.state==="funded")&&event.change.kind==="trade_changed"&&
+        update?.source==="you"&&update.action==="match"&&update.state===trade.state&&
         update.seq===event.seq&&update.trade_id===event.change.trade_id&&trade.event_seq===event.seq&&
         trade.id===event.change.trade_id&&trade.revision===event.change.revision&&typeof trade.details==="string"){
         try{

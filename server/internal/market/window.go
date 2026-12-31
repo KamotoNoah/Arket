@@ -95,7 +95,8 @@ func ValidFundingWindow(seconds int64) bool {
 // The maker timeout must be an absolute timestamp representable in the bond script.
 func (d *TradeDetails) ValidFundingTerms() bool {
 	seconds := d.DirectFunding.FundingWindow
-	return ValidFundingWindow(seconds) && d.LatestMatchAt >= 500000000 && d.LatestMatchAt <= 0xffffffff-seconds
+	return (!d.DirectFunding.ReadyOnJoint || d.DirectFunding.AutoPairBuyer && d.DirectFunding.AutoPairSellerMaxSats == "") &&
+		ValidFundingWindow(seconds) && d.LatestMatchAt >= 500000000 && d.LatestMatchAt <= 0xffffffff-seconds
 }
 
 func FundingAdmissionClosed(tradeID string, d TradeDetails, now int64) bool {

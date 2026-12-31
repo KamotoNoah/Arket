@@ -31,6 +31,43 @@ function project(scene:SceneID,{maker="seller",viewer="seller",feedback,terms:ch
 const lock={action:"lock",phase:"matched"} as const;
 const securing={stage:tradeProgressText.secure,intent:"secure",pending:true} as const;
 
+test("joint funding opens both chats and mutual cancellation before the buyer approves the payout",()=>{
+  const {trade}=labFixture({scene:"funded",maker:"buyer",viewer:"seller"});
+  const d=details(trade),operation=d.locks[0].txid;
+  const terms={directFunding:{...d.directFunding,readyOnJoint:true},offlinePairing:{limitSats:"0",operation,joint:true},
+    takerConsent:labCommand("match",trade.taker!,{take:{joint:{}}}),readinessRenewal:labCommand("renew_escrow",trade.taker!)};
+  const setup={maker:"buyer",terms} as const;
+  const seller=project("funded",setup),buyer=project("funded",{...setup,viewer:"buyer"});
+  for(const view of [seller,buyer]){
+    assert.equal(view.canChat,true);
+    assert.equal(view.guide.canCancel,true);
+    assert.equal(view.guide.cancelEarly,false);
+    assert.equal(view.guide.closure,false);
+    assert.equal(view.guide.dispute,"waiting");
+  }
+  assert.equal(seller.guide.next,"share-instructions");
+  assert.equal(buyer.guide.next,"await-payout");
+  assert.match(buyer.message!,/Don’t pay yet/);
+  assert.doesNotMatch(buyer.emptyChat!,/where to send/);
+  assert.deepEqual(buyer.control,{action:"paid",disabled:false});
+  const after=project("funded",{...setup,now:d.fundingDeadline!*1000});
+  assert.equal(after.guide.dispute,"open");
+  assert.equal(after.guide.closure,false);
+  assert.equal(project("cancel-received",setup).control?.action,"refund");
+  assert.equal(project("cancel-requested",setup).control?.action,"retract");
+  const reported=project("payment_sent",setup);
+  assert.equal(reported.guide.next,"await-release-approval");
+  assert.equal(reported.control,undefined);
+  assert.match(project("payment_sent",{...setup,viewer:"buyer"}).message!,/Don’t pay again/);
+  const payout={signedArkTx:"lab-only",checkpointTxs:[],pendingProof:"lab-only"};
+  const approved={...setup,terms:{...terms,payout}};
+  assert.equal(project("funded",{...approved,viewer:"buyer"}).guide.next,"review-payment");
+  assert.equal(project("payment_sent",approved).control?.action,"release");
+  const renewed={...setup,terms:{...terms,readinessProof:{locks:d.locks,refreshedAt:1,signature:"lab",commitmentTxid:"lab"}}};
+  assert.equal(project("funded",{...renewed,viewer:"buyer"}).guide.next,"await-payout");
+  assert.equal(project("payment_sent",renewed).control?.action,"release");
+});
+
 test("an offline buyer's paired deposit keeps the seller read-only and recoverable until payout approval",()=>{
   const terms={offlinePairing:{limitSats:"0",operation:"ab".repeat(32)},buyerPermit:"ab".repeat(64)};
   const setup={maker:"buyer",viewer:"seller",terms} as const;

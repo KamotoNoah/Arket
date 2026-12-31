@@ -81,7 +81,7 @@ import type {FinalizationAuthorization,ReservationAuthorization,WriterSession} f
 // resolved from the worker's current Trade session.
 export type TradeExecution = {
   releaseInputs?:ReleaseInputs;
-  funding?: (id:string,submit:SubmitRecord)=>Promise<ReservationAuthorization|void>;
+  funding?: (id:string,submit:SubmitRecord,jointInputs?:VirtualCoin[])=>Promise<ReservationAuthorization|void>;
   finalizing?: (id:string,submit:SubmitRecord)=>Promise<FinalizationAuthorization|void>;
   payout?: (id:string,trade:Trade,archivedSubmit?:string)=>Promise<FinalizationAuthorization>;
 };
@@ -985,7 +985,9 @@ export class PinnedArkProvider extends RestOperatorProvider {
       const funding:TradeExecution["funding"]=reserve&& (async(id,saved)=>{
         if(authorized===id)return;
         reservationRequested=true;
-        const reservation=await reserve(id,saved);
+        // The future escrow inherits the earliest expiry of all inputs.
+        // Reuse this exact selection when signing the joint renewal queue.
+        const reservation=await reserve(id,saved,trade.joint?preparation.selection.coins:undefined);
         authorized=id;
         return reservation;
       });

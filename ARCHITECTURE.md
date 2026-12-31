@@ -1260,11 +1260,19 @@ contributions and the buyer's payout authorization.
 **Automatic pairing** is a separate, optional publication approval for
 buyers. The app selects it for eligible deposits unless the buyer chooses
 **Advanced → Manual pairing**. The approved deposit moves at match even
-with the wallet closed. The seller
-pre-signs a return of their own contribution and a separate penalty on
-the buyer’s paired deposit.
-The buyer still verifies both locks and approves the payout before payment
-opens. Arket enforces the approval deadline on the paired escrow branch.
+with the wallet closed. On new offers both traders sign `readyOnJoint`.
+When one transaction funds both outputs, the seller includes a zero-fee
+renewal approval. The coordinator verifies the outputs and records a
+single `funded` match. The seller can send instructions immediately.
+Cancellation then needs both traders and the seller has no automatic
+claim for a missed buyer approval. Separate funding and older offers
+keep the approval deadline and the paired penalty where authorized.
+
+On return the buyer’s wallet checks the outputs and attaches the exact
+payout through `replace_payout` before prompting payment. The initial
+renewal grant authorizes no release. If the buyer already reported
+payment, the wallet can still attach the missing initial payout.
+[Signing and recovery rules](api/signing.md#automatic-maker-pairing).
 
 **Automatic funding** is the app default for an eligible new fixed sale.
 The seller approves a limit at publication or chooses **Advanced → Manual
@@ -1293,9 +1301,9 @@ and recovery proof](api/signing.md#automatic-maker-pairing).
 
 #### Funding deadline and returns
 
-The coordinator includes maker funding-window choices and defaults in the existing wallet-network configuration. The offer wizard and worker use that policy for new drafts, and draft admission checks the selected duration. The fastest category in a mixed offer sets the funding choices. By default instant methods allow 2, 2.5 or 3 hours (default 2.5). Regular and slow methods each allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both traders can read chat at match. The buyer can write immediately. The seller can write once the coordinator verifies the buyer’s payout and opens the payment window.
+The coordinator includes maker funding-window choices and defaults in the existing wallet-network configuration. The offer wizard and worker use that policy for new drafts, and draft admission checks the selected duration. The fastest category in a mixed offer sets the funding choices. By default instant methods allow 2, 2.5 or 3 hours (default 2.5). Regular and slow methods each allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both traders can read chat at match. The buyer can write immediately. The seller can write once the payment window opens.
 
-A new take includes a [detached approval](api/signing.md#early-cancellation-and-independent-returns)
+A take that still requires buyer approval for readiness can include a [detached approval](api/signing.md#early-cancellation-and-independent-returns)
 for the exact full return if the maker misses pairing or the buyer misses approval after delegated pairing. The escrow monitor
 can submit it at `matchedAt + fundingWindow` even while both wallets are
 offline. A stale revision or pending pairing prevents this timeout claim.
@@ -1348,7 +1356,7 @@ Acknowledged finalizations awaiting indexing only need observation.
 A lost finalization reply still requires exact
 output observation. The private update identifies the maker whose signed
 operation completed. The buyer must still authorize the payout before the
-payment clock starts.
+payment clock starts on this separate funding path.
 
 If a seller spends a required wallet input elsewhere, the signed pairing can
 become impossible. After the deadline, the taker's completion request can
@@ -1388,7 +1396,8 @@ and time after renewal. If ordinary wallet funds are short on lifetime, automati
 inputs at zero cost during the approved funding action. Readiness requires
 enough observed lifetime to reach the later deadline plus the reserve.
 
-The verified buyer payout starts both clocks. Its `arket.timing.v3` proof
+A verified joint match under the new terms starts both clocks at match.
+Otherwise, the verified buyer payout starts them. The `arket.timing.v3` proof
 binds the selected method, payment window, readiness time and payment deadline.
 The chat deadline follows the payment deadline unless both traders signed
 `chatSeconds` for that method. A cancellation request preserves the previous
@@ -1560,7 +1569,8 @@ The [trade room projection](web/src/trade/room-view.ts) reconciles local command
 and per-trade wallet feedback with the latest trade details. It uses the resulting
 progress for sync and funding review, then projects chat hints and action controls.
 A seller can read messages while waiting for buyer approval. A signed payment report
-supersedes a late locking message and lets the seller review release. The wallet
+supersedes a late locking message. Release requires an exact payout or
+a verified renewal in addition to the report. The wallet
 still verifies consent independently. `scripts/check-boundaries.mjs` keeps the
 projection independent of React and wallet execution.
 

@@ -10,6 +10,7 @@ test("each payment step has its own cue and only a completed release celebrates"
     assert.equal(cue("publish","listed"),"listed");
     assert.equal(cue("publish","paused"),"attention");
     assert.equal(cue("match","matched"),"matched");
+    assert.equal(cue("match","funded"),"ready");
     assert.equal(cue("complete","matched"),"secured");
     assert.equal(cue("open_bitcoin","disputed"),"attention");
     assert.equal(cue("payout","funded"),"ready");

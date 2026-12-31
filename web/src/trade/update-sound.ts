@@ -16,7 +16,7 @@ export function updateSound({action,state,source}:Update):UpdateSound|undefined{
     case "draft":return "success";
     case "publish":
     case "resume":return state==="listed"?"listed":"attention";
-    case "match":return "matched";
+    case "match":return state==="funded"?"ready":"matched";
     case "fund_manually":return source==="platform"&&state==="matched"?"attention":undefined;
     case "pair_bond":
     case "funding":return source==="peer"?"selection":undefined;

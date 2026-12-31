@@ -369,6 +369,9 @@ type DirectFundingTerms struct {
 
 	// FundingWindow Seconds from match. The fastest selected category sets the choices.
 	FundingWindow int64 `json:"fundingWindow"`
+
+	// ReadyOnJoint Both parties accept the payment clock and mutual cancellation rules at a verified joint match, even while the buyer is offline. Separate funding keeps the buyer approval step.
+	ReadyOnJoint bool `json:"readyOnJoint,omitempty"`
 }
 
 // ExchangeRate defines model for ExchangeRate.
@@ -681,8 +684,9 @@ type TakeReturnPayout struct {
 	SignedArkTx   string   `json:"signedArkTx"`
 }
 
-// TakeReturnPermissions Optional signed fields in match. The taker return and paired buyer penalty are separate spends.
+// TakeReturnPermissions Signed recovery and renewal permissions in match. Immediate joint funding replaces the paired buyer timeout and penalty with a seller renewal.
 type TakeReturnPermissions struct {
+	JointRenewal      *SignedTradeCommand    `json:"jointRenewal,omitempty"`
 	PairedPenalty     *TakeReturnPayout      `json:"pairedPenalty,omitempty"`
 	ReturnIfCancelled bool                   `json:"returnIfCancelled,omitempty"`
 	ReturnIfOutbid    bool                   `json:"returnIfOutbid,omitempty"`

@@ -191,6 +191,9 @@ func telegramStatus(action, state string) string {
 			return "Your offer could not go live. Review it in Arket."
 		}
 	case "match":
+		if state == "funded" {
+			return "Offer accepted. The payment window is open. Review the trade in Arket."
+		}
 		return "Offer accepted. Open the trade in Arket."
 	case "fund_manually":
 		if state == "matched" {
@@ -322,7 +325,7 @@ const telegramEventsSQL = `
 const telegramTradeCurrent = `CASE
  WHEN e.action='chat' THEN t.state IN ('matched','funded','payment_sent','cancelling')
  WHEN e.action='fund_manually' THEN ` + manualFundingDue + `
- WHEN e.action='payout' THEN t.state='funded' AND (t.details::jsonb->>'deadline')::bigint>extract(epoch FROM now())
+ WHEN e.action='payout' OR (e.action='match' AND e.state='funded') THEN t.state='funded' AND (t.details::jsonb->>'deadline')::bigint>extract(epoch FROM now())
  WHEN e.action='return_follow_up' THEN t.state='refunding'
    AND t.details::jsonb->'earlyCancellation'->'returns'->t.taker->>'swept'='true'
    AND NOT (t.details::jsonb->'earlyCancellation'->'returns'->t.taker ?| ARRAY['batch','observed'])

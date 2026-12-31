@@ -42,7 +42,7 @@ import {
   selectTradeAmount,
   settlementPlan,
   takeAccountBinding,
-  takeReturnTemplate,jointRefundTemplate,jointMakerBond,takeTimeoutPayload,
+  takeReturnTemplate,jointRefundTemplate,jointMakerBond,
   tradeCommandBytes,tradeCommandPayload,verifiedTraderCommandBytes,
   tradeCommandSlot,
   validatePayoutBundle,
@@ -62,7 +62,7 @@ import {
   type LockedOutput,
   type TradeMember,
 } from "../trade/model";
-import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,offlineBuyerPaired,ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameReviewTerms,sameSignedFields,sellerChatRestriction} from "../trade/lifecycle";
+import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,jointPaymentReady,offlineBuyerPaired,ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameReviewTerms,sameSignedFields,sellerChatRestriction} from "../trade/lifecycle";
 import {followUpFor,pairingStep} from "../trade/follow-up";
 import {psbtString, financialPSBT, parseSubmit, withholdCheckpoints} from "./psbt";
 import {read,writeCommand,writeCommandRefusal,type CommandRefusal,writeMember,pendingCommands,commandReceipts,exclusive} from "../trade/storage";
@@ -80,8 +80,7 @@ import {
   signDisputeRefresh,
   verifySignerMigration,
   signPayout,
-  signTakeReturn,
-  signPairedPenalty,signJointRefund,
+  signTakePermissions,
   tradeConversationKey,
   tradeMembers
 } from "./trade";
@@ -509,6 +508,14 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
       case "pair_bond":
         await verifyPairingReceipt(saved,receipt);
         break;
+      case "replace_payout":{
+        const {trade}=receipt,d=verifyTerms(trade),approved=JSON.parse(command.payload);
+        if(receipt.command_id!==command.command_id||trade.id!==command.trade_id||roleOf(trade,command.actor)!=="buyer"||
+          !["funded","payment_sent"].includes(trade.state)||BigInt(trade.revision)!==BigInt(command.expected_revision)+1n||
+          d.generation!==approved.generation||!sameEscrowLocks(approved.locks,d.locks)||!d.payout||!sameRecoveryValue(approved.payout,d.payout))
+          throw new TradeValidationError("The payout receipt differs from the approved escrow.");
+        break;
+      }
       default:
         if(command.action==="draft"&&receipt.trade?.details){
           if(receipt.command_id!==command.command_id||receipt.trade.id!==command.trade_id||
@@ -571,7 +578,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,{
     const dispatched=saved.transport?.request.operation==="command";
     const pairing=action==="pair_bond"&&trade.maker===saved.signed.command.actor&&details(trade).makerBondPaired;
     if(mode==="passive"||pairing){
-      if(!["match","funding","pair_bond","payout","cancel","refund","release"].includes(action))return;
+      if(!["match","funding","pair_bond","payout","replace_payout","cancel","refund","release"].includes(action))return;
       if(!dispatched&&!pairing&&!(action==="match"&&matchingTakeTerms(trade,saved)))return;
       await grant(trade.id);
       return (await recoverReceipt(saved,trade))?.trade;
@@ -1230,14 +1237,21 @@ export function tradeSession(s:Session){
   }
   async function admit(trade:Trade,purpose:"chat"|"paid"|"release"="chat"){
     const d=details(trade),dispute=!!d.dispute,partial=trade.state==="cancelling"&&d.cancellationState==="matched";
-    if(purpose==="paid"&&(trade.state!=="funded"||roleOf(trade,tradeActor(keys,trade.id))!=="buyer"||!d.timingProof||!d.payout&&!d.readinessProof))throw new Error("Payment reporting requires verified payment readiness.");
+    // memberFor has authenticated the joint renewal and payment clock. They
+    // open chat and allow an existing payment to be reported. They cannot
+    // authorize a release or attest that it is safe to send money.
+    // After renewal the verified proof replaces the original payout on the old locks.
+    const awaitingPayout=!d.payout&&!d.readinessProof&&jointPaymentReady(d)&&!!d.readinessRenewal&&!!d.timingProof;
+    const ready=d.payout||d.readinessProof||awaitingPayout&&purpose!=="release";
+    if(purpose==="paid"&&(trade.state!=="funded"||roleOf(trade,tradeActor(keys,trade.id))!=="buyer"||!d.timingProof||!ready))throw new Error("Payment reporting requires verified payment readiness.");
     const matchedChat=purpose==="chat"&&trade.state==="matched"&&!!d.taker&&!!roleOf(trade,tradeActor(keys,trade.id));
-    if(!d.payout&&!d.readinessProof&&!partial&&!dispute&&!matchedChat)throw new Error("Financial trade needs exact buyer authorization before chat.");
+    if(!ready&&!partial&&!dispute&&!matchedChat)throw new Error("Financial trade needs exact buyer authorization before chat.");
     // A txid does not commit PSBT signature/prevout metadata. Cache only this
     // exact authorization AND funding binding, not an altered hint with its id.
-    const id=recoveryDigest({trade:trade.id,generation:d.generation,payout:d.payout,readiness:d.readinessProof,locks:d.locks});
+    const id=recoveryDigest({trade:trade.id,generation:d.generation,payout:d.payout,readiness:d.readinessProof,
+      joint:awaitingPayout?d.readinessRenewal:undefined,locks:d.locks});
     if(admitted.has(id)){
-      if(purpose==="release")await observedLocks(trade);
+      if(purpose==="release"||purpose==="paid"&&awaitingPayout)await observedLocks(trade);
       return admitted.get(id);
     }
     // Opening chat and delivering preapproved instructions can overlap. Share
@@ -1511,7 +1525,7 @@ export function tradeSession(s:Session){
     void s.refresh().catch(()=>{});return result;
     });
   }
-  async function prepareTakeContribution(id:string,saved:SubmitRecord,onTakeSaved?:(take:SavedTake,created:boolean)=>void,choice?:InstructionChoice){
+  async function prepareTakeContribution(id:string,saved:SubmitRecord,onTakeSaved?:(take:SavedTake,created:boolean)=>void,choice?:InstructionChoice,expiry?:number){
     if(!saved.funding||saved.funding.snapshot.state!=="listed"||saved.funding.member.id!==saved.funding.snapshot.id)
       throw new Error("Financial trade funding needs its exact saved request.");
     const locks=contributionLocks(id,saved);
@@ -1524,34 +1538,14 @@ export function tradeSession(s:Session){
     let created=false;
     if(!exact){
       // A new take reaches this saved snapshot only after explicit acceptance in action().
-      const [payout,paired,refund]=await Promise.all([
-        signTakeReturn(wallet,keys,member,candidate,locks),
-        candidate.maker_role==="buyer"&&d.offlinePairing?signPairedPenalty(wallet,keys,member,candidate,locks):undefined,
-        funding.joint?signJointRefund(wallet,keys,member,candidate,locks):undefined,
-      ]);
-      if(funding.joint&&!paired)throw new TradeValidationError("The joint deposit needs its exact timeout approval.");
+      const {payout,joint,permissions}=await signTakePermissions(wallet,keys,funding,locks,expiry);
       guard();
-      // Joint funding already pairs the buyer deposit at the match revision.
-      // Separate pairing or a conflict advances an ordinary match once more.
-      const timeoutPayload=(bonds:LockedOutput[])=>takeTimeoutPayload(d.generation,[...bonds,...locks],payout);
-      const timeout:TradeCommand={command_id:crypto.randomUUID(),actor:member.actor,trade_id:candidate.id,
-        expected_revision:String(BigInt(candidate.revision)+1n),network:NETWORK,coordinator:COORDINATOR,action:"cancel_early",
-        payload:timeoutPayload(funding.joint&&paired?[paired.bond]:d.locks)};
-      const advanced={...timeout,expected_revision:String(BigInt(candidate.revision)+2n)};
-      const returns={
-        returnIfOutbid:funding.joint?undefined:true,returnIfCancelled:true,
-        pairedPenalty:paired?.penalty,
-        timeoutReturn:{id:timeout.command_id,signature:signTrade(tradeCommandBytes(timeout),keys,candidate.id),
-          conflictSignature:d.offlinePairing&&!funding.joint?signTrade(tradeCommandBytes(advanced),keys,candidate.id):undefined,
-          pairedSignature:paired&&!funding.joint?signTrade(tradeCommandBytes({...advanced,payload:timeoutPayload([paired.bond])}),keys,candidate.id):undefined}
-      } satisfies components["schemas"]["TakeReturnPermissions"];
       const payload={person:d.taker,principal:candidate.principal_sats,fiat:candidate.fiat_minor,currency:candidate.fiat_currency,
         paymentMethod:d.paymentMethod,paymentOptions:d.paymentOptions,latestMatchAt:d.latestMatchAt,swift:d.swift,reserve:d.reserve,publicDuration:d.publicDuration,rate:d.acceptedRate,premiumBps:d.premiumBps??0,
         policy:POLICY,economics:candidate.economics,directFunding:d.directFunding,
         acceptedDescription:d.contractDescription?d.makerConsent.signature:undefined,standing:funding.standing,generation:d.generation,locks,operation:id,
-        take:{accountBinding:takeAccountBinding(keys.coordinationPublicKey,candidate.id,d.generation),role,rail:"ark",returnAddress:member.address,
-          joint:funding.joint&&refund?{...funding.joint,refund}:undefined},
-        payout,...returns};
+        take:{accountBinding:takeAccountBinding(keys.coordinationPublicKey,candidate.id,d.generation),role,rail:"ark",returnAddress:member.address,joint},
+        payout,...permissions};
       const packed=tradeCommandPayload(payload);
       const command=await saveCommand(candidate,"match",payload,packed,tradeCommandSlot({trade_id:candidate.id,action:"match",expected_revision:candidate.revision,payload:packed}),{onCreated:()=>{created=true;}});
       exact=savedTake(command);
@@ -2366,14 +2360,15 @@ export function tradeSession(s:Session){
     try{
       const identity=await prepareParticipant(member,appearance,review?.profile);
       const result=await post(draft,"draft",{economics:terms.economics,makerRole:role,principal,minimum,fiat,minimumFiat,currency,paymentOptions,latestMatchAt:Math.floor(Date.now()/1000)+limits.draftLifetime+publicDuration,publicDuration,rate,premiumBps,policy:POLICY,generation,swift,reserve,
-        directFunding:{fundingWindow,...(role==="buyer"?{autoPairBuyer:true}:{})},contractDescription:contractDescription||undefined,person:identity});
+        directFunding:{fundingWindow,...(role==="buyer"?{autoPairBuyer:true,readyOnJoint:true}:{})},contractDescription:contractDescription||undefined,person:identity});
       if(reviewing===review)reviewing=undefined;return result;
     }finally{discard?.();emitProgress("offer",id,{pending:false});}
   }
   function takeExecution(onSaved?:Parameters<typeof prepareTakeContribution>[2],choice?:InstructionChoice){
     // Only the match receipt can promote the proposed taker to a participant.
     // Keep the selected quote in the room and report progress without a snapshot.
-    return {funding:(id:string,record:SubmitRecord)=>prepareTakeContribution(id,record,onSaved,choice)};
+    return {funding:(id:string,record:SubmitRecord,jointInputs?:Parameters<typeof escrowExpiry>[0])=>
+      prepareTakeContribution(id,record,onSaved,choice,jointInputs&&escrowExpiry(jointInputs))};
   }
   async function fundTake(trade:Trade,prospect:Trade,member:TradeMember,choice?:InstructionChoice){
     emitProgress("match",trade,{funding:true});
@@ -2538,7 +2533,9 @@ export function tradeSession(s:Session){
     return post(trade,"withdraw",{payout:{signedArkTx:psbtString(template.arkTx),checkpointTxs:template.checkpoints.map(psbtString),pendingProof:psbtString(template.proof)}});
   }
   async function releasePayment(trade:Trade,member:TradeMember):Promise<Trade>{
-    const d=details(trade);if(trade.state!=="payment_sent"||roleOf(trade,member.actor)!="seller")throw new Error("Financial trade needs the buyer's exact payout authorization.");
+    const d=details(trade);
+    if(trade.state!=="payment_sent"||roleOf(trade,member.actor)!=="seller"||!d.payout&&!d.readinessProof)
+      throw new Error("Financial trade needs the buyer's exact payout authorization.");
     return measured(keys.accountID,trade.id,"seller release consent",async()=>{
       if(d.payout){
         const approval=releaseApproval(d.payout);
@@ -2688,7 +2685,7 @@ export function tradeSession(s:Session){
     }
     // A free renewal approval can arrive from either wallet during sync.
     // Use its resulting revision even if the room has no further updates.
-    if((renewing||action==="sync")&&trade.state==="funded"&&roleOf(trade,member.actor)==="buyer"){
+    if((renewing||action==="sync")&&(trade.state==="funded"||trade.state==="payment_sent")&&roleOf(trade,member.actor)==="buyer"){
       if(renewing)await memberFor(trade);
       const plan=settlementPlan(trade),d=plan.details;
       if(needsRenewedPayout(trade,d)){

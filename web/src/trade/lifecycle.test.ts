@@ -2,7 +2,9 @@ import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {POLICY,type Trade} from "../protocol";
-import {canCancelEarly,canCloseMakerTimeout,fullySecuredMatch} from "./lifecycle";
+import {canCancelEarly,canCloseMakerTimeout,fullySecuredMatch,jointPaymentReady,needsRenewedPayout} from "./lifecycle";
+import {labCommand,labFixture} from "../dev/trade-scenes";
+import {followUpFor} from "./follow-up";
 import type {TradeDetails} from "./model";
 
 type Case={name:string;actor:string;makerRole?:Trade["maker_role"];state?:Trade["state"];seconds:number;
@@ -24,4 +26,38 @@ for(const c of cases)test(c.name,()=>{
  const {trade,d}=match(c),at=(start+c.seconds)*1000;
  assert.deepEqual([fullySecuredMatch(trade,d),canCancelEarly(trade,c.actor,d),canCloseMakerTimeout(trade,c.actor,at,d)],
   [!!c.secured,!!c.early,!!c.makerTimeout]);
+});
+
+test("only an actual joint take wakes the buyer to attach an initial payout, including after reporting",()=>{
+ const {trade}=labFixture({scene:"funded",maker:"buyer",viewer:"buyer"});
+ const d:TradeDetails=JSON.parse(trade.details!);
+ d.directFunding.readyOnJoint=true;
+ d.offlinePairing={limitSats:"0",joint:true,operation:d.locks[0].txid};
+ d.locks[1]={...d.locks[1],txid:d.locks[0].txid,vout:1};
+ d.readinessRenewal=labCommand("renew_escrow",trade.taker!,{locks:d.locks});
+ const view=(edits:Partial<TradeDetails>={},state:Trade["state"]="funded")=>({...trade,state,details:JSON.stringify({...d,...edits})});
+ assert.equal(jointPaymentReady(d),false);
+ assert.equal(needsRenewedPayout(view()),false);
+ d.takerConsent=labCommand("match",trade.taker!,{take:{joint:{}}});
+ assert.equal(jointPaymentReady(d),true);
+ assert.equal(needsRenewedPayout(view({directFunding:{...d.directFunding,readyOnJoint:undefined}})),false);
+ assert.equal(needsRenewedPayout(view({readinessRenewal:undefined})),false);
+ assert.equal(needsRenewedPayout(view({paymentReadyAt:d.matchedAt!+1})),false);
+ const stripped=view({paymentReadyAt:undefined,deadline:undefined},"matched");
+ assert.equal(canCancelEarly(stripped,trade.taker!),false);
+ assert.equal(canCloseMakerTimeout(stripped,trade.taker!,d.fundingDeadline!*1000),false);
+ assert.equal(needsRenewedPayout(view({},"cancelling")),false);
+ assert.equal(needsRenewedPayout(view({},"payment_sent")),false);
+ const paymentReport=labCommand("paid",trade.maker);
+ const payout={signedArkTx:"lab-only",pendingProof:"lab-only",checkpointTxs:[]};
+ for(const pending of [view(),view({paymentReport},"payment_sent")]){
+  assert.equal(needsRenewedPayout(pending),true);
+  assert.equal(followUpFor(pending,"buyer").action,"renew_escrow");
+  assert.equal(followUpFor(pending,"seller").action,undefined);
+  assert.equal(needsRenewedPayout(pending,{...JSON.parse(pending.details),payout}),false);
+ }
+ const readinessProof={commitmentTxid:"lab",refreshedAt:1,locks:d.locks,signature:"lab"};
+ assert.equal(needsRenewedPayout(view({readinessProof})),false);
+ assert.equal(needsRenewedPayout(view({readinessProof,renewal:d.readinessRenewal})),true);
+ assert.equal(needsRenewedPayout(view({readinessProof,renewal:d.readinessRenewal,paymentReport},"payment_sent")),false);
 });

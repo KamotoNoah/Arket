@@ -19,6 +19,14 @@ const row=(id:string,state:Trade["state"],details:object,maker_role:Trade["maker
   id,state,maker:"maker",taker:"taker",maker_role,revision:"1",details:JSON.stringify(details),
 } as Trade);
 const own=()=>"maker";
+test("a joint match keeps the payment clock while the buyer still needs to check escrow",()=>{
+ const d={...payment,makerBondPaired:true,directFunding:{readyOnJoint:true},offlinePairing:{joint:true},
+   takerConsent:{command:{action:"match",payload:JSON.stringify({take:{joint:{}}})}}};
+ const {priorities,reminders}=prioritizeTrades([row("trade","funded",d,"buyer")],own,paymentWarning);
+ assert.equal(priorities.get("trade")?.label,"Check escrow");
+ assert.equal(reminders[0].until,deadline);
+ assert.equal(prioritizeTrades([row("trade","funded",{...d,payout:{}},"buyer")],own,paymentWarning).priorities.get("trade")?.label,"Payment due");
+});
 test("Home ranks personal deadlines and actions before waiting, including the sixth trade",()=>{
  const waiting=Array.from({length:6},(_,i)=>row(String(i),"funded",payment));
  const input=[...waiting,row("refund","refunding",{...funding(),outcome:"early_refund",earlyCancellation:{returns:{taker:{}}}}),

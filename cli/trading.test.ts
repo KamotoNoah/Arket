@@ -18,7 +18,7 @@ type Wait = Trade & { changed: boolean; cursor: string; revision: string; update
 // browser suite. Both wallets use temporary Chromium profiles and the real CLI.
 for (const [role, outcome] of [["buyer", "completed"], ["seller", "refunded"], ["seller", "offline"], ["buyer", "offline"]] as const)
 test(outcome === "offline" ? (role==="buyer"
-  ? "MCP publication pairs the offline buyer's deposit and waits for CLI payout approval"
+  ? "MCP automatic buy opens chat offline, restores a cancelled request and settles after CLI approval"
   : "MCP publication funds a CLI buyer's match while the seller is offline") :
   `terminal trade with the ${role} as maker ends in ${outcome === "completed" ? "release" : "a cooperative refund"}`, {
   skip: !process.env.ARKET_TEST_DATABASE_URL, timeout: 180_000,
@@ -100,8 +100,22 @@ test(outcome === "offline" ? (role==="buyer"
     await fixture.monitorEscrow();
     if(role==="buyer"){
       await expect.poll(async()=>readTradeDetails(await fixture.trade(ref.id)).makerBondPaired,{timeout:30_000}).toBe(true);
-      assert.equal((await fixture.trade(ref.id)).state,"matched");
+      const paired=await fixture.trade(ref.id),terms=readTradeDetails(paired);
+      assert.equal(paired.state,"funded");
+      assert.equal(terms.paymentReadyAt,terms.matchedAt);
+      assert.ok(terms.timingProof);
+      assert.equal(terms.payout,undefined);
       assert.equal(fixture.serviceCalls.some(c=>c.trade===ref.id&&c.action==="payout"),false);
+      const view=await seller.call<{actions:string[]}>("trade.show",ref);
+      assert.ok(view.actions.includes("trade.message")&&!view.actions.includes("trade.cancel-early"));
+      assert.equal((await seller.call<{status:string}>("trade.message",{...ref,text:"Synthetic transfer reference"})).status,"delivered");
+      assert.equal((await seller.call("trade.cancel",ref)).state,"cancelling");
+      assert.equal((await seller.call("trade.retract",ref)).state,"funded");
+      const restored=readTradeDetails(await fixture.trade(ref.id));
+      assert.deepEqual(restored.timingProof,terms.timingProof);
+      assert.equal(restored.payout,undefined);
+      assert.match((await buyer.call<{next:string}>("trade.show",ref)).next,/trade sync.*before paying/);
+      assert.equal(readTradeDetails(await fixture.trade(ref.id)).payout,undefined);
     }
   } else if (role === "seller") {
     // The seller still owes the sale funds. Reading the latest event must
@@ -115,8 +129,8 @@ test(outcome === "offline" ? (role==="buyer"
     await seller.call("trade.lock", ref);
   }
   await seller.close();
-  // A one-shot buyer has no open room to continue approval. The single
-  // confirmed sync must reach payment readiness before any read-only show.
+  // A single approved sync must cover the buyer's exact payout even if
+  // the payment window opened while the wallet was away.
   assert.equal((await buyer.call("trade.sync", ref)).state, "funded");
   const state = async () => (await buyer.call<Trade>("trade.show", ref)).state;
   await expect.poll(state, { timeout: 30_000 }).toBe("funded");
@@ -130,6 +144,8 @@ test(outcome === "offline" ? (role==="buyer"
     assert.ok(funded.makerBondPaired);
     const operation=funded.locks[0].txid;
     if(role==="buyer"){
+      assert.ok(funded.payout);
+      assert.equal(fixture.serviceCalls.filter(c=>c.trade===ref.id&&c.operation==="command"&&c.action==="replace_payout").length,1);
       assert.deepEqual(funded.offlinePairing,{limitSats:"0",joint:true,operation});
       assert.deepEqual(funded.locks.map(({txid,vout})=>[txid,vout]),[[operation,0],[operation,1]]);
       assert.equal(fixture.calls.submitArk,beforeTake+1);
@@ -139,6 +155,15 @@ test(outcome === "offline" ? (role==="buyer"
     }
     assert.equal(fixture.serviceCalls.some(c=>c.trade===ref.id&&c.operation==="command"&&c.action==="pair_bond"),false);
     assert.deepEqual(fixture.calls.errors,[]);
+    if(role==="buyer"){
+      const chat=await buyer.call<{messages:{text:string}[]}>("trade.chat",ref);
+      assert.ok(chat.messages.some(m=>m.text==="Synthetic transfer reference"));
+      assert.equal((await buyer.call("trade.paid",ref)).state,"payment_sent");
+      await buyer.close();
+      await seller.call("trade.release",ref);
+      await expect.poll(async()=>(await fixture.trade(ref.id)).state,{timeout:30_000}).toBe("completed");
+      assert.deepEqual(fixture.calls.errors,[]);
+    }
     return;
   }
   async function checkTrades(state: string, history = "false") {

@@ -209,7 +209,10 @@ IDBObjectStore.prototype.put=function(value,...args){
       expect(createPersona(payload.person.appearance).name).toBe(selectedName);
       if(makerRole==="buyer"){
         await expect.poll(async()=>JSON.parse((await f.trade(id)).details!).offlinePairing?.operation,{timeout:30000}).toBeTruthy();
-        expect(JSON.parse((await f.trade(id)).details!).paymentReadyAt).toBeFalsy();
+        const joint=JSON.parse((await f.trade(id)).details!);
+        expect(joint.paymentReadyAt).toBe(joint.matchedAt);
+        expect(joint.timingProof.readyAt).toBe(joint.matchedAt);
+        expect(joint.payout).toBeUndefined();
       }else expect(JSON.parse((await f.trade(id)).details!).makerBondPaired).toBeFalsy();
       await maker.goto(f.url);await unlockWallet(maker);await openSavedTrade(maker,id);
     }
@@ -382,6 +385,9 @@ IDBObjectStore.prototype.put=function(value,...args){
     await expect(draft).toBeVisible();await expect(draft).toHaveValue("Keep this draft");expect(await node!.evaluate(el=>el.isConnected)).toBe(true);
     const checkNotice=makerRole==="buyer"&&outcome==="release"&&!profile&&!process.env.ARKET_UI_PHONE;
     if(checkNotice)await navigate(seller,"Home");
+    // Reporting an earlier payment is possible before payout attachment.
+    // A new transfer must wait for the wallet's verified payment prompt.
+    if(makerRole==="buyer")await expect(buyer.getByRole("button",{name:"Copy payment amount"})).toBeVisible({timeout:30000});
     await buyer.getByRole("button",{name:/^I've sent /}).click();
     const payment=buyer.getByRole("dialog",{name:"Confirm you sent the payment?"});
     await expect(payment.getByRole("button",{name:"About payout approval"})).toBeVisible();
@@ -683,6 +689,7 @@ IDBObjectStore.prototype.put=function(value,...args){
           }
           await openSavedTrade(seller,id);
           const latest=await f.trade(id),renewed=JSON.parse(latest.details!);
+          expect(latest.state).toBe("payment_sent");
           expect(renewed.deadline).toBe(before.deadline);
           expect(renewed.paymentReport).toEqual(before.paymentReport);
           expect(renewed.renewalHistory?.length??0).toBe(makerRole==="seller"?1:0);
@@ -734,7 +741,9 @@ IDBObjectStore.prototype.put=function(value,...args){
       }finally{resumeApproval?.();await buyer.context().setOffline(false);}
       if(quietRenewal){
         await expect(buyer.locator(".trade-actions .receipt")).toContainText("Your Bitcoin is ready to spend.",{timeout:30000});
-        expect(f.serviceCalls.filter(c=>c.action==="replace_payout")).toHaveLength(0);
+        // Only the joint buyer's first attachment is needed. A verified
+        // renewal after the report must not require them to sign again.
+        expect(f.serviceCalls.filter(c=>c.operation==="command"&&c.action==="replace_payout")).toHaveLength(makerRole==="buyer"?1:0);
       }
     }
     await expect(room).toHaveAttribute("data-trade-state",outcome==="release"?"completed":outcome==="refund"?"refunded":"resolved",{timeout:30000});

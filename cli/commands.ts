@@ -53,7 +53,7 @@ add("offer.create","Create a draft offer. Publish it separately after review",
   {minimum:"Minimum fiat amount in decimal units",premium:"Premium in percent",duration:"Listing lifetime in seconds",funding:"Funding window in seconds",description:"Public offer terms"},true);
 add("offer.take","Accept a listing and fund your contribution",id,{amount:"Decimal fiat amount within the offered range",method:"One offered payment method ID",...instructions},true);
 add("offer.publish","Publish a draft and lock the maker deposit",id,{
-  automatic:"On match, pair a buyer’s deposit or fund a fixed sale up to the reviewed limit, even offline. Buyers must still unlock before the funding deadline. Off by default.",
+  automatic:"On match, pair a buyer’s deposit or fund a fixed sale up to the reviewed limit, even offline. Joint funding on a new buy offer opens chat and starts the payment window at match. For separate funding, sync before the funding deadline. Off by default.",
 },true);
 for(const [op,description] of Object.entries({
   pause:"Pause an unmatched listing",resume:"Resume a paused listing",

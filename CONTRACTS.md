@@ -168,8 +168,10 @@ draft -> listed -> matched -> funded -> payment_sent -> releasing -> completed
 ```
 
 The maker posts a deposit first. The taker funds one output. Pairing secures
-the maker’s side, sometimes in the same transaction. Only verified funding and
-the buyer's signed payout and renewal permission open fiat payment.
+the maker’s side, sometimes in the same transaction. An eligible automatic
+buy offer can go directly from `listed` to `funded` at match. In either path
+the buyer’s wallet checks escrow and signs the exact payout before the buyer
+sends fiat.
 
 ### Step 1. Create and publish the offer
 
@@ -234,7 +236,13 @@ the [signed take](api/signing.md#automatic-maker-pairing), even after the
 escrow renews. If the transaction settles too late for a valid match, a
 separate seller-signed return pays both contributions back in full. The
 coordinator must verify the return before closing that offer as `withdrawn`.
-Once matched, the ordinary deadline and cancellation rules apply.
+When both traders sign `directFunding.readyOnJoint` and the transaction
+funds both sides, the seller includes a zero-fee renewal approval for both
+final outputs. The same commit records the verified match and opens the
+payment and chat windows. The seller can send instructions while the buyer
+is offline. Neither trader can cancel alone. The funding deadline still
+governs when disputes can open, with no automatic compensation for a late
+buyer approval.
 
 Match independently verifies both contributions in one bounded provider read.
 Under the offer row lock, the coordinator rechecks remaining
@@ -252,18 +260,19 @@ For a losing funded take, the coordinator can submit the payer's preapproved
 full return with the arbitrator and Ark provider. The payer can recover the original consent
 and phases on a fresh profile without the maker or winning taker online.
 
-The state becomes `matched`. Both traders can read chat, but only the buyer
+When readiness still needs the buyer’s approval, the state becomes
+`matched`. Both traders can read chat, but only the buyer
 can send messages. The seller can reply once the payment window opens.
 A cancellation request preserves the previous state’s chat permissions and
-deadline. **Wait for payment readiness before sending fiat.**
+deadline. **Wait for the wallet to verify escrow and the payout before sending fiat.**
 
 ### Step 3. Secure the matched trade
 
 The seller-taker’s single output already contains the deposit and principal. With manual pairing, the buyer’s wallet verifies the winning take and pairs the deposit after unlock.
 
 The app defaults to automatic pairing for eligible buy offers. The buyer authorizes the
-same-value deposit move while offline. The buyer must still approve the
-payout before the funding deadline. If they miss it, the seller’s signed
+same-value deposit move while offline. For separate funding and older
+offers the buyer must still approve the payout before the funding deadline. If they miss it, the seller’s signed
 return covers their full contribution. A separate seller signature covers
 the agreed penalty on the paired deposit. Arket enforces the deadline on
 that spend because the paired escrow has no publication timelock.
@@ -312,8 +321,8 @@ The coordinator's "funded" label cannot substitute for those observations.
 ### Step 4. The buyer pre-signs the exact normal payout
 
 The buyer's wallet prepares the exact payout, its two checkpoints, the
-pending-transaction lookup proof and a separate zero-fee renewal for both
-inputs. The buyer can sign the payout locally while pairing finishes.
+pending-transaction lookup proof and, unless the seller already supplied
+it at match, a zero-fee renewal approval for both inputs. The buyer can sign the payout locally while pairing finishes.
 A buyer taking a sale can use the seller's signed pairing transaction ID
 to predict output zero. The wallet keeps this signature in memory and only
 uses it if the verified terms and both observed outputs match. The coordinator
@@ -327,8 +336,11 @@ The buyer has authorized a particular payment to their wallet and the agreed
 deposit/fee outputs. They have not given a blank cheque to the seller.
 The seller's signature and provider participation are still missing.
 
-This accepted transition sets `funded`, records `paymentReadyAt`, and signs
-the timing proof. The payment and chat clocks start here.
+Normally the accepted payout sets `funded` and records the signed timing
+proof. When the joint match already opened the window, the buyer attaches
+the first payout with `replace_payout`. This preserves the original clocks
+and is also available after an early payment report. Release still needs
+the buyer’s payment report and either an exact payout or a verified renewal.
 
 ### Step 5. Exchange instructions and report payment
 
@@ -441,7 +453,7 @@ remains separate from the locked commit.
 | `listed` | Publication, rollover or resume | Pause, funded match, withdrawal or expired-offer renewal | Publicly matchable until the public timer ends. |
 | `paused` | Maker pause, insufficient coverage or a swept automatic return awaiting maker action | Resume before expiry, withdrawal or expired-offer renewal | Hidden from the market. The deposit stays locked. |
 | `matched` | The winning taker's `match` | Buyer `payout` → `funded`, `cancel` → `cancelling`, `cancel_early` → `refunding`, or eligible `dispute` → `disputed` | `pair_bond` authorizes the maker's contribution. `complete` records the observed pairing. Payment awaits the buyer's payout approval. |
-| `funded` | `payout` (buyer): both locks and pairing observed, payout authorization accepted | `paid` (buyer) → `payment_sent`; `cancel` → `cancelling`; `dispute` → `disputed` | Payment-ready. The payment window runs and both traders can chat. |
+| `funded` | Verified joint `match` under the new terms or accepted buyer `payout` | `paid` (buyer) → `payment_sent`; `cancel` → `cancelling`; `dispute` → `disputed` | Payment-ready. The payment window runs and both traders can chat. |
 | `payment_sent` | `paid` (buyer) | `release` (seller) → `releasing`; `cancel` → `cancelling`; `dispute` → `disputed` | The buyer reports fiat sent; this is not bank proof. |
 | `releasing` | `release` (seller) | `complete` → `completed`, after the payout's exact Ark observation | The seller approved; the payout is being finalized. |
 | `completed` | `complete` | Nothing; terminal | The normal payout is observed. |
@@ -638,8 +650,8 @@ The wallet prefers longer-lived funding inputs for escrow.
 
 ### Renewal while a trade is open
 
-- **Permission.** The buyer signs a zero-fee renewal with the initial
-  payout. An opening dispute supplies a new permission for that pair.
+- **Permission.** The seller signs a zero-fee renewal at an immediately
+  ready joint match. Otherwise the buyer signs it with the initial payout. An opening dispute supplies a new permission for that pair.
   The trader signs the registration, partial forfeits and expiring proofs
   for queue lookup and cancellation. The arbitrator co-signs. The provider
   executes the batch.

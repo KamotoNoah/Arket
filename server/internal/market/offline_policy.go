@@ -336,7 +336,13 @@ func (a *Authority) pairingBundle(t wire.Trade, d TradeDetails, g OfflineGrant, 
 		}
 		// Independent pairing follows a stamped match. A joint take binds
 		// both contributions before the match can be observed and stamped.
-		selected, _, take, err := takeCandidate(t, *d.TakerConsent)
+		var selected wire.Trade
+		var take TradePayload
+		if joint != nil {
+			selected, _, take, err = a.ValidateTakeReturn(t, *d.TakerConsent)
+		} else {
+			selected, _, take, err = takeCandidate(t, *d.TakerConsent)
+		}
 		if err != nil || (joint != nil) != (take.Take != nil && take.Take.Joint != nil) || *take.Person != *d.Taker || !slices.Equal(take.Locks, d.Locks[1:]) ||
 			selected.PrincipalSats != t.PrincipalSats || selected.FiatMinor != t.FiatMinor ||
 			take.PaymentMethod != d.PaymentMethod || d.AcceptedRate == nil || *take.Rate != *d.AcceptedRate {

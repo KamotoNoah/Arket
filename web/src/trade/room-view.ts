@@ -151,6 +151,10 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
         case "secure":return "Your offer was accepted. Secure the trade to continue.";
         case "funding":return fundingWaiting(trade,d.locks,!!d.makerBondPaired);
         case "updating-payment":return role==="buyer"?"Escrow is updating. Wait before sending payment.":"Escrow is updating. Wait for the buyer’s payment report.";
+        case "await-payout":return "Don’t pay yet. Keep your wallet unlocked to approve the Bitcoin payout. You can report a payment already sent.";
+        case "await-release-approval":return role==="buyer"?
+          "Payment reported. Don’t pay again. Keep your wallet unlocked to approve the Bitcoin payout.":
+          "The buyer reported payment. Wait for their wallet to approve the Bitcoin payout before release.";
         case "updating-release":return "The payment report still counts. Updating escrow before release…";
         case "updating-refund":return "Escrow is updating. You can decline the cancellation now or review it once the update finishes.";
         case "await-cancellation":return "You asked to cancel. Waiting for the other trader to agree or decline."+(canChat?" You can keep using chat.":"");

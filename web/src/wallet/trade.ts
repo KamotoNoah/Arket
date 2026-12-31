@@ -15,7 +15,8 @@ import {
   type Wallet,
 } from "@arkade-os/sdk";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
-import {TradeValidationError,hex,NETWORK,type Trade} from "../protocol";
+import type {components} from "../api.gen";
+import {TradeValidationError,hex,NETWORK,COORDINATOR,type Trade} from "../protocol";
 import {CHAIN,signerSuccessor} from "../deployment";
 import {
   checkpointTrade,
@@ -41,6 +42,9 @@ import {
   jointMakerBond,
   jointRefundTemplate,
   takeReturnTemplate,
+  takeTimeoutPayload,
+  tradeCommandBytes,
+  tradeCommandPayload,
   validateDisputeRefresh,
   validatePayoutBundle,
   verifyPayoutPreparation,
@@ -50,6 +54,7 @@ import {
   type DisputeRefresh,
   type EscrowRenewalSponsor,
   type Payout,
+  type TradeCommand,
   type LockedOutput,
   type TradeInput,
   type TradeMember,
@@ -58,9 +63,9 @@ import {
 import {walletContractSigner} from "./contract-signing";
 import {isOwnedContract} from "./sale-coin";
 import {MAX_ARK_INPUTS, MAX_ARK_PSBT_CHARS, psbtString, withholdCheckpoints, financialPSBT} from "./psbt";
-import {escrowKey,tradeKeys,tradeActor,type WalletKeys} from "./keys";
-import {rotationTarget,hasPayoutPreparation,sameEscrowLocks} from "../trade/lifecycle";
-import {finalRecord,type FinancialJournal} from "./financial";
+import {escrowKey,signTrade,tradeKeys,tradeActor,type WalletKeys} from "./keys";
+import {rotationTarget,hasPayoutPreparation,jointPaymentReady,sameEscrowLocks} from "../trade/lifecycle";
+import {finalRecord,type FinancialJournal,type FundingApproval} from "./financial";
 import {timings} from "./timings";
 
 // SDK allocation alone doesn't prove ownership. Remember only the public
@@ -248,7 +253,7 @@ export async function prepareBuyerApproval(wallet:Wallet,keys:WalletKeys,member:
 async function buyerApprovalCandidate(wallet:Wallet,keys:WalletKeys,member:TradeMember,plan:SettlementPlan,
   journal:FinancialJournal,destination:()=>Promise<string>,current:()=>void,preSigned?:Promise<Payout|undefined>){
   const d=plan.details;
-  const template=d.readinessProof?payoutTemplate(wallet,plan):undefined;
+  const template=d.readinessProof||jointPaymentReady(d)?payoutTemplate(wallet,plan):undefined;
   const id=template?.arkTx.id??[...journal.operations.values()].find(op=>{
     const saved=op.stages.get("submit"),payment=saved?.stage==="submit"?saved.payment:undefined;
     return payment?.purpose==="recipient-approval"&&payment.member.id===member.id&&payment.member.generation===d.generation;
@@ -280,6 +285,41 @@ export async function signTakeReturn(wallet:Wallet,keys:WalletKeys,member:TradeM
 
 export async function signJointRefund(wallet:Wallet,keys:WalletKeys,member:TradeMember,candidate:Trade,locks:LockedOutput[]):Promise<Payout>{
   return signTakeTemplate(keys,member,candidate,jointRefundTemplate(wallet,candidate,locks));
+}
+
+// The saved funding transaction determines which permissions the seller signs.
+// A joint-capable offer may still use a split transaction with its own timeout.
+export async function signTakePermissions(wallet:Wallet,keys:WalletKeys,{snapshot:candidate,member,joint}:Pick<FundingApproval,"snapshot"|"member"|"joint">,
+  locks:LockedOutput[],expiry?:number){
+  const d=details(candidate),ready=!!joint&&d.directFunding.readyOnJoint===true;
+  const [payout,refund,paired]=await Promise.all([
+    signTakeReturn(wallet,keys,member,candidate,locks),
+    joint?signJointRefund(wallet,keys,member,candidate,locks):undefined,
+    !ready&&candidate.maker_role==="buyer"&&d.offlinePairing?signPairedPenalty(wallet,keys,member,candidate,locks):undefined,
+  ]);
+  const common={command_id:crypto.randomUUID(),actor:member.actor,trade_id:candidate.id,network:NETWORK,coordinator:COORDINATOR};
+  let permissions:components["schemas"]["TakeReturnPermissions"];
+  if(ready){
+    const plan=settlementPlan(candidate,{parsed:{...d,makerBondPaired:true},locks:[jointMakerBond(candidate,locks[0]),...locks]});
+    if(!d.directFunding.autoPairBuyer||rotationTarget(plan.details))throw new TradeValidationError("The joint deposit needs a current automatic buy offer.");
+    const refresh=await signDisputeRefresh(keys,member,plan,undefined,expiry);
+    const command:TradeCommand={...common,action:"renew_escrow",expected_revision:candidate.revision,
+      payload:tradeCommandPayload({generation:d.generation,locks:plan.locks,refresh})};
+    permissions={returnIfCancelled:true,jointRenewal:{command,signature:signTrade(tradeCommandBytes(command),keys,candidate.id)}};
+  }else{
+    if(joint&&!paired)throw new TradeValidationError("The joint deposit needs its exact timeout approval.");
+    // Joint funding already pairs the buyer deposit at the match revision.
+    // Separate pairing or a conflict advances an ordinary match once more.
+    const timeoutPayload=(bonds:LockedOutput[])=>takeTimeoutPayload(d.generation,[...bonds,...locks],payout);
+    const timeout:TradeCommand={...common,action:"cancel_early",expected_revision:String(BigInt(candidate.revision)+1n),
+      payload:timeoutPayload(joint&&paired?[paired.bond]:d.locks)};
+    const advanced={...timeout,expected_revision:String(BigInt(candidate.revision)+2n)};
+    permissions={returnIfOutbid:joint?undefined:true,returnIfCancelled:true,pairedPenalty:paired?.penalty,
+      timeoutReturn:{id:timeout.command_id,signature:signTrade(tradeCommandBytes(timeout),keys,candidate.id),
+        conflictSignature:d.offlinePairing&&!joint?signTrade(tradeCommandBytes(advanced),keys,candidate.id):undefined,
+        pairedSignature:paired&&!joint?signTrade(tradeCommandBytes({...advanced,payload:timeoutPayload([paired.bond])}),keys,candidate.id):undefined}};
+  }
+  return {payout,joint:joint&&refund?{...joint,refund}:undefined,permissions};
 }
 
 // The seller's timeout signature covers only the prospective buyer deposit.

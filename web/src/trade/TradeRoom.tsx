@@ -24,7 +24,7 @@ import {
   validateTradePolicy,
   type TradeDetails,
 } from "./model";
-import {ESCROW_RENEWAL_WINDOW_MS,sameReviewTerms,sellerFunded} from "./lifecycle";
+import {ESCROW_RENEWAL_WINDOW_MS,jointPaymentReady,sameReviewTerms,sellerFunded} from "./lifecycle";
 import { sats, type Trade } from "../protocol";
 import { Persona, PersonaName } from "../ui/Persona";
 import { freshPersonaAppearance } from "../ui/animals/identity.mjs";
@@ -970,7 +970,13 @@ function ReadyTradeRoom({
       </div>
     </Disclosure>
   );
+  const checkedEscrow=confirmed&&state.sessionActor&&state.connected&&!connectionProblem&&!navigation?.offline&&chatReady&&!chatError&&
+    !rotating&&!failure&&(!escrowCheck?.expiresAt||now<escrowCheck.expiresAt*1000)&&
+    (!d.escrowExpiresAt||now<d.escrowExpiresAt*1000)?escrowCheck:undefined;
+  // A payout can arrive on the same locks and chat thread. Wait for the
+  // wallet to verify this exact approval before exposing payment shortcuts.
   const paymentReady=visible&&!conflict&&guide.next==="review-payment"&&state.connected&&
+    (!d.readinessProof&&!jointPaymentReady(d)||!!checkedEscrow&&sameReviewTerms(checkedEscrow.trade,trade))&&
     !connectionProblem&&confirmed&&chatReady&&!chatError&&!!d.deadline&&!d.paymentReport&&!d.outcome&&!d.cancellation&&!d.dispute;
   const banking=mobileShell&&paymentReady;
   const {copied,copyDetail}=useBankingReturn(visible&&role&&!closed?state.accountID:undefined,
@@ -1026,7 +1032,7 @@ function ReadyTradeRoom({
               }}
             >
               {!chatReady&&!loaded&&!chatError&&<p className="caption" role="status">Loading conversation…</p>}
-              {!messages.length && loaded && emptyChat && <p className="caption">{emptyChat}</p>}
+              {!messages.length && loaded && emptyChat && (guide.next!=="review-payment"||paymentReady) && <p className="caption">{emptyChat}</p>}
               {(chatReady||loaded) && messages.map((message) => (
                 <div
                   className={`chat-message ${message.actor === actor ? "is-own" : ""}`}
@@ -1154,9 +1160,7 @@ function ReadyTradeRoom({
         )}
         {shownPeer ? (
           <TradeExchange trade={trade} terms={d} conflict={conflict||undefined}
-            check={confirmed&&state.sessionActor&&state.connected&&!connectionProblem&&!navigation?.offline&&chatReady&&!chatError&&
-              !rotating&&!failure&&(!escrowCheck?.expiresAt||now<escrowCheck.expiresAt*1000)&&
-              (!d.escrowExpiresAt||now<d.escrowExpiresAt*1000)?escrowCheck:undefined}
+            check={checkedEscrow}
             secured={guide.approvingPayment||ownRole==="seller"&&sellerFunded(trade,d)}
             buyer={ownRole==="buyer"} visible={visible}>
             {selfPortrait}
@@ -1555,6 +1559,12 @@ function ReadyTradeRoom({
             {financialReview.action==="publish"&&saleReserve&&<p>Your unlocked wallet can fund up to {sats(saleReserve)} sats for this listing only. You approve any increase and confirm payment before release.</p>}
             {reviewedSecure&&<p>Lock {sats(String(reviewedAmount))} sats from your wallet together with your existing {sats(String(financialReview.lockedDeposit))}-sat deposit in escrow.</p>}
             {financialReview.action==="match"&&financialReview.trade.maker_role==="buyer"&&<p>You lock {sats(financialReview.trade.principal_sats)} sats for the sale and a {sats(financialReview.trade.taker_bond_sats)}-sat deposit together in escrow.</p>}
+            {financialReview.jointTerms&&<>
+              <p>{financialReview.jointTerms}</p>
+              <p className="caption">{financialReview.action==="match"?
+                "For joint funding, you approve one free renewal of both escrow outputs.":
+                "Unlock Arket after a match and wait for your wallet to approve the payout before paying."}</p>
+            </>}
             {financialReview.action==="match"&&(
               <PersonaChoice appearance={financialReview.choice.appearance} disabled={busy||!!actionError} onChange={appearance=>{
                 setCandidateAppearance(appearance);
@@ -1595,7 +1605,9 @@ function ReadyTradeRoom({
               {financialReview.action==="match"&&<>
 
                 {financialReview.terms.acceptedRate&&<p>Rate on acceptance: {exchangeRateLabel(financialReview.terms.acceptedRate,financialReview.terms.premiumBps)} · {premiumLabel(financialReview.terms.premiumBps)} · {new Date(financialReview.terms.acceptedRate.as_of).toLocaleTimeString()}.</p>}
-                <p>Your funds lock before the match. You authorize a full automatic return to your wallet if someone else accepts first, or if the maker cancels early or misses the funding deadline.</p>
+                <p>{financialReview.jointTerms?
+                  "If joint funding cannot complete the match, you authorize both contributions to return in full. With separate funding, you authorize a full return if someone else accepts first or the buyer cancels early or misses the approval deadline.":
+                  "Your funds lock before the match. You authorize a full automatic return to your wallet if someone else accepts first, or if the maker cancels early or misses the funding deadline."}</p>
               </>}
               {financialReview.trade.state==="draft"&&!saleReserve&&!saleLimit&&roleOf(financialReview.trade,financialReview.actor)==="seller"&&<p>Keep about {sats(financialReview.trade.principal_sats)} sats available to fund the sale when someone accepts.</p>}
             </Disclosure>
@@ -1606,7 +1618,7 @@ function ReadyTradeRoom({
                 {buyerPairing?"Manual pairing":"Manual funding"}
               </label>
               {buyerPairing?<><p className="caption">By default, when a seller takes your offer, Arket and the Ark operator can move only your deposit into 2-of-3 escrow while you’re offline. Manual pairing waits for your unlocked wallet.</p>
-                <p className="caption">Either way, unlock Arket within {formatWindow(financialReview.terms.directFunding.fundingWindow)} of a match to verify the trade and avoid a deposit penalty.</p></>:
+                <p className="caption">{financialReview.jointTerms?"If funding is separate, unlock":"Unlock"} Arket within {formatWindow(financialReview.terms.directFunding.fundingWindow)} of a match to verify the trade and avoid a deposit penalty.</p></>:
                 <p className="caption">{automatic?
                   <>Only the deposit locks now. Your sale funds stay spendable. Arket and the Ark operator can fund up to {sats(saleLimit)} sats while you’re offline. If automatic funding is unavailable, fund the sale manually</>:
                   "Fund the sale manually"} within {formatWindow(financialReview.terms.directFunding.fundingWindow)} of a match.</p>}

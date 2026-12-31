@@ -98,32 +98,20 @@ func commitFundedTake(ctx context.Context, tx pgx.Tx, current wire.Trade, d mark
 			return current, wire.Failure{}, err
 		}
 	}
+	joint := payload.Take != nil && payload.Take.Joint != nil
+	if joint && !claimed {
+		if grant == nil || d.OfflinePairing == nil || !d.OfflinePairing.Joint {
+			return current, wire.Failure{}, errors.New("missing joint pairing approval")
+		}
+		take.JointConsent = &grant.Consent
+	}
 	at := time.Now()
 	next, failure := take.Commit(ctx, current, d, claimed, count, at)
 	if failure.Code != "" {
 		return current, failure, nil
 	}
-	if payload.Take != nil && payload.Take.Joint != nil {
-		if grant == nil || d.OfflinePairing == nil || !d.OfflinePairing.Joint {
-			return current, wire.Failure{}, errors.New("missing joint pairing approval")
-		}
-		matched, e := market.ReadDetails(next)
-		if e != nil {
-			return current, wire.Failure{}, e
-		}
-		bond, e := market.JointBond(next, matched.Locks[1])
-		if e != nil {
-			return current, wire.Failure{}, e
-		}
-		paired := *d.OfflinePairing
-		paired.Operation = payload.Operation
-		matched.OfflinePairing, matched.PairingConsent = &paired, &grant.Consent
-		market.RecordPairing(&matched, bond)
-		if e = take.Authority.ValidatePairedTimeout(next, matched, bond); e != nil {
-			return current, wire.Failure{}, e
-		}
-		market.PutDetails(&next, matched)
-		if e = removeJoint(ctx, tx, c); e != nil {
+	if joint {
+		if e := removeJoint(ctx, tx, c); e != nil {
 			return current, wire.Failure{}, e
 		}
 	} else if grant != nil && take.CanPairAt(at) {

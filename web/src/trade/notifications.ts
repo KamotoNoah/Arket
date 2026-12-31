@@ -9,7 +9,9 @@ export function notificationKind(event:TradeUpdate){
   const {action,state,source,viewer_role}=event;
   const peer=source==="peer";
   switch(action){
-    case "match":return peer&&state==="matched"?"accepted":undefined;
+    case "match":
+      if(peer&&state==="funded"&&viewer_role==="buyer")return "ready";
+      return peer&&state==="matched"?"accepted":undefined;
     case "fund_manually":return source==="platform"&&state==="matched"&&viewer_role==="seller"?"follow_up":undefined;
     case "chat":return peer&&["matched","funded","payment_sent","cancelling"].includes(state)?"message":undefined;
     // The buyer's own wallet can complete readiness automatically in the background.

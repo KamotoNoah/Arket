@@ -1,5 +1,5 @@
 import type {Trade} from "../protocol";
-import {escrowRenewalAt,makerFundingDeadline,participantRole,readTradeDetails,rotationTarget} from "./lifecycle";
+import {escrowRenewalAt,jointPaymentReady,makerFundingDeadline,participantRole,readTradeDetails,rotationTarget} from "./lifecycle";
 import type {TradeDetails} from "./model";
 import {tradeProgressText} from "./view";
 
@@ -50,7 +50,8 @@ function tradeAttention(trade:Trade,actor:string|undefined,now:number,d:TradeDet
       const {paymentReadyAt:start,deadline:end,timingProof:proof}=d;
       if(!start||!end||end<=start||proof?.readyAt!==start||proof.deadline!==end)return;
       if(now>=end)return {rank:1,label:"Review payment"};
-      return {rank:1,label:"Payment due",deadline:end,
+      const checking=!d.payout&&(d.readinessProof||jointPaymentReady(d));
+      return {rank:1,label:checking?"Check escrow":"Payment due",deadline:end,
         reminder:{...row,kind:"payment_due",at:warning(start,end,900),until:end}};
     }
     case "payment_sent":

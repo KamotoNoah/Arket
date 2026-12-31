@@ -22,12 +22,15 @@ type jointFixture struct {
 	Lock                     Lock
 	Request, Payout, Penalty Submission
 	Joint                    wire.JointContribution
+	Refresh                  DisputeRefresh
+	BuyerPayout              Submission
+	SplitReturn              Submission
 }
 
 // Use the browser SDK to construct and sign the candidate independently of
 // the coordinator. This exercises both PSBT encodings, including multi-key
 // wallet inputs, the shared escrow tree and an exact seller change output.
-func testJointTake(t *testing.T, a *Authority, trade wire.Trade, d TradeDetails, g OfflineGrant, p TradePayload, seller ed25519.PrivateKey) {
+func testJointTake(t *testing.T, a *Authority, trade wire.Trade, d TradeDetails, g OfflineGrant, p TradePayload, buyer, seller ed25519.PrivateKey) {
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -45,7 +48,8 @@ func testJointTake(t *testing.T, a *Authority, trade wire.Trade, d TradeDetails,
 	check(err)
 	cmd := walletfixture.Command(ctx, `
 import {ArkAddress,CSVMultisigTapscript,DefaultVtxo,SingleKey} from "@arkade-os/sdk";
-import {binding,details,fundingTarget,jointMakerBond,jointRefundTemplate,pairedPenaltyTemplate,takeReturnTemplate} from "./web/src/trade/model.ts";
+import {binding,details,disputeRefreshTemplate,fundingTarget,jointMakerBond,jointRefundTemplate,pairedPenaltyTemplate,payoutTemplate,settlementPlan,takeReturnTemplate} from "./web/src/trade/model.ts";
+import {signRenewalQueue} from "./web/src/trade/renewal-queue.ts";
 import {hex,unhex} from "./web/src/protocol.ts";
 import {escrowContract} from "./web/src/wallet/contracts.ts";
 import {jointFunding,pairingTree} from "./web/src/wallet/offline-pairing-contract.ts";
@@ -69,13 +73,22 @@ for(const [i,signer] of signers.entries()){
  cps.push(psbtString(await signer.sign(checkpoints[i+1])));
 }
 const seller=SingleKey.fromPrivateKey(new Uint8Array(32).fill(5));
-const sign=async({arkTx,checkpoints,proof})=>({signedArkTx:psbtString(await seller.sign(arkTx)),
- checkpointTxs:await Promise.all(checkpoints.map(async cp=>psbtString(await seller.sign(cp)))),pendingProof:psbtString(await seller.sign(proof))});
+const sign=async({arkTx,checkpoints,proof},key=seller)=>({signedArkTx:psbtString(await key.sign(arkTx)),
+ checkpointTxs:await Promise.all(checkpoints.map(async cp=>psbtString(await key.sign(cp)))),pendingProof:psbtString(await key.sign(proof))});
 const lock={role:"taker_bond",txid:tx.id,vout:1,value:target.value,script:hex(escrow.pkScript)};
 const bond=jointMakerBond(trade,lock);
-return {lock,request:{signedArkTx:psbtString(tx),checkpointTxs:cps},
+const paired={...d,makerBondPaired:true,locks:[bond,lock]};
+const {proof,message,forfeits}=disputeRefreshTemplate(trade,trade.taker,paired);
+Date.now=()=>Date.parse(d.rate.as_of);
+const refresh={message,proof:psbtString(await seller.sign(proof)),
+ forfeits:await Promise.all(forfeits.map(async f=>psbtString(await seller.sign(f)))),
+ queue:await signRenewalQueue(proof,seller)};
+const buyer=SingleKey.fromPrivateKey(new Uint8Array(32).fill(1));
+const buyerPayout=await sign(payoutTemplate(wallet,settlementPlan(trade,{parsed:paired})),buyer);
+return {lock,refresh,buyerPayout,request:{signedArkTx:psbtString(tx),checkpointTxs:cps},
  joint:{checkpoints:checkpoints.slice(1).map(tx=>tx.id),change,refund:await sign(jointRefundTemplate(wallet,trade,[lock]))},
  payout:await sign(takeReturnTemplate(wallet,trade,trade.taker,[lock])),
+ splitReturn:await sign(takeReturnTemplate(wallet,trade,trade.taker,[{...lock,vout:0}])),
  penalty:await sign(pairedPenaltyTemplate(wallet,trade,d,bond).template)};
 }
 process.stdout.write(JSON.stringify({exact:await candidate(0),change:await candidate(330)}));
@@ -86,6 +99,9 @@ process.stdout.write(JSON.stringify({exact:await candidate(0),change:await candi
 	}
 	var cases struct{ Exact, Change jointFixture }
 	check(json.Unmarshal(raw, &cases))
+	t.Run("ready on joint", func(t *testing.T) {
+		checkJointReadiness(t, a, trade, d, g, p, buyer, seller, cases.Change)
+	})
 	for name, f := range map[string]jointFixture{"single exact input": cases.Exact, "multiple inputs with change": cases.Change} {
 		t.Run(name, func(t *testing.T) {
 			checkJointTake(t, a, trade, d, g, p, seller, f)

@@ -36,7 +36,7 @@ const noticeColumns = updateColumns + `, e.actor=t.maker, e.actor=t.taker, e.rev
 // Automatic pairing can advance the revision before the first poll. Alert
 // the maker once for the current taker's match, even after that pairing.
 const noticeWorthy = `role IS NOT NULL AND CASE
-	WHEN action='match' THEN source='peer' AND state='matched' AND from_taker
+	WHEN action='match' THEN source='peer' AND from_taker AND (state='matched' OR (state='funded' AND role='buyer'))
 	WHEN action='fund_manually' THEN source='platform' AND role='seller' AND state='matched' AND latest_revision
 	WHEN action='chat' THEN source='peer' AND state IN ('matched','funded','payment_sent','cancelling')
 	WHEN action='payout' THEN state='funded' AND ((role='buyer' AND source='you') OR (role='seller' AND source='peer'))

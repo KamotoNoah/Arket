@@ -965,24 +965,24 @@ test("only a matching peer update or coordinator-completed maker pairing can car
 
 test("a live match supplies the sender's private view only after exact journal acceptance",async()=>{
  const f=await fixture(),checked:string[]=[],accepted:string[]=[];
- const cases=["valid","different event","different owner","different revision","not retained","locked"];
+ const cases=["valid","joint","different state","different event","different owner","different revision","not retained","locked"];
  serve(f,request=>{
   const i=Number(JSON.parse(request.payload).after),id=cases[i]!,seq=String(i+1);
-  const trade={id,event_seq:id==="different event"?"0":seq,state:"matched",revision:id==="different revision"?"3":"4",details:"{}"};
+  const trade={id,event_seq:id==="different event"?"0":seq,state:id==="joint"||id==="different state"?"funded":"matched",revision:id==="different revision"?"3":"4",details:"{}"};
   const change={kind:"trade_changed",trade_id:id,revision:"4",
-   update:{seq,trade_id:id,source:id==="different owner"?"peer":"you",action:"match",state:"matched"}};
+   update:{seq,trade_id:id,source:id==="different owner"?"peer":"you",action:"match",state:id==="joint"?"funded":"matched"}};
   f.reply(request,{events:[{seq,change}],cursor:seq,more:i+1<cases.length},
    {matchReceipt:{command_id:id,trade:trade as import("../protocol").Trade}});
  });
  const stop=f.channel.observe("0",change=>accepted.push(change.detail?.id??"-"),()=>{},()=>false,async receipt=>{
   checked.push(receipt.command_id);
   if(receipt.command_id==="locked")throw new Error("locked");
-  return receipt.command_id==="valid";
+  return receipt.command_id==="valid"||receipt.command_id==="joint";
  });
  try{
   await until(()=>accepted.length===cases.length);
-  assert.deepEqual(checked,["valid","not retained","locked"]);
-  assert.deepEqual(accepted,["valid","-","-","-","-","-"]);
+  assert.deepEqual(checked,["valid","joint","not retained","locked"]);
+  assert.deepEqual(accepted,["valid","joint","-","-","-","-","-","-"]);
  }finally{stop();await f.close();}
 });
 

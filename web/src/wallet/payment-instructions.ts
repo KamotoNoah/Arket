@@ -1,4 +1,5 @@
 import type {Trade} from "../protocol";
+import {jointPaymentReady} from "../trade/lifecycle";
 import {details,type TradeDetails} from "../trade/model";
 import {chatDeadline,selectedPayment} from "../trade/payment-timing";
 import type {WalletKeys} from "./keys";
@@ -21,7 +22,7 @@ export function instructionsReady(note:Note,trade:Trade,d:TradeDetails){
   const approval=trade.maker_role==="seller"?d.pairingConsent:d.takerConsent;
   return trade.state==="funded"&&trade.id===note.id&&d.generation===note.generation&&
     approval?.command.command_id===note.approval&&d.paymentMethod===note.method&&trade.fiat_currency===note.currency&&
-    !!d.timingProof&&!!(d.payout||d.readinessProof)&&!d.paymentReport&&!d.cancellation&&!d.dispute&&!d.outcome&&
+    !!d.timingProof&&!!(d.payout||d.readinessProof||d.readinessRenewal&&jointPaymentReady(d))&&!d.paymentReport&&!d.cancellation&&!d.dispute&&!d.outcome&&
     Date.now()<Math.min(note.expires,d.deadline??0,chatDeadline(d)??0)*1000;
 }
 

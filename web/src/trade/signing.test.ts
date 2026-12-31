@@ -7,7 +7,7 @@ import {escrowContract,type EscrowBinding} from "../wallet/contracts";
 import {signDisputeRefresh} from "../wallet/trade";
 import {captureTradeReview,fundingReviewState,reviewAfterRenewalApproval,tradeReviewIsCurrent,tradeSigningDiagram} from "./signing";
 import {labFixture,LAB_TIME} from "../dev/trade-scenes";
-import {binding,details,earlyReturnTrade,payouts,payoutAmounts,selectTradeAmount} from "./model";
+import {binding,details,earlyReturnTrade,payouts,payoutAmounts,selectTradeAmount,validateTradePolicy} from "./model";
 import {automaticPairingLimit,returnContributions} from "./terms";
 import {renewalConsent,reportPaymentFixture,renewEscrowFixture,tradeCryptoFixture,withdrawalCryptoFixture,refundCryptoFixture} from "../../test/trade-fixture";
 
@@ -31,6 +31,33 @@ function assertEscrowPairs(node:SigningNode,trade:Trade,role:EscrowBinding["role
   pairs.map(pair=>keys([...pair,d.operator])).sort());
  assert.deepEqual(scripts.slice(pairs.length,2*pairs.length).map(script=>keys(CSVMultisigTapscript.decode(script).params.pubkeys.map(hex))).sort(),pairs.map(keys).sort());
 }
+
+test("both reviews explain the joint clock, renewal, cancellation and separate funding fallback",()=>{
+ const {trade:draft,actor:buyer}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"});
+ const d=details(draft);
+ d.directFunding.readyOnJoint=true;
+ draft.details=JSON.stringify(d);
+ for(const autoPairBuyer of [false,undefined]){
+  assert.throws(()=>validateTradePolicy(draft,{...d,directFunding:{...d.directFunding,autoPairBuyer}}),/automatic buy offer/);
+ }
+ assert.throws(()=>validateTradePolicy({...draft,maker_role:"seller"}),/automatic buy offer/);
+ const publish=captureTradeReview(draft,buyer,"session",{action:"publish"});
+ const manual=captureTradeReview(draft,buyer,"session",{action:"publish",automatic:false});
+ assert.equal(manual.jointTerms,undefined);
+ const {trade:offer,actor:seller}=labFixture({scene:"listed",maker:"buyer",viewer:"seller"});
+ const choice={appearance:"ab".repeat(32),method:d.paymentMethod};
+ offer.details=JSON.stringify({...details(offer),directFunding:d.directFunding});
+ assert.equal(captureTradeReview(offer,seller,"session",{action:"match",offer,choice}).jointTerms,undefined);
+ offer.details=JSON.stringify({...details(offer),offlinePairing:{joint:true,limitSats:"0"},buyerPermit:"ab".repeat(64)});
+ const take=captureTradeReview(offer,seller,"session",{action:"match",offer,choice});
+ for(const review of [publish,take]){
+  assert.match(review.jointTerms!,/payment clock at match.*offline.*no compensation.*both traders.*dispute.*separate funding.*penalty/i);
+  assert.match(review.depositTerms!,/With separate funding/);
+  assert.ok(tradeSigningDiagram(review)!.note!.includes(review.jointTerms!));
+  assert.doesNotMatch(tradeSigningDiagram(review)!.note!,/After pairing, Arket enforces/);
+ }
+ assert.match(tradeSigningDiagram(take)!.signers[0].signs,/free joint renewal/);
+});
 
 for(const maker of ["buyer","seller"] as const){
  test(`signing review retains exact release outputs and the offline buyer approval: ${maker}`,async()=>{

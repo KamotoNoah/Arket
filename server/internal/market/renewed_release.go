@@ -76,17 +76,36 @@ func RenewedReleaseDigest(t wire.Trade, d TradeDetails) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-// A renewal replaces the original payout inputs. A cooperative return can
-// still be proposed or declined using the authenticated payment-ready escrow.
+// A cooperative return can be proposed or declined even if a joint match
+// awaits its first payout, or a renewal replaced the earlier payout inputs.
 func CanRestorePayment(t wire.Trade, d TradeDetails) bool {
 	if d.Payout != nil {
 		return true
 	}
-	if d.ReadinessProof == nil || VerifyTiming(t.Id, d, d.Arbiter) != nil {
+	if d.ReadinessProof == nil {
+		return initialJointPayment(t, d)
+	}
+	if VerifyTiming(t.Id, d, d.Arbiter) != nil {
 		return false
 	}
 	_, err := RenewedReleaseDigest(t, d)
 	return err == nil
+}
+
+// A delayed buyer can still supply the original exact payout after reporting
+// payment. Renewed outputs keep their existing pre-report replacement rule.
+func CanReplacePayout(t wire.Trade, d TradeDetails, actor string) bool {
+	if !QuietEscrow(t, d) || d.Payout != nil || Role(t, actor) != "buyer" {
+		return false
+	}
+	if t.State == "funded" && d.PaymentReport == nil {
+		return d.ReadinessProof != nil || initialJointPayment(t, d)
+	}
+	if t.State == "payment_sent" && initialJointPayment(t, d) {
+		_, err := paymentReportDigest(t, d)
+		return err == nil
+	}
+	return false
 }
 
 // Both release paths require the buyer's signed report of payment, even

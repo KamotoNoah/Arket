@@ -135,7 +135,9 @@ async function take(trade:Trade,actor:string,session:string,args:Args){
   const review=approval("offer.take",args,session,{
     ...summary(selected),role:trade.maker_role==="buyer"?"seller":"buyer",estimated:false,method,rate:rate.rate,
     paymentSeconds:option.seconds,chatSeconds:option.chatSeconds,swiftRoute:method==="swift"?d.swift?.route:undefined,
-    automaticReturn:"Return my full contribution automatically if someone else accepts first, or if the maker cancels early or misses the funding deadline.",
+    automaticReturn:captured.jointTerms?
+      "Return both contributions if joint funding settles without a match. Separate funding keeps the usual returns for a lost offer, early maker cancellation or missed funding deadline.":
+      "Return my full contribution automatically if someone else accepts first, or if the maker cancels early or misses the funding deadline.",
     fundingWindow:d.directFunding.fundingWindow,acceptMakerInstructions:d.contractDescription,...signing(captured),...noteReview(paymentInstructions),
   },trade,{appearance,marketRate:JSON.stringify(rate)});
   if(review)return review;

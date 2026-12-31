@@ -4,7 +4,7 @@ import {offerActions,type AvailabilityState} from "./offer-actions";
 import type {FundingRequest} from "./funding-request";
 import type {SigningDiagram,SigningPerson,SigningParty} from "../ui/SigningFlow";
 import {sameReleaseAfterRenewalApproval,contributionTotal,details,earlyReturnAmounts,fundingClosurePlan,fundingContributions,makerTimeoutSplit,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers,type TradeDetails} from "./model";
-import {canCancelEarly,canCloseMakerTimeout,makerBondMaturity,sameReviewTerms} from "./lifecycle";
+import {canCancelEarly,canCloseMakerTimeout,jointPaymentReady,makerBondMaturity,sameReviewTerms} from "./lifecycle";
 import {automaticPairingLimit,publicationAmounts,contributionLabel,contributionOwner,DEFAULT_ECONOMICS,percentText,type Allocation} from "./terms";
 
 type SigningAction="publish"|"match"|"lock"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"refund"|"dispute"|"accept_ruling"|"ruling"|"bitcoin_ruling";
@@ -61,15 +61,17 @@ function paymentReportReview(trade:Trade,terms:TradeDetails,feeSats:string){
  if(!buyer)throw new Error("The buyer’s payout is missing.");
  return {
   buyerPayoutSats:String(buyer.amount),feeSats,
-  effect:"The Bitcoin stays in escrow until release.",
+  effect:!terms.payout&&!terms.readinessProof&&jointPaymentReady(terms)
+    ?"Report only a payment you already sent. Keep your wallet unlocked to approve the Bitcoin payout."
+    :"The Bitcoin stays in escrow until release.",
   authorization:"You authorize the seller, Arket’s arbitrator and the Ark provider to release the same payout after escrow renewal without you signing again. Amounts and destinations stay fixed.",
  };
 }
 
-export function depositTerms(side:"maker"|"taker",economics=DEFAULT_ECONOMICS){
+export function depositTerms(side:"maker"|"taker",economics=DEFAULT_ECONOMICS,separateOnly=false){
  const {depositBps,slashBps,slashPlatformBps}=economics;
  const trigger=side==="maker"?"cancel early or miss the funding deadline":"cancel early";
- return `Deposit · ${percentText(depositBps)}%. If you ${trigger}, the penalty is ${percentText(slashBps)}% of your matched deposit. The other trader receives ${percentText(10000-slashPlatformBps)}% of the penalty and the platform receives ${percentText(slashPlatformBps)}%.`;
+ return `Deposit · ${percentText(depositBps)}%. ${separateOnly?"With separate funding, if":"If"} you ${trigger}, the penalty is ${percentText(slashBps)}% of your matched deposit. The other trader receives ${percentText(10000-slashPlatformBps)}% of the penalty and the platform receives ${percentText(slashPlatformBps)}%.`;
 }
 
 function snapshot(trade:Trade){
@@ -84,18 +86,24 @@ export function captureTradeReview(current:Trade, actor:string, session:string|u
  // Snapshot which outputs are created now. A balance update cannot change
  // the reviewed transaction from deposit-only to deposit plus sale.
  const autoPairLimitSats=requested.action==="publish"&&requested.automatic!==false?pairingLimit:undefined;
+ // The seller's available coins determine whether funding can be combined.
+ // Describe both paths before either trader gives permission.
+ const jointTerms=terms.directFunding?.readyOnJoint&&trade.maker_role==="buyer"&&
+  (autoPairLimitSats==="0"||requested.action==="match"&&terms.offlinePairing?.joint)
+  ?"Joint funding starts chat and the payment clock at match, even if the buyer is offline. The seller gets no compensation for delayed payout approval. A refund requires both traders’ consent. Either can open a dispute after the funding window. With separate funding, the buyer’s approval deadline and deposit penalty still apply."
+  :undefined;
  const amounts=requested.action==="publish"?publicationAmounts(trade,terms,autoPairLimitSats):undefined;
  const deferSale=!!amounts?.spendable&&requested.action==="publish"&&requested.availableSats!==undefined&&
   amounts.required>BigInt(requested.availableSats);
  const feeSats=actor===trade.maker?trade.maker_fee_sats:trade.taker_fee_sats;
  return {
-  ...requested,trade,actor,session,terms,funding,pairingLimit,autoPairLimitSats,deferSale,
+  ...requested,trade,actor,session,terms,funding,pairingLimit,autoPairLimitSats,deferSale,jointTerms,
   automaticRequired:amounts?.required,
   publication:deferSale?publicationAmounts(trade,terms):amounts,
   // The taker's priced selection differs from the original public offer.
   source:requested.action==="match"?snapshot(requested.offer):trade,
   paymentReport:requested.action==="paid"?paymentReportReview(trade,terms,feeSats):undefined,
-  depositTerms:funding?depositTerms(requested.action==="match"?"taker":"maker",trade.economics):undefined,
+  depositTerms:funding?depositTerms(requested.action==="match"?"taker":"maker",trade.economics,!!jointTerms):undefined,
   amount:funding?contributionTotal(fundingContributions(trade,actor,terms,requested.action==="match")):0n,
   feeSats,
   estimatedFee:requested.action!=="match"&&estimatedTrade(trade),
@@ -117,7 +125,8 @@ export function tradeReviewIsCurrent(review:TradeReview, trade:Trade,actor:strin
   &&(review.action!=="withdraw"||offerActions(trade,actor,context).withdraw?.disabled===false)
   &&(review.action!=="cancel_early"||canCancelEarly(trade,actor,review.terms)&&
     canCloseMakerTimeout(trade,actor,context?.now??Date.now(),review.terms)===(review.earlyReturn?.kind==="closure"))
-  &&(review.action!=="release"||!closedTrade(trade));
+  &&(review.action!=="release"||!closedTrade(trade)&&
+    (!!review.terms.payout||!!review.terms.readinessProof||!jointPaymentReady(review.terms)));
 }
 
 const platform={label:"Platform",platform:true} as const;
@@ -157,8 +166,10 @@ export function tradeSigningDiagram(review:SigningReview,publicationView:"deposi
   const depositOnly=publicationView==="deposit"&&publicationDeposit&&role==="seller"&&!amounts?.reserved;
   const automatic=review.autoPairLimitSats!==undefined;
   const buyerPairing=trade.maker_role==="buyer"&&(automatic||taking&&!!d.offlinePairing);
-  const penalty=buyerPairing?"After pairing, Arket enforces the deadline using the seller’s advance approval. The penalty has no timelock. ":"";
+  const penalty=review.jointTerms?review.jointTerms+" ":
+    buyerPairing?"After pairing, Arket enforces the deadline using the seller’s advance approval. The penalty has no timelock. ":"";
   const signs=automatic?role==="buyer"?"Lock and pair only your deposit on match":"Lock the deposit and authorize the sale on match":
+   review.jointTerms?"Lock your contribution and approve one free joint renewal, or the buyer’s deposit split on a separate funding timeout":
    taking&&role==="seller"&&d.offlinePairing?"Lock your contribution and approve the buyer’s deposit split if they miss the deadline":"Fund your contribution";
   const source=action==="lock"&&role==="seller"&&!d.makerBondPaired?d.locks.find(l=>l.role==="maker_bond"):undefined;
   return {...(depositOnly?{inputLabel:"From",outputLabel:"To"}:{}),
@@ -173,7 +184,7 @@ export function tradeSigningDiagram(review:SigningReview,publicationView:"deposi
      ...(!depositOnly&&amounts?.spendable?[{label:"Spendable in your wallet",person:own,amount:String(amounts.spendable),detail:"Spending this output disables automatic funding."}]:[]),
      ...(amounts?.reserved?[{label:"Set aside in your wallet",person:own,amount:String(amounts.reserved)}]:[])],
    signers:[{...own,signs,when:"now"},...(source||automatic?[{...platform,signs:"Move the publication deposit",when:"later" as const}]:[])],effect:`Lock ${total.toLocaleString()} sats`,
-   note:penalty+(role==="buyer"
+   note:penalty+(role==="buyer"&&!review.jointTerms
      ?"Your wallet approves one free escrow renewal when payment opens. Either unlocked wallet can approve later free renewals. Any fee needs your approval."
      :"Either unlocked wallet can approve free escrow renewals. Any fee needs your approval.")};
  }

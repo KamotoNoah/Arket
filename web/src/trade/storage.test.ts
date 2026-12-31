@@ -1,8 +1,21 @@
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {pendingCommands,writeCommand,read} from "./storage";
+import {hasPendingPayoutCommand,pendingCommands,writeCommand,read} from "./storage";
 import {seedCommandRows} from "../../test/command-rows";
+
+test("an interrupted payout attachment is recoverable only for its trade and actor",async()=>{
+ const trade=crypto.randomUUID(),actor=crypto.randomUUID();
+ const row={id:crypto.randomUUID(),signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",trade_id:trade,actor,action:"replace_payout"}}};
+ await writeCommand({...row,status:"pending"},()=>{});
+ for(const pairedMaker of [true,false]){
+  assert.equal(await hasPendingPayoutCommand(trade,actor,pairedMaker),true);
+  assert.equal(await hasPendingPayoutCommand(trade,"other",pairedMaker),false);
+  assert.equal(await hasPendingPayoutCommand("other",actor,pairedMaker),false);
+ }
+ await writeCommand({...row,status:"done"},()=>{});
+ assert.equal(await hasPendingPayoutCommand(trade,actor),false);
+});
 
 test("pending commands page within signed trade/account scope and keep retries beyond 100",async t=>{
  const trade=crypto.randomUUID(),actor=crypto.randomUUID();

@@ -54,13 +54,15 @@ If nobody paid or you disagree about the payment, open **More trade options** or
 
 The person who posted the offer needs to [secure the trade](../start/first-trade.md#secure-the-trade). Their clock starts at the match. Both traders can read chat right away. The buyer can send messages immediately. The seller can reply once the payment window opens.
 
-If you’re buying, keep Arket unlocked so it can verify escrow and sign the payout. Wait until **I’ve sent** is enabled to pay.
+With a new automatic buy offer funded in one transaction, the payment window opens even while the buyer is offline. The seller can send instructions right away. If you’re buying, keep Arket unlocked and wait for escrow checks and payout approval to finish before paying.
+
+If you already sent money, report it once and keep the wallet unlocked so it can finish the payout approval. Don’t send money again.
 
 If Arket accepted the maker’s signed transfer before they went offline, it can resume that transfer even before the funding deadline.
 
 ## How do I recover locked funds?
 
-When you take an offer, you approve a full return if another trader gets the offer, the maker cancels early or the maker misses the funding deadline. Arket can return your contribution while your wallet is closed if the funds are still spendable on Ark. If the maker already signed a transfer, Arket first checks whether it can finish securing the trade.
+If both sides fund in one transaction and no valid match follows, both contributions can return together. Once the payment window opens, [cancellation needs both traders](cancel-dispute.md). With separate funding, you approve a full return if another trader gets the offer, the maker cancels early or the maker misses the funding deadline. Arket can return your contribution while your wallet is closed if the funds are still spendable on Ark. If the maker already signed a transfer, Arket first checks whether it can finish securing the trade.
 
 If your funds are still locked, choose **Recover locked funds** when available. Check the amounts and choose **Return my funds**. Request the return promptly. Your contribution can come back even if the penalty is still pending. If the [maker’s deposit has a timelock](../how/behind-a-trade.md#what-am-i-signing), the review shows when it unlocks. If the Ark provider has already swept the expired deposit, your share of the penalty may remain unpaid.
 

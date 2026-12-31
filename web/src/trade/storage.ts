@@ -38,13 +38,15 @@ export async function rememberTrades(views:TradeView[]):Promise<void>{
     tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(tx.error);
   });
 }
-// A finalization can bundle both commands without an individual transport.
-// Check just their keys here. Follow-up rereads the current rows under admission.
+// An attached payout can already be visible despite a lost reply. As for
+// finalization, check just the keys and reread the rows under admission.
 export async function hasPendingPayoutCommand(trade:string,actor:string,pairedMaker=false):Promise<boolean>{
   const database=await db();
   return new Promise((resolve,reject)=>{
     const tx=database.transaction("commands"),index=tx.objectStore("commands").index("pendingAction");
-    const keys=(pairedMaker?["prepared","complete","pair_bond"]:["prepared","complete"]).map(action=>{
+    const actions=["prepared","complete","replace_payout"];
+    if(pairedMaker)actions.push("pair_bond");
+    const keys=actions.map(action=>{
       const prefix=["pending",action,trade,actor];
       return index.getKey(IDBKeyRange.bound(prefix,[...prefix,"\uffff"]));
     });

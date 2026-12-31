@@ -7,10 +7,8 @@ import (
 )
 
 // MatchProof authenticates the coordinator's match stamp, with the same
-// authority identity that signs rates. Matching fixes the amount and the
-// agreed duration; it does not start the payment clock, so the stamp carries
-// match history (the exact matched second) and the reviewed duration, never a
-// deadline that could later be mistaken for payment readiness.
+// authority identity that signs rates. Payment readiness always has its
+// own signed clock, even when both proofs are created at the same instant.
 type MatchProof struct {
 	Window    int64  `json:"window"`
 	MatchedAt int64  `json:"matchedAt"`
@@ -39,7 +37,7 @@ func (a *Authority) SignMatch(ctx context.Context, tradeID string, d TradeDetail
 }
 
 // TimingProof authenticates the one payment-and-confirmation clock. It is
-// signed at the verified payout transition that first commits the fully funded
+// signed at the verified transition that first commits the fully funded
 // trade, and binds the coordinator, the exact trade generation, the reviewed
 // duration and both timestamps. Recovery, reload and every later execution
 // re-verify this proof rather than deriving a deadline from the current time,

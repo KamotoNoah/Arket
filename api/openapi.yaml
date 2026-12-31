@@ -632,7 +632,7 @@ components:
         publication: { type: string, format: byte, maxLength: 13336, description: Base64 unsigned publication transaction. }
         salePublication: { type: string, format: byte, maxLength: 13336, x-go-type-skip-optional-pointer: true, description: Unsigned parent of the sale input when separate from the deposit. }
     TakeReturnPermissions:
-      description: Optional signed fields in match. The taker return and paired buyer penalty are separate spends.
+      description: Signed recovery and renewal permissions in match. Immediate joint funding replaces the paired buyer timeout and penalty with a seller renewal.
       type: object
       additionalProperties: false
       properties:
@@ -641,6 +641,8 @@ components:
         timeoutReturn: { $ref: "#/components/schemas/TimeoutReturnApproval" }
         pairedPenalty:
           $ref: "#/components/schemas/TakeReturnPayout"
+        jointRenewal:
+          $ref: "#/components/schemas/SignedTradeCommand"
     TimeoutReturnApproval:
       type: object
       additionalProperties: false
@@ -666,6 +668,10 @@ components:
       properties:
         fundingWindow: { type: integer, format: int64, minimum: 7200, maximum: 86400, multipleOf: 1800, description: "Seconds from match. The fastest selected category sets the choices." }
         autoPairBuyer: { type: boolean, x-go-type-skip-optional-pointer: true }
+        readyOnJoint:
+          type: boolean
+          x-go-type-skip-optional-pointer: true
+          description: Both parties accept the payment clock and mutual cancellation rules at a verified joint match, even while the buyer is offline. Separate funding keeps the buyer approval step.
         autoPairSellerMaxSats:
           type: string
           pattern: '^[1-9][0-9]{0,15}$'

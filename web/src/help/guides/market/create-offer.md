@@ -36,7 +36,9 @@ Use **Instructions for the taker** to specify the network, how to calculate the 
 
 The app selects automatic pairing by default for eligible buy offers. When a seller accepts and funds the sale, Arket and the Ark operator can move that deposit into the trade’s 2-of-3 escrow. The approval covers one deposit, including for an amount range. The operator checks the escrow rules and you rely on Arket and the operator acting independently.
 
-Choose **Advanced → Manual pairing** to leave this step to your unlocked wallet. Either way, unlock Arket before the funding deadline so your wallet can check the escrow and sign the payout. Only then does the payment window open.
+On a new offer, if both sides fund in one transaction, **the payment window and chat start when the seller accepts**, even while you’re away. The seller can send instructions right away. You’ll need the seller’s agreement to cancel. Open Arket in time to check the payout and pay.
+
+Choose **Advanced → Manual pairing** to leave pairing to your unlocked wallet. With manual pairing, separate funding or older offer terms, unlock before the funding deadline to verify escrow and sign the payout. Missing that deadline can cost you your deposit.
 
 If you miss the deadline, the seller gets their funds back and the [deposit penalty](deposits-fees.md) applies. After automatic pairing, Arket enforces the deadline using the seller’s advance approval. That penalty has no timelock.
 
@@ -62,7 +64,7 @@ Under **Change timing**, set how long your offer stays listed. The fastest payme
 
 **Time to secure the trade** starts as soon as someone accepts. Choose a window long enough to [open Arket and secure your funds](../start/first-trade.md#secure-the-trade). Missing it can cost you your deposit.
 
-The **payment window** starts once the buyer’s wallet verifies escrow and Arket accepts the signed payout. Allow time for the money to arrive and the seller to confirm receipt. A transfer sent on Friday that takes two business days may arrive on Tuesday.
+The **payment window** starts at the joint match described above or when Arket accepts the buyer’s signed payout for other trades. Allow time for the money to arrive and the seller to confirm receipt. A transfer sent on Friday that takes two business days may arrive on Tuesday.
 
 Chat usually closes when the payment window ends. If **Chat** shows a different duration, it starts at the same time. Exchange payment details before chat closes.
 

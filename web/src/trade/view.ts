@@ -28,18 +28,20 @@ export function closedTrade(trade:Pick<Trade,"state">&Partial<Pick<Trade,"maker"
  }catch{return false;}
 }
 const labels:Record<Trade["state"],string>={
- draft:"Offer draft",listed:"Open offer",paused:"Paused",matched:"Deposits pending",funded:"Ready for payment",payment_sent:"Payment sent",
+ draft:"Offer draft",listed:"Open offer",paused:"Paused",matched:"Deposits pending",funded:"Escrow funded",payment_sent:"Payment sent",
  releasing:"Releasing Bitcoin",completed:"Completed",withdrawing:"Returning your deposit",withdrawn:"Withdrawn",
  cancelling:"Cancellation requested",refunding:"Returning locked funds",refunded:"Cancelled",disputed:"Dispute open",
  adjudicating:"Settling dispute",resolved:"Dispute settled",
 };
-export const tradeStatus=(trade:Trade,actor?:string,parsed?:Pick<TradeDetails,"outcome"|"earlyCancellation"|"expiryReturn">)=>{
+export const tradeStatus=(trade:Trade,actor?:string,parsed?:Pick<TradeDetails,"outcome"|"earlyCancellation"|"expiryReturn"|"payout">)=>{
  const label=labels[trade.state];
- if(trade.state!=="withdrawing"&&trade.state!=="refunding")return label;
+ if(trade.state!=="withdrawing"&&trade.state!=="refunding"&&trade.state!=="funded")return label;
  if(!parsed&&trade.details){
   try{parsed=JSON.parse(trade.details);}catch{return label;}
  }
  if(!parsed)return label;
+ // Summary rows and newly funded joint trades can lack a buyer payout.
+ if(trade.state==="funded")return parsed.payout?"Ready for payment":label;
  if(trade.state==="withdrawing"){
   const claim=parsed.expiryReturn;
   return claim?.timelockRetryAt&&!claim.observed?"Waiting for Bitcoin block time":label;

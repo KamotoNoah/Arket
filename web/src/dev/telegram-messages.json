@@ -27,6 +27,7 @@
     "maker_penalty:resolved": "Trade {id}\nDispute resolved. The payout was confirmed.",
     "maker_penalty:withdrawn": "Trade {id}\nYour offer deposit was returned.",
     "match": "Trade {id}\nOffer accepted. Open the trade in Arket.",
+    "match:funded": "Trade {id}\nOffer accepted. The payment window is open. Review the trade in Arket.",
     "open_bitcoin": "Trade {id}\nA unilateral exit is available for review in Arket.",
     "paid": "Trade {id}\nThe buyer reported payment. This does not confirm receipt.",
     "pause": "Trade {id}\nYour offer is paused.",

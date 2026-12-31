@@ -514,12 +514,13 @@ export interface components {
              */
             salePublication?: string;
         };
-        /** @description Optional signed fields in match. The taker return and paired buyer penalty are separate spends. */
+        /** @description Signed recovery and renewal permissions in match. Immediate joint funding replaces the paired buyer timeout and penalty with a seller renewal. */
         TakeReturnPermissions: {
             returnIfOutbid?: boolean;
             returnIfCancelled?: boolean;
             timeoutReturn?: components["schemas"]["TimeoutReturnApproval"];
             pairedPenalty?: components["schemas"]["TakeReturnPayout"];
+            jointRenewal?: components["schemas"]["SignedTradeCommand"];
         };
         TimeoutReturnApproval: {
             id: string;
@@ -537,6 +538,8 @@ export interface components {
              */
             fundingWindow: number;
             autoPairBuyer?: boolean;
+            /** @description Both parties accept the payment clock and mutual cancellation rules at a verified joint match, even while the buyer is offline. Separate funding keeps the buyer approval step. */
+            readyOnJoint?: boolean;
             /** @description Seller's signed limit for automatic funding from the sale amount set aside at publication. */
             autoPairSellerMaxSats?: string;
         };

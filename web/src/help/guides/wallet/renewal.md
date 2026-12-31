@@ -22,7 +22,7 @@ Turning this off stops new registrations. Addresses already registered keep thei
 
 Wallet renewal skips sats reserved for payments and trades. Trade escrow renews separately. The amounts, recipients and payment deadline stay the same. If you’ve already reported payment, **don’t pay again**.
 
-The buyer approves one free renewal. Either trader’s unlocked wallet can approve later free renewals automatically.
+The seller approves the first free renewal when joint funding opens the payment window at match. Otherwise the buyer approves it. Either trader’s unlocked wallet can approve later free renewals automatically.
 
 If the provider requires a fee, choose **Review escrow renewal fee** or, during a dispute, **Review required escrow renewal**. Check the cost before approving. The fee comes from the approving trader’s wallet. The amounts in escrow stay intact.
 

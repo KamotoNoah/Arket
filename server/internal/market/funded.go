@@ -323,6 +323,7 @@ type TradePayload struct {
 	SpentBy           string                   `json:"spentBy,omitempty"`
 	OfflinePairing    *OfflinePairing          `json:"offlinePairing,omitempty"`
 	OfflineGrant      *OfflineGrant            `json:"offlineGrant,omitempty"`
+	JointRenewal      *wire.SignedTradeCommand `json:"jointRenewal,omitempty"`
 	PairedPenalty     *Submission              `json:"pairedPenalty,omitempty"`
 	ReturnIfOutbid    bool                     `json:"returnIfOutbid,omitempty"`
 	ReturnIfCancelled bool                     `json:"returnIfCancelled,omitempty"`

@@ -1,7 +1,7 @@
 import type {Trade} from "../protocol";
 import type {TradeDetails} from "./model";
 import type {fundingReviewState} from "./signing";
-import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,fullySecuredMatch,offlineBuyerPaired,participantRole,rotationTarget,sellerChatRestriction} from "./lifecycle";
+import {canCancelEarly,canCloseMakerTimeout,disputeWindowOpen,fullySecuredMatch,jointPaymentReady,offlineBuyerPaired,participantRole,rotationTarget,sellerChatRestriction} from "./lifecycle";
 import {chatDeadline} from "./payment-timing";
 import {saleReserveIssue} from "./terms";
 import {closedTrade} from "./view";
@@ -58,6 +58,7 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
     chatClosesAt&&now>=chatClosesAt*1000?"expired":"write";
 
   const missingReport=trade.state==="payment_sent"&&!d.paymentReport;
+  const awaitingPayout=paying&&!d.payout&&!d.readinessProof&&jointPaymentReady(d);
   const cancellationRequester=d.cancellation?.command.actor===actor;
   // The room keeps a temporarily unavailable action visible. The CLI only
   // lists actions that can be taken now.
@@ -65,7 +66,7 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
     if(!participant)return;
     if(trade.state==="funded"&&role==="buyer"&&d.paymentReadyAt)
       return {action:"paid",disabled:false};
-    if(trade.state==="payment_sent"&&role==="seller"&&!missingReport)
+    if(trade.state==="payment_sent"&&role==="seller"&&!missingReport&&!awaitingPayout)
       return {action:"release",disabled:rotating};
     if(trade.state==="cancelling")
       return cancellationRequester?{action:"retract",disabled:false}:{action:"refund",disabled:rotating};
@@ -95,13 +96,14 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
     if(trade.state==="payment_sent"){
       if(missingReport)return "missing-report";
       if(rotating)return "updating-release";
+      if(awaitingPayout)return "await-release-approval";
       if(paymentEnded)return "report-stands";
       return primary?"check-receipt":"wait-release";
     }
     if(trade.state==="funded"&&d.paymentReadyAt){
       if(paymentEnded)return "payment-ended";
       if(rotating)return "updating-payment";
-      if(role==="buyer")return "review-payment";
+      if(role==="buyer")return awaitingPayout||!d.payout&&d.readinessProof?"await-payout":"review-payment";
       return chat==="write"?"share-instructions":"wait-report";
     }
   }

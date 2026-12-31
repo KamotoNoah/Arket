@@ -30,11 +30,11 @@ With automatic funding, the arbitrator and Ark provider use Owl’s advance appr
 
 For manual funding, Owl chooses **Confirm and secure trade**. Owl, the arbitrator and the Ark provider sign to move the deposit. Either way, Owl’s side of the trade is a single 105,000-sat escrow output. Rabbit’s deposit stays in its own output.
 
-If Rabbit posted the offer, Owl would lock 105,000 sats together when accepting. With [automatic pairing](../market/create-offer.md#can-i-pair-my-deposit-while-offline), Rabbit’s deposit could move into escrow while Rabbit is offline. Rabbit would still need to unlock before the funding deadline. If someone else won that match, Owl’s signed return would cover all 105,000 sats.
+If Rabbit posted the offer, Owl would lock 105,000 sats together when accepting. With [automatic pairing](../market/create-offer.md#can-i-pair-my-deposit-while-offline), Rabbit’s deposit could move into escrow while Rabbit is offline. On a new offer funded in one transaction, Owl approves one free renewal and the payment clock starts at match. If that transaction settles without a valid match, both traders get their contributions back through a signed return. Separate funding still requires Rabbit to unlock before the funding deadline.
 
 ### Inspect: Ready to pay · Authorize the payout
 
-Rabbit’s wallet can sign one payout PSBT, two checkpoint PSBTs and a proof for looking up the transaction while Owl’s transfer finishes. It checks both escrow outputs before sending the approval. The payout fixes the amounts and destinations. Once Arket verifies it, the payment clock starts.
+Rabbit’s wallet can sign one payout PSBT, two checkpoint PSBTs and a proof for looking up the transaction while Owl’s transfer finishes. It checks both escrow outputs before sending the approval. The payout fixes the amounts and destinations. Arket’s acceptance starts the payment clock unless joint funding already started it.
 
 For [escrow renewal](../wallet/renewal.md#what-happens-when-escrow-renews), the wallet signs a registration proof and two partial **forfeit PSBTs**. These let Arket and the provider renew both outputs once for free. Separate, time-limited permissions let them check or cancel a stalled request without moving funds.
 

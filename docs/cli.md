@@ -97,7 +97,7 @@ Offer amounts use decimal fiat units. Use the payment method IDs and limits retu
 ./arket-cli offer publish ID
 ```
 
-For a buy offer, `./arket-cli offer publish ID --automatic true` lets Arket and the Ark provider pair only your deposit with the seller’s contribution while you’re offline. This works for fixed amounts and ranges. Without this option your wallet pairs the deposit when you sync. In both cases, run `trade sync ID` before the funding deadline to check escrow and approve the payout. Missing the deadline costs a deposit penalty.
+For a buy offer, `./arket-cli offer publish ID --automatic true` lets Arket and the Ark provider pair only your deposit with the seller’s contribution while you’re offline. This works for fixed amounts and ranges. Without this option your wallet pairs the deposit when you sync. On a new automatic buy offer funded in one transaction, the payment window and chat start immediately. Cancellation then requires both traders, with no automatic penalty for a missed approval. For older offers and separate funding, run `trade sync ID` before the funding deadline to avoid a deposit penalty. In every case, sync to check both outputs and approve the payout before paying.
 
 In the CLI, seller funding is manual by default. For a fixed-amount sale, use `./arket-cli offer publish ID --automatic true` to approve automatic funding. Review the limit, up to 10% above the original quote. Only the deposit locks at publication.
 
@@ -115,7 +115,7 @@ As a taker, use `offer take ID` with `--amount` for a range and `--method` to ch
 
 1. Open `trade show ID` after each step. It suggests commands for your role and the current state. Use `trade lock ID` when the seller must fund and `trade sync ID` to continue saved funding, authorization or settlement. Both participants may need to sync.
 2. Read `trade chat ID` after matching. Buyers can write immediately. Sellers can reply once the payment window opens. Use `trade message ID "text"` or the TUI while chat is open. Shell arguments can remain in shell history.
-3. Wait for payment readiness. The buyer transfers fiat outside Arket and only then uses `trade paid ID`. Check the buyer’s payout and fee. Bitcoin stays in escrow. The report authorizes the seller, Arket’s arbitrator and the Ark provider to release the same amounts to the same destinations after renewal without another buyer signature. The seller checks their own account for the full payment before `trade release ID`.
+3. Wait for payout approval. The buyer transfers fiat outside Arket and only then uses `trade paid ID`. Check the buyer’s payout and fee. Bitcoin stays in escrow. The report authorizes the seller, Arket’s arbitrator and the Ark provider to release the same amounts to the same destinations after renewal without another buyer signature. The seller checks their own account for the full payment before `trade release ID`.
 4. Check settlement with `trade show ID` and `history`.
 
 Use `trade escrow ID` to inspect the agreed amounts and signing rules. Once the wallet checks both Ark outputs, the result includes their references and the check time. This read never opens chat or signs a payment.
@@ -194,7 +194,7 @@ To access one private profile, have a trusted launcher supply an inherited passw
 
 **By default, MCP returns reviews without execution authority. Adding `--allow-actions` gives the client authority to spend and sign.** The same client receives and can redeem the approval token. Enforce human confirmation in the host if required.
 
-To opt in, call `arket_offer_publish` with `{"id":"OFFER_ID","automatic":"true"}`. Review deposit pairing for a buy offer or the automatic funding limit for a fixed sale. If you top up later, keep the session unlocked while the wallet prepares the sale. The buyer must still run `arket_trade_sync` before the funding deadline. `arket_trade_show` lists available actions, including `arket_trade_lock` for manual funding. `arket_trade_escrow` checks escrow without an approval. Sellers can include an optional `instructions` string in `arket_trade_lock` or `arket_offer_take`. Only include details you want the MCP client to see.
+To opt in, call `arket_offer_publish` with `{"id":"OFFER_ID","automatic":"true"}`. Review deposit pairing for a buy offer or the automatic funding limit for a fixed sale. If you top up later, keep the session unlocked while the wallet prepares the sale. Run `arket_trade_sync` before paying. A joint match under the new terms can start the payment clock offline. Other buy offers still require a sync before the funding deadline. `arket_trade_show` lists available actions, including `arket_trade_lock` for manual funding. `arket_trade_escrow` checks escrow without an approval. Sellers can include an optional `instructions` string in `arket_trade_lock` or `arket_offer_take`. Only include details you want the MCP client to see.
 
 1. Call an action without `approval`. Show the full review to the user.
 2. With authorization, repeat the identical call with its returned `approval`. Only the newest review is valid. It expires after 90 seconds and is consumed on the first attempt.

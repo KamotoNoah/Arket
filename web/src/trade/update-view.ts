@@ -30,7 +30,7 @@ const titles = {
   complete:"Trade payment confirmed",
   chat:"Message sent",
   dispute:"Dispute opened",
-  replace_payout: "Updated payout approved",
+  replace_payout: "Buyer payout approved",
   renew_escrow: "Escrow update approved",
   evidence:"Dispute statement saved",
   accept_ruling:"Ruling approved. Settlement started",
@@ -81,7 +81,8 @@ export function presentTradeUpdate(event:TradeCue){
       if(state==="paused"){title="Offer wasn’t published. Your deposit is still locked.";attention=true;}
       break;
     case "match":
-      if(other)title="Your offer was accepted";
+      if(state==="funded")title="Offer accepted. The payment window is open.";
+      else if(other)title="Your offer was accepted";
       attention=other;
       break;
     case "fund_manually":

@@ -263,8 +263,9 @@ Each chat message commits to its plaintext with SHA-256 of
 
 ### Renewal consent and replacement proof
 
-At payment readiness the buyer's `payout` includes a zero-fee `refresh` over
-both current locks. Opening a dispute requires a fresh authorization from the
+The first zero-fee `refresh` covers both current locks. It comes from the
+seller’s `jointRenewal` for immediate joint readiness, otherwise from the
+buyer’s `payout`. Opening a dispute requires a fresh authorization from the
 trader opening it. Each `renew_escrow` binds the generation, both current locks
 and any applicable dispute. The trader signs the exact registration, partial
 forfeits and two bounded queue proofs. The arbitrator co-signs and the provider
@@ -437,8 +438,13 @@ For a new automatic buy offer the wallet signs `funding` and `publish` with
 joint fill program. Omitting `joint` selects the original single-input
 program. Both require the entire buyer deposit in escrow output 0, even
 for a partial fill. The listing exposes `buyerPermit` so the seller can
-reconstruct that output before signing. The buyer must still verify the
-locks and approve the payout before payment opens.
+reconstruct that output before signing.
+
+**Immediate joint readiness.** New buyer drafts sign `directFunding.readyOnJoint: true`
+alongside `autoPairBuyer`. The seller accepts the same terms in `match`.
+This rule applies only when publication authorizes joint funding and the
+winning take actually uses `take.joint`. An absent flag, a manual publication
+or a separate take keeps the buyer approval step before readiness.
 
 **Joint take.** The buyer’s deposit is input 0. Its emulator witness keeps
 both `price` and `maximum` at zero. The seller signs all
@@ -461,6 +467,21 @@ Both wallets reconstruct the transaction ID from the signed take and
 publication grant. If the seller’s inputs cannot use the joint path, omit
 `take.joint` and fund a separate take before pairing. A joint-capable
 deposit still allows this single-input pairing.
+
+For immediate joint readiness the seller embeds a signed `renew_escrow` as
+`jointRenewal` at the top level of the match payload. It has its own command
+ID and binds the seller, trade, listing revision, generation, both final
+locks in output order and a zero-fee refresh with queue proofs. The seller
+keeps the neutral refund and the single-output return with `returnIfCancelled`
+and omits `timeoutReturn` and `pairedPenalty`. The renewal cannot release funds.
+
+The coordinator checks the renewal before dispatch and verifies both final
+outputs and their expiry coverage. Under the offer lock it commits pairing,
+`readinessRenewal`, the match and timing proofs and follow-up in one `funded`
+revision. `paymentReadyAt` equals `matchedAt`. No unilateral cancellation
+or buyer approval penalty is available. Both traders may write immediately
+until chat closes. Retracting or declining a cancellation preserves both
+clocks even before a payout exists.
 
 For a fixed sale the maker can add `offlinePairing: {limitSats}` to the
 signed `funding` reservation and repeat it on `publish`. The limit is
@@ -575,8 +596,14 @@ Marketplace `funding` reserves the maker’s initial Ark submission. Publication
 
 ### Payment and release
 
-Only the buyer can sign `replace_payout` for verified renewed inputs while
-the trade is still `funded`. The buyer's signed `paid` command must include
+Only the buyer can sign `replace_payout`. In `funded` this attaches the
+first exact payout for immediate joint readiness or replaces one after a
+verified renewal. The wallet checks both current outputs and waits for
+acceptance before prompting payment. A buyer who already paid can still
+report it. With an initial joint payout missing and no renewal yet, the
+buyer can supply it in `payment_sent` without changing the report or clocks.
+The seller must wait for the payout or an actual verified renewal before
+release. The buyer's signed `paid` command must include
 `renewedRelease`. This is the lowercase hex SHA-256 of the UTF-8 JSON array
 defined in [Go](../server/internal/market/renewed_release.go) and
 [TypeScript](../web/src/trade/model.ts). The array starts with
@@ -628,7 +655,7 @@ using that ID and the listing revision plus one. The payload fields in order
 are `makerTimeout` (true), `generation`, `previousState` ("matched"), `locks`
 (original maker then taker, each in role, txid, vout, value, script order),
 and the exact take `payout` (signedArkTx, checkpointTxs, pendingProof).
-A joint take signs this one timeout over both **paired** locks at revision
+A legacy joint take signs this one timeout over both **paired** locks at revision
 plus one. It includes `pairedPenalty` and `returnIfCancelled`, omits
 `returnIfOutbid` and uses neither `pairedSignature` nor `conflictSignature`.
 The timeout payout spends only output 1. The neutral refund spends both

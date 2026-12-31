@@ -182,7 +182,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	}
 
 	p, payloadErr := market.DecodeTradePayload(c.Payload)
-	if payloadErr != nil || p.SpentBy != "" && c.Action != "activate_sale" || p.PairedPenalty != nil && c.Action != "match" || p.OfflineGrant != nil && c.Action != "funding" && c.Action != "activate_sale" || p.OfflinePairing != nil && c.Action != "funding" && c.Action != "publish" {
+	if payloadErr != nil || p.SpentBy != "" && c.Action != "activate_sale" || (p.PairedPenalty != nil || p.JointRenewal != nil) && c.Action != "match" || p.OfflineGrant != nil && c.Action != "funding" && c.Action != "activate_sale" || p.OfflinePairing != nil && c.Action != "funding" && c.Action != "publish" {
 		failure = &applicationError{400, "trade_payload", "Invalid exact trade payload."}
 		return
 	}
@@ -775,11 +775,10 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			}
 		}
 	case "replace_payout":
-		if t.State != "funded" || d.PaymentReport != nil || !market.QuietEscrow(t, d) ||
-			d.ReadinessProof == nil || d.Payout != nil || market.Role(t, c.Actor) != "buyer" ||
+		if !market.CanReplacePayout(t, d, c.Actor) ||
 			p.Generation != d.Generation || !slices.Equal(p.Locks, d.Locks) || p.Payout == nil ||
 			market.ValidatePayout(t, d, *p.Payout, a.TradeAuthority.CheckpointScript, market.Person(t, d, "buyer").Key) != nil {
-			reject("The replacement payout must spend the current renewed escrow under the original trade terms.")
+			reject("The buyer's payout must spend the current escrow under the original trade terms.")
 			return
 		}
 		if !observe(d.Locks) {

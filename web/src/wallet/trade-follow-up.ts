@@ -255,7 +255,9 @@ export function tradeFollowUp(options:{
     pendingTrade:(id:string)=>pending.get(id)?.trade,
     acceptProgress,
     // Act on an approval receipt without waiting for a projection round trip.
-    update:(trade:Trade,action?:TradeActionRequest["action"])=>schedule(trade,action==="release"||action==="refund"||action==="withdraw"?"start":"existing"),
+    // A payment report can still need the buyer's initial joint payout.
+    update:(trade:Trade,action?:TradeActionRequest["action"])=>schedule(trade,
+      action==="release"||action==="refund"||action==="withdraw"||action==="paid"?"start":"existing"),
     defer,
     wake,
     close(){

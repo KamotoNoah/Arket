@@ -36,7 +36,7 @@ import {allocateContributions,contributionAmount,contributionOwner,lockRoles,typ
 import {currencyInfo,validStoredPaymentMethods,validContractDescription,satsForFiat,type ExchangeRate} from "./catalog";
 import {verifyRate} from "./rates";
 import {
-  completeLock,escrowSigner,currentEscrowRenewal,hasBothEscrowLocks,makerBondMaturity,canCloseMakerTimeout,offlineBuyerPaired,
+  completeLock,escrowSigner,currentEscrowRenewal,hasBothEscrowLocks,jointPaymentReady,makerBondMaturity,canCloseMakerTimeout,offlineBuyerPaired,
   needsEscrowRenewal,participantRole,quietPaymentEscrow,readTradeDetails,sameEscrowLocks,sameSignedFields,sellerFunded,
 } from "./lifecycle";
 export type TradeCommand=components["schemas"]["TradeCommand"];
@@ -60,8 +60,8 @@ type MakerBondClaim={at:number;operation:string;arkTx:string;checkpoint:string;o
 // The coordinator's JSON field names are checked against this recorded shape.
 // Settlement plans may attach their own transient choices below.
 type RecordedTradeDetails={latestMatchAt:number;paymentOptions:import("./payment-timing").PaymentOption[];reserve:number;swift?:SWIFTProfile;escrowExpiresAt?:number;followUpAt?:number;followUpFlaggedAt?:number;contractDescription?:string;minimumFiat:string;premiumBps?:number;directFunding:DirectFundingTerms;fundingDeadline?:number;
-  // The one payment clock: stamped by the verified payout transition that
-  // first funds the trade, never by matching, reload or configuration.
+  // The single authenticated clock starts at the funded transition, which
+  // can be the joint match itself. Later payout approval never restarts it.
   paymentReadyAt?:number;deadline?:number;
   timingProof?:{method:string;window:number;readyAt:number;deadline:number;signature:string};
   matchedAt?:number;
@@ -262,6 +262,9 @@ export function validateTradePolicy(value:TradeInput,parsed?:TradeDetails){
   if(!makerBondMaturity(d))
     throw new Error("Financial trade changed its signed funding terms.");
   const joint=d.offlinePairing?.joint;
+  if(direct.readyOnJoint!==undefined&&(typeof direct.readyOnJoint!=="boolean"||
+    direct.readyOnJoint&&(trade.maker_role!=="buyer"||direct.autoPairBuyer!==true)))
+    throw new TradeValidationError("Only an automatic buy offer can start payment at joint funding.");
   if(joint!==undefined&&(typeof joint!=="boolean"||joint&&(trade.maker_role!=="buyer"||!direct.autoPairBuyer)))
     throw new TradeValidationError("Only an automatic buy offer can accept joint funding.");
   if(d.buyerPermit!==undefined
@@ -271,7 +274,7 @@ export function validateTradePolicy(value:TradeInput,parsed?:TradeDetails){
   // Only current funding and cancellation shapes can authorize an effect.
   // An unknown settlement choice must never fall through to ordinary release.
   if(Object.keys(d).some(key=>key.startsWith("bitcoin")&&key!=="bitcoin"&&key!=="bitcoinRecoveryRuling")||
-    Object.keys(direct).some(key=>key!=="fundingWindow"&&key!=="autoPairBuyer"&&key!=="autoPairSellerMaxSats")||
+    Object.keys(direct).some(key=>key!=="fundingWindow"&&key!=="autoPairBuyer"&&key!=="autoPairSellerMaxSats"&&key!=="readyOnJoint")||
     Object.keys(d.earlyCancellation??{}).some(key=>!["consent","makerTimeout","penalty","returns"].includes(key))||
     Object.values(d.funding??{}).some(f=>Object.keys(f).some(key=>key!=="operation"&&key!=="locks"))||
     !Array.isArray(d.locks)||d.locks.length>1&&!hasBothEscrowLocks(d)||d.locks.some(l=>!lockRoles.includes(l.role)))
@@ -340,6 +343,21 @@ export function pairingLocks(trade:Trade,d:TradeDetails):LockedOutput[]{
     JSON.parse(d.earlyCancellation!.consent.command.payload).locks:originalDisputeLocks(trade,d);
 }
 
+// The seller signs a free renewal of both original outputs inside the
+// match. A later refresh can supersede it, but cannot change that grant.
+function verifyJointRenewal(trade:Trade,d:TradeDetails,original:LockedOutput[],match:TradeCommand,grant?:SignedTradeCommand){
+  const c=grant?.command;
+  if(!grant||!c||Object.keys(grant).length!==2||c.action!=="renew_escrow"||c.actor!==match.actor||
+    c.expected_revision!==match.expected_revision||c.command_id===match.command_id||
+    !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(c.command_id)||!verifiedTraderCommandBytes(trade.id,grant))
+    throw new TradeValidationError("The seller’s joint renewal authorization is missing or invalid.");
+  const p=JSON.parse(c.payload);
+  if(Object.keys(p).length!==3||p.generation!==d.generation||!sameEscrowLocks(p.locks,original)||
+    !p.refresh||p.refresh.feeSats!==undefined||p.refresh.nextSigner!==undefined)
+    throw new TradeValidationError("The joint renewal must preserve both original contributions without a fee.");
+  validateDisputeRefresh(trade,{...d,outcome:undefined},original,c.actor,p.refresh);
+}
+
 function verifyPairingConsent(trade:Trade,d:TradeDetails,options?:TradeVerificationOptions,original=pairingLocks(trade,d)){
   const proof=d.pairingConsent,c=proof?.command;
   if(!c||c.action!=="pair_bond"||c.actor!==trade.maker||!commandForTrade(c,trade.id))
@@ -359,7 +377,13 @@ function verifyPairingConsent(trade:Trade,d:TradeDetails,options?:TradeVerificat
   const match=d.buyerPermit?d.takerConsent?.command:undefined;
   const take=match&&JSON.parse(match.payload);
   const joint=take?.take?.joint;
-  if(joint){
+  const immediate=joint&&d.directFunding.readyOnJoint;
+  if(immediate){
+    if(!match||take.directFunding?.readyOnJoint!==true||take.returnIfOutbid||take.returnIfCancelled!==true||
+      !take.payout||take.timeoutReturn!==undefined||take.pairedPenalty!==undefined||take.refresh!==undefined)
+      throw new TradeValidationError("The joint funding return or timeout permissions differ from the offer.");
+    verifyJointRenewal(trade,d,original,match,take.jointRenewal);
+  }else if(joint){
     const timeout=take.timeoutReturn;
     if(!match||take.returnIfOutbid||!timeout?.id||timeout.pairedSignature!==undefined||timeout.conflictSignature!==undefined||
       !take.payout||!verifyActorMessage(match.actor,timeout.signature,tradeCommandBytes({
@@ -372,7 +396,15 @@ function verifyPairingConsent(trade:Trade,d:TradeDetails,options?:TradeVerificat
   if(evidence.kind==="offline"&&wallet){
     const paired=pairedDeposit(wallet,trade,d,publication,evidence.permit,evidence.source);
     if(paired.txid!==evidence.operation)throw new TradeValidationError("The escrow differs from the approved offer.");
-    if(trade.maker_role==="buyer"){
+    if(immediate){
+      const offer:Trade={...trade,state:"listed"};
+      const listing:TradeDetails={...d,locks,makerBondPaired:undefined,offlinePairing:{...d.offlinePairing!,operation:undefined}};
+      const seller=[d.taker!.key],contribution=[original[1]];
+      validatePayoutBundle(settlementPlan(trade,{parsed:d,locks:contribution}),take.payout,
+        takeRefund(wallet,offer,trade.taker,contribution,false,listing),seller);
+      validatePayoutBundle(settlementPlan(trade,{parsed:d,locks:original}),joint.refund,
+        takeRefund(wallet,offer,trade.taker,contribution,true,listing),seller);
+    }else if(trade.maker_role==="buyer"){
       const penalty=take?.pairedPenalty;
       if(!penalty)throw new TradeValidationError("The seller’s deposit timeout approval is missing.");
       const {plan,template}=pairedPenaltyTemplate(wallet,trade,d,paired);
@@ -430,6 +462,10 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
       throw new TradeValidationError("Maker instructions differ from signed participant consent.");
     if(p.directFunding?.fundingWindow!==direct.fundingWindow||
       p.directFunding.autoPairSellerMaxSats!==direct.autoPairSellerMaxSats||
+      p.directFunding.readyOnJoint!==undefined&&typeof p.directFunding.readyOnJoint!=="boolean"||
+      !!p.directFunding.readyOnJoint!==!!direct.readyOnJoint||
+      direct.readyOnJoint&&p.directFunding.autoPairBuyer!==true||
+      p.jointRenewal!==undefined&&!(action==="match"&&direct.readyOnJoint&&p.take?.joint)||
       direct.autoPairSellerMaxSats&&p.renewFrom||
       !!p.directFunding.autoPairBuyer!==!!direct.autoPairBuyer||
       direct.autoPairBuyer&&trade.maker_role!=="buyer")
@@ -449,6 +485,12 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
       if(joint&&(!p.take.joint?.refund||!d.offlinePairing?.joint||d.offlinePairing.operation!==lock.txid||
         !d.pairingConsent||!d.makerBondPaired||!sameEscrowLocks(originalLocks,[jointMakerBond(trade,lock),lock])))
         throw new TradeValidationError("The joint deposit differs from the signed contributions.");
+      // Once executed, the first renewal may use a newer authorization
+      // (e.g. signer rotation). pairingLocks verified its full proof chain.
+      if(joint&&direct.readyOnJoint&&(!p.jointRenewal||d.readinessRenewal?.command.action!=="renew_escrow"||
+        !d.readinessProof&&(d.readinessRenewal.signature!==p.jointRenewal.signature||
+          !sameSignedFields(d.readinessRenewal.command,p.jointRenewal.command))))
+        throw new TradeValidationError("The initial joint renewal differs from the signed take.");
     }
     if(!sameSignedFields(p.economics,trade.economics))throw new Error("Financial trade changed its signed limits, fees or penalties.");
     if(p.policy!==POLICY||p.currency!==trade.fiat_currency||p.latestMatchAt!==d.latestMatchAt||p.publicDuration!==d.publicDuration||(action==="match"?p.paymentMethod!==d.paymentMethod:p.paymentMethod!==undefined)||(p.premiumBps??0)!==(d.premiumBps??0))throw new Error("Financial trade changed its signed settlement policy.");
@@ -518,6 +560,10 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     }catch{return false;}
   })();
   const funded=!earlyCancellationOpen&&(disputed||["funded","payment_sent","releasing","cancelling","refunding","completed","refunded"].includes(trade.state));
+  const joint=jointPaymentReady(d);
+  if(joint&&(!funded||!Number.isSafeInteger(d.matchedAt)||d.paymentReadyAt!==d.matchedAt||d.earlyCancellation||d.cancellationState==="matched"||
+    d.dispute&&JSON.parse(d.dispute.command.payload).previousState==="matched"))
+    throw new TradeValidationError("Joint funding must open the payment window at the signed match.");
   if(readyAt||deadline||timing||funded){
     const window=selectedOption.seconds;
     if(!Number.isFinite(readyAt)||readyAt<=0||!Number.isSafeInteger(deadline))throw new Error("Financial trade payment window differs from its signed terms.");
@@ -573,7 +619,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     if(!proposed)throw new Error("Financial refund proposal is missing.");
     if(trade.state==="cancelling"){
       const previous=JSON.parse(d.cancellation!.command.payload).previousState;
-      if(d.outcome!==undefined||previous!=="matched"&&!d.payout&&!d.readinessProof||!d.cancellationState||!["matched","funded","payment_sent"].includes(previous)||d.cancellationState!==previous)
+      if(d.outcome!==undefined||previous!=="matched"&&!d.payout&&!d.readinessProof&&!joint||!d.cancellationState||!["matched","funded","payment_sent"].includes(previous)||d.cancellationState!==previous)
         throw new Error("Financial pending cancellation changed its prior state or approval.");
       if(previous!=="matched"&&!d.payout)renewedReleaseDigest(trade,d);
       verifyRefundConsent(settlementPlan(trade,{outcome:"refund",parsed:d}),proposed,false);
@@ -1503,8 +1549,8 @@ export function jointMakerBond(trade:Trade,lock:LockedOutput):LockedOutput{
   return {role:"maker_bond",txid:lock.txid,vout:0,value:Number(trade.maker_bond_sats),script:lock.script};
 }
 
-function takeRefund(wallet:Pick<Wallet,"serverUnrollScript">,candidate:Trade,payer:string|undefined,locks:LockedOutput[],both:boolean){
-  const d=details(candidate),role=payer&&roleOf(candidate,payer);
+function takeRefund(wallet:Pick<Wallet,"serverUnrollScript">,candidate:Trade,payer:string|undefined,locks:LockedOutput[],both:boolean,d=details(candidate)){
+  const role=payer&&roleOf(candidate,payer);
   if(candidate.state!=="listed"||candidate.taker!==payer||!d.taker||!d.directFunding||!role)
     throw new TradeValidationError("A take return needs the exact prospective payer.");
   const {binding,value}=fundingTarget(candidate,payer,d),[lock]=locks;
@@ -1540,12 +1586,14 @@ function refundWallet(payout:Payout){
 function verifyJointReturn(trade:Trade,d:TradeDetails){
   const {take,approval}=d.jointReturn!;
   if(trade.state!=="withdrawn"||d.outcome!=="withdrawal"||trade.taker||d.taker||d.makerBondPaired||d.matchedAt||d.matchProof||d.payout||
+    d.paymentReadyAt||d.timingProof||d.readinessRenewal||d.readinessProof||d.paymentReport||
     d.expiryReturn||d.releaseConsent||d.released||d.pairingConsent||d.takerConsent||d.locks.length!==1||
     !d.offlinePairing?.joint||d.offlinePairing.operation||take?.command?.action!=="match"||
     !verifiedTraderCommandBytes(trade.id,take))
     throw new TradeValidationError("The joint return is missing the original unmatched offer.");
   const p=JSON.parse(take.command.payload),person:Participant=p.person,refund:Payout=p.take?.joint?.refund;
   if(!refund||!person||person.actor!==take.command.actor||person.actor===trade.maker||p.generation!==d.generation||
+    (d.directFunding.readyOnJoint?!sameSignedFields(p.directFunding,d.directFunding):p.directFunding?.readyOnJoint||p.jointRenewal!==undefined)||
     p.take.role!=="seller"||p.take.rail!=="ark"||p.take.returnAddress!==person.address||
     receivingAddress(person.payoutKey,d.operator)!==person.address||!Array.isArray(p.locks)||p.locks.length!==1||
     p.operation!==p.locks[0]?.txid||!sameEscrowLocks(JSON.parse(approval.command.payload).locks,d.locks))

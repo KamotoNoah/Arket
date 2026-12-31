@@ -34,6 +34,11 @@ test("platform updates distinguish an invitation or selection from a confirmed r
 test("only useful transitions for this participant are eligible",()=>{
   const kind=(action:string,state:string,changes:Partial<TradeUpdate>={})=>notificationKind(event("11",action,state,changes));
   assert.equal(kind("match","matched"),"accepted");
+  assert.equal(kind("match","funded",{viewer_role:"buyer"}),"ready");
+  assert.equal(kind("match","funded",{source:"you"}),undefined);
+  assert.equal(kind("replace_payout","funded",{source:"you",viewer_role:"buyer"}),undefined);
+  assert.deepEqual(presentTradeUpdate(event("11","match","funded",{viewer_role:"buyer"})),
+    {title:"Offer accepted. The payment window is open.",attention:true});
   assert.equal(kind("match","matched",{source:"you"}),undefined);
   assert.equal(kind("chat","matched"),"message");
   assert.equal(kind("chat","funded",{source:"you"}),undefined);

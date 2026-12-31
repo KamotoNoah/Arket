@@ -18,6 +18,9 @@ test("history classification and participant-facing actions preserve both maker 
  for(const state of ["completed","withdrawn","refunded","resolved"] as const)assert.equal(closedTrade(trade("a","1",state)),true);
  for(const state of ["draft","matched","funded","payment_sent","cancelling","refunding","disputed","adjudicating"] as const)assert.equal(closedTrade(trade("a","1",state)),false);
  assert.equal(tradeStatus(trade("a","1","payment_sent")),"Payment sent");
+ assert.equal(tradeStatus(trade("a","1","funded")),"Escrow funded");
+ assert.equal(tradeStatus(trade("a","1","funded",JSON.stringify({readinessRenewal:{}}))),"Escrow funded");
+ assert.equal(tradeStatus(trade("a","1","funded",JSON.stringify({payout:{}}))),"Ready for payment");
  assert.equal(tradeStatus({...trade("a","1"),fixture:true}),"Deposits pending");
 });
 

@@ -211,6 +211,12 @@ func (a *Authority) ApproveObservedPayout(ctx context.Context, t *wire.Trade, d 
 	if ValidatePayout(*t, *d, *payout, a.CheckpointScript, Person(*t, *d, "buyer").Key) != nil {
 		return errors.New("payout authorization differs from the exact observed inputs and destinations.")
 	}
+	return a.openPayment(ctx, t, d, payout, readyAt)
+}
+
+// Both admission paths start exactly one clock. A joint match has an
+// authenticated renewal, but the buyer signs the payout separately.
+func (a *Authority) openPayment(ctx context.Context, t *wire.Trade, d *TradeDetails, payout *Submission, readyAt int64) error {
 	if d.PaymentReadyAt > 0 || d.TimingProof != nil {
 		return errors.New("this trade already has its payment window.")
 	}
@@ -578,6 +584,9 @@ func validPairingTerms(p TradePayload) bool {
 	f := p.DirectFunding
 	if f.AutoPairBuyer {
 		return p.MakerRole == "buyer" && f.AutoPairSellerMaxSats == ""
+	}
+	if f.ReadyOnJoint {
+		return false
 	}
 	return f.AutoPairSellerMaxSats == "" ||
 		p.MakerRole == "seller" && p.RenewFrom == "" && p.MinimumFiat == p.Fiat && p.Minimum == p.Principal && f.AutoPairSellerMaxSats == p.Principal

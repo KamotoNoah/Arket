@@ -56,7 +56,7 @@ export function fullySecuredMatch(trade:Pick<Trade,"state">,d:Pick<TradeDetails,
 
 function earlyCancellationOpen(trade:Trade,d:TradeDetails){
   return trade.state==="matched"&&!!d.taker&&!d.outcome&&!d.payout&&!d.released&&!d.earlyCancellation&&
-    !d.paymentReadyAt&&!d.deadline&&!d.timingProof&&!Object.keys(d.funding??{}).length&&hasBothEscrowLocks(d);
+    !d.paymentReadyAt&&!d.deadline&&!d.timingProof&&!Object.keys(d.funding??{}).length&&hasBothEscrowLocks(d)&&!jointPaymentReady(d);
 }
 
 export function canCancelEarly(trade:Trade,actor:string,d=readTradeDetails(trade)){
@@ -70,10 +70,18 @@ export function makerBondMaturity({latestMatchAt,directFunding}:Pick<TradeDetail
     return latestMatchAt+directFunding.fundingWindow;
 }
 
-// Pairing a buyer's deposit while offline doesn't approve the payout. The
-// seller's separately signed timeout protects that interval until approval.
+// This is a projection of the signed match. A joint-capable listing can
+// still be taken with separate transactions. verifyTradeConsent checks both
+// parties' signatures, the operation, clock and renewal before wallet use.
+export function jointPaymentReady(d:TradeDetails){
+  if(d.directFunding?.readyOnJoint!==true||d.offlinePairing?.joint!==true||!d.makerBondPaired||
+    d.takerConsent?.command?.action!=="match")return false;
+  return !!JSON.parse(d.takerConsent.command.payload).take?.joint;
+}
+
+// Only a legacy or separate offline pairing has an approval timeout.
 export function offlineBuyerPaired(trade:Trade,d:TradeDetails){
-  return trade.maker_role==="buyer"&&!!d.makerBondPaired&&d.offlinePairing?.limitSats==="0"&&!!d.offlinePairing.operation;
+  return trade.maker_role==="buyer"&&!!d.makerBondPaired&&d.offlinePairing?.limitSats==="0"&&!!d.offlinePairing.operation&&!jointPaymentReady(d);
 }
 
 // An outstanding funding attempt must resolve before either side acts on the clock.
@@ -163,12 +171,16 @@ export function needsEscrowRenewal(trade:Trade,parsed?:TradeDetails):boolean{
   if(rotationTarget(d)||currentEscrowRenewal(d))return false;
   return quiet?!!d.readinessProof:!!d.refreshProof;
 }
-// Either trader can authorize another free renewal. Before the payment
-// report only the buyer can replace a payout bound to the old outpoints.
+// Only the buyer can supply the exact payout. A joint match already has
+// the seller's free renewal. A report made before the buyer reconnects
+// still needs an initial payout unless escrow has actually been renewed.
 export function needsRenewedPayout(trade:Trade,parsed?:TradeDetails){
-  if(trade.state!=="funded"||!trade.details)return false;
+  if(!trade.details||trade.state!=="funded"&&trade.state!=="payment_sent")return false;
   const d=parsed??readTradeDetails(trade);
-  return !!d.readinessProof&&!d.payout&&!d.paymentReport&&!rotationTarget(d)&&quietPaymentEscrow(trade,d)&&currentEscrowRenewal(d)&&!needsFreshApproval(d);
+  if(d.payout||!quietPaymentEscrow(trade,d)||rotationTarget(d)||needsFreshApproval(d))return false;
+  if(d.readinessProof)return trade.state==="funded"&&!d.paymentReport&&currentEscrowRenewal(d);
+  return jointPaymentReady(d)&&d.readinessRenewal?.command?.action==="renew_escrow"&&d.paymentReadyAt===d.matchedAt&&
+    (trade.state==="payment_sent" ? !!d.paymentReport : !d.paymentReport);
 }
 export const ESCROW_RENEWAL_WINDOW_MS=48*60*60*1000;
 // A deadline is a reminder to fetch the trade, never permission to sign.

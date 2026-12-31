@@ -187,6 +187,17 @@ func TestNoticePrivateEventsAfterSignedFloor(t *testing.T) {
 		expect(maker, m, cursor, row.seller)
 		p.After, m.After = cursor, cursor
 	}
+	// A jointly funded match starts the payment window in one event.
+	if _, err := db.Pool.Exec(ctx, "UPDATE arket_v1.trades SET maker_role='buyer',maker=taker,taker=maker WHERE id=$1", id); err != nil {
+		t.Fatal(err)
+	}
+	cursor = emit("match", "funded", seller.actor, both)
+	expect(private, p, cursor, true)
+	expect(maker, m, cursor, false)
+	p.After = cursor
+	cursor = emit("replace_payout", "funded", buyer.actor, both)
+	expect(private, p, cursor, false)
+	p.After = cursor
 	emit("cancel", "cancelling", seller.actor, both)
 	cursor = emit("retract", "funded", seller.actor, both)
 	expect(private, p, cursor, false)

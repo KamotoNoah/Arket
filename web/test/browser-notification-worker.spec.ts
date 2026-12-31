@@ -82,7 +82,7 @@ test("mobile fallback displays a local notification without taking over wallet p
   await tap(first);
   await expect.poll(opened).toEqual(["first"]);
   await probe.evaluate(p=>p.replace());
-  await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual(["Ready for payment"]);
+  await expect.poll(()=>probe.evaluate(p=>p.titles())).toEqual(["Payment window open"]);
   const second=await probe.evaluate(p=>p.posted());
   expect(second.tag).toBe(first.tag);
   expect(second.data.tap).not.toBe(first.data.tap);

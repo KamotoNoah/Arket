@@ -39,6 +39,8 @@ func takeCandidate(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade
 		p.Rate == nil || p.Rate.Currency != offer.FiatCurrency || VerifyRate(*p.Rate, d.Arbiter, false) != nil ||
 		p.Policy != offer.PolicyId || !sameEconomics(p.Economics, offer.Economics) || p.Currency != offer.FiatCurrency ||
 		p.DirectFunding == nil || d.DirectFunding != *p.DirectFunding || !d.ValidFundingTerms() ||
+		d.DirectFunding.ReadyOnJoint && (offer.MakerRole != "buyer" || !authorizedMakerBond(offer, d)) ||
+		p.JointRenewal != nil && (!d.DirectFunding.ReadyOnJoint || p.Take == nil || p.Take.Joint == nil) ||
 		p.PremiumBps != d.PremiumBps || p.PublicDuration != d.PublicDuration ||
 		p.LatestMatchAt != d.LatestMatchAt || p.Reserve != d.Reserve || !slices.Equal(p.PaymentOptions, d.PaymentOptions) || !equalSWIFT(p.SWIFT, d.SWIFT) {
 		return offer, d, p, errors.New("invalid signed take contribution")
@@ -223,12 +225,14 @@ func (r TakeReview) fundedEligibility(current wire.Trade, d TradeDetails, expect
 // the listing and the contribution's unique operation are locked.
 func (r TakeReview) CanCommit(current wire.Trade, d TradeDetails, observedExpiry time.Time, claimed bool, at time.Time) bool {
 	return !claimed && r.Terms.TakerConsent != nil &&
-		r.fundedEligibility(current, d, r.Terms.TakerConsent.Command.ExpectedRevision, takeFunding{expiry: observedExpiry}, at) == TakeEligible
+		r.fundedEligibility(current, d, r.Terms.TakerConsent.Command.ExpectedRevision, takeFunding{expiry: observedExpiry}, at) == TakeEligible &&
+		r.Terms.jointQueueCovers(at.Unix(), observedExpiry.Unix())
 }
 
 // FundedTake retains the validated consent and the two lifetimes from one
 // Ark snapshot. The take observation attests only to the taker's output.
 type FundedTake struct {
+	JointConsent             *wire.SignedTradeCommand
 	OfflineEligible          bool
 	SaleSource               SaleSource
 	SaleExpiry               time.Time
@@ -248,7 +252,7 @@ func (f FundedTake) CanPairAt(at time.Time) bool {
 }
 
 // Commit uses one instant after the listing, operation and standing locks.
-// Only the funding clock starts here. Payment readiness requires a payout.
+// An opted-in joint match starts its authenticated payment clock here too.
 func (f FundedTake) Commit(ctx context.Context, current wire.Trade, listed TradeDetails, claimed bool, standing int, at time.Time) (wire.Trade, wire.Failure) {
 	r := f.Review
 	next, consent := r.Candidate, f.Consent
@@ -296,6 +300,15 @@ func (f FundedTake) Commit(ctx context.Context, current wire.Trade, listed Trade
 		return current, invalid
 	}
 	next.State = "matched"
+	if f.JointConsent != nil || listed.OfflinePairing != nil && listed.OfflinePairing.Joint {
+		p, err := DecodeTradePayload(c.Payload)
+		if err != nil || p.Take == nil || (p.Take.Joint != nil) != (f.JointConsent != nil) {
+			return current, invalid
+		}
+		if p.Take.Joint != nil && f.commitJoint(ctx, &next, &d, p, expiry.Unix()) != nil {
+			return current, invalid
+		}
+	}
 	PutDetails(&next, d)
 	return next, wire.Failure{}
 }

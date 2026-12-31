@@ -52,7 +52,9 @@ func (a *API) prepareJoint(ctx context.Context, c wire.WriterCommand, t wire.Tra
 	if err != nil {
 		return none, err
 	}
-	if _, err = fundingExpiry(coins, time.Unix(review.Terms.TakeCoverageUntil(time.Now().Unix()), 0), false); err != nil {
+	now := time.Now()
+	expiry, err := fundingExpiry(coins, time.Unix(review.Terms.TakeCoverageUntil(now.Unix()), 0), false)
+	if err != nil || !review.CanCommit(t, listed, expiry, false, now) {
 		return none, store.ErrTakeAdmission
 	}
 	return a.TradeAuthority.PrepareJointFunding(ctx, review.Candidate, review.Terms, grant, submission)

@@ -483,7 +483,7 @@ func (a *API) includeTradeDetail(ctx context.Context, session authSession, event
 	if change.Kind != wire.TradeChanged || update == nil {
 		return nil
 	}
-	win := update.Source == "you" && update.Action == "match" && update.State == "matched"
+	win := update.Source == "you" && update.Action == "match" && (update.State == "matched" || update.State == "funded")
 	if !win && update.Source != "peer" && !(update.Action == "complete" && update.State == "matched") {
 		return nil
 	}
@@ -497,7 +497,7 @@ func (a *API) includeTradeDetail(ctx context.Context, session authSession, event
 		return nil
 	}
 	receipt := a.tradeDetailMatchReceipt(ctx, session, trade, nil)
-	if receipt == nil || receipt.Trade.Id != trade.Id || receipt.Trade.State != "matched" ||
+	if receipt == nil || receipt.Trade.Id != trade.Id || receipt.Trade.State != trade.State || string(trade.State) != update.State ||
 		receipt.Trade.Revision != trade.Revision || receipt.Trade.EventSeq == nil || *receipt.Trade.EventSeq != events[0].Seq {
 		return nil
 	}

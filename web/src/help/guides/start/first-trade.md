@@ -39,11 +39,11 @@ Owl funds manually if Rabbit accepts before the funds are ready, Owl spends them
 
 Missing the deadline can cost Owl the deposit.
 
-**What if the buyer posted the offer?** The seller locks the deposit and the Bitcoin for sale together when accepting. With [automatic pairing](../market/create-offer.md#can-i-pair-my-deposit-while-offline), the buyer’s deposit can move into escrow while they’re offline. The buyer still needs to unlock Arket before the funding deadline so the wallet can verify both contributions and sign the payout.
+**What if the buyer posted the offer?** The seller locks the deposit and the Bitcoin for sale together when accepting. With [automatic pairing](../market/create-offer.md#can-i-pair-my-deposit-while-offline), the buyer’s deposit can move into escrow while they’re offline. On new offers funded in one transaction, chat and the payment window open at match. If funding is separate, the buyer needs to unlock Arket before the funding deadline.
 
 ## Pay the seller
 
-Wait until **I’ve sent** is enabled before paying. Chat can open earlier.
+Wait for Arket to finish checking escrow and approving the payout before paying. Chat can open earlier. Use **I’ve sent** only after sending money.
 
 Rabbit keeps the wallet unlocked so it can prepare the payout and check both deposits and the Bitcoin for sale. The 24-hour payment window starts when Arket verifies the payout.
 
