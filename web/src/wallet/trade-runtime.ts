@@ -1,4 +1,5 @@
 import {tradeFees} from "./trade-fees";
+import {tradeBitcoinAddress} from "./bitcoin-award";
 import {prefetchReleaseInputs} from "./payment";
 import {verifyActorMessage} from "../trade/signatures";
 import type {TradeActionRequest} from "./types";
@@ -1044,10 +1045,21 @@ export function tradeSession(s:Session){
     if(record.pending)s.outbox.wake();
     return record;
   }
-  async function person(member:TradeMember,appearance?:string){
-    return measured(keys.accountID,member.id,"trade persona",async()=>{const identity=escrowSigner(keys,member);try{return {actor:member.actor,key:hex(await identity.signer.xOnlyPublicKey()),
-      chat:tradeChatPublicKey(keys,member.id),address:member.address,payoutKey:member.params.pubKey,
-      bitcoinAddress:await onchainAddress(wallet.identity),...(appearance?{appearance}:{})};}finally{identity.raw.fill(0);}});
+  async function person(member:TradeMember,appearance?:string,signedAddress?:string){
+    return measured(keys.accountID,member.id,"trade persona",async()=>{
+      const payoutKey=member.params.pubKey;
+      let bitcoinAddress=tradeBitcoinAddress(payoutKey,CHAIN.sdk);
+      if(signedAddress!==undefined&&signedAddress!==bitcoinAddress){
+        // Existing offers must retain their original wallet-owned award.
+        bitcoinAddress=await onchainAddress(wallet.identity);
+        if(signedAddress!==bitcoinAddress)throw new TradeValidationError("The signed Bitcoin award differs from this wallet.");
+      }
+      const identity=escrowSigner(keys,member);
+      try{
+        return {actor:member.actor,key:hex(await identity.signer.xOnlyPublicKey()),chat:tradeChatPublicKey(keys,member.id),
+          address:member.address,payoutKey,bitcoinAddress,...(appearance?{appearance}:{})};
+      }finally{identity.raw.fill(0);}
+    });
   }
   async function prepareParticipant(member:TradeMember,appearance:string,profile?:ReturnType<typeof person>){
     // Keep membership persistence inside this approval even if deriving the
@@ -2627,7 +2639,7 @@ export function tradeSession(s:Session){
       const {payout:_priorPayout,...previous}=JSON.parse(d.makerConsent.command.payload);
       const payload={...previous,renewFrom:d.generation,generation:replacement.generation,rate,
         minimum:satsForFiat(d.minimumFiat,rate,d.premiumBps),principal:satsForFiat(trade.maximum_fiat_minor!,rate,d.premiumBps),
-        latestMatchAt:Math.floor(Date.now()/1000)+limits.draftLifetime+d.publicDuration,person:await person(replacement,d.maker.appearance)};
+        latestMatchAt:Math.floor(Date.now()/1000)+limits.draftLifetime+d.publicDuration,person:await person(replacement,d.maker.appearance,d.maker.bitcoinAddress)};
       // A relisting signs a new generation. It cannot spend the old sale reserve.
       if(d.directFunding?.autoPairSellerMaxSats)payload.directFunding={fundingWindow:d.directFunding.fundingWindow};
       if(direct){
@@ -2648,7 +2660,7 @@ export function tradeSession(s:Session){
       return direct?draft:publish(draft,renewed);
     }
     const expected=member.actor===trade.maker?terms.maker:terms.taker,
-      own=await person(member,expected?.appearance);
+      own=await person(member,expected?.appearance,expected?.bitcoinAddress);
     if(!expected||!sameSignedFields(own,expected))throw new Error("Financial trade changed this wallet's exact keys or payout destination.");
     if(action==="lock"){
       if(trade.state!=="matched"||terms.makerBondPaired||terms.outcome||member.actor!==trade.maker||trade.maker_role!=="seller")

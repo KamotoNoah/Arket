@@ -269,7 +269,7 @@ export type WalletCommand =
   | {method:"tradeObserved";trade:import("../protocol").Trade}
   | {method:"bitcoinDispute";action:"review"|"approve"|"handoff";trade:import("../protocol").Trade;id?:string}
   | { method: "writer"; action: "status" | "claim" | "release" }
-  | { method: "tradeIdentity"; tradeID: string; maker?: string }
+  | { method: "tradeIdentity"; tradeID: string; maker?: string; awardAddress?: string }
   | {
       method: "authorize";
       tradeID: string;
@@ -296,7 +296,7 @@ export type WalletReply = {
   state?: WalletState;
   phrase?: string;
   deviceVaultKey?:Uint8Array<ArrayBuffer>;
-  identity?: { actor: string; chatPublicKey: string };
+  identity?: { actor: string; chatPublicKey: string; bitcoinPath?: string };
   exitExport?: Uint8Array<ArrayBuffer>;
   trade?:import("../protocol").Trade;
   webPush?:WebPushStatus;

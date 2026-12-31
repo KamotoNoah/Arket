@@ -51,6 +51,21 @@ import {PaymentTerms,MethodChoices} from "./PaymentMethod";
 export type TradeRoomActions = ChatWallet & Pick<typeof import("../wallet/client").wallet,
   "tradeIdentity" | "prepareTrade" | "prepareMarketplace" | "tradeAction" | "paymentInstructions" | "escrowRenewal" | "caseChat" | "tradeEvidence" | "bitcoinDispute">;
 
+function BitcoinAwardHelp({wallet,id,address}:{wallet:TradeRoomActions;id:string;address:string}){
+  const [path,setPath]=useState<string>();
+  useEffect(()=>{
+    let active=true;
+    void wallet.tradeIdentity(id,undefined,address).then(identity=>{
+      if(active)setPath(identity.bitcoinPath);
+    }).catch(()=>{});
+    return ()=>{active=false;};
+  },[wallet,id,address]);
+  return <Disclosure title="How to access these funds">
+    <p>Restore your Arket phrase in a Bitcoin wallet that supports single-signature Taproot (BIP86). Use account 0 on this network and verify the address above.</p>
+    {path&&<p>Receiving path <code>{path}</code>. If the payment is missing, extend the scan through receiving index {path.split("/").at(-1)}.</p>}
+  </Disclosure>;
+}
+
 // Move just the animal, keeping its frame, name and current expression intact.
 function wigglePortrait({currentTarget}:React.MouseEvent<HTMLButtonElement>) {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -1338,7 +1353,7 @@ function ReadyTradeRoom({
                 {role&&awarded&&awarded[role]>0n&&ownBitcoinAddress&&<div>
                   <p>Your {sats(String(awarded[role]))} sats are in your onchain wallet. No collection step is needed.</p>
                   <code>{ownBitcoinAddress}</code>
-                  <Disclosure title="How to access these funds"><p>Open the onchain wallet for your Arket recovery phrase. Use single-signature Taproot (BIP86), account 0, on this network. Verify that the first receiving address matches the one above.</p></Disclosure>
+                  <BitcoinAwardHelp key={ownBitcoinAddress} wallet={wallet} id={trade.id} address={ownBitcoinAddress}/>
                 </div>}
                 <dl className="value-list"><div><dt>Payout network fee</dt><dd>{d.bitcoin.feeSats.toLocaleString()} sats</dd></div><div><dt>Escrow unrolling network fees</dt><dd>{(d.bitcoin.ancestors?.feeSats??0).toLocaleString()} sats</dd></div><div><dt>Total network fees</dt><dd>{(d.bitcoin.feeSats+(d.bitcoin.ancestors?.feeSats??0)).toLocaleString()} sats</dd></div></dl>
                 <Disclosure title="Recorded confirmations">

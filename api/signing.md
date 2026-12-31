@@ -17,6 +17,12 @@ bind the current terms, revision and action; funding and settlement add their
 independent amount, input, signature and observation checks. The nonfinancial
 sample-reservation protocol has no executor or recovery importer.
 
+For a new trade, Arket uses the participant's existing per-trade `payoutKey`
+as the internal key for a key-only Taproot `bitcoinAddress` (BIP86). Sign
+that address in the participant terms. Keep the descriptor and receiving
+index in private recovery records. Renewals preserve the signed destination,
+including offers originally signed with the wallet's first receiving address.
+
 Draft and match payloads bind `premiumBps`, an integer Bitcoin-price adjustment in
 basis points. Zero or omission means market price. Its range is -9999 to 99900,
 independent of the maker's side. Both participants consent to the same value.

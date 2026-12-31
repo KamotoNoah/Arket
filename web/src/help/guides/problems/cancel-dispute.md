@@ -75,4 +75,6 @@ After the coordinator confirms receipt, you can close Arket. Reopen the trade to
 2. **Wait for escrow.** The required delay starts once both escrow outputs confirm. It’s about seven days on mainnet. Time spent waiting for earlier steps is extra.
 3. **Pay the ruling.** The last step sends the approved amounts and waits for confirmation.
 
+On the completed trade, open **How to access these funds** to see your Bitcoin address and receiving path. If your Taproot wallet doesn’t show the payment, extend its address scan through the receiving index shown there and check that the address matches.
+
 If fees rise above the rate you approved, the coordinator waits for lower fees. If you see **Exit paused**, a transaction needed for this exit may no longer work. Keep your trade ID and the transaction link for review. Sending more money won’t fix a spent input.

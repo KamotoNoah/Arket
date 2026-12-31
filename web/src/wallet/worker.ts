@@ -1,4 +1,5 @@
 import {nativeTor} from "../tor-capability";
+import {bitcoinAwardPath} from "./bitcoin-award";
 import {lockedNotices} from "./locked-notices";
 import {CHAIN,DEPLOYMENT,knownSigner} from "../deployment";
 import {rulingUsesBitcoin, sameSignedRuling, details, binding, roleOf, type TradeDetails, type TradeMember} from "../trade/model";
@@ -70,7 +71,7 @@ import type {EscrowBinding} from "./contracts";
 import {tradeFollowUp,tradeRetention,failedTradeProgress,retainTradeFeedback,retainTradeContext as saveTradeContext} from "./trade-follow-up";
 import {tradeSession,tradeCommands,needsTradeDetails,availabilityHint,pendingOfferChange,pendingMakerPairing,type SavedCommand} from "./trade-runtime";
 import {discoverMatch} from "./pending-takes";
-import {recipientRecoveryRequired,installTradeMember} from "./trade";
+import {recipientRecoveryRequired,installTradeMember,tradeMembers} from "./trade";
 import {closedTrade} from "../trade/view";
 import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
@@ -1802,6 +1803,13 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
   if (command.method === "tradeIdentity") {
     const owner=keys,session=state.sessionActor;
     const identity=tradeIdentity(owner,command.tradeID);
+    if(command.awardAddress){
+      const member=await readMarket<TradeMember>("members",command.tradeID)
+        ??(recovery&&tradeMembers(recovery.journal).get(command.tradeID));
+      const bitcoinPath=await bitcoinAwardPath(owner.bitcoin,member?.descriptor,command.awardAddress,CHAIN.sdk);
+      requireUnlockedSession(owner,session);
+      return {identity:{...identity,bitcoinPath}};
+    }
     if(command.maker!==identity.actor)return {identity};
     const pending=await pendingOfferChange(command.tradeID,identity.actor);
     requireUnlockedSession(owner,session);

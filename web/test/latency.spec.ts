@@ -1,5 +1,8 @@
 import {test,expect} from "@playwright/test";
-import {ArkAddress} from "@arkade-os/sdk";
+import {ArkAddress,MnemonicIdentity,OnchainWallet} from "@arkade-os/sdk";
+import type {Trade} from "../src/protocol";
+import {details,verifyTradeConsent} from "../src/trade/model";
+import {observeWallet,serviceRead} from "../../scripts/live-lightning";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
 import {createWallet,receiveArkAddress} from "./helpers";
@@ -13,6 +16,7 @@ test("fresh publication and verified conversation reuse across trade switches",a
   const relays=await Promise.all([relayFixture(),relayFixture()]);
   const fixture=await boardingFixture({recoveryRelays:relays.map(r=>r.url)});
   const contexts=await Promise.all([browser.newContext(),browser.newContext()]);
+  await observeWallet(contexts[1]);
   const [maker,seller]=await Promise.all(contexts.map(c=>c.newPage()));
   let release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});
@@ -31,9 +35,14 @@ test("fresh publication and verified conversation reuse across trade switches",a
     }
   });
   try{
+    let makerRoot!:string;
     for(const page of [maker,seller]){
       await page.goto(fixture.url);
-      await createWallet(page,false);
+      const phrase=await createWallet(page,false);
+      if(page===maker){
+        const owner=MnemonicIdentity.fromMnemonic(phrase,{isMainnet:false});
+        makerRoot=(await OnchainWallet.create(owner,"mutinynet")).address;
+      }
       await page.getByRole("button",{name:"Receive",exact:true}).click();
       const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
       await page.keyboard.press("Escape");
@@ -58,6 +67,16 @@ test("fresh publication and verified conversation reuse across trade switches",a
     }
     const [other,id]=ids;
     await navigate(seller,"Market");
+    // Inspect exactly what a prospective counterparty receives, including the signed draft.
+    const awards=await Promise.all(ids.map(async id=>{
+      const listing=await serviceRead<Trade>(seller,"listing",{id}),terms=details(listing);
+      verifyTradeConsent(listing,terms);
+      expect(terms.maker.bitcoinAddress).toMatch(/^tb1p/);
+      expect(listing.details).not.toContain(makerRoot);
+      expect(listing.details).not.toMatch(/\b(?:descriptor|signingDescriptor|derivationPath|path)\b|m\/86'/i);
+      return terms.maker.bitcoinAddress;
+    }));
+    expect(awards[0]).not.toBe(awards[1]);
     await seller.locator(`[data-offer-id="${id}"]`).click();
     await reviewFundedTake(seller);
     // Exercise the fallback with both live and detail delivery held back.

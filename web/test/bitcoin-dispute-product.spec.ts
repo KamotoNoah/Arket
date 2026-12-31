@@ -394,5 +394,14 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
    expect(change.confirmations).toBeGreaterThan(0);
   }
   expect(network.calls.submitArk).toBe(0);expect(network.calls.finalizeArk).toBe(0);
+  // A fresh wallet should be able to locate its confirmed award from its
+  // own encrypted records, including an index past a typical wallet scan.
+  context=await browser.newContext();page=await context.newPage();await routePublic();
+  await page.goto(network.url);await restoreWallet(page,f.phrases[executor]);
+  await configureRecovery(page,relays.map(relay=>relay.url));
+  await openSavedTrade(page,f.trade.id,true);
+  const receipt=page.locator(".receipt").filter({hasText:"Unilateral exit complete."});
+  await receipt.getByText("How to access these funds",{exact:true}).click({timeout:30000});
+  await expect(receipt.getByText(`m/86'/1'/0'/0/${executor==="buyer"?37:0}`,{exact:true})).toBeVisible();
  }finally{await context.close();await network.close();for(const relay of relays)await relay.close();f?.close();await node.close();}
 });

@@ -1,4 +1,5 @@
-import {DefaultVtxo,type OnchainProvider,type ExtendedVirtualCoin,OnchainWallet,P2A,SingleKey,Transaction,CSVMultisigTapscript,DefaultContractHandler,identityDescriptor} from "@arkade-os/sdk";
+import {DefaultVtxo,type OnchainProvider,type ExtendedVirtualCoin,OnchainWallet,P2A,SingleKey,Transaction,CSVMultisigTapscript,DefaultContractHandler,identityDescriptor,
+ HDDescriptorProvider,InMemoryWalletRepository,deriveDescriptorLeafPubKey} from "@arkade-os/sdk";
 import {disputeCryptoFixture,ruleFixture,signDirectFixture} from "./trade-fixture";
 import {deriveKeys,newPhrase,escrowKey,signTrade} from "../src/wallet/keys";
 import {binding, lockValue, rulingDigest, tradeCommandBytes, type TradeCommand, type Payout, settlementPlan} from "../src/trade/model";
@@ -12,6 +13,7 @@ import {assembleEscrowExit} from "../src/wallet/escrow-exit";
 import {hex,NETWORK,COORDINATOR,type Trade} from "../src/protocol";
 import {CHAIN} from "../src/deployment";
 import {arkOnly} from "../src/wallet/ark";
+import {tradeBitcoinAddress} from "../src/wallet/bitcoin-award";
 
 // Random local signers + synthetic confirmed roots. No network or real funds.
 export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",executor:"buyer"|"seller"="buyer",
@@ -27,10 +29,16 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
   f.data.operator=network.operator;f.data.feeAddress=network.feeAddress;
   Object.assign(f.wallet,{serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(network.checkpointScript,"hex")))});
   for(const role of ["buyer","seller"] as const){
-   const params=DefaultContractHandler.serializeParams({pubKey:await f[role].bitcoin.xOnlyPublicKey(),serverPubKey:Uint8Array.from(Buffer.from(network.operator,"hex")),csvTimelock:{type:"seconds",value:BigInt(CHAIN.exitDelay)}});
+   // Exercise an award past the scan gap alongside the original first-address case.
+   const owner=f[role].bitcoin;
+   const child=role==="buyer"&&fund?(await HDDescriptorProvider.create(owner,new InMemoryWalletRepository())).materializeDescriptorAt(37):undefined;
+   const pubKey=child?deriveDescriptorLeafPubKey(child):await owner.xOnlyPublicKey();
+   const params=DefaultContractHandler.serializeParams({pubKey,serverPubKey:Uint8Array.from(Buffer.from(network.operator,"hex")),csvTimelock:{type:"seconds",value:BigInt(CHAIN.exitDelay)}});
    const script=DefaultContractHandler.createScript(params),person=role===maker?f.data.maker:f.data.taker!;
    person.address=script.address(CHAIN.hrp,Uint8Array.from(Buffer.from(network.operator,"hex"))).encode();
-   Object.assign(f[`${role}Member`],{address:person.address,params,descriptor:await identityDescriptor(f[role].bitcoin)});
+   person.payoutKey=hex(pubKey);
+   person.bitcoinAddress=tradeBitcoinAddress(person.payoutKey,CHAIN.sdk);
+   Object.assign(f[`${role}Member`],{address:person.address,params,descriptor:child??await identityDescriptor(owner)});
   }
   f.trade.details=JSON.stringify(f.data);
   for(const lock of f.data.locks)lock.script=hex(escrowContract(binding(f.trade,lock.role)).pkScript);

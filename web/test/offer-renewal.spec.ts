@@ -1,7 +1,7 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {deriveKeys} from "../src/wallet/keys";
-import {details} from "../src/trade/model";
+import {details,verifyTradeConsent} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
 import {createConnectedWallet,expectPublished,receiveArkAddress,restoreWallet,unlockWallet} from "./helpers";
 import {confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview} from "../../scripts/live-browser";
@@ -75,7 +75,8 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
       expect(f.calls.submitArk).toBe(before);
       await confirmTradeAction(page,"Review publishing again");
     }else await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
-    const id=await expectPublished(page,f),original=details(await f.trade(id));
+    const id=await expectPublished(page,f),first=await f.trade(id),original=details(first);
+    verifyTradeConsent(first,original);
     expect(f.calls.submitArk).toBe(before+1);
     expect(original.directFunding?.autoPairSellerMaxSats).toBeUndefined();
     if(recovery==="fresh restore"){
@@ -138,7 +139,9 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
       const current=await f.trade(id);
       return current.state==="listed"&&details(current).generation!==original.generation;
     },{timeout:20000}).toBe(true);
-    const renewed=details(await f.trade(id));
+    const next=await f.trade(id),renewed=details(next);
+    verifyTradeConsent(next,renewed);
+    expect(renewed.maker.bitcoinAddress).toBe(original.maker.bitcoinAddress);
     if(indexedFees){
       expect(original.feeIndex).toBe(0);
       expect(renewed.feeIndex).toBe(1);
