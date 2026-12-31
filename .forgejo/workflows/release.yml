@@ -28,6 +28,8 @@ jobs:
             service: c37389cfe7c3eb6255e20dd370fb3bc9d8f8ff84bbd97f42f77e5e44a66b33c6
     steps:
       - uses: https://data.forgejo.org/actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - name: Check production Node dependencies
+        run: npm audit --omit=dev
       - name: Build frontend and coordinator
         shell: bash
         env:

@@ -17,6 +17,10 @@ Use the [local setup guide](docs/setup.md#local-development) and test with synth
 
 Review and apply dependency updates manually.
 
+Run `npm audit --omit=dev` on the release commit before tagging. Quick checks and release qualification run the same audit before installation. The [daily production audit](.github/workflows/production-audit.yml) checks the default branch for new advisories even when the lockfile stays unchanged.
+
+If npm reports no automatic fix, use `npm explain <package>` after `npm ci` to find which dependency requires it. Prefer an upstream update. If a parent pins a vulnerable version, test a compatible patch with an override scoped to that parent. Commit the manifest and lockfile together, rerun the audit and affected tests, and remove the override once the parent accepts the patch.
+
 After changing Go dependencies, run `go mod tidy` and `go mod verify` in `server/`. Commit changes to `go.mod` and `go.sum` together. CI checks the module graph and verifies the downloaded modules.
 
 The [weekly dependency watch](.github/workflows/dependency-watch.yml) keeps one GitHub issue for Lightning solver changes, Nostr revisions, compatible TypeScript majors and OSV advisories on the three watched packages. Run `node scripts/dependency-watch.mjs` after `npm ci` to see the same report locally without writing to GitHub.

@@ -24,6 +24,9 @@ jobs:
           node-version: '24.22.1'
           cache: npm
           cache-dependency-path: package-lock.json
+      - &audit
+        name: Check production Node dependencies
+        run: npm audit --omit=dev
       - &go
         uses: &setup-go actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
@@ -163,8 +166,7 @@ jobs:
           python-version: '3.13'
       - name: Check Windows, macOS and iOS fixtures
         run: bash scripts/forgejo/cross.sh
-      - name: Check production Node dependencies
-        run: npm audit --omit=dev
+      - *audit
       - *strfry
       - *bitcoin
       - *regtest

@@ -57,6 +57,33 @@ class WorkflowTests(unittest.TestCase):
         routes = definitions["native-routes"]["jobs"]["route"]
         self.assertIn("vars.ENABLE_APPLE_BUILDS == 'true'", routes["strategy"]["matrix"]["platform"])
 
+    def test_production_audit_precedes_installation(self):
+        audit = "npm audit --omit=dev"
+        for name, stage in (
+            ("quick", workflows.jobs("quick")["quick"]),
+            ("build", job("build")),
+            ("fast", job("fast")),
+            ("release", workflows.read(Path(".forgejo/workflows/release.yml"))["jobs"]["build"]),
+        ):
+            with self.subTest(stage=name):
+                steps = stage["steps"]
+                check, = [s for s in steps if s.get("run") == audit]
+                install = next(s for s in steps if "npm ci" in s.get("run", ""))
+                self.assertLess(steps.index(check), steps.index(install))
+                self.assertNotIn("if", check)
+                self.assertFalse(check.get("continue-on-error"))
+        self.assertIn(audit, shell("integration"))
+        for phase in ("fast", "build"):
+            self.assertNotIn("npm audit", shell(phase, True))
+            self.assertIn("npm ci", shell(phase, True))
+
+    def test_scheduled_audit_reads_the_lockfile_without_installing(self):
+        doc = workflows.read(workflows.WORKFLOWS / "production-audit.yml")
+        self.assertTrue(doc.get("on", doc.get(True))["schedule"])
+        self.assertEqual(doc["permissions"], {"contents": "read"})
+        steps = doc["jobs"]["audit"]["steps"]
+        self.assertEqual([s["run"] for s in steps if "run" in s], ["npm audit --omit=dev"])
+
     def test_only_manual_routes_request_an_emulator(self):
         device = "./.github/actions/android-sdk"
         for workflow, job_id, expected in (
