@@ -63,7 +63,7 @@
     "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vite": "8.3.8",
-    "ws": "8.23.1"
+    "ws": "8.23.4"
   },
   "engines": {
     "node": ">=24.22.1 <27"
@@ -71,6 +71,9 @@
   "overrides": {
     "@arkade-os/lnurl-client": {
       "@arkade-os/sdk": "$@arkade-os/sdk"
+    },
+    "@arkade-os/solver-discovery": {
+      "ws": "$ws"
     }
   }
 }
