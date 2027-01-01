@@ -61,7 +61,7 @@ test("retained Activity pages reuse one SDK history snapshot; fresh inputs inval
       expect(second[name],name).toBe(0);
     const pageTwoIndexerReads=sdk.calls.vtxos-reads;expect(pageTwoIndexerReads).toBe(0);
     const before=await run({kind:"stats"}),fresh=sdk.addCoin(3210,Number(sdk.coin.createdAt)+1);
-    await sdk.hint(fresh);
+    await run({kind:"hint",body:sdk.hintBody(fresh)});
     await expect.poll(async()=>Number((await run({kind:"stats"})).availableSats)).toBe(Number(before.availableSats)+3210);
     const updated=await run({kind:"read",ids:second.rowIDs});
     expect(updated.rowIDs.some((id:string)=>id.startsWith(fresh.outpoint.txid))).toBe(true);
@@ -74,18 +74,19 @@ test("retained Activity pages reuse one SDK history snapshot; fresh inputs inval
 });
 
 test("Activity profile: substantial SDK history and trade observations",async({browser})=>{
-  // Twelve full public SDK history projections with CPU/heap sampling can
-  // exceed three minutes at 10,000 outputs. This bounds only profiling, not
-  // foreground feedback, observations or any financial retry deadline.
-  test.setTimeout(300000);
+  // Seeding and synchronizing 10,000 rows can take three minutes on its
+  // own. Bound it separately from the twelve profiled history projections.
+  test.setTimeout(15*60_000);
   const context=await browser.newContext();let profiler:Awaited<ReturnType<typeof workerProfiler>>|undefined;
   try{
-    // Leave the app locked so only the profile worker can own the fixture
-    // subscription, collect outputs and contribute provider calls.
-    const page=await context.newPage();await page.goto("/");const phrase=await createWallet(page),sdk=await arkFixture(context,phrase,0,false,{reopen:false});
-    await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
-    for(let i=1;i<10000;i++)sdk.addCoin(1000+i);
-    const run=await profileReader(page,phrase,1000);
+    const page=await context.newPage();
+    const {sdk,run}=await test.step("Seed and synchronize 10,000 wallet outputs",async()=>{
+      // Only the profile worker should own the fixture subscription.
+      await page.goto("/");const phrase=await createWallet(page),sdk=await arkFixture(context,phrase,0,false,{reopen:false});
+      await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
+      for(let i=1;i<10000;i++)sdk.addCoin(1000+i);
+      return {sdk,run:await profileReader(page,phrase,1000)};
+    },{timeout:300000});
     profiler=await workerProfiler(browser,new URL("/activity-profile-worker.js",page.url()).href);
     const baseline={...sdk.calls},samples=[];
     const ids:string[]=[];
@@ -125,10 +126,13 @@ test("Activity profile: substantial SDK history and trade observations",async({b
     const retainedBefore=await profiler.collect();
     // An SSE response is followed by SDK synchronization of 10,000 outputs
     // before the observer is notified. Include that work in the profile.
-    const waitForHint=(kind:string,previous:number)=>expect.poll(
-      async()=>(await run({kind:"stats"})).hints,
-      {timeout:15000,message:"Waiting for the SDK to process the "+kind+" update"},
-    ).toBeGreaterThan(previous);
+    const sdkObservationMs=45000;
+    const deliver=async(kind:string,coin:typeof sdk.coin,previous:number,count=1)=>{
+      await run({kind:"hint",body:sdk.hintBody(coin,count,kind==="spent")});
+      await expect.poll(async()=>(await run({kind:"stats"})).hints,
+        {timeout:sdkObservationMs,message:"Waiting for the SDK to process the "+kind+" update"},
+      ).toBe(previous+count);
+    };
     const updates=[];let incoming=sdk.coin;
     for(const kind of ["incoming","spent","status","burst during read"]){
       const before=await run({kind:"stats"}),indexerBefore=sdk.calls.vtxos;
@@ -139,8 +143,7 @@ test("Activity profile: substantial SDK history and trade observations",async({b
       await profiler.start();
       let latestID=changed.outpoint.txid;
       const hinted=performance.now();
-      await sdk.hint(changed,kind==="burst during read"?4:1,kind==="spent");
-      await waitForHint(kind,before.hints);
+      await deliver(kind,changed,before.hints,kind==="burst during read"?4:1);
       const hintMs=performance.now()-hinted;
       expect((await run({kind:"stats"})).sdkReads).toBe(before.sdkReads); // Activity closed: hints stay lazy.
       if(kind==="burst during read")await run({kind:"hold history"});
@@ -149,13 +152,17 @@ test("Activity profile: substantial SDK history and trade observations",async({b
       if(kind==="burst during read"){
         await expect.poll(async()=>(await run({kind:"stats"})).historyEntered).toBe(true);
         const during=(await run({kind:"stats"})).hints,late=sdk.addCoin(3456);latestID=late.outpoint.txid;
-        await sdk.hint(late,3);
-        await waitForHint("late burst",during);
+        await deliver("late burst",late,during,3);
         await run({kind:"release history"});
       }
       const first=await pending;
       const difference=kind==="incoming"?3210:kind==="spent"?-42000:kind==="status"?-3210:6666;
-      await expect.poll(async()=>Number((await run({kind:"stats"})).availableSats)).toBe(Number(before.availableSats)+difference);
+      // History and balance publication run independently after the SDK hint.
+      await expect.poll(async()=>{
+        const {publishes,availableSats,failures}=await run({kind:"stats"});
+        return {published:publishes>before.publishes,availableSats,failures};
+      },{timeout:sdkObservationMs,message:`Waiting for the ${kind} balance update`})
+        .toEqual({published:true,availableSats:String(Number(before.availableSats)+difference),failures:before.failures});
       const fresh=await run({kind:"read",ids,txid:latestID});
       const after=await run({kind:"stats"});
       expect(after.sdkReads-before.sdkReads).toBeLessThanOrEqual(kind==="burst during read"?3:2);

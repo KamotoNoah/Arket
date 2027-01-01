@@ -35,7 +35,7 @@ for(const delayed of [false,true])test(`everyday SDK transfer reaches both brows
       const address=(await walletState(page)).address!;
       return {page,address};
     }
-    const source=await open(sender),target=await open(receiver);
+    const [source,target]=await Promise.all([open(sender),open(receiver)]);
     await f.fundVirtual(ArkAddress.decode(source.address).pkScript,42000);
     await expect(source.page.locator("[data-wallet-balance]")).toContainText("42,000");
     await openPayment(source.page,"ark");await source.page.getByLabel("Recipient").fill(target.address);

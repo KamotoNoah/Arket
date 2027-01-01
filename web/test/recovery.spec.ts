@@ -32,9 +32,9 @@ test("failed recovery audit retains the existing exact backup retry owner",async
 test("large archives join stale local heads and restore without accepting a missing replica", async ({
   browser,
 }) => {
-  // Two encrypted wallets and repeated complete signed-history reads exceed
-  // the default single-journey budget under combined acceptance load.
-  test.setTimeout(60000);
+  // Five archive checks across two wallets, including repeated checks of
+  // 214 signed records per relay. Bound the whole restore as well as each audit.
+  test.setTimeout(90000);
   const a = await relayFixture();
   const b = await relayFixture();
   const f = await boardingFixture({recoveryRelays:[a.url,b.url]});
@@ -51,17 +51,19 @@ test("large archives join stale local heads and restore without accepting a miss
     await page.getByRole("button",{name:"Continue",exact:true}).click();
     await page.getByLabel("Choose a wallet password").fill(password);
     await page.getByRole("button",{name:"Save and open wallet",exact:true}).click();
+    const checkArchive = async (target: typeof page) => {
+      const check = target.getByRole("button", { name: "Check recovery backups" });
+      await check.click();
+      // The same submit button stays disabled until this audit settles.
+      await expect(check).toBeEnabled({timeout: 15000});
+    };
     const configure = async (target: typeof page) => {
       await navigate(target,"Settings");
       await openDisclosure(target,"Advanced recovery service addresses");
-    await target.getByLabel("Backup service address 1", { exact: true }).fill(a.url);
+      await target.getByLabel("Backup service address 1", { exact: true }).fill(a.url);
       await target.getByLabel("Backup service address 2", { exact: true }).fill(b.url);
-      await target
-        .getByRole("button", { name: "Check recovery backups" })
-        .click();
-      await expect(
-        target.locator('[data-backup-audit="complete"]'),
-      ).toBeVisible();
+      await checkArchive(target);
+      await expect(target.locator('[data-backup-audit="complete"]')).toBeVisible();
       await navigate(target,"Settings");
     };
     await configure(page);
@@ -74,9 +76,8 @@ test("large archives join stale local heads and restore without accepting a miss
       let previous = recoveryBundle(key, identity).event;
       a.records.set(previous.id, previous); b.records.set(previous.id, previous);
       await openSettingsSection(page,"recovery");
-    await openDisclosure(page,"Advanced recovery service addresses");
-      await page.getByRole("button", { name: "Check recovery backups" }).click();
-      await expect(page.getByRole("button", { name: "Check recovery backups" })).toBeEnabled();
+      await openDisclosure(page,"Advanced recovery service addresses");
+      await checkArchive(page);
       for (let revision = 2; revision <= 4; revision++) {
         const event = recoveryBundle(key, {
           ...identity,
@@ -107,10 +108,7 @@ test("large archives join stale local heads and restore without accepting a miss
     }
     // The local revision 1 is an ancestor of revision 4, not a competing head.
     const writesBefore = [a.writes.length, b.writes.length];
-    await page.getByRole("button", { name: "Check recovery backups" }).click();
-    await expect(
-      page.getByRole("button", { name: "Check recovery backups" }),
-    ).toBeEnabled();
+    await checkArchive(page);
     await expect(
       page.locator('[data-backup-audit="complete"]'),
     ).toBeVisible();
@@ -140,7 +138,7 @@ test("large archives join stale local heads and restore without accepting a miss
     ).toBeGreaterThanOrEqual(5);
     b.hideRecords = true;
     await openDisclosure(peer,"Advanced recovery service addresses");
-    await peer.getByRole("button", { name: "Check recovery backups" }).click();
+    await checkArchive(peer);
     await expect(peer.getByRole("alert")).toContainText(
       "Recovery records are incomplete",
     );

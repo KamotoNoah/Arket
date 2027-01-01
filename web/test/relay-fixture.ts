@@ -9,7 +9,7 @@ export async function relayFixture(options:{stallHandshake?:boolean}={}) {
   const handshakes=new Map<Socket,()=>void>();
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0,verifyClient:(info,done)=>{
     if(!fixture.stallHandshake){done(true);return;}
-    fixture.handshakeAttempts++;
+    fixture.handshakeTimes.push(performance.now());
     const socket=info.req.socket;
     handshakes.set(socket,()=>done(true));socket.once("close",()=>handshakes.delete(socket));
   }});
@@ -30,7 +30,8 @@ export async function relayFixture(options:{stallHandshake?:boolean}={}) {
     url: `ws://127.0.0.1:${address.port}`,
     records,
     stallHandshake:options.stallHandshake??false,
-    handshakeAttempts:0,
+    handshakeTimes:[] as number[],
+    get handshakeAttempts(){return this.handshakeTimes.length;},
     resumeHandshakes(){fixture.stallHandshake=false;for(const accept of handshakes.values())accept();handshakes.clear();},
     connections: 0,
     eoses:0,

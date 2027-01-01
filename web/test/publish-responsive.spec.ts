@@ -1,4 +1,4 @@
-import {expectPublished,restoreWallet,spendRestoredBalance,receiveArkAddress,createWallet,connectWallet,unlockWallet} from "./helpers";
+import {expectOfferState,expectPublished,restoreWallet,spendRestoredBalance,receiveArkAddress,createWallet,connectWallet,unlockWallet} from "./helpers";
 import {
   reviewFundedTake,confirmFundedTake,takeOffer,navigate,prepareOfferReview,confirmOffer,
   confirmTradeAction,openSavedTrade,selectManualPairing,
@@ -331,7 +331,7 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
    expect(f.serviceCalls.slice(start).filter(c=>c.operation==="authorize")).toHaveLength(0);
    expect(f.calls.submitArk).toBe(1);
    await confirmTradeAction(maker,'Close offer');
-   await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','withdrawn');
+   await expectOfferState(maker,f,id,'withdrawn');
    await expect(room.getByText(/This offer is no longer available/)).toBeVisible();
    await expect(room.getByText(/No funds were sent|couldn’t be accepted|\bkeys\b/i).filter({visible:true})).toHaveCount(0);
    await expect(room.getByRole('button',{name:/Check progress|accept offer/i})).toHaveCount(0);
@@ -346,7 +346,7 @@ for(const mode of ['navigation','lost acceptance','offer paused','offer closed a
    await confirmFundedTake(taker);
    await held.entered;
    await confirmTradeAction(maker,'Close offer');
-   await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','withdrawn');
+   await expectOfferState(maker,f,id,'withdrawn');
    await expect(maker.locator('[data-wallet-balance]')).toContainText('300,000');
    const withdrawn=await f.trade(id);
    expect(withdrawn.taker).toBeFalsy();
@@ -495,6 +495,9 @@ async function fundedDraft(page:Page,f:Awaited<ReturnType<typeof boardingFixture
 }
 
 for(const oneShot of [false,true])test(`approved publication finishes with the wallet closed during deposit finalization (one-shot: ${oneShot})`,async({page,context})=>{
+ // Includes initial funding, 15 s for handoff and two 30 s checks for
+ // independent publication and wallet reconciliation after reopening.
+ test.setTimeout(105000);
  await observeWallet(context);
  const finalize=holdRequest();
  let txid='';

@@ -3,7 +3,7 @@ import {ContractManager,DefaultContractHandler,DefaultVtxo,InMemoryContractRepos
 import {type AssetSwapRepository,type SwapRecord} from "@arkade-os/swap";
 import {fixtureSwap} from "./swap-record";
 import {deriveKeys} from "../src/wallet/keys";
-import {connectArk} from "../src/wallet/ark";
+import {connectArk,walletNetwork} from "../src/wallet/ark";
 import {observeWallet,type ActivityRequest} from "../src/wallet/activity";
 import type {FinancialOperation} from "../src/wallet/financial";
 import {offchainFixture} from "./offchain-fixture";
@@ -20,6 +20,24 @@ IDBIndex.prototype.openCursor=function(...args:Parameters<typeof openIndexCursor
 };
 let observer:ReturnType<typeof observeWallet>,account:string,operations:Pick<FinancialOperation,"id"|"status">[]=[];
 let publishes=0,hints=0,failures=0,availableSats="0";
+function countOwnedHint(owned:boolean){if(owned)hints++;}
+// Playwright route.fulfill closes the response, which forces an unrelated
+// reconnect and reconciliation. Keep one real SSE reader for the whole profile.
+let stream:ReadableStreamDefaultController<Uint8Array>|undefined;
+function keepSubscriptionOpen(){
+  const request=self.fetch.bind(self);
+  self.fetch=async(input,init)=>{
+    const url=input instanceof Request?input.url:String(input);
+    if(url!==walletNetwork.url+"/v1/indexer/script/subscription/fixture")return request(input,init);
+    return new Response(new ReadableStream<Uint8Array>({start(controller){
+      stream=controller;
+      init?.signal?.addEventListener("abort",()=>{
+        if(stream===controller)stream=undefined;
+        controller.close();
+      },{once:true});
+    }}),{headers:{"Content-Type":"text/event-stream"}});
+  };
+}
 let releaseHistory:(()=>void)|undefined,historyEntered=false;
 let sdkWallet:Wallet;
 let sdkSwaps:AssetSwapRepository;
@@ -140,7 +158,13 @@ self.onmessage=async({data:{id,command}})=>{try{
     self.postMessage({id,result:{elapsedMs:performance.now()-start,total,sum,order,pages,cursorRows:cursorRows-before.cursorRows,
       bulkReads:vtxoReads-before.vtxoReads,bulkRows:vtxoValueRows-before.vtxoValueRows,keyRows:vtxoKeyRows-before.vtxoKeyRows}});return;
   }
+  if(command.kind==="hint"){
+    if(!stream)throw new Error("The profile indexer subscription is not open.");
+    stream.enqueue(new TextEncoder().encode(command.body));
+    self.postMessage({id,result:true});return;
+  }
   if(command.kind==="setup"){
+    keepSubscriptionOpen();
     const keys=deriveKeys(command.phrase);account=keys.accountID;
     const {wallet,swaps}=await connectArk(keys.bitcoin,account,()=>undefined);
     sdkWallet=wallet;
@@ -174,7 +198,7 @@ self.onmessage=async({data:{id,command}})=>{try{
     };
     for(let i=0;i<command.tradeCount;i++)
       operations.push({id:i.toString(16).padStart(64,"0"),status:"uncertain"});
-    observer=observeWallet(wallet,account,()=>({operations}),snapshot=>{publishes++;availableSats=snapshot.availableSats;},()=>{failures++;},()=>{hints++;},swaps);
+    observer=observeWallet(wallet,account,()=>({operations}),snapshot=>{publishes++;availableSats=snapshot.availableSats;},()=>{failures++;},countOwnedHint,swaps);
     await observer.refresh();
     keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);
     self.postMessage({id,result:{ready:true}});return;
@@ -221,7 +245,7 @@ self.onmessage=async({data:{id,command}})=>{try{
   }
   if(command.kind==="replace"){
     observer.close();
-    observer=observeWallet(sdkWallet,account,()=>({operations}),snapshot=>{publishes++;availableSats=snapshot.availableSats;},()=>{failures++;},()=>{hints++;},sdkSwaps);
+    observer=observeWallet(sdkWallet,account,()=>({operations}),snapshot=>{publishes++;availableSats=snapshot.availableSats;},()=>{failures++;},countOwnedHint,sdkSwaps);
     await observer.refresh();
     self.postMessage({id,result:{ready:true}});return;
   }

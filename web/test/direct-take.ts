@@ -146,14 +146,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
         rail:"ark",role:makerRole==="seller"?"buyer":"seller",returnAddress:owner.address};
       const selected=selectTradeAmount(listed,fiat,rate),d=details(selected);
       const candidate={...selected,taker:owner.actor,details:JSON.stringify({...d,taker:person})};
-      let reviewedRate=rate;
-      if(makerRole==="buyer"&&!swept&&i===1){
-        shortQuoteExpiry=Date.now()+18000;
-        reviewedRate={...rate,as_of:new Date(shortQuoteExpiry-900000).toISOString()};
-        reviewedRate.signature=hex(schnorr.sign(sha256(rateBytes(reviewedRate)),f.arbiterKey));
-      }
       const standing=newStanding(owner.actor);
-      const reviewPayload={...offerTerms,paymentMethod:"ach",rate:reviewedRate,person,generation,principal:selected.principal_sats,fiat};
       const target=fundingTarget(candidate,owner.actor);
       assert.equal(target.binding.role,"taker_bond");
       assert.equal(target.vout,0);
@@ -177,6 +170,15 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
               const payout=await signTakeReturn(p.wallet,p.keys,owner,candidate,locks);
               const phase=await journal.prepareFunding(request,
                 {...await fundingOwnership(p.wallet,parsed),destination:await onchainAddress(p.wallet.identity),member:owner,snapshot:candidate,standing});
+              // Start the second taker's short quote at review. The first taker's
+              // interrupted submission and recovery must not consume its lifetime.
+              let reviewedRate=rate;
+              if(makerRole==="buyer"&&!swept&&i===1){
+                shortQuoteExpiry=Date.now()+18000;
+                reviewedRate={...rate,as_of:new Date(shortQuoteExpiry-900000).toISOString()};
+                reviewedRate.signature=hex(schnorr.sign(sha256(rateBytes(reviewedRate)),f.arbiterKey));
+              }
+              const reviewPayload={...offerTerms,paymentMethod:"ach",rate:reviewedRate,person,generation,principal:selected.principal_sats,fiat};
               signed=await archiveConsent(p.keys,owner,consent(p.keys,owner,listed.revision,"match",
                 {...reviewPayload,take,standing,locks,operation:tx.id,payout}),[phase]);
               const {recovery:_,...missing}=signed;

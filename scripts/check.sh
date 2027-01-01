@@ -31,7 +31,25 @@ if [[ ${1:-} != --ci-integration ]]; then
     # fixtures and reuse compiled modules only for the lifetime of this run.
     export NODE_COMPILE_CACHE="$test_work/node-compile-cache"
     # Go's cache does not track the TypeScript fixtures launched by Go tests.
-    go test -race -count=1 -parallel=2 ./...
+    suite=(go test -race -count=1 -parallel=2)
+    api=./internal/httpapi
+    # The ten-minute Go deadline covers an entire package. Distribute the
+    # wallet-backed API cases across bounded runs, sharing the same services.
+    api_path=$(go list -race "$api")
+    go list -race ./... | grep -vxF "$api_path" | xargs "${suite[@]}"
+    go test -race -list '^(Test|Fuzz|Example)' "$api" | awk -v batches=8 '
+      /^(Test|Fuzz|Example)/ {
+        i = n++ % batches
+        group[i] = group[i] (group[i] ? "|" : "") $0
+      }
+      END {
+        if (!n) exit 1
+        for (i = 0; i < batches && i < n; i++) print "^(" group[i] ")$"
+      }
+    ' > "$test_work/api-groups"
+    while IFS= read -r group; do
+      "${suite[@]}" -run "$group" "$api" </dev/null
+    done < "$test_work/api-groups"
     # Exercise the mainnet funding, recovery and signer rules with local fixtures.
     go test -count=1 -parallel=2 -tags arket_mainnet \
       -run '^Test.*(DatabaseDeploymentBoundary|SharedVector|LiveWalletFeatures|FrontendEntryRevalidatesWithoutDisablingHashedAssetCaching|WalletCoordinatorFundingBoundaries|Renew|Refresh|SignerRotation|SponsoredEscrow|SweptMakerBond|BitcoinDisputeExactAuthorityReceipt)' \

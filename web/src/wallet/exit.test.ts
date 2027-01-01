@@ -89,7 +89,9 @@ test("dispatch exit coverage binds original selected inputs locally and rejects 
   } finally {globalThis.fetch=originalFetch;key.fill(0);}
 });
 
-test("measure complete local exit passes with 100 and 1000 saved outputs and concurrent unchanged hints",async t=>{
+// A loaded qualification worker took 179 s to sign, save and read the
+// thousand packages. Keep this profile below the 240 s worker watchdog.
+test("measure complete local exit passes with 100 and 1000 saved outputs and concurrent unchanged hints",{timeout:225000},async t=>{
   const sdk=await offchainFixture(),account=crypto.randomUUID(),key=generateSecretKey();
   const replicas=new RecoveryReplicas(["ws://127.0.0.1:1","ws://127.0.0.1:2"], key);
   const outbox=new RecoveryOutbox(account,replicas);
@@ -100,18 +102,22 @@ test("measure complete local exit passes with 100 and 1000 saved outputs and con
   let collector:ExitCollector|undefined;
   const fetch=globalThis.fetch;
   try {
+    const started=performance.now();
+    const destination=(await OnchainWallet.create(sdk.identity,"mutinynet",arkOnly)).address;
+    const tapTree=sdk.script.encode();
     for(let i=0;i<1000;i++) {
       const root=new Transaction({version:2});root.addInput({txid:"01".repeat(32),index:i});
       root.addOutput({script:sdk.script.pkScript,amount:150000n});
-      const {value}=await ownedExit(sdk,root),entity=`exit:${value.outpoint}`;
+      const {value}=await ownedExit(sdk,root,destination),entity=`exit:${value.outpoint}`;
       const event=recoveryBundle(key,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload:value}).event;
       await saveRecovery(account,{entity,event,digest:recoveryDigest(value),pending:0});
       bytes+=event.content.length;
       coins.push({txid:root.id,vout:0,value:value.value,script:value.script,createdAt:new Date(),isUnrolled:false,
-        status:{confirmed:true},tapTree:sdk.script.encode(),
+        status:{confirmed:true},tapTree,
         forfeitTapLeafScript:sdk.script.leaves[0],proofTapLeafScript:sdk.script.leaves[0],
         isSwept:false,isPreconfirmed:false,isSpent:false,spentBy:"",commitmentTxIds:[root.id]});
     }
+    t.diagnostic(JSON.stringify({fixture:"signed exit packages",outputs:coins.length,setupMs:Math.round(performance.now()-started)}));
     const get=IDBObjectStore.prototype.get;
     t.mock.method(IDBObjectStore.prototype,"get",function(this:IDBObjectStore,...args:Parameters<typeof get>) {
       if(this.name==="records") reads++;

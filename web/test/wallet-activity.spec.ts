@@ -461,7 +461,7 @@ test("Activity retains 75 transfers and forms while SDK maintenance and fresh in
     const f=await arkFixture(context,phrase,0);for(let i=0;i<74;i++)f.addCoin(1000+i);
     roots=f.holdRoots();
     await connectWallet(page);
-    await roots.started; // Attribute background capture separately from history.
+    await test.step("Wait for background root capture",()=>roots!.started,{timeout:10000});
     // Home keeps the history owner (an observed payment still celebrates there)
     // but prints no rows; the Activity page owns the list.
     await expect(page.getByRole("region",{name:"Wallet activity"})).toHaveCount(0);
@@ -478,9 +478,14 @@ test("Activity retains 75 transfers and forms while SDK maintenance and fresh in
     expect(Math.abs((await filters.boundingBox())!.y-filterTop)).toBeLessThan(1);
     const firstPageMs=performance.now()-started;
     const head=await activity.locator("[data-wallet-activity-id]").first().elementHandle();
-    // The SDK's existing periodic maintenance can sync eligible inputs while
-    // history is idle. Hold that real read, without changing its cadence.
-    maintenance=f.holdVtxos();await maintenance.started;
+    // Trigger a real SDK input sync instead of racing the first periodic poll.
+    // Hold the response until pagination has rendered the original 75 rows.
+    maintenance=f.holdVtxos();
+    const incoming=f.addCoin(3210);
+    await test.step("Wait for SDK input sync",async()=>{
+      await f.hint(incoming);
+      await maintenance!.started;
+    },{timeout:10000});
     const reads=f.calls.vtxos;
     const secondStarted=performance.now();
     await activity.getByRole("button",{name:"More wallet activity",exact:true}).click();
@@ -490,7 +495,7 @@ test("Activity retains 75 transfers and forms while SDK maintenance and fresh in
       expect(f.bitcoinKinds[kind],kind).toBe(bitcoinBefore[kind]);
     expect(f.calls.effects).toBe(0);
     expect(await head!.evaluate(node=>node.isConnected)).toBe(true);
-    const incoming=f.addCoin(3210);await f.hint(incoming);maintenance.release();
+    maintenance.release();
     await expect(activity.locator("[data-wallet-activity-id]")).toHaveCount(76);
     await expect(activity.locator(`[data-wallet-activity-id^="${incoming.outpoint.txid}"]`)).toHaveCount(1);
     await activity.getByRole("button",{name:"Refresh wallet activity",exact:true}).click();

@@ -444,6 +444,24 @@ test("trade funding requires exact or returnable change from eligible inputs",as
   assert.throws(()=>assess([first],now,true,330),/too little change/);
 });
 
+test("a deposit prefers spendable change without adding a checkpoint for dust",async()=>{
+  const {contributionCoverage}=await import("./contribution-coverage");
+  const now=1_800_000_000_000,{trade}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},now);
+  const assess=contributionCoverage(details(trade),trade.trade_window!,"publish",1501,labOfferPolicy);
+  const coin=(value:number,hours=167)=>({txid:String(value),vout:0,value,expiresAt:new Date(now+hours*3600000)});
+  const usable=coin(3332,164),exact=coin(1501,155),short=coin(1501,132);
+  for(const parked of [coin(1798),coin(1505)]){
+    assert.deepEqual(assess([parked,usable,short],now,false,1),{coins:[usable]});
+    assert.deepEqual(assess([parked,usable,exact],now,false,1),{coins:[exact]});
+    assert.deepEqual(assess([parked,coin(900),short],now,true,1),{coins:[parked]});
+  }
+  const below=coin(1830),boundary=coin(1831,165);
+  assert.deepEqual(assess([below,boundary],now,false,1),{coins:[boundary]});
+  assert.deepEqual(assess([usable,boundary,below],now,false,1),{coins:[boundary]});
+  assert.deepEqual(assess([below,boundary,usable],now,false,1,500),{coins:[usable]});
+  assert.throws(()=>assess([boundary],now,false,500),/too little change/);
+});
+
 test("a seller reserves one input slot for its offer deposit during selection",async()=>{
   const {contributionCoverage}=await import("./contribution-coverage");
   const now=Date.now(),{trade}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"},now);

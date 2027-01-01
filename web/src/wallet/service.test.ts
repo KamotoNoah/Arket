@@ -725,16 +725,33 @@ test("concurrent multipart requests retain a usable small control read under ACK
  const {boardingFixture}=await import("../../test/boarding-fixture");
  const f=await boardingFixture();f.loseServiceAcks();
  const channel=new CoordinatorChannel(await(await fetch(f.url+"/service.json")).json());
+ let release!:()=>void;
+ const held=new Promise<void>(resolve=>{release=resolve;});
  try{
+  await until(()=>f.serviceRelay.reads.some(filter=>filter["#p"]?.includes(channel.publicKey)),6000);
   const attempts=Array.from({length:3},()=>channel.prepare("configuration",{padding:"x".repeat(80000)}));
+  // Hold each upload after its first real frame. Control must progress while
+  // all three writes are outstanding, even when no relay OK ever arrives.
+  const relay=await channel.pool.ensureRelay(f.serviceRelay.url),send=relay.send.bind(relay);
+  let frames=0;
+  relay.send=async frame=>{
+   const hold=JSON.parse(frame)[0]==="EVENT"&&++frames<=attempts.length;
+   await send(frame);
+   if(hold)await held;
+  };
   const started=performance.now();
-  const large=attempts.map(attempt=>channel.send(attempt,AbortSignal.timeout(5000)));
-  const small=await channel.call<{fixture:boolean}>("configuration",{},AbortSignal.timeout(3000));
-  assert.equal(small.fixture,true);
-  for(const result of await Promise.all(large))assert.equal(result.status,200);
+  const uploads=Promise.all(attempts.map(attempt=>channel.send(attempt)));
+  const control=async()=>{
+   await until(()=>f.serviceRelay.records.size===attempts.length,5000);
+   const small=await channel.call<{fixture:boolean}>("configuration",{},AbortSignal.timeout(3000));
+   assert.equal(small.fixture,true);
+   assert.equal(f.serviceCalls.length,1,"the control request must finish first");
+  };
+  const [large]=await Promise.all([uploads,control().finally(release)]);
+  for(const result of large)assert.equal(result.status,200);
   assert.equal(f.serviceCalls.filter(call=>call.operation==="configuration").length,4);
   console.info(JSON.stringify({fixture:"concurrent ACK loss",largeRequests:3,requestChars:80000,smallAndLargeObservedMs:performance.now()-started,financialEffects:f.calls.submitArk}));
- }finally{channel.close();await f.close();}
+ }finally{release();channel.close();await f.close();}
 });
 
 
@@ -858,10 +875,12 @@ test("healthy route admits repeated reads and authentication while another hands
   const attempt=channel.prepare("authenticate",{nonce:challenge.nonce,public_key:actor,signature:hex(ed25519.sign(channelSessionBytes(challenge.nonce,actor,channel.publicKey),secret))});
   const authenticated=await channel.send(attempt,AbortSignal.timeout(2000));assert.equal(authenticated.status,200);
   assert.equal((await channel.send(attempt,AbortSignal.timeout(2000))).payload,authenticated.payload);
-  assert.ok(stalled.handshakeAttempts<=4,"requests cannot redial a failed route");
+  // One wallet watcher and one Go watcher retry independently. Even a slow
+  // run may see at most two starts in the shorter (6 s) handshake window.
+  const times=stalled.handshakeTimes;
+  for(let i=2;i<times.length;i++)
+    assert.ok(times[i]-times[i-2]>=6000,"requests cannot redial a failed route");
   stalled.resumeHandshakes();
-  // The two sockets retry independently after 6 s and 7 s handshakes.
-  // Releasing a stall during the second backoff can take 2 s plus jitter.
   await until(()=>stalled.connections>=2,5000);
   const secondary=new CoordinatorChannel({...connection,relays:[stalled.url]});
   try{assert.deepEqual(await secondary.call("configuration",{},AbortSignal.timeout(3000)),JSON.parse((await channel.send(channel.prepare("configuration",{}))).payload));}finally{secondary.close();}

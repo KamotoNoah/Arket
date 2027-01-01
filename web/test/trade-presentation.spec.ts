@@ -1,7 +1,7 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
-import {receiveArkAddress,createWallet,connectWallet} from "./helpers";
+import {expectOfferState,expectPublished,receiveArkAddress,createWallet,connectWallet} from "./helpers";
 import {navigate,prepareOfferReview,confirmTradeAction} from "../../scripts/live-browser";
 import {uiCapture} from "./ui-review";
 
@@ -53,7 +53,7 @@ for(const width of [1440,390])test(`offer progress and returned deposit remain c
   }
   await uiCapture(page,`annotations/${width}`,"draft",true);
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
-  await expect(room.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed",{timeout:30000});
+  const id=await expectPublished(page,f);
   await expect(progress.locator('[aria-current="step"]')).toContainText("Public");
   await expect(progress.locator(".is-done")).toContainText("Offer");
   await expect(room.locator(".trade-personas .trade-taker-waiting")).toHaveText("Waiting for a taker");
@@ -74,7 +74,7 @@ for(const width of [1440,390])test(`offer progress and returned deposit remain c
   }
   await page.setViewportSize(viewport);
   await confirmTradeAction(page,"Close offer");
-  await expect(room.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","withdrawn");
+  await expectOfferState(page,f,id,"withdrawn");
   await expect(room.getByRole("heading",{name:"Offer withdrawn.",exact:true})).toBeVisible();
   await expect(room.locator(".receipt")).toContainText(/Deposit returned\s*5,000 sats/);
   await expect(room.locator(".receipt")).toContainText(/Fee\s*0 sats/);

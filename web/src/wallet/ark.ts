@@ -4,6 +4,7 @@ import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
 import {takeRateDeadline,takeRateUsable} from "../trade/rates";
 import {publicationAmounts,spendableSaleSats} from "../trade/terms";
 import {contributionCoverage} from "./contribution-coverage";
+import {DiscoveryReads} from "./discovery";
 import {configuredRecoveryRelays,recoveryDigest} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
 import {sdkMaintenance,durableSdkIntents} from "./sdk-maintenance";
@@ -292,6 +293,7 @@ export async function restoreSaleCoins(wallet:Wallet,operations:Iterable<Financi
 // wallet event. A matching transaction on the existing stream can start the
 // independent exact-output read while the coordinator reply is in flight.
 class TradeIndexer extends RestIndexerProvider {
+  declare scriptReadGate?: DiscoveryReads;
   finalizing?:{id:string;check:()=>void};
   override async *getSubscription(...args:Parameters<RestIndexerProvider["getSubscription"]>){
     for await(const event of super.getSubscription(...args)){
@@ -818,6 +820,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       const info=operator.value;
       // A slow grant cannot give an old snapshot a new eligibility window.
       let selection=Date.now()>balance.value.until?await read():balance.value;
+      const dust=Number(info.dust??330n);
       const minimumChange=Math.max(action==="lock"?330:0,Number(info.vtxoMinAmount));
       const max=Number(info.vtxoMaxAmount),deposit=Number(snapshot.maker_bond_sats);
       const terms=details(snapshot);
@@ -832,7 +835,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
         ?contributionCoverage(terms,snapshot.trade_window??0,action,amount,undefined):undefined;
       const fresh=(coins:typeof selection.coins,check:typeof assess)=>{
         try{
-          const choice=check(coins,Date.now(),false,minimumChange);
+          const choice=check(coins,Date.now(),false,minimumChange,dust);
           if("coins" in choice)return choice.coins;
         }catch(error){if(!(error instanceof TradeFundsUnavailable))throw error;}
       };
@@ -869,7 +872,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
             checkSelection();
           }
         }
-        const decision=assess(funds,Date.now(),allowRenewal,minimumChange);
+        const decision=assess(funds,Date.now(),allowRenewal,minimumChange,dust);
         if("coins" in decision)return selected(decision.coins,sharedSale,!!sale&&!sharedSale);
         allowRenewal=false;
         const scope=[member.id,terms.generation,action,snapshot.revision].join(":");
@@ -1220,25 +1223,7 @@ export async function connectArk(
     // Reads are exposed only for explicit discovery/receiving. Routine
     // balance and send use Ark-only public methods; mutations remain guarded.
     const explorer = new EsploraProvider(walletNetwork.bitcoinURL);
-    // HD discovery probes many boarding addresses at once. Pace only its read
-    // burst and retain the SDK's full gap window and failure reporting.
-    let discoveryReads:Promise<void>|undefined;
-    function addressRead<T>(read:()=>Promise<T>):Promise<T>{
-      if(!discoveryReads)return read();
-      const result=discoveryReads.then(async()=>{
-        try{return await read();}
-        catch(error){
-          const failure=error as {name?:string;status?:number;retryAfterMs?:number};
-          if(failure?.name!=="FetchError" && failure?.status!==429)throw error;
-          const delay=failure.retryAfterMs??1500;
-          if(delay>10000)throw error;
-          await new Promise(resolve=>setTimeout(resolve,delay));
-          return read();
-        }
-      });
-      discoveryReads=result.then(()=>{},()=>{});
-      return result;
-    }
+    const indexerProvider = new TradeIndexer(walletNetwork.url);
     const executorURL = walletNetwork.executorURL;
     const executorProvider = executorURL ? new RestExecutorProvider(executorURL) : undefined;
     if (executorProvider) {
@@ -1257,10 +1242,11 @@ export async function connectArk(
       oneShotSubmit: false,
       manualOnchainSync: true,
       operatorProvider: provider,
-      indexerProvider: new TradeIndexer(walletNetwork.url),
+      indexerProvider,
       onchainProvider: { ...arkOnly,
-        getCoins: address=>addressRead(()=>explorer.getCoins(address)),
-        getTransactions: address=>addressRead(()=>explorer.getTransactions(address)),
+        getCoins: explorer.getCoins.bind(explorer),
+        getTransactions: explorer.getTransactions.bind(explorer),
+        forDiscovery(this: OnchainProvider) { return indexerProvider.scriptReadGate?.explorer(this) ?? this; },
         getRawTransaction: explorer.getRawTransaction.bind(explorer),
         getTxStatus: explorer.getTxStatus.bind(explorer),
         getMedianTimePast: explorer.getMedianTimePast.bind(explorer),
@@ -1297,6 +1283,7 @@ export async function connectArk(
       })().finally(() => { registration = undefined; });
       return registration;
     };
+    let discovering: Promise<void> | undefined;
     diagnosticStage("sdk.connect",started);
     return {
       wallet,swaps,refundMaturity:{getChainTip:explorer.getChainTip.bind(explorer)},
@@ -1309,14 +1296,20 @@ export async function connectArk(
         if(transport.maintenance?.active())throw new Error("A signing session is active. Finish it before discovery.");
         const provider = `${walletNetwork.url}|${walletNetwork.signer}|${executorURL ?? ""}`;
         if (!force && await walletDiscoveryComplete(actor, provider)) return;
-        const current = () => spending?.current?.() ?? true;
-        discoveryReads=Promise.resolve();
-        try{
-          if (executorProvider) await restoreExecutorFunds(wallet, executorProvider, current, lifetime.signal);
-          else await wallet.restore();
-        }finally{discoveryReads=undefined;}
-        if (!current()) throw new Error("Wallet session changed during discovery.");
-        await walletDiscoveryComplete(actor, provider, true);
+        return discovering ??= (async () => {
+          const current = () => !lifetime.signal.aborted && (spending?.current?.() ?? true);
+          // Live refreshes can share an in-flight script lookup with restore.
+          // Only closing the wallet should cancel those readers.
+          indexerProvider.scriptReadGate = new DiscoveryReads(lifetime.signal);
+          try {
+            if (executorProvider) await restoreExecutorFunds(wallet, executorProvider, current, lifetime.signal);
+            else await wallet.restore();
+          } finally {
+            indexerProvider.scriptReadGate = undefined;
+          }
+          if (!current()) throw new Error("Wallet session changed during discovery.");
+          await walletDiscoveryComplete(actor, provider, true);
+        })().finally(() => { discovering = undefined; });
       },
       get maintenanceStarted(){return transport.maintenance!.started;},
       executorURL,

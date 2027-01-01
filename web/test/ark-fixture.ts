@@ -90,8 +90,8 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
       return route.fulfill({json:[]});
     }
     if(path.endsWith("/txs")) return route.fulfill({json:[]});
-    const tx=[...roots.values()].find(tx=>path.startsWith(`/api/tx/${tx.id}`));
-    if(tx && path===`/api/tx/${tx.id}`) return route.fulfill({json:{txid:tx.id,status:{confirmed:true}}});
+    const txid=path.split("/")[3],tx=path.startsWith("/api/tx/")?roots.get(txid):undefined;
+    if(tx && path===`/api/tx/${txid}`) return route.fulfill({json:{txid,status:{confirmed:true}}});
     if(tx && path.endsWith("/status")) return route.fulfill({json:{confirmed:true,block_height:1,block_time:now}});
     if(tx && path.endsWith("/hex")) { calls.roots++;if(options.rawRootsUnavailable)return route.fulfill({status:503,body:"fixture roots unavailable"});await beforeRoot?.();rootDownloads++;return route.fulfill({body:tx.hex}); }
     return route.fulfill({status:404,body:"fixture missing transaction"});
@@ -108,7 +108,11 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
     if(options.reopen!==false){await page.reload();await unlockWallet(page);}
   }
   setTimeout(openInfo,0);
-  return { service,serviceHook:service.serviceHook,fulfillService:service.fulfillService,calls, bitcoinKinds,get rootDownloads(){return rootDownloads;}, setBitcoinUnavailable(value: boolean) { bitcoinUnavailable=value; }, coin,
+  function hintBody(added=coin,count=1,spent=false){
+    const event={event:{txid:added.outpoint.txid,scripts:[added.script],newVtxos:spent?[]:[added],spentVtxos:spent?[added]:[]}};
+    return (`data: ${JSON.stringify(event)}\n\n`).repeat(count);
+  }
+  return { service,serviceHook:service.serviceHook,fulfillService:service.fulfillService,calls, bitcoinKinds,get rootDownloads(){return rootDownloads;}, setBitcoinUnavailable(value: boolean) { bitcoinUnavailable=value; }, coin,hintBody,
     holdVtxos() {
       let release!:()=>void,entered!:()=>void;
       const gate=new Promise<void>(resolve=>{release=resolve;}),started=new Promise<void>(resolve=>{entered=resolve;});
@@ -124,8 +128,9 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
     },
     addCoin(amount=21000,createdAt=Math.floor(Date.now()/1000)) {
       const tx=new Transaction({version:2});tx.addInput({txid:"02".repeat(32),index:coins.length});
-      tx.addOutput({script:script.pkScript,amount:BigInt(amount)});roots.set(tx.id,tx);
-      const added={...coin,amount:String(amount),outpoint:{txid:tx.id,vout:0},commitmentTxids:[tx.id],
+      tx.addOutput({script:script.pkScript,amount:BigInt(amount)});
+      const txid=tx.id;roots.set(txid,tx);
+      const added={...coin,amount:String(amount),outpoint:{txid,vout:0},commitmentTxids:[txid],
         createdAt:String(createdAt),isSpent:false,isSwept:false,isUnrolled:false,spentBy:"",settledBy:"",arkTxid:""};
       coins.push(added);return added;
     },
@@ -134,8 +139,7 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
         if(!stream) await new Promise<void>(resolve=>streamReady.push(resolve));
         const pending=stream!;stream=undefined;
         try {
-          const event={event:{txid:added.outpoint.txid,scripts:[added.script],newVtxos:spent?[]:[added],spentVtxos:spent?[added]:[]}};
-          await pending.fulfill({contentType:"text/event-stream",body:(`data: ${JSON.stringify(event)}\n\n`).repeat(count)});
+          await pending.fulfill({contentType:"text/event-stream",body:hintBody(added,count,spent)});
           return;
         } catch { /* A replaced discovery session may have closed this stream. */ }
       }

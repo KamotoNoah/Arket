@@ -1,4 +1,4 @@
-import {receiveArkAddress,createWallet,unlockWallet,connectWallet} from "./helpers";
+import {receiveArkAddress,createWallet,unlockWallet,connectWallet,expectPublished,setupParticipants} from "./helpers";
 import {reviewFundedTake,confirmFundedTake,navigate,confirmOffer,prepareOfferReview,confirmTradeAction} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
@@ -13,12 +13,12 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
  const page=await maker.newPage(),other=await taker.newPage(),errors:string[]=[];
  for(const p of [page,other])p.on("pageerror",error=>errors.push(error.message));
  try{
-  for(const p of [page,other]){
+  await setupParticipants([page,other],async p=>{
    await p.goto(f.url);await createWallet(p);await connectWallet(p);await navigate(p,"Home");
    await p.getByRole("button",{name:"Receive",exact:true}).click();
    const address=receiveArkAddress((await p.locator("[data-receive-code]").textContent())!);await p.keyboard.press("Escape");
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000,1200);await expect(p.locator("[data-wallet-balance]")).toContainText("300,000");
-  }
+  });
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(page,{role,minimum:"150.00",contractDescription:role==="buyer"?"Use Wise & include <reference>.":undefined});
   const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
@@ -40,8 +40,8 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
   expect(f.serviceCalls.filter(call=>call.operation==="rates").length).toBe(rateReads);
   await confirmOffer(page);
   await confirmTradeAction(page,`Lock ${bond} sats and publish offer`);
-  const room=page.locator("[data-trade-state]");await expect(room).toHaveAttribute("data-trade-state","listed");
-  const id=(await room.getAttribute("data-trade-id"))!,before=await f.trade(id);
+  const room=page.locator("[data-trade-state]");
+  const id=await expectPublished(page,f),before=await f.trade(id);
   expect(before.principal_sats).toBe(principal);expect(details(before).premiumBps).toBe(Number(premium)*100);
   await page.getByRole("button",{name:"Pause offer",exact:true}).click();await expect(room).toHaveAttribute("data-trade-state","paused");
   // Explicit navigation during unlock cancels restoration of the saved room.

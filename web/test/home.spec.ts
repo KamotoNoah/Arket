@@ -292,6 +292,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
         await reviewFundedTake(peer);
         await peer.getByRole("checkbox",{name:"I’ve read and accept the maker’s instructions."}).check();
         await confirmFundedTake(peer);
+        await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000,message:"The coordinator admitted the funded take"}).toMatch(/^(matched|funded)$/);
         await expect(page.getByRole("region",{name:"Trade in progress",exact:true}).locator(`[data-activity-trade="${id}"]`)).toBeVisible();
         await expect(offerPreview.locator("[data-activity-trade]")).toHaveCount(1);
         await expect(offerPreview.locator(`[data-activity-trade="${otherOffer}"]`)).toBeVisible();

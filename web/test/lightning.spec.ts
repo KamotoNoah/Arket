@@ -4,7 +4,7 @@ import {
 } from "../../scripts/live-browser";
 import {
   receiveArkAddress,openBitcoinRecovery,createWallet as createTestWallet,unlockWallet,restoreWallet,
-  configureRecovery,waitForExitCoverage,
+  configureRecovery,waitForExitCoverage,setupParticipants,
 } from "./helpers";
 import {ArkAddress,BIP21,OnchainWallet,SingleKey,ArkadeContractHandler} from "@arkade-os/sdk";
 import {test,expect,type Page} from "@playwright/test";
@@ -895,37 +895,59 @@ test("a funded take waits for a held SDK claim before matching",async({browser})
  }finally{release();await context.unrouteAll({behavior:"ignoreErrors"});await context.close();await makerContext.close();await f.close();}
 });
 
+type VerificationWindow=typeof window&{syncChecks:number;outcomeAt:number;verifiedAt:number};
 for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trade selected","claim after locking"] as const)test(`trade funding verification wakes promptly after a long competing SDK ${scope}`,async({browser})=>{
  const competing=scope.startsWith("claim")?"claim":scope;
- test.setTimeout(90000);
+ // The intentional provider hold is in addition to setup and settlement.
+ const replaced=scope!==competing;
+ const heldMs=replaced?1000:competing==="withdrawal"?11000:competing==="Bitcoin exit"?1000:20000;
+ test.setTimeout(120000+heldMs);
  const f=await fixture(),makerContext=await browser.newContext({viewport}),context=await browser.newContext({viewport});
  await f.routes(makerContext);await f.routes(context);
- await context.addInitScript(()=>{
-  const app=window as typeof window&{syncChecks:number;withdrawalFinishedAt:number},Native=Worker;app.syncChecks=0;app.withdrawalFinishedAt=0;
+ await context.addInitScript(competing=>{
+  const app=window as VerificationWindow,Native=Worker;
+  app.syncChecks=app.outcomeAt=app.verifiedAt=0;
   window.Worker=class extends Native{
-   constructor(url:string|URL,options?:WorkerOptions){super(url,options);this.addEventListener("message",({data})=>{if(["broadcast","confirmed"].includes(data.state?.withdrawal?.phase)&&!app.withdrawalFinishedAt)app.withdrawalFinishedAt=performance.now();});}
-   override postMessage(message:any,options?:Transferable[]|StructuredSerializeOptions){if(message.command?.method==="tradeAction"&&message.command.action==="sync")app.syncChecks++;Reflect.apply(Native.prototype.postMessage,this,[message,options]);}
+   private exitRequest?:string;
+   constructor(url:string|URL,options?:WorkerOptions){
+    super(url,options);
+    this.addEventListener("message",({data})=>{
+     const state=data.state??data.result?.state;
+     const finished=competing==="claim"?state?.lightning?.phase==="ready":
+      competing==="withdrawal"?["broadcast","confirmed"].includes(state?.withdrawal?.phase):
+      this.exitRequest&&data.id===this.exitRequest&&data.error;
+     if(finished)app.outcomeAt||=performance.now();
+     if(state?.tradeProgress?.intent==="secure"&&state.tradeProgress.pending)app.verifiedAt||=performance.now();
+    });
+   }
+   override postMessage(message:any,options?:Transferable[]|StructuredSerializeOptions){
+    if(message.command?.method==="tradeAction"&&message.command.action==="sync")app.syncChecks++;
+    if(message.command?.method==="bitcoinRecovery"&&message.command.action==="execute")this.exitRequest=message.id;
+    Reflect.apply(Native.prototype.postMessage,this,[message,options]);
+   }
   };
- });
+ },competing);
  let exitPoint="";
  let release!:()=>void,entered!:()=>void;
  const held=new Promise<void>(resolve=>{release=resolve;}),waiting=new Promise<void>(resolve=>{entered=resolve;});
  try{
   const maker=await makerContext.newPage(),page=await context.newPage();
-  for(const p of [maker,page]){
+  await setupParticipants([maker,page],async p=>{
    await p.goto(f.url);await createWallet(p);
    if(p===page&&competing==="Bitcoin exit"){
     await configureRecovery(p,[f.a.url,f.b.url]);await openSettingsSection(p,"advanced");await p.getByRole("button",{name:"Enable exit access",exact:true}).click();
     await navigate(p,"Home");await p.getByRole("button",{name:"Receive",exact:true}).click();
-    const own=receiveArkAddress((await p.locator("[data-receive-code]").textContent())!);await f.fundVirtual(ArkAddress.decode(own).pkScript,42000);
+    const own=receiveArkAddress((await p.locator("[data-receive-code]").textContent())!);
+    const txid=await f.fundVirtual(ArkAddress.decode(own).pkScript,42000);
     await p.keyboard.press("Escape");await waitForExitCoverage(p,1);
-    const coin=f.coins.at(-1)!;exitPoint=`${coin.outpoint.txid}:0`;coin.isUnrolled=true;f.hint();
+    const coin=f.coins.find(c=>c.outpoint.txid===txid)!;
+    exitPoint=`${coin.outpoint.txid}:0`;coin.isUnrolled=true;f.hint();
    }
    await navigate(p,"Home");await p.getByRole("button",{name:"Receive",exact:true}).click();
    const address=receiveArkAddress((await p.locator("[data-receive-code]").textContent())!),amount=p===maker?250000:42000;
    await f.fundVirtual(ArkAddress.decode(address).pkScript,amount);await p.keyboard.press("Escape");
    await expect(p.locator("[data-wallet-balance]")).toContainText(amount.toLocaleString("en-US"));await navigate(p,"Market");
-  }
+  });
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(maker,{role:"seller"});
   await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:true});
   const room=maker.locator("[data-trade-id]");
@@ -968,9 +990,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   const checks=await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks);
   await uiCapture(page,`trade/${competing}-interference`,"verification-deferred",true);
   // Claim/withdrawal waits outlast several old network retries. The Bitcoin
-  // read stays below its provider timeout, then fails into an explicit pause.
-  const replaced=scope!==competing;
-  const heldMs=replaced?1000:competing==="withdrawal"?11000:competing==="Bitcoin exit"?1000:20000;
+  // read fails during preflight, so its command returns an error before execution.
   await new Promise(resolve=>setTimeout(resolve,heldMs));
   await expect(page.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
   expect(await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks)-checks).toBeLessThanOrEqual(1);
@@ -995,15 +1015,26 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
    expect(await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks)).toBe(afterLock);
    expect(f.calls.submitArk).toBe(4);return;
   }
+  // Measure wake-up in the browser. Releasing the held request still leaves
+  // provider work, and the final button also requires a signed payout receipt.
+  expect(await page.evaluate(()=>(window as VerificationWindow).verifiedAt)).toBe(0);
   const started=performance.now();release();
-  if(competing==="withdrawal")await expect.poll(()=>page.evaluate(()=>(window as typeof window&{withdrawalFinishedAt:number}).withdrawalFinishedAt),{timeout:30000}).toBeGreaterThan(0);
-  await expect(page.getByRole("button",{name:/^I've sent /})).toBeEnabled({timeout:3000});
+  await page.waitForFunction(()=>{
+   const app=window as VerificationWindow;
+   return app.outcomeAt&&app.verifiedAt;
+  },undefined,{timeout:30000});
+  const wakeMs=await page.evaluate(()=>{
+   const app=window as VerificationWindow;
+   // A claim can release the SDK before its final state reaches the UI.
+   return Math.max(0,app.verifiedAt-app.outcomeAt);
+  });
+  expect(wakeMs).toBeLessThan(3000);
+  await expect(page.getByRole("button",{name:/^I've sent /})).toBeEnabled({timeout:30000});
   await expect(maker.getByRole("region",{name:"Chat",exact:true})).toBeVisible();
   expect(f.calls.submitArk).toBe(competing==="claim"?4:3);expect(f.calls.finalizeArk).toBe(competing==="claim"?4:3);
   expect(f.calls.register).toBe(competing==="withdrawal"?1:0);expect(f.calls.finalize).toBe(competing==="withdrawal"?1:0);
   expect(f.calls.bitcoinBroadcast).toBe(0);
-  const afterSDK=competing==="withdrawal"?await page.evaluate(()=>performance.now()-(window as typeof window&{withdrawalFinishedAt:number}).withdrawalFinishedAt):undefined;
-  console.info(JSON.stringify({fixture:"deferred trade verification",competing,heldMs,observedAfterReleaseMs:performance.now()-started,...afterSDK===undefined?{}:{observedAfterSDKOutcomeMs:afterSDK},live:false}));
+  console.info(JSON.stringify({fixture:"deferred trade verification",competing,heldMs,wakeMs,observedAfterReleaseMs:performance.now()-started,live:false}));
   await uiCapture(page,`trade/${competing}-interference`,"verification-resumed");
  }finally{release();await context.unrouteAll({behavior:"ignoreErrors"});await context.close();await makerContext.close();await f.close();}
 });

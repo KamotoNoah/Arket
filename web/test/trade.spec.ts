@@ -492,13 +492,22 @@ IDBObjectStore.prototype.put=function(value,...args){
         await arbiter.getByLabel("Trade ID",{exact:true}).fill(id);
         await arbiter.getByRole("button",{name:"Review submissions",exact:true}).click();
         await reviewRuling(arbiter,{buyer:100,seller:0,arbiter:0},"buyer");
+        // Wait for the coordinator to save each approval before checking its UI.
+        // The renewed ruling may already have an earlier version on the trade.
+        const submitRuling=async()=>{
+          const [reply]=await Promise.all([
+            arbiter.waitForResponse("**/api/admin/ruling"),
+            arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click(),
+          ]);
+          return reply;
+        };
         if(makerRole==="seller"){
           // Expire one deposit and quote a renewal fee the signed dispute cannot pay.
           const original=JSON.parse((await f.trade(id)).details!);
           const [lock]=original.locks;
           const coin=f.coins.find(c=>c.outpoint.txid===lock.txid&&c.outpoint.vout===lock.vout)!;
           if(backups){
-            await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
+            expect((await submitRuling()).status()).toBe(200);
             await expect(arbiter.getByRole("heading",{name:"Exact ruling saved.",exact:true})).toBeVisible();
           }
           coin.expiresAt=String(Math.floor(Date.now()/1000)-60);
@@ -564,9 +573,7 @@ IDBObjectStore.prototype.put=function(value,...args){
           // approved fee input need their own completed forfeit.
           expect(f.forfeitCounts).toEqual([paidRenewal?3:2]);
         }
-        const rulingReply=arbiter.waitForResponse(response=>new URL(response.url()).pathname==="/api/admin/ruling");
-        await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
-        const response=await rulingReply;
+        let response=await submitRuling();
         if(response.status()===409){
           await expect(arbiter.getByText("The case changed. Review the current submissions.",{exact:true})).toBeVisible();
           const latest=await f.trade(id);
@@ -577,8 +584,9 @@ IDBObjectStore.prototype.put=function(value,...args){
             await arbiter.getByRole("checkbox").check();
             await arbiter.getByRole("button",{name:"Review ruling",exact:true}).click();
           }else await reviewRuling(arbiter,{buyer:100,seller:0,arbiter:0},"buyer");
-          await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
+          response=await submitRuling();
         }
+        expect(response.status()).toBe(200);
         await expect(arbiter.getByRole("heading",{name:"Exact ruling saved.",exact:true})).toBeVisible();
         const current=await f.trade(id);
         if(makerRole==="seller"){

@@ -240,6 +240,7 @@ test("each trader has a separate arbiter conversation, independent of the frozen
     await seller.goto("about:blank");
     await reviewRuling(admin, {buyer: 45, seller: 50, arbiter: 5});
     await admin.getByRole("dialog", {name: "Confirm ruling"}).getByRole("button", {name: "Confirm ruling", exact: true}).click();
+    await expect.poll(async () => details(await f.trade(id)).ruling, {timeout: 30000, message: "Coordinator saved the reviewed ruling"}).toBeDefined();
     await expect(admin.getByRole("heading", {name: "Exact ruling saved."})).toBeVisible();
     await expect(buyer.getByRole("button", {name: "Approve dispute payment", exact: true})).toBeEnabled();
     await navigate(buyer, "Home");

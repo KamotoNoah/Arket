@@ -564,11 +564,115 @@ index 9c43cd09..c297ee5c 100644
      get serverUrl(): string | undefined {
          const url = (this.inner as { serverUrl?: unknown }).serverUrl;
          return typeof url === "string" ? url : undefined;
+diff --git a/packages/sdk/src/providers/indexer.ts b/packages/sdk/src/providers/indexer.ts
+--- a/packages/sdk/src/providers/indexer.ts
++++ b/packages/sdk/src/providers/indexer.ts
+@@ -26,6 +26,13 @@
+ /** First retry delay; doubled per attempt. */
+ const INDEXER_RETRY_BASE_MS = 250;
+
++// A restore may need to pace script lookups together when a browser hides
++// the response status. Keep retries inside the original per-page budget.
++type ScriptReadGate = {
++    beforeRead(): Promise<void> | undefined;
++    retryDelay(error: unknown): Promise<void> | undefined;
++};
++
+ /**
+  * `baseFetch` for indexer requests with availability classification: a transport
+  * failure (server unreachable) or a 429/5xx response becomes a typed
+@@ -43,7 +50,11 @@
+  * own-properties do not survive the service-worker `postMessage` boundary.
+  * Only the retries-exhausted failure reaches the caller, in its previous shape.
+  */
+-async function indexerFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
++async function indexerFetch(
++    input: RequestInfo | URL,
++    init?: RequestInit,
++    gate?: ScriptReadGate,
++): Promise<Response> {
+     // Retry only what is safe to send twice. A subscribe POST whose response is
+     // lost would otherwise be re-sent without a subscriptionId, creating a
+     // second subscription and leaking the first. Non-GETs still wait behind the
+@@ -58,15 +69,26 @@
+     }
+
+     for (let attempt = 1; ; attempt++) {
++        const pause = gate?.beforeRead();
++        if (pause) await pause;
+         const lastAttempt = attempt >= maxAttempts;
+         let res: Response;
+         try {
+-            res = await rateGate.runHttp(input, () => baseFetch(input, init));
++            res = await rateGate.runHttp(input, () => {
++                // A cooldown may have started while waiting for an origin slot.
++                // Release the slot before waiting, without spending an attempt.
++                if (gate?.beforeRead()) throw gate;
++                return baseFetch(input, init);
++            });
+         } catch (err) {
++            if (gate && err === gate) {
++                attempt--;
++                continue;
++            }
+             const mapped = toProviderUnavailable(err, "indexer");
+             // Only a transport failure is retryable; anything else is terminal.
+             if (lastAttempt || !(mapped instanceof ProviderUnavailableError)) throw mapped;
+-            await sleep(retryDelayMs(attempt));
++            await (gate?.retryDelay(err) ?? sleep(retryDelayMs(attempt)));
+             continue;
+         }
+
+@@ -480,6 +502,8 @@
+     /** Overrides {@link configureEventSource} for this provider's subscription. */
+     protected readonly eventSource?: EventSourceFactory;
+
++    declare protected scriptReadGate?: ScriptReadGate;
++
+     /** @see fetchVtxosJson */
+     private readonly inFlightVtxoReads = new Map<
+         string,
+@@ -853,7 +877,10 @@
+         if (params.toString()) {
+             url += "?" + params.toString();
+         }
+-        const data = await this.fetchVtxosJson(url);
++        const data = await this.fetchVtxosJson(
++            url,
++            opts?.scripts?.length ? this.scriptReadGate : undefined,
++        );
+         // Mapped per caller, not shared: `convertVtxo` builds a fresh coin, so
+         // two callers served from one request still get independent results.
+         return {
+@@ -872,9 +899,12 @@
+      * the wallet's own contract milliseconds apart, and `handleContractEvent`
+      * delta-syncs that contract on both arms.
+      */
+-    private fetchVtxosJson(url: string): Promise<{ vtxos: Vtxo[]; page?: PageResponse }> {
++    private fetchVtxosJson(
++        url: string,
++        gate?: ScriptReadGate,
++    ): Promise<{ vtxos: Vtxo[]; page?: PageResponse }> {
+         return shareRead(this.inFlightVtxoReads, url, async () => {
+-            const res = await indexerFetch(url);
++            const res = await indexerFetch(url, undefined, gate);
+             if (!res.ok) {
+                 throw new Error(`Failed to fetch vtxos: ${res.statusText}`);
+             }
 diff --git a/packages/sdk/src/providers/onchain.ts b/packages/sdk/src/providers/onchain.ts
 index 01920527..fdcbaaf8 100644
 --- a/packages/sdk/src/providers/onchain.ts
 +++ b/packages/sdk/src/providers/onchain.ts
-@@ -356,16 +356,6 @@ export class EsploraProvider implements OnchainProvider {
+@@ -58,6 +58,8 @@
+ };
+
+ export interface OnchainProvider {
++    /** Optional per-scan address queue, separate from ordinary wallet reads. */
++    forDiscovery?(): OnchainProvider;
+     /**
+      * Fetch spendable onchain outputs for an address.
+      *
+@@ -356,16 +358,6 @@ export class EsploraProvider implements OnchainProvider {
                blockHeight: number;
            }
      > {
@@ -585,7 +689,7 @@ index 01920527..fdcbaaf8 100644
 
          const response = await baseFetch(`${this.baseUrl}/tx/${txid}/status`);
          if (!response.ok) {
-@@ -373,9 +363,12 @@ export class EsploraProvider implements OnchainProvider {
+@@ -373,9 +365,12 @@ export class EsploraProvider implements OnchainProvider {
          }
 
          const data = await response.json();
@@ -4524,6 +4628,14 @@ index 454784d3..374f7df8 100644
                  release();
              }
          });
+@@ -4348,6 +4411,6 @@ export class Wallet
+         const deps: DiscoveryDeps = {
+             indexerProvider: this.indexerProvider,
+-            onchainProvider: this.onchainProvider,
++            onchainProvider: this.onchainProvider.forDiscovery?.() ?? this.onchainProvider,
+             network: { hrp: this.network.hrp },
+             // The boarding P2TR probe needs `bech32`, which `{ hrp }` lacks.
+             onchainNetwork: this.network,
 @@ -4719,6 +4782,7 @@ export class Wallet
          }
 

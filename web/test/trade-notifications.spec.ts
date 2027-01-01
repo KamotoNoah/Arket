@@ -11,9 +11,6 @@ test.afterEach(async({page})=>{await page.unrouteAll({behavior:"wait"});});
 type BrowserPermission=NotificationPermission|"unsupported";
 
 async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserPermission},start:NoticeScene="funded",tor=false){
-  // Serve the local fixture through Playwright so a host network change
-  // cannot interrupt Chromium midway through importing the module graph.
-  await page.route("/**",async route=>route.fulfill({response:await route.fetch()}));
   // On Tor the client starts its inspect worker at import, before our wallet
   // stubs run. Keep that bootstrap local too, without Vite worker sockets.
   if(tor)await page.route("/src/wallet/worker.ts*",route=>route.fulfill({

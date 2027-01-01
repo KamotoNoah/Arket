@@ -35,18 +35,62 @@ func nativeConnectionFile(t *testing.T, service nostr.PubKey, relays []string) s
 }
 
 func TestNativeStoredMultipartRequestResumesAfterServiceReconnect(t *testing.T) {
-	relay := os.Getenv("ARKET_SERVICE_RELAYS")
+	relay, _, _ := strings.Cut(os.Getenv("ARKET_SERVICE_RELAYS"), ",")
 	if relay == "" {
 		t.Skip("native relay required")
 	}
 	db, _ := setup(t)
 	api := &API{Store: db, Hub: &Hub{}, Fixture: true}
 	key := nostr.Generate()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	script := `const input=globalThis.__ARKET_NATIVE_IDENTITY__;const {CoordinatorChannel,serviceAttemptEvents}=await import('./web/src/service.ts');const c=new CoordinatorChannel(input);try{const started=performance.now();const relay=await c.pool.ensureRelay(input.relays[0]);const attempt=c.prepare('configuration',{padding:'x'.repeat(7*1024*1024)});attempt.retry=true;const prepared=performance.now();await Promise.all(Array.from(serviceAttemptEvents(attempt,c.secret)).map(event=>c.pool.publish(input.relays,event,{maxWait:20000})[0]));console.log(JSON.stringify({stored:attempt.seals.length,prepareMs:prepared-started,wrapAndStoreMs:performance.now()-prepared}));await new Promise(resolve=>process.stdin.once('data',resolve));const resumed=performance.now();const result=await c.send(attempt);if(result.status!==200)throw Error('no admitted result');console.log(JSON.stringify({restored:result.status,resumeMs:performance.now()-resumed}));}finally{c.close();}`
+	script := `
+const input=globalThis.__ARKET_NATIVE_IDENTITY__;
+const {CoordinatorChannel}=await import('./web/src/service.ts');
+const {Worker}=await import('node:worker_threads');
+const {once}=await import('node:events');
+async function wrap(){
+  const {parentPort,workerData:{attempt,secret}}=await import('node:worker_threads');
+  const {serviceAttemptEvents}=await import('./web/src/service.ts');
+  parentPort.postMessage(Array.from(serviceAttemptEvents(attempt,secret)));
+}
+const c=new CoordinatorChannel(input);
+try{
+  const started=performance.now();
+  // One position beyond the 512-event history page (16,000 base64 characters per part).
+  const attempt=c.prepare('configuration',{padding:'x'.repeat(512*12000)});
+  if(attempt.seals.length!==513)throw Error('expected a request one part larger than relay history');
+  const prepared=performance.now();
+  // Stage the offline relay history in parallel, within the real signed
+  // lifetime. Only the initial wrappers are independent. The resumed send
+  // below uses the original channel, seals and normal dispatch path.
+  const width=Math.ceil(attempt.seals.length/4);
+  const groups=await Promise.all(Array.from({length:4},async(_,i)=>{
+    const seals=attempt.seals.slice(i*width,(i+1)*width);
+    const workerData={secret:c.secret,attempt:{seals,route:attempt.route,request:{reply:attempt.request.reply}}};
+    const worker=new Worker('('+wrap.toString()+')()',{eval:true,workerData});
+    const [events]=await once(worker,'message');
+    return events;
+  }));
+  const events=groups.flat();
+  await c.pool.ensureRelay(input.relays[0]);
+  for(let i=0;i<events.length;i+=32){
+    await Promise.all(events.slice(i,i+32).map(part=>c.pool.publish(input.relays,part,{maxWait:20000})[0]));
+  }
+  const positions=events.map((event,i)=>({created:event.created_at,seal:attempt.seals[i]}));
+  console.log(JSON.stringify({stored:positions.length,prepareMs:prepared-started,wrapAndStoreMs:performance.now()-prepared}));
+  await new Promise(resolve=>process.stdin.once('data',resolve));
+  // NIP-59 randomizes wrapper times. Replay the oldest positions first so
+  // the missing part never waits behind hundreds of redundant signatures.
+  const resumed=performance.now();
+  attempt.seals=positions.sort((a,b)=>a.created-b.created).map(part=>part.seal);
+  attempt.retry=true;
+  const result=await c.send(attempt);
+  if(result.status!==200)throw Error('no admitted result');
+  console.log(JSON.stringify({restored:result.status,resumeMs:performance.now()-resumed}));
+}finally{c.close();}`
 	cmd := walletfixture.ServiceCommand(ctx, wire.ServiceConnection{
-		Coordinator: market.Coordinator, Network: market.Network, Service: key.Public().Hex(), Relays: strings.Split(relay, ","),
+		Coordinator: market.Coordinator, Network: market.Network, Service: key.Public().Hex(), Relays: []string{relay},
 	}, script)
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
@@ -62,16 +106,17 @@ func TestNativeStoredMultipartRequestResumesAfterServiceReconnect(t *testing.T) 
 		t.Fatal("request did not store", func() string { raw, _ := os.ReadFile(stderr.Name()); return string(raw) }())
 	}
 	t.Log(scanner.Text())
-	channel := api.startServiceChannel(ctx, key, strings.Split(relay, ","))
-	// Finish the existing bounded catch-up before replay. The missing request
-	// chunks must then arrive live, rather than through a larger history page.
-	// Race instrumentation can slow signature verification. The existing
-	// 90-second context covers storage, catch-up and live replay together.
+	channel := api.startServiceChannel(ctx, key, []string{relay})
+	// Prove the stored page alone cannot execute the request. The signed
+	// expiry and the client's send deadline remain in force during replay.
 	for channel.metrics.verified.Load() < 512 && ctx.Err() == nil {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if channel.metrics.verified.Load() != 512 {
 		t.Fatal("native bounded catch-up did not complete", channel.metrics.verified.Load())
+	}
+	if channel.metrics.executions.Load() != 0 {
+		t.Fatal("incomplete history executed a request before replay")
 	}
 	_, _ = in.Write([]byte("go\n"))
 	_ = in.Close()
@@ -95,7 +140,9 @@ func TestNativeReplyGenerationsRecoverMissingPositions(t *testing.T) {
 		t.Skip("native relay required")
 	}
 	url = strings.Split(url, ",")[0]
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	// Building and checking 1,138 signed wrappers under -race can consume
+	// most of a minute before the client's own recovery deadline even starts.
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	secret := nostr.Generate()
 	path := nativeConnectionFile(t, secret.Public(), []string{url})

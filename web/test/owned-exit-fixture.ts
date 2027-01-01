@@ -12,8 +12,8 @@ export async function startExitVerifier(){
   void go.run((await WebAssembly.instantiate(await readFile(new URL("../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
 }
 
-export async function ownedExit(sdk:Awaited<ReturnType<typeof offchainFixture>>,root=sdk.root) {
-  const destination=(await OnchainWallet.create(sdk.identity,"mutinynet",arkOnly)).address;
+export async function ownedExit(sdk:Awaited<ReturnType<typeof offchainFixture>>,root=sdk.root,destination?:string) {
+  destination??=(await OnchainWallet.create(sdk.identity,"mutinynet",arkOnly)).address;
   const input={txid:root.id,vout:0,script:hex(sdk.script.pkScript),value:150000n};
   const leaf=CSVMultisigTapscript.encode({pubkeys:[await sdk.identity.xOnlyPublicKey()],timelock:{type:"seconds",value:86016n}});
   const sweep=new Transaction({version:2});

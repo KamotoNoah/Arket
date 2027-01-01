@@ -236,9 +236,10 @@ export async function spendRestoredBalance(page:Page, fixture:Awaited<ReturnType
   await page.getByLabel("Recipient").fill(address);
   await page.getByLabel("Amount in sats").fill(String(amount));
   await page.getByRole("button",{name:"Review payment",exact:true}).click();
-  await page.getByRole("button",{name:`Send ${amount} sats`,exact:true}).click();
-  // A fresh restore can still be reconciling its inputs when Send is pressed.
-  // Wait for the transfer to reach Ark before timing the receipt render.
+  // Restored balances can be visible before the trade reservations are reconciled.
+  const send=page.getByRole("button",{name:`Send ${amount} sats`,exact:true});
+  await expect(send).toBeEnabled({timeout:30000});
+  await send.click();
   await expect.poll(()=>fixture.calls.finalizeArk,{timeout:30000,message:"Finalize the restored wallet payment once"}).toBe(finalizations+1);
   await expect(page.getByRole("heading",{name:"Bitcoin sent",exact:true})).toBeVisible();
   const script=Buffer.from(ArkAddress.decode(address).pkScript).toString("hex");
@@ -257,10 +258,16 @@ export async function expectPublished(page:Page,f:Awaited<ReturnType<typeof boar
   const room=page.locator("[data-trade-state]");
   const id=await room.getAttribute("data-trade-id");
   if(!id)throw new Error("Missing offer ID after approval");
-  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000,message:"Coordinator listing after deposit"}).toBe("listed");
-  await expect(room).toHaveAttribute("data-trade-id",id);
-  await expect(room).toHaveAttribute("data-trade-state","listed");
+  await expectOfferState(page,f,id,"listed");
   return id;
+}
+
+export async function expectOfferState(page:Page,f:Awaited<ReturnType<typeof boardingFixture>>,id:string,state:"listed"|"withdrawn"){
+  // The coordinator settles the deposit before the wallet can display its new state.
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000,message:`Coordinator offer state: ${state}`}).toBe(state);
+  const room=page.locator("[data-trade-state]");
+  await expect(room).toHaveAttribute("data-trade-id",id);
+  await expect(room).toHaveAttribute("data-trade-state",state);
 }
 
 // Save a real wallet contribution without admitting it to the coordinator.

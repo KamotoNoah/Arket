@@ -9,17 +9,16 @@ import {PublishRefusal, TradeFundsUnavailable} from "./types";
 
 type FundingInput = {txid:string; vout:number; value:number; expiresAt?:Date};
 
-// Prefer an exact input that covers the terms. Otherwise keep the longest-lived
-// selection when its change is spendable.
+// For grouped inputs and renewals, keep the longest-lived selection when legal.
 function fundingInputs<T extends FundingInput>(preferred:T[], candidates:()=>T[], amount:number, minimumChange:number, limit:number){
-  const spendable=(total:number)=>total===amount||total>=amount+minimumChange;
-  if(preferred.length<=Math.min(50,limit)&&spendable(preferred.reduce((sum,coin)=>sum+coin.value,0)))return preferred;
+  const validTotal=(total:number)=>total===amount||total>=amount+minimumChange;
+  if(preferred.length<=Math.min(50,limit)&&validTotal(preferred.reduce((sum,coin)=>sum+coin.value,0)))return preferred;
   const coins=candidates();
   const exact=coins.find(coin=>coin.value===amount);
   if(exact)return [exact];
   const largest=coins.sort((a,b)=>b.value-a.value).slice(0,limit);
   let total=0;
-  const last=largest.findIndex(coin=>spendable(total+=coin.value));
+  const last=largest.findIndex(coin=>validTotal(total+=coin.value));
   return last<0?undefined:largest.slice(0,last+1);
 }
 
@@ -36,7 +35,7 @@ export function contributionCoverage(
   const options=action==="publish"?terms.paymentOptions:[selectedPayment(terms)];
   const chatCoverage=coverageWindow(options,terms.reserve);
   const publicSeconds=action==="publish"?terms.publicDuration:0;
-  return function assess<T extends FundingInput>(fresh:readonly T[], now:number, allowRenewal:boolean, minimumChange=0):
+  return function assess<T extends FundingInput>(fresh:readonly T[], now:number, allowRenewal:boolean, minimumChange=0, dust=330):
     {coins:T[]} | {points:Set<string>; threshold:number} {
     const currentSecond=Math.floor(now/1000);
     const cutoff=action==="lock"?terms.fundingDeadline:action==="take"?terms.publicUntil:terms.draftExpiresAt;
@@ -46,16 +45,20 @@ export function contributionCoverage(
     const draftTail=action==="publish"?terms.latestMatchAt-currentSecond-publicSeconds:0;
     const window=Math.max(chatCoverage,draftTail+terms.reserve)+funding;
     const threshold=window+publicSeconds, requiredUntil=now+threshold*1000;
-    // A single eligible coin needs one checkpoint. Avoid sorting the balance
-    // or grouping unrelated wallet inputs when one coin already suffices.
-    let single:T|undefined,shortfall=amount;
+    // Prefer exact value, then spendable change. A legal sub-dust remainder
+    // can still fund the trade with a single checkpoint.
+    const spendable=amount+Math.max(dust,minimumChange);
+    let single:T|undefined,parked:T|undefined,shortfall=amount;
     for(const coin of fresh){
       shortfall-=coin.value;
       if(!coin.expiresAt||!(coin.expiresAt.getTime()>=requiredUntil))continue;
       if(coin.value===amount)return {coins:[coin]};
-      if(coin.value>=amount+minimumChange&&(!single||coin.expiresAt>single.expiresAt!))single=coin;
+      if(coin.value>=spendable){
+        if(!single||coin.expiresAt>single.expiresAt!)single=coin;
+      }else if(coin.value>=amount+minimumChange&&(!parked||coin.expiresAt>parked.expiresAt!))parked=coin;
     }
-    if(single)return {coins:[single]};
+    const selected=single??parked;
+    if(selected)return {coins:[selected]};
     if(shortfall>0){
       if(action==="publish")throw new PublishRefusal({kind:"balance",shortfall},
         `You need ${shortfall.toLocaleString()} more sats for this deposit.`);

@@ -481,6 +481,10 @@ func (s *ServiceChannel) subscribe(ctx context.Context, route *serviceRoute, eve
 	if err != nil {
 		return false
 	}
+	// The subscription owns the socket. A slow reply or readiness probe
+	// must not disconnect unrelated requests when its own deadline expires.
+	stop := context.AfterFunc(ctx, func() { _ = relay.Close() })
+	defer stop()
 	sub, err := relay.Subscribe(relay.Context(), nostr.Filter{
 		Kinds: []nostr.Kind{nostr.KindGiftWrap}, Tags: nostr.TagMap{"p": {s.Connection.Service}}, Limit: 512,
 	}, nostr.SubscriptionOptions{MaxWaitForEOSE: math.MaxInt64})
@@ -581,8 +585,6 @@ func (s *ServiceChannel) publish(ctx context.Context, message *serviceMessage, r
 	remaining.Store(int32(len(targets)))
 	for _, target := range targets {
 		go func() {
-			call, cancel := context.WithDeadline(ctx, deadline)
-			defer cancel()
 			success := false
 			defer func() {
 				s.mu.Lock()
@@ -597,20 +599,21 @@ func (s *ServiceChannel) publish(ctx context.Context, message *serviceMessage, r
 					complete.Do(func() { close(done) })
 				}
 			}()
-			stop := context.AfterFunc(call, func() { _ = target.relay.Close() })
-			defer stop()
 			key, err := nip44.GenerateConversationKey(recipient, s.secret)
 			if err != nil {
 				return
 			}
+			// Stop producing frames at the publication deadline. An in-flight
+			// socket write retains its slot and the relay's own write timeout.
+			expired := func() bool { return ctx.Err() != nil || !time.Now().Before(deadline) }
 			for index := 0; index < message.count(); index++ {
-				if call.Err() != nil {
+				if expired() {
 					return
 				}
 				wrappingAt := time.Now()
 				frame, err := message.frame(s.secret, recipient, key, index, target.route.expiration)
 				s.metrics.wrappingMicros.Add(time.Since(wrappingAt).Microseconds())
-				if err != nil || call.Err() != nil {
+				if err != nil || expired() {
 					return
 				}
 				writeAt := time.Now()

@@ -831,6 +831,7 @@ export class RecoveryReplicas {
   }
   private async archive(relay: string): Promise<Map<string, Event>> {
     const events = new Map<string, Event>();
+    const references = new Set<string>();
     let until: number | undefined;
     let bytes = 0;
     for (;;) {
@@ -846,7 +847,11 @@ export class RecoveryReplicas {
           bytes += new TextEncoder().encode(JSON.stringify(event)).length;
           if (bytes > MAX_ARCHIVE_BYTES)
             throw new Error("Recovery archive exceeds the local audit budget.");
-          events.set(event.id, event);
+          // Authenticate one page at a time. A synchronous pass over the
+          // whole archive can starve another replica's pending read deadline.
+          const root = authenticate(this.author, event);
+          for (const id of partIDs(root)) references.add(id);
+          events.set(root.id, root);
         }
       }
       if (page.length < PAGE_SIZE) break;
@@ -860,7 +865,7 @@ export class RecoveryReplicas {
     }
     // Parts have their own d tag: many chunks created in one second must not
     // saturate the archive's timestamp cursor. Fetch only signed root references.
-    const ids=[...new Set([...events.values()].flatMap(event=>partIDs(authenticate(this.author,event))))];
+    const ids=[...references];
     for(let offset=0;offset<ids.length;offset+=PAGE_SIZE){
       const batch=ids.slice(offset,offset+PAGE_SIZE);
       const parts=await this.schedule(relay,()=>this.query(relay,{ids:batch,limit:batch.length})).result;

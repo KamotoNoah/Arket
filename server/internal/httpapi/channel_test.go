@@ -700,7 +700,18 @@ const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
 			t.Log(strings.TrimSpace(string(output)))
 		}
 	}
-	run(1, `const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));const {CoordinatorChannel}=await import('./web/src/service.ts');const c=new CoordinatorChannel(input.connection);try{const r=await c.send(c.prepare('configuration',{}),AbortSignal.timeout(3000));if(r.status!==503)throw Error('capacity refusal missing');console.log('Healthy route received capacity refusal.');}catch(error){console.log(JSON.stringify({routes:[...c.routes.values()].map(r=>({connected:r.connection?.connected,frames:r.frames})),pool:[...c.pool.listConnectionStatus().values()]}));throw error;}finally{c.close();}`)
+	// Time admission on the connected healthy route. A cold handshake with a
+	// relay already verifying the bulk messages belongs to the outer watchdog.
+	const connect = `const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));
+const {CoordinatorChannel,channelSessionBytes}=await import('./web/src/service.ts');
+const c=new CoordinatorChannel(input.connection);
+await c.pool.ensureRelay(input.connection.relays[0]);
+`
+	run(1, connect+`try{
+ const r=await c.send(c.prepare('configuration',{}),AbortSignal.timeout(3000));
+ if(r.status!==503)throw Error('capacity refusal missing');
+ console.log('Healthy route received capacity refusal.');
+}finally{c.close();}`)
 	channel.mu.Lock()
 	stalledDuringAdmission := channel.routes[1].publications
 	channel.mu.Unlock()
@@ -713,11 +724,10 @@ const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
 			return wire.ServiceResponse{}
 		}, func(*serviceMessage) {})
 	}
-	run(15, `const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));
-const {CoordinatorChannel,channelSessionBytes}=await import('./web/src/service.ts');
+	run(15, connect+`
 const {ed25519}=await import('@noble/curves/ed25519.js');
 const {hex}=await import('./web/src/protocol.ts');
-const c=new CoordinatorChannel(input.connection),samples=[],started=performance.now();
+const samples=[],started=performance.now();
 async function step(name,request){
  const before=performance.now();
  console.log('Starting',name);
@@ -856,5 +866,57 @@ func TestPinnedServiceNeverCreatesAnUnrelatedKey(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("a new key replaced the missing pinned key: %v", err)
+	}
+}
+
+func TestCancelledPublicationKeepsSharedRelay(t *testing.T) {
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	upload, cancel := context.WithCancel(ctx)
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		conn.SetReadLimit(serviceEventBytes)
+		for {
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+			cancel() // Stop the multipart reply as soon as the first frame arrives.
+		}
+	}))
+	defer server.Close()
+	relay, err := nostr.RelayConnect(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nostr.RelayOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	channel := &ServiceChannel{secret: nostr.Generate(), routes: []*serviceRoute{{relay: relay}}}
+	recipient := nostr.Generate().Public()
+	deadline, _ := ctx.Deadline()
+	send := func(call context.Context, message *serviceMessage) {
+		t.Helper()
+		done, queued := channel.publish(call, message, recipient, deadline)
+		if !queued {
+			t.Fatal("healthy route lost after cancelling one publication")
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	long := serviceFrames(make([]byte, 1<<20), "reply", "", deadline.Unix())
+	send(upload, long)
+	writes := channel.metrics.socketWrites.Load()
+	if upload.Err() == nil || writes == 0 || writes >= int64(long.count()) {
+		t.Fatal("multipart publication did not stop in flight", writes)
+	}
+	send(ctx, serviceFrames([]byte("next"), "reply", "", deadline.Unix()))
+	if channel.metrics.socketWrites.Load() != writes+1 || !relay.IsConnected() {
+		t.Fatal("fresh reply lost its shared socket")
 	}
 }

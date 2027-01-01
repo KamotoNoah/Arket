@@ -192,12 +192,14 @@ test("phrase restore discovers funds automatically, survives reopen, and never t
   const a = await relayFixture(), b = await relayFixture(), f = await boardingFixture({ recoveryRelays: [a.url, b.url] });
   const original = await browser.newContext(), restored = await browser.newContext();
   let peerClaims = 0, key = "";
+  // Opening Receive starts periodic Bitcoin checks on the original wallet.
+  // Fund its Ark address directly so only the restored wallet probes Bitcoin.
+  await observeWallet(original);
   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="writer"){const command=JSON.parse(request.payload).command;key=command.key;if(command.action==="claim")peerClaims++;}});
   try {
     const page = await original.newPage(); await page.goto(f.url); const phrase = await createWallet(page); await navigate(page, "Home");
     await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);
-    await page.getByRole("button", { name: "Receive", exact: true }).click();
-    const address = receiveArkAddress((await page.getByRole("dialog").locator("[data-receive-code]").textContent())!);
+    const address = (await walletState(page)).address!;
     await f.fundVirtual(ArkAddress.decode(address).pkScript, 42000);
     await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
     const peer = await restored.newPage(); await peer.goto(f.url); await restoreWallet(peer, phrase,true); await navigate(peer, "Home");

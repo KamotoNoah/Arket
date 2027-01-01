@@ -13,7 +13,8 @@ import { uiCapture } from "./ui-review";
 
 for (const makerRole of ["buyer", "seller"] as const) for (const outcome of ["release", "dispute"] as const)
 test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selected taker bond`, async ({ browser }) => {
-  test.setTimeout(120000);
+  // A dispute adds two statements, an independent arbiter session and an offline maker.
+  test.setTimeout(outcome==="dispute"?180000:120000);
   const a = await relayFixture(), b = await relayFixture();
   a.rejectWrites = b.rejectWrites = true; a.disconnectOnRead = b.disconnectOnRead = true;
   const f = await boardingFixture({ clockOffset:outcome==="dispute"?45-9000:undefined, recoveryRelays: [a.url, b.url] });
@@ -232,6 +233,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
         await expect(review.getByRole("dialog")).toContainText("13,963 sats");
         await uiCapture(review, `range/${makerRole}/${outcome}`, "percentage-ruling", true);
         await review.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
+        await expect.poll(async()=>details(await f.trade(id!)).ruling,{timeout:30000,message:"Coordinator recorded the ruling"}).toBeDefined();
         await expect(review.getByRole("heading", { name: "Exact ruling saved.", exact: true })).toBeVisible();
       } finally { await admin.close(); }
       const current = await f.trade(id!);

@@ -1,9 +1,10 @@
 import {loginFixtureAdmin} from "./amber-fixture";
+import {observeWallet,walletState} from "../../scripts/live-lightning";
 import {
   chooseReceiveFormat,reviewFundedTake,confirmFundedTake,takeOffer,navigate,openSavedTrade,
   prepareOfferReview,confirmOffer,confirmTradeAction,reviewRuling,
 } from "../../scripts/live-browser";
-import {expectPublished,receiveArkAddress,submitStatementWithoutChat,createWallet,connectWallet,restoreWallet,unlockWallet,observeMarketMessages} from "./helpers";
+import {setupParticipants,expectOfferState,expectPublished,receiveArkAddress,submitStatementWithoutChat,createWallet,connectWallet,restoreWallet,unlockWallet,observeMarketMessages} from "./helpers";
 import {test,expect,type Page,type BrowserContext} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
 import {arkOnly} from "../src/wallet/ark";
@@ -61,7 +62,9 @@ async function recipientRecovered(page:Page,phrase:string,operation:string){
 // retaining a context models reopening, a new context models fresh storage.
 for(const makerRole of ["buyer","seller"] as const)for(const outcome of ["release","refund"] as const)
 test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient fresh restore`,async({browser})=>{
- test.setTimeout(180000);
+ // Both the reopened wallet and a clean restore must independently retain
+ // all three financial records. Leave each its existing 30 s check.
+ test.setTimeout(180000+2*30000);
  let holdFinalize:(()=>Promise<void>)|undefined,resumeFinalize:(()=>void)|undefined;
  const f=await boardingFixture({extraServiceRelays:["ws://127.0.0.1:1"],beforeArkFinalize:async()=>{await holdFinalize?.();}});
  const contexts=[await browser.newContext(),await browser.newContext()];
@@ -78,10 +81,10 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
  const parkedChange=makerRole==="buyer"&&outcome==="release";
  const walletOnly=makerRole==="seller"&&outcome==="release";
  try{
-  for(const [index,context] of contexts.entries()){
-   const board=walletOnly&&index===1;
-   const value=board?5000:parkedChange&&index===0?5277:300000;
-   const page=track(await context.newPage());pages.set(context,page);await page.goto(f.url);phrases.set(context,await createWallet(page));await connectWallet(page);
+  await setupParticipants(await Promise.all(contexts.map(context=>context.newPage())),async page=>{
+   const context=page.context(),board=walletOnly&&context===contexts[1];
+   const value=board?5000:parkedChange&&context===contexts[0]?5277:300000;
+   pages.set(context,track(page));await page.goto(f.url);phrases.set(context,await createWallet(page));await connectWallet(page);
    await page.getByRole("button",{name:"Receive",exact:true}).click();
    const code=page.locator("[data-receive-code]");
    if(board){
@@ -92,7 +95,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
    }else await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await code.textContent())!)).pkScript,value);
    await page.keyboard.press("Escape");
    await expect(page.locator("[data-wallet-balance]")).toContainText(value.toLocaleString("en-US"));await navigate(page,"Market");
-  }
+  });
   const [makerContext,takerContext]=contexts,buyerContext=makerRole==="buyer"?makerContext:takerContext,sellerContext=makerRole==="seller"?makerContext:takerContext;
   let maker=pages.get(makerContext)!,taker=pages.get(takerContext)!;
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
@@ -336,32 +339,36 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
 });
 
 for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses with its other recipient absent${executor==="buyer"?" outside recent history":""}`,async({browser})=>{
- test.setTimeout(300000);
+ // The history variant first publishes and withdraws ten additional offers.
+ const priorOffers=executor==="buyer"?10:0;
+ test.setTimeout(300000+priorOffers*30000);
  const f=await boardingFixture({clockOffset:45-3*3600}),contexts=[await browser.newContext(),await browser.newContext(),await browser.newContext()];
  const trace=await observeMarketMessages(contexts[1]);
  let fresh:BrowserContext|undefined;
  try{
-  const [maker,taker,arbiter]=await Promise.all(contexts.map(context=>context.newPage())),phrases:string[]=[];
-  for(const page of [maker,taker]){
-   await page.goto(f.url);phrases.push(await createWallet(page));await connectWallet(page);await page.getByRole("button",{name:"Receive",exact:true}).click();
+  const [maker,taker,arbiter]=await Promise.all(contexts.map(context=>context.newPage()));
+  let phrase="";
+  await setupParticipants([maker,taker],async page=>{
+   await page.goto(f.url);
+   const created=await createWallet(page);
+   if(page===(executor==="buyer"?maker:taker))phrase=created;
+   await connectWallet(page);await page.getByRole("button",{name:"Receive",exact:true}).click();
    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
    await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");await navigate(page,"Market");
-  }
+  });
   const newer:string[]=[];
-  if(executor==="buyer")for(let i=0;i<10;i++){
+  for(let i=0;i<priorOffers;i++){
    await navigate(maker,"Market");await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
    await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
    const offer=await expectPublished(maker,f);
    newer.push(offer);
    await confirmTradeAction(maker,"Close offer");
-   // Separate the coordinator accepting this close from the wallet seeing
-   // the deposit return. A fast return may already have passed withdrawing.
-   await expect.poll(async()=>(await f.trade(offer)).state).toMatch(/^(withdrawing|withdrawn)$/);
-   await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","withdrawn");
+   await expectOfferState(maker,f,offer,"withdrawn");
   }
   await navigate(maker,"Market");await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer",{manualPairing:true});
   const id=await expectPublished(maker,f);
   await taker.locator(`[data-offer-id="${id}"]`).click();await takeOffer(taker);
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000,message:"The coordinator admitted the funded take"}).toBe("matched");
   await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
   try{await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});}
   catch(error){await test.info().attach("ruling-readiness",{body:JSON.stringify({state:(await f.trade(id)).state,calls:f.calls,trace:await trace(taker)}),contentType:"application/json"});throw error;}
@@ -383,7 +390,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   await expect(executing.getByRole("button",{name:"Approve dispute payment",exact:true})).toBeEnabled();await executing.getByRole("button",{name:"Approve dispute payment",exact:true}).click();await executing.getByRole("dialog").getByRole("button",{name:"Confirm dispute payment",exact:true}).click();
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("resolved");await executing.close();
   const final=await f.trade(id),operation=financialPSBT(details(final).released!.signedArkTx).id,before={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
-  const phrase=phrases[executor==="buyer"?0:1],keys=deriveKeys(phrase);
+  const keys=deriveKeys(phrase);
   try{if(newer.length){const recent=await f.recentTrades(newer,keys.coordinationPublicKey);expect(recent.trades.map(row=>row.id).sort()).toEqual(newer.sort());}}finally{keys.coordination.fill(0);keys.recovery.fill(0);keys.lifecycles.fill(0);}
   let fullReads=0,summaryReads=0,standingReads=0,effects=0;
   f.serviceHook(async(request,phase)=>{
@@ -397,11 +404,17 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
    }
   });
   fresh=await browser.newContext();
+  if(newer.length)await observeWallet(fresh);
   const recipient=await fresh.newPage();await recipient.goto(f.url);await restoreWallet(recipient,phrase);
   // Outside recent history, measure discovery separately from validating
   // and saving the payout. A missing full read cannot produce a receipt.
   const restored=Date.now();
-  if(newer.length)await expect.poll(()=>fullReads,{timeout:30000,message:"Discover the ruling outside recent history"}).toBe(1);
+  if(newer.length){
+   // Unlock returns before the worker imports the whole account archive.
+   await expect.poll(async()=>(await walletState(recipient))?.marketRecoveryRequired,
+    {timeout:60000,message:"Restore the signed trade history"}).toBe(false);
+   await expect.poll(()=>fullReads,{timeout:30000,message:"Discover the ruling outside recent history"}).toBe(1);
+  }
   const discovered=Date.now();
   const retained=await recipientRecovered(recipient,phrase,operation),preparation=details(final).preparation!;
   expect(sameRecoveryValue(retained.payload.request,{arkTxid:operation,finalCheckpointTxs:preparation.checkpoints})&&sameRecoveryValue(retained.payload.response,preparation.response)).toBe(true);

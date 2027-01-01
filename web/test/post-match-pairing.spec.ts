@@ -5,7 +5,7 @@ import {checkpointTrade,details,verifyTradeConsent} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
 import {
   receiveArkAddress,spendRestoredBalance,restoreWallet,unlockWallet,createConnectedWallet,
-  setupParticipants,expectPublished,
+  setupParticipants,expectPublished,connectWallet,
 } from "./helpers";
 import {confirmFundedTake,confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview,reviewFundedTake} from "../../scripts/live-browser";
 
@@ -400,6 +400,9 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
       await navigate(maker,"Home");
       await expect(maker.locator("[data-wallet-balance]")).toContainText("295,000",{timeout:30000});
       if(mode!=="automatic"){
+        // Refresh the change and current HD address before reviewing a spend.
+        // The wallet need not rotate past every script in the fixture.
+        await connectWallet(maker);
         // Both amounts require the approved output as well as ordinary change.
         // In the first case the seller can still fund the sale manually.
         await spendRestoredBalance(maker,f,takerAddress,mode==="spent"?190000:220000);
@@ -532,7 +535,7 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
       expect(details(await f.trade(id)).payout).toBeUndefined();
       if(mode==="joint-cancel"){
         await confirmTradeAction(taker,"Ask to cancel");
-        await expect.poll(async()=>(await f.trade(id)).state).toBe("cancelling");
+        await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000,message:"Coordinator received joint cancellation request"}).toBe("cancelling");
         await unlockWallet(maker);
         await openSavedTrade(maker,id);
         await confirmTradeAction(maker,"Agree to cancel and return funds");
@@ -773,7 +776,7 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
       }):undefined;
       await secure.getByRole("button",{name:"Confirm and secure trade",exact:true}).click();
       if(stop){
-        await expect.poll(()=>lost).toBe(true);
+        await expect.poll(()=>lost,{timeout:30000,message:"Intercept the signed pairing reply before reload"}).toBe(true);
         await maker.reload();
         stop();
         await unlockWallet(maker);

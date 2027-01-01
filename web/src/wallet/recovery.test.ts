@@ -357,6 +357,17 @@ test("a restore refuses replica divergence and an archive it cannot conclusively
       a.records.set(event.id, event);
     }
     await assert.rejects(client.restore(), /saturated timestamp/);
+    // A signed manifest with no part IDs invalidates the first page. Do
+    // not defer authentication until after the saturated second page.
+    const malformed = finalizeEvent({
+      ...first, created_at: 1_700_000_001,
+      tags: [["d", RECOVERY_TAG], ["t", "recovery-manifest"]],
+    }, key);
+    a.records.set(malformed.id, malformed);
+    const reads = a.reads.length;
+    await assert.rejects(client.restore(), {issue: {kind: "invalid"}});
+    assert.equal(a.reads.length - reads, 1);
+    assert.equal(a.writes.length + b.writes.length, 0);
   } finally {
     client.close();
     await a.close();
