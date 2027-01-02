@@ -247,11 +247,11 @@ entry carries `method`, `class`, the payment duration in `seconds` and an option
 `chatSeconds`. Only the match command specifies a selected `paymentMethod`. The first option's duration
 is the trade row's `trade_window` and the `window` in the match proof.
 The taker's selected option supplies `paymentCap` and the timing proof's `window`.
-Both clocks start at the
-signed payment-ready timestamp for the method selected at match. Both traders
-can read chat at match. The buyer can write immediately. The seller can write
-in `funded` and `payment_sent` until the chat deadline. In `cancelling`,
-`cancellationState` preserves the previous state's chat permissions.
+Both clocks start at the signed payment-ready timestamp. Both traders can
+compose at match. While `matched`, only the buyer's messages enter the
+shared transcript. In `funded` and `payment_sent` both traders can send
+until the chat deadline. In `cancelling`, `cancellationState` preserves the
+previous state's shared chat permissions.
 Chat never authorizes sending fiat. Without
 `chatSeconds`, chat closes at the payment deadline. Neither clock changes
 the ability to report or confirm a payment. Regular SEPA requires at least
@@ -260,11 +260,24 @@ and the SWIFT profile if offered.
 
 Each chat message commits to its plaintext with SHA-256 of
 `["arket.chat-opening.v1",network,coordinator,trade_id,generation,actor,text,salt]`.
+While `matched`, the seller signs `holdForPayment` with the exact generation
+alongside `cipher` and `commitment`. The command receipt acknowledges storage.
+Only a verified `payout` transition to `funded` appends these messages to the
+transcript, in order, before the original funding deadline. A hold racing that
+transition can enter the open room until the earliest of the funding, payment
+and chat deadlines. Other departures from `matched` discard the holds.
+Preapproved payment instructions use `fundedOnly` and cannot be held.
+
+The authenticated `chat` read with `id`, `actor` and optional `after` returns
+[ChatPage](openapi.yaml). Advance `after` only from shared `messages`.
+Sending `seen` instead of `after` acknowledges 1–100 distinct incoming
+command IDs. The peer sees those IDs under `read`. Fetching a page or an
+evidence transcript never acknowledges messages.
 
 ### Renewal consent and replacement proof
 
 The first zero-fee `refresh` covers both current locks. It comes from the
-seller’s `jointRenewal` for immediate joint readiness, otherwise from the
+taker’s `jointRenewal` for immediate joint readiness, otherwise from the
 buyer’s `payout`. Opening a dispute requires a fresh authorization from the
 trader opening it. Each `renew_escrow` binds the generation, both current locks
 and any applicable dispute. The trader signs the exact registration, partial
@@ -440,38 +453,52 @@ program. Both require the entire buyer deposit in escrow output 0, even
 for a partial fill. The listing exposes `buyerPermit` so the seller can
 reconstruct that output before signing.
 
-**Immediate joint readiness.** New buyer drafts sign `directFunding.readyOnJoint: true`
-alongside `autoPairBuyer`. The seller accepts the same terms in `match`.
+**Immediate joint readiness.** Eligible drafts sign `directFunding.readyOnJoint: true`.
+Buy offers also set `autoPairBuyer`. A sell offer must have a fixed amount
+and omit both `autoPairBuyer` and `autoPairSellerMaxSats`. The taker accepts
+the same terms in `match`.
 This rule applies only when publication authorizes joint funding and the
 winning take actually uses `take.joint`. An absent flag, a manual publication
 or a separate take keeps the buyer approval step before readiness.
 
-**Joint take.** The buyer’s deposit is input 0. Its emulator witness keeps
-both `price` and `maximum` at zero. The seller signs all
-additional inputs and their checkpoints. Output 1 holds the full seller
-deposit and principal under the same escrow script as output 0. Return
-nonzero change of at least 330 sats to the signed seller address at output
-2. Append the emulator packet and anchor. The signed `match` includes
+**Joint take.** Input 0 is always the maker’s deposit. The maker and taker
+contributions go to outputs 0 and 1 under the same escrow script.
+
+| Offer | Maker inputs | Escrow output 0 | Escrow output 1 | Change |
+| --- | --- | --- | --- | --- |
+| Buy | Deposit only, with emulator `price` and `maximum` both zero | Buyer deposit | Seller deposit and principal | Optional seller change at 2 |
+| Fixed sell | Deposit and original sale output from the same publication | Seller deposit and principal | Buyer deposit | Seller change at 2, optional buyer change at 3 |
+
+For a fixed sale, `salePermit` must match the original consent's `permit`.
+Input 1 spends publication output 1. Neither `saleTxid` nor `shared` is
+allowed on that consent. The seller receives the authorized sale input
+minus principal as change. The taker signs all additional inputs and their
+checkpoints. Return any taker change of at least 330 sats to the taker's
+signed address. Append the emulator packet and anchor. The signed `match` includes
 `operation` (this transaction ID), `locks` (output 1 only), and these
 fields in `take.joint`.
 
-- `checkpoints` lists the seller’s 1–99 checkpoint txids in input order.
-- `change` is the integer change in sats, zero if absent.
-- `refund` is a seller-signed two-input payout through the seller and
+- `checkpoints` lists only the taker's checkpoint txids in input order,
+  1–99 for a buy offer or 1–98 for a sell offer.
+- `change` is the taker's integer change in sats, zero if absent.
+- `refund` is a taker-signed two-input payout through the taker and
   arbitrator branch. It returns both contributions at full value to their
-  respective addresses, buyer first. Use it only when funding settled
+  respective addresses, maker first. Use it only when funding settled
   without a valid match. A completed return retains the signed take and
   publication grant consent in `jointReturn` on the withdrawn offer.
 
 Both wallets reconstruct the transaction ID from the signed take and
-publication grant. If the seller’s inputs cannot use the joint path, omit
+publication grant. If either side's inputs cannot use the joint path, omit
 `take.joint` and fund a separate take before pairing. A joint-capable
-deposit still allows this single-input pairing.
+deposit still permits separate pairing. After a 409 `joint_sale_unavailable`,
+verify that the exact signed attempt has take status `refused` and retire
+its saved operation before funding separately. A missing reply must resume
+the original attempt.
 
-For immediate joint readiness the seller embeds a signed `renew_escrow` as
+For immediate joint readiness the taker embeds a signed `renew_escrow` as
 `jointRenewal` at the top level of the match payload. It has its own command
-ID and binds the seller, trade, listing revision, generation, both final
-locks in output order and a zero-fee refresh with queue proofs. The seller
+ID and binds the taker, trade, listing revision, generation, both final
+locks in output order and a zero-fee refresh with queue proofs. The taker
 keeps the neutral refund and the single-output return with `returnIfCancelled`
 and omits `timeoutReturn` and `pairedPenalty`. The renewal cannot release funds.
 
@@ -483,7 +510,7 @@ or buyer approval penalty is available. Both traders may write immediately
 until chat closes. Retracting or declining a cancellation preserves both
 clocks even before a payout exists.
 
-For a fixed sale the maker can add `offlinePairing: {limitSats}` to the
+For a new automatic fixed sale the maker adds `offlinePairing: {limitSats, joint: true}` to the
 signed `funding` reservation and repeat it on `publish`. The limit is
 the smaller of the market maximum and 110% of the quoted sats, rounded
 down. Publication output 0 is the deposit. The sale input must cover
@@ -500,8 +527,14 @@ is a maker-signed `pair_bond` command at the original draft revision with
 `generation`, `locks` (the publication deposit), `limitSats`, `permit`
 and, for a separate parent, `saleTxid`. Sharing an existing sale input
 adds `shared` with its `owner` (x-only public key), `value`, `vout` (0 or 1)
-and second `permit`. The two owners sign the same digest. Each offer keeps
-its own deposit, price limit, destination and deadline.
+and second `permit`. Set `shared.joint` to true only for a source whose own
+program supports joint funding. This selects the correct source script
+independently of the current deposit. The two owners sign the same digest.
+Each offer keeps its own deposit, price limit, destination and deadline.
+
+Only a sale prepared with its own deposit can publish a `salePermit`.
+It stays in the signed listing even if a later private grant uses another
+sale output. That replacement permits separate pairing only.
 
 Compute the scope as SHA256 of the UTF-8 pipe-separated sequence
 `arket.offline-pairing.v2`, network and coordinator. Each permit is a

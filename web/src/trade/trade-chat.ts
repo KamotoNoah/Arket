@@ -1,5 +1,5 @@
 import type {Trade} from "../protocol";
-import type {WalletReply} from "../wallet/types";
+import type {ChatResult,WalletReply} from "../wallet/types";
 import {sendChat,type ChatSender} from "./chat-delivery";
 import {sameReviewTerms} from "./lifecycle";
 import type {TradeDetails} from "./model";
@@ -7,12 +7,13 @@ import type {TradeDetails} from "./model";
 type Message=NonNullable<WalletReply["messages"]>[number];
 type Draft={text:string;saving?:Message;pending?:Message[];refused?:Message[];error?:string};
 type History={admission:string;rows:Message[];cursor:string};
-export type ChatWallet=ChatSender&Pick<typeof import("../wallet/client").wallet,"tradeChat">;
+export type ChatWallet=ChatSender&Pick<typeof import("../wallet/client").wallet,"tradeChat"|"markChatRead">;
 type ChatRead={
   wallet:ChatWallet;
   trade:Trade;
   admission:string;
   revision:number;
+  canQueue?:boolean;
   connected:boolean;
   connecting:boolean;
   onMessage:()=>void;
@@ -56,15 +57,45 @@ export function tradeChats(){
 
   // Keep the wait with the pending message so closing the view releases
   // its transcript without discarding the delivery or a newer draft.
-  function trackPending(key:string,message:Message,delivery:Awaited<ReturnType<typeof sendChat>>){
-    stopDelivery.set(message,delivery.stop);
-    delivery.onResult(result=>update(key,old=>{
+  function settle(key:string,message:Message,result:ChatResult){
+    update(key,old=>{
       const pending=old.pending??[];
       if(!pending.includes(message))return old;
-      if(result.status==="delivered")
-        return {...old,pending:pending.map(row=>row===message?{...row,pending:false}:row)};
+      if(result.status!=="refused")
+        return {...old,pending:pending.map(row=>row===message?{...row,pending:result.status==="held"}:row)};
       return unsent({...old,pending:pending.filter(row=>row!==message)},message,result.message);
-    },result.status==="delivered"));
+    },result.status!=="refused");
+  }
+
+  // The worker can finish a restored send before its first page reaches us.
+  // Share one listener across the recovered commands and release it as soon
+  // as each command has either a receipt or a verified transcript entry.
+  function watchRestored(key:string,{wallet,trade:{id}}:ChatRead){
+    const waiting=new Map<string,Message>();
+    let early:Map<string,ChatResult>|undefined=new Map();
+    function receive(result:ChatResult){
+      if(result.trade!==id)return;
+      if(early){early.set(result.id,result);return;}
+      const message=waiting.get(result.id);
+      if(!message)return;
+      stopDelivery.get(message)?.();
+      settle(key,message,result);
+    }
+    const stop=wallet.watchTradeChat(receive);
+    return (messages:Message[]=[])=>{
+      if(!early)return;
+      const results=early;
+      early=undefined;
+      if(!messages.length){stop();return;}
+      for(const message of messages){
+        waiting.set(message.id,message);
+        stopDelivery.set(message,()=>{
+          if(waiting.delete(message.id)&&!waiting.size)stop();
+        });
+      }
+      update(key,old=>({...old,pending:[...(old.pending??[]),...messages]}));
+      for(const result of results.values())receive(result);
+    };
   }
 
   function open(scope:ReturnType<typeof chatScope>,connected:boolean){
@@ -76,9 +107,11 @@ export function tradeChats(){
     // Display evidence belongs to the exact wallet reply, never the cached transcript.
     let escrowCheck:({trade:Trade}&WalletReply["escrowCheck"])|undefined;
     let current:ChatRead|undefined,last:ChatRead|undefined;
-    type Refresh={admissionOnly:boolean;reply?:Promise<WalletReply>};
+    type Refresh={admissionOnly:boolean;reply?:Promise<WalletReply>;restore?:ReturnType<typeof watchRestored>;draft?:Draft};
     let running:Refresh|undefined;
     let again=false,attempt=0,timer:ReturnType<typeof setTimeout>|undefined;
+    const reading=new Set<string>();
+    let readRetry:ReturnType<typeof setTimeout>|undefined;
     let listener:(()=>void)|undefined;
 
     let transcript:Message[]|undefined,outgoing:Message[]|undefined,saving:Message|undefined,messages:Message[]=[];
@@ -87,7 +120,8 @@ export function tradeChats(){
       // Typing the next draft shouldn't rebuild or scroll the transcript.
       if(transcript!==rows||outgoing!==draft.pending||saving!==draft.saving){
         transcript=rows;outgoing=draft.pending;saving=draft.saving;
-        messages=outgoing?.length||saving?rows.concat(outgoing??[],saving??[]):rows;
+        const local=outgoing?.filter(item=>!rows.some(row=>row.id===item.id));
+        messages=local?.length||saving?rows.concat(local??[],saving??[]):rows;
       }
       return {draft,messages,loaded,admission,error,escrowCheck};
     }
@@ -99,7 +133,11 @@ export function tradeChats(){
     }
     function hide(){
       clearTimeout(timer);
+      clearTimeout(readRetry);
+      readRetry=undefined;
+      reading.clear();
       current=last=undefined;
+      running?.restore?.();
       running=undefined;
       again=false;
       attempt=0;
@@ -115,16 +153,67 @@ export function tradeChats(){
       };
     }
 
-    function accept(read:ChatRead,received:Message[]){
+    function markRead(ids:string[]){
+      const view=current;
+      if(!view||frozen||!view.connected||admission!==view.admission)return;
+      const visible=new Set(ids);
+      const batch=rows.filter(m=>m.actor!==actor&&!m.pending&&!m.seen&&visible.has(m.id)&&!reading.has(m.id))
+        .slice(0,100).map(m=>m.id);
+      if(!batch.length)return;
+      for(const id of batch)reading.add(id);
+      void view.wallet.markChatRead(view.trade,batch).then(()=>{
+        for(const id of batch)reading.delete(id);
+        if(!current)return;
+        const confirmed=new Set(batch);
+        rows=rows.map(m=>confirmed.has(m.id)?{...m,seen:true}:m);
+        publish();
+      },()=>{
+        // Lost acknowledgements are safe to repeat. Let the observer check
+        // visibility again before sharing anything on a second attempt.
+        for(const id of batch)reading.delete(id);
+        if(!current||readRetry)return;
+        readRetry=setTimeout(()=>{
+          readRetry=undefined;
+          if(current?.connected){rows=rows.slice();publish();}
+        },5000);
+      });
+    }
+
+    function accept(read:ChatRead,request:Refresh,page:Message[],receipts?:WalletReply["chatReads"]){
       const live=!frozen && !!last;
-      const seen=new Set(rows.map(row=>row.id));
+      // Local saves belong only to the draft. Caching them in the transcript
+      // would leave a second Pending bubble after a terminal refusal.
+      const received=page.some(row=>row.localOnly)?page.filter(row=>!row.localOnly):page;
+      if(page!==received&&!request.draft?.saving){
+        const draft=drafts.get(key);
+        const restored=page.filter(row=>row.localOnly&&row.actor===actor&&
+          !request.draft?.pending?.some(m=>m.id===row.id)&&!draft?.pending?.some(m=>m.id===row.id));
+        if(restored.length&&!draft?.saving)(request.restore??watchRestored(key,read))(restored);
+      }
+      // Pending rows are a snapshot of the sender's private outbox. They
+      // never advance the public cursor or suppress the eventual release.
+      const seen=new Set(rows.filter(row=>!row.pending).map(row=>row.id));
       if(frozen||!loaded)rows=received;
-      else if(received.length)rows=[...rows,...received.filter(row=>!seen.has(row.id))];
+      else if(received.length||rows.some(m=>m.pending))
+        rows=[...rows.filter(m=>!m.pending),...received.filter(row=>!seen.has(row.id))];
+      if(receipts){
+        const opened=new Set(receipts.read),viewed=new Set(receipts.seen);
+        rows=rows.map(m=>m.pending?m:m.actor===actor?
+          opened.has(m.id)&&!m.read?{...m,read:true}:m:
+          viewed.has(m.id)&&!m.seen?{...m,seen:true}:m);
+      }
       loaded=true;
-      cursor=rows.at(-1)?.id;
+      cursor=rows.findLast(row=>!row.pending)?.id;
       last=read;
       // A transcript may arrive before the delivery callback.
+      // A server-held row supersedes its draft too. Removing it from the
+      // private snapshot (expiry or cancellation) must also remove the bubble.
       const confirmed=new Set(received.map(row=>row.id));
+      // An acknowledged hold has no remaining delivery listener. Its first
+      // snapshot may already omit it if the room was closed during expiry.
+      // A read started before the acknowledgement cannot settle that hold.
+      for(const message of request.draft?.pending??[])
+        if(message.pending&&!stopDelivery.has(message))confirmed.add(message.id);
       const pending=drafts.get(key)?.pending;
       if(pending?.some(message=>confirmed.has(message.id))){
         for(const message of pending)if(confirmed.has(message.id))stopDelivery.get(message)?.();
@@ -149,10 +238,11 @@ export function tradeChats(){
       clearTimeout(timer);
       // The same view can reopen with identical inputs while an earlier
       // read is still outstanding. Each request must own its own reply.
-      const request:Refresh={admissionOnly};
+      const request:Refresh={admissionOnly,draft:drafts.get(key)};
       running=request;
       again=false;
       try{
+        if(!frozen&&!loaded&&!request.draft?.saving&&!request.draft?.pending?.length)request.restore=watchRestored(key,read);
         request.reply=read.wallet.tradeChat(read.trade,frozen?undefined:cursor,admissionOnly);
         const reply=await request.reply;
         if(running!==request)return;
@@ -160,7 +250,7 @@ export function tradeChats(){
         admission=read.admission;
         escrowCheck=reply.escrowCheck?{trade:read.trade,...reply.escrowCheck}:undefined;
         error="";
-        if(!admissionOnly)accept(read,reply.messages??[]);
+        if(!admissionOnly)accept(read,request,reply.messages??[],reply.chatReads);
         if(!frozen && cacheable && cursor){
           history.delete(key);
           history.set(key,{admission,cursor,rows:rows.slice(-100)});
@@ -175,6 +265,7 @@ export function tradeChats(){
         again=false;
         timer=setTimeout(()=>void refresh(),Math.min(500*2**attempt++,5000));
       }finally{
+        request.restore?.();
         if(running===request){
           running=undefined;
           if(again)void refresh();
@@ -189,8 +280,12 @@ export function tradeChats(){
       current=read;
       // Keep the latest trade for signing even when its new revision
       // changes neither chat admission nor the transcript.
-      if(before?.admission===read.admission && before.revision===read.revision && before.connected===read.connected)
+      if(before?.admission===read.admission && before.revision===read.revision && before.connected===read.connected){
+        // Expiring a private message sends no trade hint. Reconcile once
+        // when the room clock closes the queue, including an in-flight read.
+        if(before.canQueue&&!read.canQueue&&(running||rows.some(m=>m.pending)))return void refresh();
         return refreshEscrow(before.trade);
+      }
       // The initial worker read already waits for connection. A real hint
       // during that wait still needs a second incremental read.
       if(running && !loaded && before?.connecting && !before.connected && read.connected &&
@@ -199,10 +294,12 @@ export function tradeChats(){
       // check when the escrow changes before the message hint is covered.
       const needsHistory=!!error || again || running?.admissionOnly===false;
       if(before?.admission!==read.admission){
+        running?.restore?.();
         running=undefined;
         attempt=0;
       }
-      const admissionOnly=!needsHistory && !frozen && loaded && last?.revision===read.revision && last.connected===read.connected;
+      const admissionOnly=!needsHistory && !frozen && loaded && last?.revision===read.revision && last.connected===read.connected &&
+        !(last.trade.state==="matched"&&read.trade.state!=="matched");
       void refresh(admissionOnly);
     }
 
@@ -233,7 +330,10 @@ export function tradeChats(){
         update(key,old=>({...old,saving:undefined,
           pending:confirmed?old.pending:[...(old.pending??[]),message]}));
         if(confirmed)delivery.stop();
-        else trackPending(key,message,delivery);
+        else{
+          stopDelivery.set(message,delivery.stop);
+          delivery.onResult(result=>settle(key,message,result));
+        }
       }catch{
         update(key,old=>unsent({...old,saving:undefined},{...local,text:value},"Message couldn't be saved. Edit it or try sending again."));
         return current?.admission===read.admission?"failed":undefined;
@@ -241,7 +341,7 @@ export function tradeChats(){
     }
 
     return {
-      subscribe,snapshot:()=>snapshot,observe,send,
+      subscribe,snapshot:()=>snapshot,observe,send,markRead,
       edit:(text:string)=>update(key,old=>({...old,text})),
       restore:(id:string)=>update(key,old=>{
         const message=old.refused?.find(row=>row.id===id);

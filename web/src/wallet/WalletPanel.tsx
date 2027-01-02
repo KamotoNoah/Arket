@@ -640,6 +640,14 @@ export function WalletPanel({
         {settingsTab==="wallet"&&<>
         {import.meta.env.MODE==="native"&&installed&&<InstalledSettings/>}
         {import.meta.env.MODE!=="native"&&<WebInstall/>}
+        <Section title="Chat privacy" help="Share which messages you’ve viewed on this device. Turn this off to stop sharing and seeing read receipts.">
+          <label className="checkbox-field">
+            <input type="checkbox" checked={state.readReceipts!==false} disabled={!!pending.readReceipts}
+              onChange={event=>{const enabled=event.target.checked;void run("readReceipts","Saving…",()=>wallet.readReceipts(enabled));}}/>
+            Read receipts
+          </label>
+          {feedback("readReceipts")}
+        </Section>
         <Section title="Wallet maintenance"
           help="The Ark operator can sign offline renewals without you. You trust it to return the funds to your wallet and respect the fee limit. Trade escrow is separate. Turning this off stops new registrations. Existing addresses keep their terms.">
           <label className="checkbox-field">

@@ -39,15 +39,17 @@ Owl funds manually if Rabbit accepts before the funds are ready, Owl spends them
 
 Missing the deadline can cost Owl the deposit.
 
-**What if the buyer posted the offer?** The seller locks the deposit and the Bitcoin for sale together when accepting. With [automatic pairing](../market/create-offer.md#can-i-pair-my-deposit-while-offline), the buyer’s deposit can move into escrow while they’re offline. On new offers funded in one transaction, chat and the payment window open at match. If funding is separate, the buyer needs to unlock Arket before the funding deadline.
+**What if the buyer posted the offer?** The seller locks the deposit and the Bitcoin for sale together when accepting. With [automatic pairing](../market/create-offer.md#can-i-pair-my-deposit-while-offline), the buyer’s deposit can move into escrow while they’re offline. On new offers funded in one transaction, the payment window opens at match. If funding is separate, the buyer needs to unlock Arket before the funding deadline.
 
 ## Pay the seller
 
 Wait for Arket to finish checking escrow and approving the payout before paying. Chat can open earlier. Use **I’ve sent** only after sending money.
 
-Rabbit keeps the wallet unlocked so it can prepare the payout and check both deposits and the Bitcoin for sale. The 24-hour payment window starts when Arket verifies the payout.
+Rabbit keeps the wallet unlocked so it can prepare the payout and check both deposits and the Bitcoin for sale. If Rabbit and Owl fund together, the 24-hour payment window starts at match. With separate funding it starts when Arket verifies the payout.
 
-**Selling?** If you fund manually or take a buyer’s offer, choose **Send payment instructions when escrow is ready** during the review to prepare a private message for this buyer. Arket can send it in the background while your wallet is unlocked, or when you next unlock it on this device. The payment window and chat must both be open.
+**Selling?** You can write in chat as soon as you match. Your messages stay [pending](../problems/trade-payment.md#what-do-the-marks-beside-my-messages-mean) until the payment window opens.
+
+If you fund manually or take a buyer’s offer, you can also choose **Send payment instructions when escrow is ready** during the review. Arket sends that private note while your wallet is unlocked or when you next unlock it on this device, while payment and chat are still open.
 
 **Remember on this device** saves the text for the same payment method and currency. You choose whether to send it each time.
 

@@ -54,15 +54,15 @@ test("a draft needs a deliberate role and Enter skips all optional terms at once
   term.clean();
 });
 
-test("publication starts manual and opt-in applies to just one review",async t=>{
+test("publication starts automatic and manual mode applies to just one review",async t=>{
   const term=terminal(t),id="draft";
-  const automatic=parameters("offer.publish",{id});
-  assert.match(term.frame(),/\[Manual\].*Automatic/);
-  term.write("\x1b[C\r");
-  assert.deepEqual(await automatic,{id,automatic:"true"});
   const manual=parameters("offer.publish",{id});
+  assert.match(term.frame(),/\[Automatic\].*Manual/);
+  term.write("\x1b[C\r");
+  assert.deepEqual(await manual,{id,automatic:"false"});
+  const automatic=parameters("offer.publish",{id});
   term.write("\r");
-  assert.deepEqual(await manual,{id});
+  assert.deepEqual(await automatic,{id});
   term.clean();
 });
 

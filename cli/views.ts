@@ -112,8 +112,8 @@ function content({op,value,args,query}:View,width:number):Row[]{
     if(result.frozen||result.closed)rows.push({label:"Conversation closed"});
     if(!result.messages.length)rows.push({label:args.after?"No newer messages":"No messages"});
     for(const message of result.messages){
-      const {author,text,pending,createdAt}=data(message);
-      rows.push({label:[author==="trader"?"you":author,pending?"pending":createdAt].filter(Boolean).join("  ")});
+      const {author,text,status,createdAt}=data(message);
+      rows.push({label:[author==="trader"?"you":author,status??createdAt].filter(Boolean).join("  ")});
       rows.push(...wrap(text,width-2).map(line=>({label:"  "+line})));
     }
     if(page)rows.push({label:"Check newer messages →",link:page});

@@ -44,6 +44,14 @@ Keep the Bitcoin locked until you see the full amount in your own account. If th
 
 If you’ve received the full payment but can’t see **Release Bitcoin**, check that the buyer chose **I’ve sent**. If you can’t resolve the issue, you can [request a ruling](cancel-dispute.md).
 
+## What do the marks beside my messages mean?
+
+- **Pending** (clock) means your message is waiting to go out. If you’re selling, you can write as soon as the trade matches. Your messages wait until the payment window opens. If the trade ends before then, the buyer won’t receive them.
+- **Sent** (one check) means your message is available to the other trader.
+- **Read** (two checks) means the message appeared on the other trader’s screen and their wallet sent a read receipt.
+
+Turn off **Settings → Wallet settings → Read receipts** to stop sharing and seeing receipts on this device. A message can stay **Sent** even after someone reads it.
+
 ## Chat closed. What can I do?
 
 You can still read earlier messages. Check the payment deadline in the trade, as chat may close at a different time. The Bitcoin stays locked when the payment window ends. Buyers can still report money they already sent. Sellers can [release the Bitcoin](../start/first-trade.md#check-payment-and-release-bitcoin) when it arrives.
@@ -52,9 +60,9 @@ If nobody paid or you disagree about the payment, open **More trade options** or
 
 ## I’m waiting for maker approval
 
-The person who posted the offer needs to [secure the trade](../start/first-trade.md#secure-the-trade). Their clock starts at the match. Both traders can read chat right away. The buyer can send messages immediately. The seller can reply once the payment window opens.
+The person who posted the offer needs to [secure the trade](../start/first-trade.md#secure-the-trade). Their clock starts at the match. Both traders can write right away. The buyer’s messages go through immediately. The seller’s messages stay pending until the payment window opens.
 
-With a new automatic buy offer funded in one transaction, the payment window opens even while the buyer is offline. The seller can send instructions right away. If you’re buying, keep Arket unlocked and wait for escrow checks and payout approval to finish before paying.
+On automatic buy offers and fixed sales, both sides can fund in one transaction. Payment can then open at match, even while the person who posted the offer is offline. If you’re buying, keep Arket unlocked and wait for escrow checks and payout approval to finish before paying.
 
 If you already sent money, report it once and keep the wallet unlocked so it can finish the payout approval. Don’t send money again.
 

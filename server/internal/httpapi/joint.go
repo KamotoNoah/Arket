@@ -12,7 +12,7 @@ import (
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 )
 
-// Reconstruct from the two original consents. Never treat the seller's
+// Reconstruct from the two original consents. Never treat the taker's
 // proposed checkpoint inputs as evidence that those coins exist at Ark.
 func (a *API) jointReview(t wire.Trade, signed wire.SignedTradeCommand, operation string) (market.TakeReview, market.TradeDetails, error) {
 	candidate, terms, p, err := a.TradeAuthority.ValidateTakeReturn(t, signed)
@@ -48,12 +48,34 @@ func (a *API) prepareJoint(ctx context.Context, c wire.WriterCommand, t wire.Tra
 	for _, coin := range inputs {
 		sources = append(sources, ark.FundingOutput{Outpoint: types.Outpoint{Txid: coin.Txid, VOut: coin.Vout}, Script: coin.Script, Amount: uint64(coin.Value)})
 	}
-	coins, err := a.Ark.ExactUnspent(ctx, sources)
+	if t.MakerRole == "seller" {
+		sale, err := a.TradeAuthority.ApprovedSaleCoin(t, listed, market.SaleSource{})
+		if err != nil || len(inputs) < 2 || inputs[0] != sale || len(grant.SalePublication) != 0 {
+			return none, store.ErrJointSaleUnavailable
+		}
+	}
+	snapshot, err := a.Ark.FundingSnapshot(ctx, sources)
 	if err != nil {
 		return none, err
 	}
 	now := time.Now()
-	expiry, err := fundingExpiry(coins, time.Unix(review.Terms.TakeCoverageUntil(now.Unix()), 0), false)
+	until := time.Unix(review.Terms.TakeCoverageUntil(now.Unix()), 0)
+	if t.MakerRole == "seller" {
+		// Only a successful snapshot may establish the sale is unusable.
+		// There is still no submitted transaction on this path.
+		sale, err := ark.ExactFundingGroup(snapshot, sources[1:2])
+		if err != nil {
+			return none, store.ErrJointSaleUnavailable
+		}
+		if _, err = fundingExpiry(sale, until, false); err != nil {
+			return none, store.ErrJointSaleUnavailable
+		}
+	}
+	coins, err := ark.ExactFundingGroup(snapshot, sources)
+	if err != nil {
+		return none, err
+	}
+	expiry, err := fundingExpiry(coins, until, false)
 	if err != nil || !review.CanCommit(t, listed, expiry, false, now) {
 		return none, store.ErrTakeAdmission
 	}
@@ -132,13 +154,13 @@ func (a *API) resumeJoint(ctx context.Context, t wire.Trade, review market.TakeR
 	}
 	deadline := min(stamp.Add(market.RateQuoteLifetime).Unix(), d.LatestMatchAt+1, d.PublicUntil)
 	return a.Store.ResumeJointFunding(ctx, t, d.TakerConsent.Command, d.Locks[0], operation, func() (bool, error) {
-		policy := submitPolicy{before: deadline, offlinePairing: true, joint: true, allowed: review.Eligibility(t, d, t.Revision, time.Now()) == market.TakeEligible}
+		policy := submitPolicy{before: deadline, offlinePairing: true, makerInputs: market.JointMakerInputs(t), allowed: review.Eligibility(t, d, t.Revision, time.Now()) == market.TakeEligible}
 		err := a.recoverPairing(ctx, operation, packet, policy, nil)
 		if err == nil {
 			return true, nil
 		}
-		// A verified conflicting spend of a seller input leaves the published
-		// buyer deposit intact. Missing outputs alone cannot reopen an offer.
+		// Only a verified conflicting spend with an intact maker bond
+		// can reopen the offer. Missing outputs alone prove nothing.
 		approved := *d.OfflinePairing
 		approved.Operation = operation
 		d.OfflinePairing, d.Released = &approved, &packet

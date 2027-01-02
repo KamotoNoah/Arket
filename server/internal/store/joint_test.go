@@ -19,11 +19,14 @@ import (
 // may dispatch, even if the caller loses the reply before receiving a txid.
 func TestJointDispatch(t *testing.T) {
 	for _, outcome := range []string{"late return", "seller spent coins", "maker bond expired"} {
-		t.Run(outcome, func(t *testing.T) { testJointDispatch(t, outcome) })
+		t.Run(outcome, func(t *testing.T) { testJointDispatch(t, outcome, false) })
+	}
+	for _, outcome := range []string{"late return", "seller spent coins", "grant changed", "sale reserved"} {
+		t.Run("seller offer/"+outcome, func(t *testing.T) { testJointDispatch(t, outcome, true) })
 	}
 }
 
-func testJointDispatch(t *testing.T, outcome string) {
+func testJointDispatch(t *testing.T, outcome string, seller bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	check := func(err error) {
@@ -43,15 +46,23 @@ func testJointDispatch(t *testing.T, outcome string) {
 	d.PaymentMethod = "wise"
 	d.PaymentOptions = []market.PaymentOption{{Method: "wise", Seconds: market.MinWindow}}
 	trade.MakerRole = "buyer"
+	if seller {
+		trade.MakerRole = "seller"
+		d.OfflinePairing.LimitSats, d.SalePermit = "110000", strings.Repeat("11", 64)
+		d.DirectFunding.AutoPairBuyer, d.DirectFunding.ReadyOnJoint = false, true
+	}
 	trade.PrincipalSats, trade.FiatMinor = "100000", "10000"
 	trade.MaximumSats, trade.MaximumFiatMinor = &trade.PrincipalSats, &trade.FiatMinor
 	market.PutDetails(&trade, d)
-	_, err = s.Pool.Exec(ctx, `UPDATE arket_v1.trades SET maker_role='buyer',details=$2,maximum_sats=principal_sats,maximum_fiat_minor=fiat_minor WHERE id=$1`, trade.Id, trade.Details)
+	_, err = s.Pool.Exec(ctx, `UPDATE arket_v1.trades SET maker_role=$3,details=$2,maximum_sats=principal_sats,maximum_fiat_minor=fiat_minor WHERE id=$1`, trade.Id, trade.Details, trade.MakerRole)
 	check(err)
 	tx, err := s.Pool.Begin(ctx)
 	check(err)
 	defer tx.Rollback(ctx)
 	grant := market.OfflineGrant{PendingProof: "buyer lookup", Consent: wire.SignedTradeCommand{Signature: "buyer approval"}}
+	if seller {
+		grant.Consent.Command.Payload = `{"permit":"` + d.SalePermit + `"}`
+	}
 	check(reserveOfflinePairing(ctx, tx, trade, &WriterPreparation{OfflineGrant: &grant, Command: wire.WriterCommand{OperationId: d.Locks[0].Txid}}))
 	check(tx.Commit(ctx))
 	rate, err := authority.SignRate(ctx, wire.ExchangeRate{Currency: "USD", Rate: "100000", Source: wire.MarketRateSource, AsOf: time.Now().UTC().Format(time.RFC3339Nano)})
@@ -121,20 +132,57 @@ func testJointDispatch(t *testing.T, outcome string) {
 		t.Fatalf("second preflight: %v", err)
 	}
 	calls := 0
+	sale := d.Locks[0].Txid + ":1"
+	if outcome == "sale reserved" {
+		sibling, err := s.Pool.Exec(ctx, `WITH sibling AS (
+			INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture)
+			SELECT id||'-sibling',state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture FROM arket_v1.trades WHERE id=$1 RETURNING id
+		) INSERT INTO arket_v1.trade_bitcoin_inputs SELECT $2,id,$3,$4 FROM sibling`, trade.Id, sale, d.Generation, key("spent"))
+		check(err)
+		if sibling.RowsAffected() != 1 {
+			t.Fatal("failed to reserve sibling sale")
+		}
+	}
 	submit := func(o contender) Result {
 		t.Helper()
-		res, err := s.ExecuteWriter(ctx, o.writer, o.dispatch, func(context.Context) error { return nil }, func(context.Context) ([]byte, error) {
+		inputs := []string{o.writer.OperationId + ":0"}
+		if seller {
+			inputs = append(inputs, d.Locks[0].Txid+":0", sale)
+		}
+		res, err := s.ExecuteWriter(ctx, o.writer, o.dispatch, func(context.Context) error {
+			if outcome == "grant changed" {
+				_, err := s.Pool.Exec(ctx, `UPDATE arket_v1.commands SET result=$1 WHERE actor=$2 AND command_id=$3`, []byte("{}"), escrowReservationOwner, "offline-pairing:"+d.Locks[0].Txid)
+				return err
+			}
+			return nil
+		}, func(context.Context) ([]byte, error) {
 			calls++
 			return nil, errors.New("lost Ark reply")
-		}, o.writer.OperationId+":0")
+		}, inputs...)
 		check(err)
 		return res
+	}
+	if outcome == "grant changed" || outcome == "sale reserved" {
+		res := submit(winner)
+		status, err := s.ReadTakeStatus(ctx, winner.take.Command, *winner.take.Recovery, winner.writer.OperationId, d.Arbiter)
+		check(err)
+		if res.Status != 409 || !strings.Contains(string(res.Body), "joint_sale_unavailable") || calls != 0 || status.State != "refused" {
+			t.Fatalf("changed sale authorized a submission: %s, calls %d, status %s", res.Body, calls, status.State)
+		}
+		return
 	}
 	if res := submit(winner); res.Status != 409 || !strings.Contains(string(res.Body), "financial_uncertain") || calls != 1 {
 		t.Fatalf("lost reply %s, calls %d", res.Body, calls)
 	}
 	if res := submit(winner); !res.Replayed || calls != 1 {
 		t.Fatalf("resent an uncertain transaction: %s", res.Body)
+	}
+	if seller {
+		var owner string
+		check(s.Pool.QueryRow(ctx, `SELECT operation_id FROM arket_v1.trade_bitcoin_inputs WHERE point=$1 AND trade_id=$2`, sale, trade.Id).Scan(&owner))
+		if owner != winner.writer.OperationId {
+			t.Fatal("lost sale reservation")
+		}
 	}
 	_, saved, g, ok, err := s.JointDispatch(ctx, winner.take.Command)
 	check(err)
@@ -161,7 +209,7 @@ func testJointDispatch(t *testing.T, outcome string) {
 	if !errors.Is(err, ErrTakeAdmission) {
 		t.Fatalf("stale preflight overwrote the winner: %v", err)
 	}
-	if res := submit(other); res.Status != 409 || calls != 1 || status(other).State != "refused" {
+	if res := submit(other); res.Status != 409 || !strings.Contains(string(res.Body), "take_admission") || calls != 1 || status(other).State != "refused" {
 		t.Fatalf("second writer: %s, calls %d", res.Body, calls)
 	}
 	if _, _, _, found, e := s.JointDispatch(ctx, other.take.Command); e != nil || found {
@@ -283,6 +331,15 @@ func testJointDispatch(t *testing.T, outcome string) {
 	if done || s.FinishJointReturn(ctx, c, id) == nil {
 		t.Fatal("closed on a provider acknowledgement")
 	}
+	checkSibling := func(want string) {
+		t.Helper()
+		spent, _, err := observedSaleSpend(ctx, s.Pool, trade.Id+"-sibling", sale, "")
+		check(err)
+		if spent != want {
+			t.Fatalf("sibling sale spend = %q, want %q", spent, want)
+		}
+	}
+	checkSibling("")
 	recovered, err := s.SavedTakeReturn(ctx, c, id, d.Arbiter)
 	check(err)
 	if recovered == nil || recovered.Preparation == nil {
@@ -305,6 +362,9 @@ func testJointDispatch(t *testing.T, outcome string) {
 	check(err)
 	if pending || after.State != "withdrawn" || details.JointReturn == nil || details.JointReturn.Take.Command != c || details.JointReturn.Approval.Signature != grant.Consent.Signature {
 		t.Fatal("late return lost its receipt or kept the offer open")
+	}
+	if seller {
+		checkSibling(id)
 	}
 	if r := status(winner); r.State != "return_authorized" || r.Payout != nil {
 		t.Fatalf("authorized duplicate refund: %+v", r)

@@ -182,7 +182,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	}
 
 	p, payloadErr := market.DecodeTradePayload(c.Payload)
-	if payloadErr != nil || p.SpentBy != "" && c.Action != "activate_sale" || (p.PairedPenalty != nil || p.JointRenewal != nil) && c.Action != "match" || p.OfflineGrant != nil && c.Action != "funding" && c.Action != "activate_sale" || p.OfflinePairing != nil && c.Action != "funding" && c.Action != "publish" {
+	if payloadErr != nil || p.HoldForPayment != "" && c.Action != "chat" || p.SpentBy != "" && c.Action != "activate_sale" || (p.PairedPenalty != nil || p.JointRenewal != nil) && c.Action != "match" || p.OfflineGrant != nil && c.Action != "funding" && c.Action != "activate_sale" || p.OfflinePairing != nil && c.Action != "funding" && c.Action != "publish" {
 		failure = &applicationError{400, "trade_payload", "Invalid exact trade payload."}
 		return
 	}
@@ -416,7 +416,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		if take.Take.Joint != nil {
 			bond, e := market.JointBond(candidate, take.Locks[0])
 			if e != nil {
-				reject("the paired buyer deposit differs.")
+				reject("the paired maker contribution differs.")
 				return
 			}
 			makerTrade, makerDetails = candidate, terms
@@ -440,7 +440,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		outputs := append(slices.Clone(maker), taker...)
 		var sale []ark.FundingOutput
-		if t.MakerRole == "seller" && d.OfflinePairing != nil && !saleSource.Pending && a.Offchain != nil {
+		if take.Take.Joint == nil && t.MakerRole == "seller" && d.OfflinePairing != nil && !saleSource.Pending && a.Offchain != nil {
 			principal, priceErr := market.Decimal(candidate.PrincipalSats)
 			coin, coinErr := a.TradeAuthority.ApprovedSaleCoin(t, d, saleSource)
 			limit, limitErr := market.Decimal(d.OfflinePairing.LimitSats)
@@ -1109,7 +1109,8 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		t.State = next
 	case "chat":
-		if !market.CanWriteTradeChat(t, d, c.Actor) || len(p.Cipher) < 80 || len(p.Cipher) > 12000 || !market.ValidKey(p.Commitment) {
+		// Admission and publication depend on the state under the trade row lock.
+		if len(p.Cipher) < 80 || len(p.Cipher) > 12000 || !market.ValidKey(p.Commitment) {
 			reject("chat is closed or the encrypted message is invalid.")
 			return
 		}

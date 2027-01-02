@@ -2,7 +2,7 @@
 
 Sofa Owl is selling 100,000 sats to Herb Rabbit for $100. With a 5,000-sat deposit from each trader, that puts 110,000 sats in escrow. A single payout settles the sale and returns both deposits after fees.
 
-Owl locks a deposit to publish the offer. Rabbit locks another to accept it. After the match, Owl moves the deposit and the 100,000 sats for sale into the [two-of-three escrow](behind-a-trade.md) in one transaction.
+Owl locks a deposit to publish the offer. Rabbit locks another to accept it. Owl’s deposit and the 100,000 sats for sale move into [two-of-three escrow](behind-a-trade.md) together, either when Rabbit accepts or separately as shown below.
 
 ![First Owl locks 5,000 sats, then Rabbit locks another 5,000. Owl moves the first deposit and adds 100,000 sats. All 110,000 sats stay locked until release.](../../../../public/assets/help/diagrams/escrow-movements.svg "Follow Owl’s first 5,000 sats. The deposit moves when Owl secures the trade, so Owl only pays it once.")
 
@@ -22,7 +22,9 @@ With [automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-aut
 
 The offer stays visible and open to other takers during preparation. Before funding, Rabbit signs the terms and a transaction that can return all 5,000 sats to Rabbit’s own address.
 
-Arket checks the funded deposits and confirms one match. Rabbit approves an [automatic return](../problems/trade-payment.md#how-do-i-recover-locked-funds) if someone else wins, Owl cancels before payment is ready or Owl misses the funding deadline. The arbitrator and the Ark provider can complete the return while Rabbit is offline.
+If Owl prepared the sale when publishing, Rabbit’s transaction can fund both sides. Rabbit approves one free renewal and a return of both contributions if the transaction settles without a valid match. Once Arket verifies both outputs and confirms the match, the payment clock starts.
+
+With separate funding, Rabbit approves an [automatic return](../problems/trade-payment.md#how-do-i-recover-locked-funds) if someone else wins, Owl cancels before payment is ready or Owl misses the funding deadline. The arbitrator and the Ark provider can complete the return while Rabbit is offline.
 
 ### Inspect: Secure · Owl locks the Bitcoin for sale
 

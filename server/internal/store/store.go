@@ -24,6 +24,9 @@ var schema string
 //go:embed schema_check.sql
 var schemaCheck string
 
+//go:embed pending_chat.sql
+var pendingChatSchema string
+
 type Store struct {
 	Pool     *pgxpool.Pool
 	Treasury *market.Treasury
@@ -52,6 +55,9 @@ func (s *Store) CleanExpiredSessions(ctx context.Context) {
 	for {
 		_, err := s.Pool.Exec(ctx, `WITH stale AS (
           DELETE FROM arket_v1.challenges WHERE nonce IN (SELECT nonce FROM arket_v1.challenges WHERE expires_at<now() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)
+        ), expired_chat AS (
+          DELETE FROM arket_v1.pending_chat WHERE (trade_id,command_id) IN (
+            SELECT trade_id,command_id FROM arket_v1.pending_chat WHERE expires_at<=floor(extract(epoch FROM now()))::bigint ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)
         ) DELETE FROM arket_v1.sessions WHERE token_hash IN (SELECT token_hash FROM arket_v1.sessions WHERE expires_at<now()-interval '1 hour' ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("session cleanup failed", "error", err)
@@ -86,11 +92,13 @@ func (s *Store) InitializeSchema(ctx context.Context) error {
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186201)`); err != nil {
 		return err
 	}
-	// Avoid taking a DDL lock when the private window counters already exist.
-	var initialized, counters bool
+	// Avoid taking a DDL lock on a current deployment.
+	var initialized, counters, chat bool
 	if err = tx.QueryRow(ctx, `SELECT to_regclass('arket_v1.trades') IS NOT NULL,
  (SELECT count(*)=2 FROM pg_attribute WHERE attrelid=to_regclass('arket_v1.standing_windows')
-  AND attname IN ('extra','forfeited') AND NOT attisdropped)`).Scan(&initialized, &counters); err != nil {
+  AND attname IN ('extra','forfeited') AND NOT attisdropped),
+ to_regclass('arket_v1.pending_chat') IS NOT NULL OR EXISTS (
+  SELECT FROM pg_attribute WHERE attrelid=to_regclass('arket_v1.trade_chat') AND attname='seen' AND NOT attisdropped)`).Scan(&initialized, &counters, &chat); err != nil {
 		return err
 	}
 	if !initialized {
@@ -102,6 +110,11 @@ func (s *Store) InitializeSchema(ctx context.Context) error {
 		if _, err = tx.Exec(ctx, `ALTER TABLE arket_v1.standing_windows
  ADD COLUMN IF NOT EXISTS extra bigint NOT NULL DEFAULT 0 CHECK (extra >= 0),
  ADD COLUMN IF NOT EXISTS forfeited boolean NOT NULL DEFAULT false`); err != nil {
+			return err
+		}
+	}
+	if !chat {
+		if _, err = tx.Exec(ctx, pendingChatSchema); err != nil {
 			return err
 		}
 	}
@@ -117,7 +130,8 @@ func (s *Store) CheckSchema(ctx context.Context) error {
 SELECT descriptor,last_index FROM arket_v1.treasury LIMIT 0;
 SELECT actor,command_id,digest,status,result,recovery_seq,publication_key FROM arket_v1.commands LIMIT 0;
 SELECT seq,kind,trade_id,revision,occurred_at,actor,action,command_id,state,listing,audience FROM arket_v1.events LIMIT 0;
-SELECT trade_id,command_id,message,created_at FROM arket_v1.trade_chat LIMIT 0;
+SELECT trade_id,command_id,message,created_at,seen FROM arket_v1.trade_chat LIMIT 0;
+SELECT trade_id,command_id,message,created_at,expires_at FROM arket_v1.pending_chat LIMIT 0;
 SELECT trade_id,generation,maker,standing_window,snapshot FROM arket_v1.offer_cycles LIMIT 0;
 SELECT actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at,due FROM arket_v1.pending_observations LIMIT 0;
 SELECT trade_id,dispute_id,participant,ordinal,message_id,author,cipher,signature,created_at FROM arket_v1.case_chat LIMIT 0;

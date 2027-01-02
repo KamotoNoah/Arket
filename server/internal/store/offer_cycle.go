@@ -69,10 +69,12 @@ func resetReturnedOffer(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, pre
 	if !eligible || old.Taker != nil || d.Taker != nil || d.MakerBondPaired || old.Revision != c.ExpectedRevision || d.Generation != previous || !market.OfferExpired(d, time.Now().Unix()) || old.Maker != c.Actor || old.MakerRole != next.MakerRole || !d.ValidFundingTerms() || d.Operator != renewed.Operator || d.Arbiter != renewed.Arbiter || d.Maker.Address != renewed.Maker.Address || d.Maker.Appearance != renewed.Maker.Appearance || d.Maker.Chat != renewed.Maker.Chat || strings.EqualFold(d.Maker.Key, renewed.Maker.Key) {
 		return false, nil
 	}
-	// A sale reserve authorizes one publication only. Keep its original terms
-	// in the archived snapshot and require a fresh listing without that authority.
+	// A seller renews only the deposit. Even a manually published fixed
+	// sale signed joint readiness for its original generation only.
 	funding := d.DirectFunding
-	funding.AutoPairSellerMaxSats = ""
+	if old.MakerRole == "seller" {
+		funding.AutoPairSellerMaxSats, funding.ReadyOnJoint = "", false
+	}
 	if !renewed.ValidFundingTerms() || renewed.DirectFunding != funding {
 		return false, nil
 	}

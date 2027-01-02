@@ -52,7 +52,7 @@ test(outcome === "offline" ? (role==="buyer"
         password:async()=>password, backup:async()=>assert.fail(), phrase:async()=>assert.fail(), approve:async()=>assert.fail(),
       });
       try{
-        const args={id,automatic:"true"};
+        const args={id};
         const {review,approval}=await agent.run("offer.publish",args) as {review:{details:{autoPairLimitSats?:string;automaticPairing?:boolean}};approval:string};
         if(role==="buyer"){
           assert.equal(review.details.automaticPairing,true);
@@ -81,7 +81,7 @@ test(outcome === "offline" ? (role==="buyer"
   // Separate CLI invocations must continue using only saved state.
   await maker.close();
   if (outcome === "offline") await maker.publishAutomatically(ref.id);
-  else assert.equal((await maker.call("offer.publish", ref)).state, "listed");
+  else assert.equal((await maker.call("offer.publish", {...ref,automatic:"false"})).state, "listed");
   const activity = async () => (await maker.call<ActivityList>("history")).items.filter(row => row.tradeID === ref.id);
   assert.ok((await activity()).some(row => row.kind === "Trade lock" && row.amount === 5000));
   await maker.close();
@@ -108,7 +108,7 @@ test(outcome === "offline" ? (role==="buyer"
       assert.equal(fixture.serviceCalls.some(c=>c.trade===ref.id&&c.action==="payout"),false);
       const view=await seller.call<{actions:string[]}>("trade.show",ref);
       assert.ok(view.actions.includes("trade.message")&&!view.actions.includes("trade.cancel-early"));
-      assert.equal((await seller.call<{status:string}>("trade.message",{...ref,text:"Synthetic transfer reference"})).status,"delivered");
+      assert.equal((await seller.call<{status:string}>("trade.message",{...ref,text:"Synthetic transfer reference"})).status,"sent");
       assert.equal((await seller.call("trade.cancel",ref)).state,"cancelling");
       assert.equal((await seller.call("trade.retract",ref)).state,"funded");
       const restored=readTradeDetails(await fixture.trade(ref.id));
@@ -143,15 +143,12 @@ test(outcome === "offline" ? (role==="buyer"
     const funded=readTradeDetails(await fixture.trade(ref.id));
     assert.ok(funded.makerBondPaired);
     const operation=funded.locks[0].txid;
+    assert.deepEqual(funded.offlinePairing,{limitSats:role==="buyer"?"0":"110000",joint:true,operation});
+    assert.deepEqual(funded.locks.map(({txid,vout})=>[txid,vout]),[[operation,0],[operation,1]]);
+    assert.equal(fixture.calls.submitArk,beforeTake+1);
     if(role==="buyer"){
       assert.ok(funded.payout);
       assert.equal(fixture.serviceCalls.filter(c=>c.trade===ref.id&&c.operation==="command"&&c.action==="replace_payout").length,1);
-      assert.deepEqual(funded.offlinePairing,{limitSats:"0",joint:true,operation});
-      assert.deepEqual(funded.locks.map(({txid,vout})=>[txid,vout]),[[operation,0],[operation,1]]);
-      assert.equal(fixture.calls.submitArk,beforeTake+1);
-    }else{
-      assert.deepEqual(funded.offlinePairing,{limitSats:"110000",operation});
-      assert.equal(fixture.calls.submitArk,beforeTake+2);
     }
     assert.equal(fixture.serviceCalls.some(c=>c.trade===ref.id&&c.operation==="command"&&c.action==="pair_bond"),false);
     assert.deepEqual(fixture.calls.errors,[]);
@@ -204,7 +201,7 @@ test(outcome === "offline" ? (role==="buyer"
 
     const text = "Synthetic payment details";
     const [notice, sent] = await whileWatching(() => seller.call<{ status: string }>("trade.message", { ...ref, text }));
-    assert.equal(sent.status, "delivered");
+    assert.equal(sent.status, "sent");
     await seller.close();
     assert.equal(notice.changed, true);
     assert.equal(notice.id, ref.id);

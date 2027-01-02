@@ -63,7 +63,7 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
   const room=page.locator("[data-trade-state]"),id=await expectPublished(page,f);
   const before=await f.trade(id),locked=JSON.parse(before.details!).locks;
-  if(maker==="seller")expect(JSON.parse(before.details!).offlinePairing).toEqual({limitSats:"110000"});
+  if(maker==="seller")expect(JSON.parse(before.details!).offlinePairing).toEqual({limitSats:"110000",joint:true});
   await fund(other);await navigate(other,"Market");await expect(other.locator(`[data-offer-id="${id}"]`)).toBeVisible();
   await other.locator(`[data-offer-id="${id}"]`).click();
   const accept=other.getByRole("button",{name:`Lock ${maker==="buyer"?"105,000":"5,000"} sats and accept offer`,exact:true});

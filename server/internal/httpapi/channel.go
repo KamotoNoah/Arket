@@ -194,11 +194,15 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 			if e == nil {
 				respond(v)
 			}
-		case "listing", "trade", "chat":
+		case "chat":
+			v, e := a.chatCall(ctx, session, payload)
+			failure = e
+			if e == nil {
+				respond(v)
+			}
+		case "listing", "trade":
 			var p struct {
 				wire.TradeDetailRequest
-				After         string                         `json:"after"`
-				All           bool                           `json:"all"`
 				StandingActor string                         `json:"standing_actor"`
 				Standing      *market.StandingWindowEnvelope `json:"standing_window"`
 			}
@@ -207,7 +211,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 			}
 			if p.SaleBond != nil {
 				if in.Operation != "trade" || p.Summary != nil || p.MatchReceipts != nil || p.RenewalProgress != nil || p.WithdrawalProgress != nil ||
-					p.StandingActor != "" || p.Standing != nil || p.After != "" || p.All {
+					p.StandingActor != "" || p.Standing != nil {
 					failure = &applicationError{400, "invalid_input", "Request sale approval status separately."}
 					break
 				}
@@ -295,12 +299,6 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequestHeader, inp
 					if out.Status == 200 && v.Details != nil && p.MatchReceipts != nil && len(*p.MatchReceipts) > 0 {
 						out.MatchReceipt = a.tradeDetailMatchReceipt(ctx, session, v, *p.MatchReceipts)
 					}
-				}
-			case "chat":
-				v, e := a.tradeChatCall(ctx, session, p.Id, p.All, p.After)
-				failure = e
-				if e == nil {
-					respond(v)
 				}
 			}
 		case "command":

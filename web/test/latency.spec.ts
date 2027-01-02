@@ -114,7 +114,7 @@ test("fresh publication and verified conversation reuse across trade switches",a
       const reply=fixture.waitCommand("chat");
       await seller.locator(".chat-compose button[type=submit]").click();
       await reply;
-      await expect(seller.locator(".chat-message.is-own").filter({hasText:text}).locator("small")).toHaveText("You");
+      await expect(seller.locator(".chat-message.is-own").filter({hasText:text}).getByRole("img")).toHaveAccessibleName(/^(Sent|Read)$/);
     };
     await send("first verified message");
     const first=maker.getByText("first verified message",{exact:true});

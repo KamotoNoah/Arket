@@ -39,13 +39,14 @@ export function hasBothEscrowLocks(d:Pick<TradeDetails,"locks">){
   return d.locks.length===2&&d.locks[0].role==="maker_bond"&&d.locks[1].role==="taker_bond";
 }
 
-// Before payment readiness the seller can still cancel alone and recover
-// the principal. A pending cancellation keeps the same restrictions.
-export function sellerChatRestriction(trade:Trade,d:TradeDetails){
+// During a match the seller can still cancel alone. Only a held message
+// bound to this generation can be saved before the payment window opens.
+export function sellerChatRestriction(trade:Trade,d:TradeDetails,now=Date.now()){
   const state=trade.state==="cancelling"?d.cancellationState:trade.state;
   if(state==="funded"||state==="payment_sent")return;
-  if(state!=="matched")return "Trade chat is closed.";
-  return sellerFunded(trade,d)?"Chat opens when the payment window starts.":"Lock the bitcoin principal before you can chat.";
+  if(trade.state==="matched"&&d.taker&&d.generation&&d.fundingDeadline&&now<d.fundingDeadline*1000&&
+    !d.earlyCancellation&&!d.cancellation&&!d.dispute&&(!d.outcome||d.outcome==="pairing"))return;
+  return "Trade chat is closed.";
 }
 
 // This is the recorded funding state, not proof that the outputs are live or
@@ -172,7 +173,7 @@ export function needsEscrowRenewal(trade:Trade,parsed?:TradeDetails):boolean{
   return quiet?!!d.readinessProof:!!d.refreshProof;
 }
 // Only the buyer can supply the exact payout. A joint match already has
-// the seller's free renewal. A report made before the buyer reconnects
+// the taker's free renewal. A report made before the buyer reconnects
 // still needs an initial payout unless escrow has actually been renewed.
 export function needsRenewedPayout(trade:Trade,parsed?:TradeDetails){
   if(!trade.details||trade.state!=="funded"&&trade.state!=="payment_sent")return false;

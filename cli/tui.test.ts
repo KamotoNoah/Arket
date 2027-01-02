@@ -97,6 +97,13 @@ test("refresh keeps the same action or selects a detail if the action disappeare
   assert.equal(refreshedPosition(page("tx")[0],page("new","tx"),0),1);
 });
 
+test("outgoing messages show their current status in the chat header",()=>{
+  for(const status of ["pending","sent","read"]){
+    const page=rows("trade.chat",{id:"t",messages:[{author:"trader",text:"hello",status}]});
+    assert.equal(page.at(-2)?.label,"you  "+status);
+  }
+});
+
 test("chat and case cursors open newer messages without repeating a send",()=>{
   for(const op of ["trade.chat","trade.case"]){
     const page=rows(op,{id:"t",messages:[{author:"peer",text:"hello"}],cursor:"m"});

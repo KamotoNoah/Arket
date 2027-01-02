@@ -59,7 +59,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     const {matched,chat,approvingPayment,primary,next}=guide;
     const {action}=funding;
     const needsFunding=action==="publish"||action==="lock";
-    const canChat=chat==="write",chatReadOnly=chat==="expired";
+    const canChat=chat==="write"||chat==="queue",chatReadOnly=chat==="expired";
     const conversation=!!chat&&chat!=="frozen";
     const conflict=role==="buyer"&&paymentConflict(trade,d,wallet.escrowConflicts);
     const chatView=visible&&chat?d.disputeTranscriptDigest??d.dispute?.command.command_id??"live":undefined;
@@ -108,12 +108,9 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
     }
 
     function chatHint(){
-      if(chat==="locked")return pairingSubmitted||busy&&!sellerDone?undefined:guide.chatRestriction;
       if(!matched||role!=="buyer")return;
       if(guide.closure)return "No payment is due.";
-      return sellerFunded(trade,d)
-        ?"Wait until escrow is ready before paying."
-        :"The seller can reply once the payment window opens.";
+      if(sellerFunded(trade,d))return "Wait until escrow is ready before paying.";
     }
 
     function nextAction(){
@@ -147,7 +144,7 @@ export function tradeRoomStatus({trade,terms:d,actor,wallet,command,failedAction
         case "recover":
         case "funding-ended":return "The funding window has ended.";
         case "lock":return guide.lockReason?`${guide.lockReason} Review funding before the deadline.`:"Your offer was accepted.";
-        case "wait-maker":return; // Chat already explains what the buyer can do.
+        case "wait-maker":return;
         case "secure":return "Your offer was accepted. Secure the trade to continue.";
         case "funding":return fundingWaiting(trade,d.locks,!!d.makerBondPaired);
         case "updating-payment":return role==="buyer"?"Escrow is updating. Wait before sending payment.":"Escrow is updating. Wait for the buyer’s payment report.";

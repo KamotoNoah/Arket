@@ -37,10 +37,11 @@ test("each input schema describes exactly the user arguments, independent of acc
   assert.ok(!Object.hasOwn(schema("send").properties,"approval"));
 });
 
-test("only a publication can opt in to automatic funding, without supplying its own cap",()=>{
+test("only a publication can select the funding mode, without supplying its own cap",()=>{
   const args=parse(["offer","publish","draft","--automatic","true"]).args;
   assert.deepEqual({...args},{id:"draft",automatic:"true"});
   assert.equal(parse(["offer","publish","draft"]).args.automatic,undefined);
+  assert.equal(parse(["offer","publish","draft","--automatic","false"]).args.automatic,"false");
   invalid(()=>validate("offer.publish",{...args,automatic:"yes"}),/true or false/);
   invalid(()=>validate("offer.publish",{...args,autoPairLimitSats:"42"}),/Unexpected argument/);
   invalid(()=>validate("trade.lock",args),/Unexpected argument/);

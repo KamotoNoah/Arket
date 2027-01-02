@@ -45,7 +45,7 @@ type submitPolicy struct {
 	allowed        bool
 	before         int64
 	offlinePairing bool
-	joint          bool
+	makerInputs    int // Joint funding only. All other fills use the arbiter throughout.
 }
 
 type arkRegistration struct {
@@ -100,10 +100,10 @@ func (a *API) submitOffchainTx(ctx context.Context, operation, tx string, checkp
 	for i, cp := range checkpoints {
 		var err error
 		if submit.offlinePairing {
-			// Joint seller shares have already been verified against every
+			// Joint taker shares have already been verified against every
 			// signed input and output. All other fills use the arbiter alone.
 			if submit.before == 0 || a.TradeAuthority == nil || len(cp.Inputs) != 1 || len(cp.Inputs[0].TaprootScriptSpendSig) != 1 ||
-				(!submit.joint || i == 0) && hex.EncodeToString(cp.Inputs[0].TaprootScriptSpendSig[0].XOnlyPubKey) != a.TradeAuthority.PublicKey {
+				(submit.makerInputs == 0 || i < submit.makerInputs) && hex.EncodeToString(cp.Inputs[0].TaprootScriptSpendSig[0].XOnlyPubKey) != a.TradeAuthority.PublicKey {
 				return "", nil, errors.New("missing offline checkpoint approval")
 			}
 			request[i], err = cp.B64Encode()

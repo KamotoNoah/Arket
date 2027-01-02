@@ -15,7 +15,8 @@ import (
 
 func TestJointFunding(t *testing.T) {
 	walletfixture.RequireNode(t)
-	testBuyerPairing(t, true)
+	t.Run("buyer maker", func(t *testing.T) { testPublicationPairing(t, true, false) })
+	t.Run("seller maker", func(t *testing.T) { testPublicationPairing(t, true, true) })
 }
 
 type jointFixture struct {
@@ -30,7 +31,7 @@ type jointFixture struct {
 // Use the browser SDK to construct and sign the candidate independently of
 // the coordinator. This exercises both PSBT encodings, including multi-key
 // wallet inputs, the shared escrow tree and an exact seller change output.
-func testJointTake(t *testing.T, a *Authority, trade wire.Trade, d TradeDetails, g OfflineGrant, p TradePayload, buyer, seller ed25519.PrivateKey) {
+func testJointTake(t *testing.T, a *Authority, trade wire.Trade, d TradeDetails, g OfflineGrant, p TradePayload, maker, taker ed25519.PrivateKey) {
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -56,40 +57,41 @@ import {jointFunding,pairingTree} from "./web/src/wallet/offline-pairing-contrac
 import {psbtString} from "./web/src/wallet/psbt.ts";
 const trade=JSON.parse(process.argv[1]),d=details(trade),maker=binding(trade,"maker_bond",d);
 const wallet={serverUnrollScript:CSVMultisigTapscript.decode(unhex(process.argv[2]))};
+const sale=trade.maker_role==="seller",start=sale?2:1;
 const target=fundingTarget(trade,trade.taker,d),escrow=escrowContract(target.binding);
 async function candidate(change){
 const signers=Array.from({length:change?2:1},()=>SingleKey.fromRandomBytes());
 const inputs=await Promise.all(signers.map(async(signer,i)=>{
  const tree=new DefaultVtxo.Script({pubKey:await signer.xOnlyPublicKey(),serverPubKey:unhex(d.operator),csvTimelock:{type:"seconds",value:BigInt(d.delay)}});
- const value=!change?target.value:i?target.value-5000+change:5000;
+ const value=!change?target.value:i?target.value-1000+change:1000;
  return {txid:"dc".repeat(32),vout:i,value,tapTree:tree.encode(),tapLeafScript:tree.forfeit()};
 }));
-const deposit=pairingTree(d.maker.payoutKey,d.arbiter,d.operator,d.delay,true);
+const deposit=pairingTree(d.maker.payoutKey,d.arbiter,d.operator,d.delay,true,sale);
 const {arkTx,checkpoints}=jointFunding(wallet,maker.pairing,deposit,escrowContract(maker),escrow,d.locks[0].txid,
- d.taker.key,d.buyerPermit,inputs,target.value,ArkAddress.decode(d.taker.address).pkScript,change);
-let tx=arkTx;const cps=[psbtString(checkpoints[0])];
+ d.taker.key,sale?d.salePermit:d.buyerPermit,inputs,target.value,ArkAddress.decode(d.taker.address).pkScript,change,sale?trade.principal_sats:"0");
+let tx=arkTx;const cps=checkpoints.slice(0,start).map(cp=>psbtString(cp));
 for(const [i,signer] of signers.entries()){
- tx=await signer.sign(tx,[i+1]);
- cps.push(psbtString(await signer.sign(checkpoints[i+1])));
+ tx=await signer.sign(tx,[i+start]);
+ cps.push(psbtString(await signer.sign(checkpoints[i+start])));
 }
-const seller=SingleKey.fromPrivateKey(new Uint8Array(32).fill(5));
-const sign=async({arkTx,checkpoints,proof},key=seller)=>({signedArkTx:psbtString(await key.sign(arkTx)),
+const taker=SingleKey.fromPrivateKey(new Uint8Array(32).fill(5));
+const sign=async({arkTx,checkpoints,proof},key=taker)=>({signedArkTx:psbtString(await key.sign(arkTx)),
  checkpointTxs:await Promise.all(checkpoints.map(async cp=>psbtString(await key.sign(cp)))),pendingProof:psbtString(await key.sign(proof))});
 const lock={role:"taker_bond",txid:tx.id,vout:1,value:target.value,script:hex(escrow.pkScript)};
 const bond=jointMakerBond(trade,lock);
 const paired={...d,makerBondPaired:true,locks:[bond,lock]};
 const {proof,message,forfeits}=disputeRefreshTemplate(trade,trade.taker,paired);
 Date.now=()=>Date.parse(d.rate.as_of);
-const refresh={message,proof:psbtString(await seller.sign(proof)),
- forfeits:await Promise.all(forfeits.map(async f=>psbtString(await seller.sign(f)))),
- queue:await signRenewalQueue(proof,seller)};
-const buyer=SingleKey.fromPrivateKey(new Uint8Array(32).fill(1));
+const refresh={message,proof:psbtString(await taker.sign(proof)),
+ forfeits:await Promise.all(forfeits.map(async f=>psbtString(await taker.sign(f)))),
+ queue:await signRenewalQueue(proof,taker)};
+const buyer=sale?taker:SingleKey.fromPrivateKey(new Uint8Array(32).fill(1));
 const buyerPayout=await sign(payoutTemplate(wallet,settlementPlan(trade,{parsed:paired})),buyer);
 return {lock,refresh,buyerPayout,request:{signedArkTx:psbtString(tx),checkpointTxs:cps},
- joint:{checkpoints:checkpoints.slice(1).map(tx=>tx.id),change,refund:await sign(jointRefundTemplate(wallet,trade,[lock]))},
+ joint:{checkpoints:checkpoints.slice(start).map(tx=>tx.id),change,refund:await sign(jointRefundTemplate(wallet,trade,[lock]))},
  payout:await sign(takeReturnTemplate(wallet,trade,trade.taker,[lock])),
  splitReturn:await sign(takeReturnTemplate(wallet,trade,trade.taker,[{...lock,vout:0}])),
- penalty:await sign(pairedPenaltyTemplate(wallet,trade,d,bond).template)};
+ penalty:sale?undefined:await sign(pairedPenaltyTemplate(wallet,trade,d,bond).template)};
 }
 process.stdout.write(JSON.stringify({exact:await candidate(0),change:await candidate(330)}));
 `, string(data), a.CheckpointScript)
@@ -100,11 +102,15 @@ process.stdout.write(JSON.stringify({exact:await candidate(0),change:await candi
 	var cases struct{ Exact, Change jointFixture }
 	check(json.Unmarshal(raw, &cases))
 	t.Run("ready on joint", func(t *testing.T) {
-		checkJointReadiness(t, a, trade, d, g, p, buyer, seller, cases.Change)
+		checkJointReadiness(t, a, trade, d, g, p, maker, taker, cases.Change)
 	})
+	if trade.MakerRole == "seller" {
+		t.Run("single exact buyer input", func(t *testing.T) { checkJointReadiness(t, a, trade, d, g, p, maker, taker, cases.Exact) })
+		return
+	}
 	for name, f := range map[string]jointFixture{"single exact input": cases.Exact, "multiple inputs with change": cases.Change} {
 		t.Run(name, func(t *testing.T) {
-			checkJointTake(t, a, trade, d, g, p, seller, f)
+			checkJointTake(t, a, trade, d, g, p, taker, f)
 		})
 	}
 }

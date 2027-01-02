@@ -69,6 +69,12 @@ components:
         id: { type: string }
         operation:
           type: string
+          description: >
+            For chat, {id, actor, after?} returns ChatPage for that participant.
+            {id, actor, seen} acknowledges 1 to 100 distinct peer command IDs
+            idempotently and returns {}. Do not combine seen with after or all.
+            Without actor, {id, after?, all?} returns only the shared transcript
+            as a SignedTradeCommand array and never marks messages read.
           enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, case_chat, changes, notices, telegram, web_push, admin, arbiter]
         digest: { type: string, description: Lowercase SHA-256 of the exact uncompressed input bytes }
         reply: { type: string }
@@ -561,6 +567,9 @@ components:
             Exact JSON trade terms and applicable signed proofs, including prior
             ruling authority after renewal. Optional offlinePairing uses OfflinePairing.
             For a buyer, buyerPermit carries the scoped signature for that deposit.
+            For an eligible fixed sale, salePermit binds joint funding to the
+            original sale output from the deposit publication. Deferred and
+            shared sources do not supply this permit.
             Excludes the private OfflineGrant, plaintext chat and wallet backups.
         listing_display: { $ref: "#/components/schemas/ListingDisplay" }
         recipient_recovery: { $ref: "#/components/schemas/RecipientRecovery" }
@@ -594,6 +603,9 @@ components:
             offlinePairing. The private offlineGrant travels with funding or, for
             a seller preparing the sale later, with activate_sale.
             The match action may include the fields in TakeReturnPermissions.
+            Chat signs cipher and commitment. A seller writing before payment
+            must also sign holdForPayment with the current generation.
+            Preapproved instructions instead require fundedOnly.
             See api/signing.md for the exact commitments.
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
         coordinator: { type: string }
@@ -606,6 +618,30 @@ components:
         signature: { type: string }
         recovery: { $ref: "#/components/schemas/CoordinatorRecovery" }
         take_observation: { $ref: "#/components/schemas/TakeObservation" }
+    ChatPage:
+      type: object
+      additionalProperties: false
+      required: [messages, pending, read, seen]
+      description: >
+        Participant view of an active room. Only messages advance the shared
+        cursor. Read and seen IDs can refer to earlier pages.
+      properties:
+        messages:
+          type: array
+          description: Shared messages after the cursor, or the latest 100 on first open, in transcript order.
+          items: { $ref: "#/components/schemas/SignedTradeCommand" }
+        pending:
+          type: array
+          description: Only this actor's unexpired seller messages waiting for payment readiness.
+          items: { $ref: "#/components/schemas/SignedTradeCommand" }
+        read:
+          type: array
+          description: Outgoing command IDs acknowledged by the other participant.
+          items: { type: string }
+        seen:
+          type: array
+          description: Incoming command IDs acknowledged by this actor.
+          items: { type: string }
     OfflinePairing:
       description: >
         Optional offline maker approval. A buyer authorizes only the unchanged
@@ -619,7 +655,7 @@ components:
         joint:
           type: boolean
           x-go-type-skip-optional-pointer: true
-          description: The buyer deposit also permits joint funding with a seller contribution.
+          description: The maker deposit permits joint funding. A fixed sale also needs the original salePermit and the matching unspent sale input.
         operation: { type: string, pattern: "^[0-9a-f]{64}$", x-go-type-skip-optional-pointer: true }
     OfflineGrant:
       description: Private authorization for a single deposit. Never included in public offers.
@@ -632,7 +668,7 @@ components:
         publication: { type: string, format: byte, maxLength: 13336, description: Base64 unsigned publication transaction. }
         salePublication: { type: string, format: byte, maxLength: 13336, x-go-type-skip-optional-pointer: true, description: Unsigned parent of the sale input when separate from the deposit. }
     TakeReturnPermissions:
-      description: Signed recovery and renewal permissions in match. Immediate joint funding replaces the paired buyer timeout and penalty with a seller renewal.
+      description: Signed recovery and renewal permissions in match. Immediate joint funding replaces the paired timeout and penalty with a renewal signed by the taker.
       type: object
       additionalProperties: false
       properties:
@@ -671,7 +707,7 @@ components:
         readyOnJoint:
           type: boolean
           x-go-type-skip-optional-pointer: true
-          description: Both parties accept the payment clock and mutual cancellation rules at a verified joint match, even while the buyer is offline. Separate funding keeps the buyer approval step.
+          description: On automatic buy or fixed sell offers both parties accept the payment clock and mutual cancellation rules at a verified joint match, even while the maker is offline. Separate funding keeps the buyer approval step.
         autoPairSellerMaxSats:
           type: string
           pattern: '^[1-9][0-9]{0,15}$'
@@ -691,7 +727,11 @@ components:
       type: object
       additionalProperties: false
       required: [checkpoints, change, refund]
-      description: Signed seller contribution to an automatic buyer offer, with a full return of both contributions if the funding cannot become a valid match.
+      description: >
+        Signed taker contribution to an eligible automatic offer. Checkpoints
+        and change cover only the taker. At most 99 taker inputs fit with a
+        buyer maker, 98 with a seller maker. Refund covers both contributions
+        if the funding cannot become a valid match.
       properties:
         checkpoints:
           type: array
@@ -798,6 +838,7 @@ components:
         next: { type: string, description: Exclusive immutable trade ID for the next page; absent at the end }
     Receipt:
       type: object
+      description: Acknowledges command acceptance. A seller chat receipt while matched can still be pending and private to the sender.
       additionalProperties: false
       required: [command_id, trade]
       properties:
@@ -816,6 +857,10 @@ components:
             signature: { type: string }
     Failure:
       type: object
+      description: >
+        On 409 joint_sale_unavailable, use separate funding only after take
+        status confirms refused for the exact signed attempt and its pending
+        operation has been retired. A lost response is not a refusal.
       additionalProperties: false
       required: [code, message]
       properties:
@@ -823,6 +868,7 @@ components:
         message: { type: string }
     Change:
       type: object
+      description: A read receipt sends only the sender a chat_changed hint with no trade update or notification.
       additionalProperties: false
       required: [kind, trade_id, revision]
       properties:

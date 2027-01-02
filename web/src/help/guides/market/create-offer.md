@@ -36,7 +36,7 @@ Use **Instructions for the taker** to specify the network, how to calculate the 
 
 The app selects automatic pairing by default for eligible buy offers. When a seller accepts and funds the sale, Arket and the Ark operator can move that deposit into the trade’s 2-of-3 escrow. The approval covers one deposit, including for an amount range. The operator checks the escrow rules and you rely on Arket and the operator acting independently.
 
-On a new offer, if both sides fund in one transaction, **the payment window and chat start when the seller accepts**, even while you’re away. The seller can send instructions right away. You’ll need the seller’s agreement to cancel. Open Arket in time to check the payout and pay.
+On a new offer, if both sides fund in one transaction, **the payment window starts when the seller accepts**, even while you’re away. The seller can send instructions right away. You’ll need the seller’s agreement to cancel. Open Arket in time to check the payout and pay.
 
 Choose **Advanced → Manual pairing** to leave pairing to your unlocked wallet. With manual pairing, separate funding or older offer terms, unlock before the funding deadline to verify escrow and sign the payout. Missing that deadline can cost you your deposit.
 
@@ -54,6 +54,8 @@ For example, a 100,000-sat quote gives a 110,000-sat limit unless the market max
 
 Once the funds are ready, Arket and the Ark operator can move the agreed amount into escrow when a buyer accepts, even while you’re offline. The operator checks the limit, deadline and destination. This relies on the two services acting independently. Together they could bypass those checks on the two offer outputs.
 
+If your wallet prepared the sale when you published, both sides can fund together. **The payment window can start as soon as a buyer accepts**, even while you’re away. If you share the funds with another offer or top up later, the sale funds separately.
+
 Open **Your trades** to [fund the sale manually](../start/first-trade.md#secure-the-trade) if a buyer accepts before the funds are ready, if the price exceeds your limit or if you spend the sale funds. Your wallet won’t automatically replace funds you spend. Missing the [funding deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you the deposit, including during an outage. You still check your bank and release the bitcoin yourself.
 
 To fund a fixed sale yourself from the start, choose **Advanced → Manual funding**. Sales with an amount range always use manual funding.
@@ -64,9 +66,9 @@ Under **Change timing**, set how long your offer stays listed. The fastest payme
 
 **Time to secure the trade** starts as soon as someone accepts. Choose a window long enough to [open Arket and secure your funds](../start/first-trade.md#secure-the-trade). Missing it can cost you your deposit.
 
-The **payment window** starts at the joint match described above or when Arket accepts the buyer’s signed payout for other trades. Allow time for the money to arrive and the seller to confirm receipt. A transfer sent on Friday that takes two business days may arrive on Tuesday.
+The **payment window** starts at match when both sides fund together, or when Arket accepts the buyer’s signed payout for other trades. Allow time for the money to arrive and the seller to confirm receipt. A transfer sent on Friday that takes two business days may arrive on Tuesday.
 
-Chat usually closes when the payment window ends. If **Chat** shows a different duration, it starts at the same time. Exchange payment details before chat closes.
+Chat opens when the trade matches. The seller’s messages reach the buyer once the payment window opens. Chat usually closes when that window ends. If **Chat** shows a different duration, Arket counts it from the start of the payment window.
 
 If your funds won’t last through the trade and any dispute, choose **Edit timing** or review the shorter window Arket suggests.
 

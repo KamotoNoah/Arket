@@ -300,11 +300,22 @@ IDBObjectStore.prototype.put=function(value,...args){
       await expect(buyer.getByText("Unsent instructions",{exact:true})).toHaveCount(0);
     }
     const compose=seller.getByLabel("Message",{exact:true}),prefix="Payment instructions";
+    const earlyMessages=["ACH is fine.","Please use the agreed reference."];
+    const sellerMessages=seller.getByRole("log",{name:"Trade messages"}).locator(".chat-message.is-own");
     if(allowPayout){
       await expect.poll(()=>f.serviceCalls.some(c=>c.operation==="command"&&c.action==="payout")).toBe(true);
       await expect(room).toHaveAttribute("data-trade-state","matched");
-      // The seller can read the buyer's question before payout approval,
-      // but cannot send payment instructions yet.
+      // Wait for both acknowledgements before the buyer advances the shared
+      // cursor. Neither message may reach the buyer with that earlier read.
+      for(const text of earlyMessages){
+        await compose.fill(text);
+        const saved=f.waitCommand("chat");
+        await seller.getByRole("button",{name:"Send",exact:true}).click();
+        const request=await test.step("Save a pending seller message",()=>saved,{timeout:15000});
+        const command=JSON.parse(request.payload).command;
+        expect(JSON.parse(command.payload).holdForPayment).toBe(JSON.parse((await f.trade(id)).details!).generation);
+      }
+      await expect(sellerMessages.getByRole("img",{name:"Pending",exact:true})).toHaveCount(2);
       const question="Can we confirm the payment details?";
       const input=buyer.getByLabel("Message",{exact:true});
       await input.fill(question);
@@ -312,19 +323,30 @@ IDBObjectStore.prototype.put=function(value,...args){
       await expect(input).toHaveValue("");
       await expect(input).toBeFocused();
       await expect(seller.getByText(question,{exact:true})).toBeVisible();
-      await expect(seller.getByRole("region",{name:"Chat",exact:true})).toContainText("Chat opens when the payment window starts.");
-      await expect(compose).toHaveCount(0);
+      await expect(buyer.locator(".chat-message > p")).toHaveText([question]);
+      await expect(sellerMessages.getByRole("img",{name:"Pending",exact:true})).toHaveCount(2);
       await expect(buyer.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
       expect((await f.trade(id)).state).toBe("matched");
+      await navigate(buyer,"Home");
       allowPayout();
       transport.beforeMessage=undefined;
     }
     await expect(seller.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
+    if(allowPayout){
+      await expect(sellerMessages.getByRole("img",{name:"Sent",exact:true})).toHaveCount(2);
+      await buyer.bringToFront();
+      await navigate(buyer,"Trades");
+      const buyerLog=buyer.getByRole("log",{name:"Trade messages"});
+      await expect(buyerLog.locator(".chat-message:not(.is-own) > p")).toHaveText(earlyMessages);
+      await buyerLog.scrollIntoViewIfNeeded();
+      await expect(sellerMessages.getByRole("img",{name:"Read",exact:true})).toHaveCount(2,{timeout:15000});
+      await expect(sellerMessages.locator("p")).toHaveText(earlyMessages);
+    }
     await compose.fill(allowPayout?prefix:instructions);
     if(allowPayout){
       await expect(compose).toBeFocused();
       await seller.keyboard.insertText(instructions.slice(prefix.length));
-      expect(f.serviceCalls.filter(row=>row.action==="chat"&&row.operation==="command")).toHaveLength(1);
+      expect(f.serviceCalls.filter(row=>row.action==="chat"&&row.operation==="command")).toHaveLength(3);
     }
     await expect(compose).toHaveValue(instructions);
     await seller.getByRole("button",{name:"Send",exact:true}).click();
@@ -332,9 +354,15 @@ IDBObjectStore.prototype.put=function(value,...args){
     if(receiptProbe){
       const text="Message recovered after the reply is lost";
       const sent=f.waitCommand("chat");
+      const buyerActor=(await f.trade(id)).maker;
       let hiddenReads=0,hidden=false;
       const stop=f.serviceHook(async(request,phase)=>{
-        if(hidden&&phase==="request"&&request.operation==="chat"&&JSON.parse(request.payload).id===id)hiddenReads++;
+        if(hidden&&phase==="request"&&request.operation==="chat"){
+          const page=JSON.parse(request.payload);
+          // The buyer still has this conversation visible. A receipt from
+          // that page is a write, not a read by the hidden seller room.
+          if(page.id===id&&!(page.actor===buyerActor&&page.seen?.length))hiddenReads++;
+        }
         if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="chat")return false;
       });
       await seller.getByLabel("Message",{exact:true}).fill(text);

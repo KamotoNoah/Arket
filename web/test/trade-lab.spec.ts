@@ -704,51 +704,59 @@ test("seller can review a release while chat fails on a phone",async({page})=>{
   await expect(page.getByText("Trade complete.",{exact:true})).toBeVisible();
 });
 
-test("a seller maker can send chat after a quick buyer approval without a late hint",async({page})=>{
+test("a seller maker keeps a draft through a quick buyer approval without a late hint",async({page})=>{
   await page.clock.install();
   await page.goto("/?frame=1&state=seller-funded&maker=seller&viewer=seller");
   const room=page.locator("[data-trade-state]");
   await expect(room).toHaveAttribute("data-trade-state","matched");
   await expect(room.getByRole("status")).toHaveCount(0);
-  await expect(page.getByRole("region",{name:"Chat",exact:true})).toContainText("Chat opens when the payment window starts.");
-  await expect(page.getByLabel("Message",{exact:true})).toHaveCount(0);
+  const composer=page.getByLabel("Message",{exact:true});
+  await composer.fill("I’m here.");
   await page.getByRole("button",{name:"Simulate buyer wallet returning"}).click();
   await expect(room).toHaveAttribute("data-trade-state","funded");
-  await page.getByLabel("Message",{exact:true}).fill("I’m here.");
+  await expect(composer).toHaveValue("I’m here.");
   await page.getByRole("button",{name:"Send",exact:true}).click();
   await expect(page.getByRole("log",{name:"Trade messages"})).toContainText("I’m here.");
   await page.clock.fastForward(9000);
   await expect(room.getByRole("status")).toHaveText(["Waiting for the buyer to report payment."]);
 });
 
-test("a seller who took an offer can read chat while the buyer wallet is away and reply when payment opens",async({page})=>{
+test("a seller’s messages stay pending until the buyer returns, then become sent in place",async({page})=>{
   await page.clock.install();
   await page.goto("/?frame=1&state=matched&maker=buyer&viewer=seller");
   const room=page.locator("[data-trade-state]");
   const composer=page.getByLabel("Message",{exact:true});
-  await expect(page.getByRole("log",{name:"Trade messages"})).toBeVisible();
-  await expect(composer).toHaveCount(0);
+  const log=page.getByRole("log",{name:"Trade messages"});
+  const pending=log.getByRole("img",{name:"Pending",exact:true});
+  const sent=log.getByRole("img",{name:"Sent",exact:true});
+  for(const text of ["I’m here.","Please use the agreed reference."]){
+    await composer.fill(text);
+    await page.getByRole("button",{name:"Send",exact:true}).click();
+  }
+  await expect(pending).toHaveCount(2);
   await page.clock.fastForward(20000);
   await expect(room).toHaveAttribute("data-trade-state","matched");
   await expect(room.getByRole("status")).toHaveCount(0);
-  await expect(page.getByRole("region",{name:"Chat",exact:true})).toContainText("Chat opens when the payment window starts.");
   await expect(room.getByRole("progressbar")).toHaveCount(0);
-  await expect(composer).toHaveCount(0);
+  await expect(pending).toHaveCount(2);
+  await expect(sent).toHaveCount(0);
+  await expect(log).not.toContainText(/queued|saving/i);
   await page.getByRole("button",{name:"Simulate buyer wallet returning"}).click();
   await expect(room).toHaveAttribute("data-trade-state","funded");
-  await composer.fill("I’m here.");
-  await page.getByRole("button",{name:"Send",exact:true}).click();
-  await expect(page.getByRole("log",{name:"Trade messages"})).toContainText("I’m here.");
+  await expect(pending).toHaveCount(0);
+  await expect(sent).toHaveCount(2);
+  await expect(log.locator(".chat-message p")).toHaveText(["I’m here.","Please use the agreed reference."]);
 });
 
 test("seller can open a dispute before the buyer authorizes payout",async({page})=>{
   await page.setViewportSize({width:390,height:844});
   await page.goto("/?frame=1&state=seller-funded&maker=buyer&viewer=seller");
-  await expect(page.getByRole("region",{name:"Chat",exact:true})).toContainText("Chat opens when the payment window starts.");
-  await expect(page.getByLabel("Message",{exact:true})).toHaveCount(0);
+  const composer=page.getByLabel("Message",{exact:true});
+  await expect(composer).toBeEditable();
   await expect(page.locator("#trade-next-action")).toHaveCount(0);
   await expect(page.getByRole("button",{name:/Dispute available at/})).toBeDisabled();
   await page.getByRole("button",{name:"Advance to funding deadline"}).click();
+  await expect(composer).toHaveCount(0);
   await page.getByRole("button",{name:"Open dispute",exact:true}).click();
   const review=page.getByRole("dialog");
   await expect(review).not.toContainText(/renewal|offline/i,{useInnerText:true});
@@ -1239,7 +1247,7 @@ test("mixed lab offer starts the selected method’s clock only when escrow is r
   await review.getByRole("button",{name:/^Lock .* sats to escrow/}).click();
   const paid=page.getByRole("button",{name:/^I've sent /});
   await expect(paid).toHaveCount(0);
-  await expect(page.getByRole("region",{name:"Chat",exact:true})).toContainText("The seller can reply once the payment window opens.");
+  await expect(page.getByText(/The seller can reply/)).toHaveCount(0);
   const composer=page.getByLabel("Message",{exact:true});
   await expect(composer).toBeEnabled();
   await composer.fill("Can you confirm the transfer details?");
@@ -1251,19 +1259,18 @@ test("mixed lab offer starts the selected method’s clock only when escrow is r
   await expect(composer).toHaveValue("Can you confirm the transfer details?");
 });
 
-test("seller-maker can read chat from match and write only when the payment window opens",async({page})=>{
+test("a seller maker can write from match and keeps the same composer while locking bitcoin",async({page})=>{
   const start=Date.UTC(2026,0,1);
   await page.clock.install({time:start});
   await page.emulateMedia({reducedMotion:"reduce"});
   await page.setViewportSize({width:390,height:844});
   await page.goto("/?frame=1&state=matched&maker=seller&viewer=seller");
   const chat=page.getByRole("region",{name:"Chat",exact:true});
-  const fundingHint=chat.getByText("Lock the bitcoin principal before you can chat.",{exact:true});
-  await expect(fundingHint).toBeVisible();
+  const composer=chat.getByLabel("Message",{exact:true});
+  await composer.fill("Here are my details");
   const shackle=page.locator(".trade-exchange .exchange-shackle");
   await expect(shackle).not.toHaveCSS("transform","none");
   const reserved=await chat.evaluate(el=>el.clientHeight);
-  await expect(page.getByLabel("Message",{exact:true})).not.toBeVisible();
   await page.getByRole("button",{name:"Lock 100,000 sats",exact:true}).click();
   const confirm=page.getByRole("dialog").getByRole("button",{name:"Confirm and secure trade"});
   await expect(confirm).toBeEnabled();
@@ -1273,26 +1280,22 @@ test("seller-maker can read chat from match and write only when the payment wind
   await expect(status).toHaveText(["Locking your Bitcoin…"]);
   await expect(room.getByRole("progressbar")).toHaveAttribute("aria-valuetext","Step 1 of 2");
   await page.clock.runFor(400); // The lab confirms the lock here.
-  const composer=page.getByLabel("Message",{exact:true});
-  await expect(composer).toHaveCount(0);
-  await expect(fundingHint).not.toBeVisible();
+  await expect(composer).toHaveValue("Here are my details");
   await expect(shackle).toHaveCSS("transform","none");
   await expect(room.getByRole("heading",{name:"Bitcoin locked",exact:true})).toBeVisible();
   await expect(room).toHaveAttribute("data-trade-state","matched");
   await expect(status).toHaveCount(0);
-  await expect(chat).toContainText("Chat opens when the payment window starts.");
   await expect(room.getByRole("progressbar")).toHaveCount(0);
   await page.clock.fastForward(20000);
   await expect(status).toHaveCount(0);
-  await expect(chat).toContainText("Chat opens when the payment window starts.");
   await expect(room.getByRole("progressbar")).toHaveCount(0);
-  await expect(composer).toHaveCount(0);
+  await expect(composer).toBeEditable();
   expect(Math.abs(await chat.evaluate(el=>el.clientHeight)-reserved)).toBeLessThan(4);
   await page.getByRole("button",{name:"Simulate buyer wallet returning"}).dispatchEvent("click");
   await expect(room).toHaveAttribute("data-trade-state","funded");
   await expect(status).toHaveText(["Waiting for the buyer to report payment."]);
-  await expect(composer).toBeEnabled();
-  await composer.fill("Here are my details");
+  await expect(composer).toHaveValue("Here are my details");
+  await composer.focus();
   const position=await composer.boundingBox();
   await page.clock.fastForward(20000);
   await expect(composer).toBeFocused();
@@ -1559,7 +1562,7 @@ test("matched chat distinguishes waiting, confirmation and a missed funding wind
   await page.goto("/?frame=1&state=outcome-unknown&maker=seller&viewer=seller");
   const chat=page.getByRole("region",{name:"Chat",exact:true});
   await expect(chat).not.toContainText("Lock the bitcoin principal before you can chat.");
-  await expect(page.getByLabel("Message",{exact:true})).toHaveCount(0);
+  await expect(page.getByLabel("Message",{exact:true})).toBeEditable();
   await expect(page.locator("#trade-next-action")).toContainText("Your funds are still reserved.");
   await expect(page.getByRole("button",{name:/^Lock /})).toHaveCount(0);
   await page.goto("/?frame=1&state=maker-absent&maker=seller&viewer=buyer");

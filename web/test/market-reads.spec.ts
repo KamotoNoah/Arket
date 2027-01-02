@@ -1,6 +1,13 @@
 import {expect} from "@playwright/test";
 import {test} from "./module-test";
 
+test("chat reads include only visible peer messages in the active, connected room",async({page,moduleURL})=>{
+  await page.goto(moduleURL);
+  const result=await page.evaluate(async()=>{const {chatReceiptProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return chatReceiptProbe();});
+  expect(result).toEqual({read:"Read",sent:"Sent",covered:0,disabled:1,disconnected:1,background:1,
+    batches:[["first","second"],["long"]]});
+});
+
 test("trade retries retain the original review and wallet failure at phone width",async({page,moduleURL})=>{
   await page.setViewportSize({width:390,height:844});
   await page.goto(moduleURL);

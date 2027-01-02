@@ -61,8 +61,9 @@ func salePoint(bond string, source market.SaleSource) string {
 }
 
 // The reservation survives settlement. Require the same trade generation and
-// the exact observed automatic pairing. Pending and retired operations, wallet
-// spends and manual funding cannot reactivate a sale. Also exclude any
+// the exact observed automatic pairing. A late joint return spends the same
+// publication output without recording a match. Only FinishJointReturn stores
+// its signed take, after observing the refund. Also exclude any
 // replacement already claimed, including the same outpoint under a new grant.
 func observedSaleSpend(ctx context.Context, q rowQuerier, id, point, replacement string) (string, bool, error) {
 	var operation string
@@ -71,10 +72,14 @@ func observedSaleSpend(ctx context.Context, q rowQuerier, id, point, replacement
 		$3<>'' AND EXISTS (SELECT FROM arket_v1.trade_bitcoin_inputs WHERE point=$3)
 		FROM arket_v1.trade_bitcoin_inputs i
 		JOIN arket_v1.trades t ON t.id=i.trade_id
-		WHERE i.point=$1 AND t.id<>$2 AND t.maker_role='seller' AND t.taker IS NOT NULL
+		WHERE i.point=$1 AND t.id<>$2 AND t.maker_role='seller'
 		AND t.details::jsonb->>'generation'=i.generation
-		AND t.details::jsonb#>>'{offlinePairing,operation}'=i.operation_id
-		AND t.details::jsonb->>'makerBondPaired'='true'`,
+		AND ((t.taker IS NOT NULL AND t.details::jsonb->>'makerBondPaired'='true'
+			AND t.details::jsonb#>>'{offlinePairing,operation}'=i.operation_id)
+		OR (t.taker IS NULL AND t.state='withdrawn' AND t.details::jsonb#>>'{offlinePairing,joint}'='true'
+			AND i.point=(t.details::jsonb#>>'{locks,0,txid}')||':1'
+			AND t.details::jsonb#>>'{jointReturn,take,command,trade_id}'=t.id
+			AND (t.details::jsonb#>>'{jointReturn,take,command,payload}')::jsonb->>'operation'=i.operation_id))`,
 		point, id, replacement).Scan(&operation, &reserved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil

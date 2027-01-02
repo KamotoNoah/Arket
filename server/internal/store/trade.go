@@ -287,18 +287,7 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				return result(409, wire.Failure{Code: "case_chat_changed", Message: "New case messages arrived. Read them before confirming the ruling."}), nil
 			}
 		}
-		var chatBytes, incomingBytes int
-		var chatTime time.Time
-		if chat != nil {
-			encoded, _ := json.Marshal(chat)
-			incomingBytes = len(encoded)
-			if err := tx.QueryRow(ctx, `SELECT COALESCE(sum(octet_length(message::text)),0), greatest(clock_timestamp(),max(created_at)+interval '1 microsecond') FROM arket_v1.trade_chat WHERE trade_id=$1`, c.TradeId).Scan(&chatBytes, &chatTime); err != nil {
-				return Result{}, err
-			}
-		}
-		if chat != nil && chatBytes+incomingBytes > 524288 {
-			out = result(409, wire.Failure{Code: "chat_full", Message: "This conversation has reached its size limit. Existing messages remain available; use your dispute statement if you need help."})
-		} else if refusal := market.CheckLockedTrade(current, next, currentDetails, c, chat != nil, lockedAt); refusal.Code != "" {
+		if refusal := market.CheckLockedTrade(current, next, currentDetails, c, chat != nil, lockedAt); refusal.Code != "" {
 			out = result(409, refusal)
 		} else if c.Action == "activate_sale" {
 			out, err = activateSale(ctx, tx, current, currentDetails, c, lockedAt)
@@ -453,10 +442,9 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				}
 			}
 			if chat != nil {
-				encoded, _ := json.Marshal(chat)
-				_, e = tx.Exec(ctx, `INSERT INTO arket_v1.trade_chat(trade_id,command_id,message,created_at) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, c.TradeId, c.CommandId, encoded, chatTime)
-				next = current
-			} else if c.Action != "draft" {
+				return commitChat(ctx, tx, current, currentDetails, *chat)
+			}
+			if c.Action != "draft" {
 				if currentDetails.FollowUpFlaggedAt > 0 {
 					d, err := market.ReadDetails(next)
 					if err != nil {
@@ -485,10 +473,8 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return Result{}, err
 				}
 			}
-			if chat == nil {
-				if e = applyStandingWindowOutcomes(ctx, tx, next); e != nil {
-					return Result{}, e
-				}
+			if e = applyStandingWindowOutcomes(ctx, tx, next); e != nil {
+				return Result{}, e
 			}
 			origin := changeOrigin{actor: c.Actor, action: string(c.Action), commandID: c.CommandId}
 			if c.Action == "cancel_early" && currentDetails.TakerConsent != nil && c.Actor == currentDetails.TakerConsent.Command.Actor {
@@ -504,6 +490,11 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 			}
 			if err := recordTradeChange(ctx, tx, current.State, &next, origin); err != nil {
 				return Result{}, err
+			}
+			if current.State == "matched" && next.State != "matched" {
+				if err := finishHeldChat(ctx, tx, next, c.Action, lockedAt); err != nil {
+					return Result{}, err
+				}
 			}
 			view, err := participantView(next, []string{c.Actor})
 			if err != nil {

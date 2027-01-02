@@ -132,11 +132,56 @@ contract OfflinePairing(
         checkTrailer(packetIndex);
     }
 
+    // A sale can still pair independently, including with a shared coin.
+    // A joint take spends two checkpoints approved by the same seller.
+    // Their source indexes (publication 0 and 1) are checked when building
+    // and accepting the grant. The VM sees the two checkpoint outpoints.
+    private function verifySellerJoint(pubkey peer, int price, signature permit, bytes point, pubkey maker, int cutoff, int maximum) {
+        checkParties(maker, peer, cutoff);
+        require(tx.version == 3 && this.activeInputIndex < 2);
+        require(tx.inputs.length >= 2 && tx.inputs.length <= 100);
+        let deposit = tx.inputs[0].outpoint;
+        let funds = tx.inputs[1].outpoint;
+        require(deposit.vout == 0 && funds.vout == 0);
+        let bond = tx.inputs[0].value;
+        let balance = tx.inputs[1].value;
+        require(bond >= 330 && price >= 990 && price <= maximum && maximum <= balance - 330);
+
+        let escrow = destination(maker, peer, point, maximum);
+        let seller = tx.outputs[0].script;
+        require(seller.version == 1 && seller.program == escrow && tx.outputs[0].value == bond + price);
+        int changeIndex = 1;
+        int packetIndex = 2;
+        if (tx.inputs.length > 2) {
+            require(balance == maximum + 330);
+            require(tx.inputs[0].arkadeScriptHash == tx.inputs[1].arkadeScriptHash);
+            let buyer = tx.outputs[1].script;
+            require(buyer.version == 1 && buyer.program == escrow && tx.outputs[1].value >= 330);
+            changeIndex = 2;
+            packetIndex = 3;
+            if (tx.outputs.length == 6) {
+                let change = tx.outputs[3].script;
+                require(change.version == 1 && size(change.program) == 32 && tx.outputs[3].value >= 330);
+                packetIndex = 4;
+            }
+        }
+        let back = tx.outputs[changeIndex].script;
+        require(back.version == 1 && size(back.program) == 32 && tx.outputs[changeIndex].value == balance - price);
+        let approval = scope + deposit.txid + funds.txid + back.program;
+        require(checkSigFromStack(permit, owner, sha256(approval + maker + bytes(cutoff) + bytes(maximum))));
+        require(tx.outputs.length == packetIndex + 2);
+        checkTrailer(packetIndex);
+    }
+
     function fill(signature a, signature op) tapscript {
         require(checkMultisig([arbiter, tweak(operator, verifyFill)], [a, op]));
     }
 
     function joint(signature a, signature op) tapscript {
         require(checkMultisig([arbiter, tweak(operator, verifyJoint)], [a, op]));
+    }
+
+    function sellerJoint(signature a, signature op) tapscript {
+        require(checkMultisig([arbiter, tweak(operator, verifySellerJoint)], [a, op]));
     }
 }

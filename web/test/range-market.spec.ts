@@ -159,7 +159,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
         await homeRow.click();
         await expect(seller.locator("#trade-next-action")).toHaveText(handoff);
         await expect(seller.getByRole("progressbar")).toHaveCount(0);
-        await expect(seller.getByRole("textbox",{name:"Message",exact:true})).toHaveCount(0);
+        await expect(seller.getByRole("textbox",{name:"Message",exact:true})).toBeEditable();
       }
       heldFunding!.release();
     }

@@ -287,7 +287,7 @@ export async function signJointRefund(wallet:Wallet,keys:WalletKeys,member:Trade
   return signTakeTemplate(keys,member,candidate,jointRefundTemplate(wallet,candidate,locks));
 }
 
-// The saved funding transaction determines which permissions the seller signs.
+// The saved funding transaction determines which permissions the taker signs.
 // A joint-capable offer may still use a split transaction with its own timeout.
 export async function signTakePermissions(wallet:Wallet,keys:WalletKeys,{snapshot:candidate,member,joint}:Pick<FundingApproval,"snapshot"|"member"|"joint">,
   locks:LockedOutput[],expiry?:number){
@@ -301,7 +301,8 @@ export async function signTakePermissions(wallet:Wallet,keys:WalletKeys,{snapsho
   let permissions:components["schemas"]["TakeReturnPermissions"];
   if(ready){
     const plan=settlementPlan(candidate,{parsed:{...d,makerBondPaired:true},locks:[jointMakerBond(candidate,locks[0]),...locks]});
-    if(!d.directFunding.autoPairBuyer||rotationTarget(plan.details))throw new TradeValidationError("The joint deposit needs a current automatic buy offer.");
+    if(!d.offlinePairing?.joint||!(candidate.maker_role==="seller"?d.salePermit:d.buyerPermit)||rotationTarget(plan.details))
+      throw new TradeValidationError("The joint deposit needs a current automatic offer.");
     const refresh=await signDisputeRefresh(keys,member,plan,undefined,expiry);
     const command:TradeCommand={...common,action:"renew_escrow",expected_revision:candidate.revision,
       payload:tradeCommandPayload({generation:d.generation,locks:plan.locks,refresh})};

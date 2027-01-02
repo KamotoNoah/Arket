@@ -223,24 +223,26 @@ contribution and a payer-signed full return. The coordinator
 admits the standing declaration and retains the encrypted checkpoint before the scoped
 writer can submit the SDK transaction.
 
-**Joint funding.** For a new automatic buy offer, a seller using ordinary
-wallet inputs can fund both sides in one Ark transaction. The buyer’s
-publication deposit moves to output 0 at full value. Output 1 holds the
-seller’s deposit and principal under the same escrow script. The seller
-signs every additional input and any change goes to the seller’s address.
-The buyer’s permit covers only the original deposit. Older deposits and
+**Joint funding.** For an automatic buy or fixed sell offer, a taker using
+eligible wallet inputs can fund both sides in one Ark transaction. Output 0
+holds the maker’s contribution and output 1 holds the taker’s under the
+same escrow script. Each includes a deposit. The seller’s also includes
+the principal. The maker’s permit covers the publication deposit and,
+for a fixed sale, the original sale output from that publication. The
+taker signs every additional input. Each party receives their own change.
+Shared or later sale funds require separate pairing. Older deposits and
 ineligible inputs keep the separate funding and pairing steps.
 
-Both wallets can reconstruct the transaction from the buyer’s permit and
+Both wallets can reconstruct the transaction from the maker’s permit and
 the [signed take](api/signing.md#automatic-maker-pairing), even after the
 escrow renews. If the transaction settles too late for a valid match, a
-separate seller-signed return pays both contributions back in full. The
+separate taker-signed return pays both contributions back in full. The
 coordinator must verify the return before closing that offer as `withdrawn`.
 When both traders sign `directFunding.readyOnJoint` and the transaction
-funds both sides, the seller includes a zero-fee renewal approval for both
+funds both sides, the taker includes a zero-fee renewal approval for both
 final outputs. The same commit records the verified match and opens the
-payment and chat windows. The seller can send instructions while the buyer
-is offline. Neither trader can cancel alone. The funding deadline still
+payment and chat windows, even while the maker is offline. Neither
+trader can cancel alone. The funding deadline still
 governs when disputes can open, with no automatic compensation for a late
 buyer approval.
 
@@ -261,10 +263,12 @@ full return with the arbitrator and Ark provider. The payer can recover the orig
 and phases on a fresh profile without the maker or winning taker online.
 
 When readiness still needs the buyer’s approval, the state becomes
-`matched`. Both traders can read chat, but only the buyer
-can send messages. The seller can reply once the payment window opens.
-A cancellation request preserves the previous state’s chat permissions and
-deadline. **Wait for the wallet to verify escrow and the payout before sending fiat.**
+`matched`. Both traders can write. The buyer's messages go through immediately.
+The seller’s encrypted messages stay private until the payment window opens.
+They expire at the funding deadline. Leaving `matched` for any reason other
+than payment readiness discards them. A cancellation request preserves the
+previous state's shared chat permissions and deadline. **Wait for the wallet
+to verify escrow and the payout before sending fiat.**
 
 ### Step 3. Secure the matched trade
 
@@ -509,6 +513,7 @@ a matching total does not make different destination scripts interchangeable.
 | --- | --- | --- |
 | Pair maker bond with the maker’s wallet | The buyer-maker moves the full deposit. The seller-maker combines the deposit and wallet funds into one output for deposit plus principal. Any change goes to the maker’s signed address. | Maker + A + P on the deposit. Wallet owner + P on added inputs. [Signing](web/src/wallet/trade.ts) · [Verification](web/src/trade/model.ts) · [Coordinator](server/internal/market/mixed_pairing.go) |
 | Pair maker bond with advance approval | The buyer’s deposit moves unchanged. For a fixed sale, the deposit and approved sale output fund the deposit plus principal, with change to the seller’s signed address. | A + P using the maker’s permit. [Program](contracts/OfflinePairing.ark) · [Approval](api/signing.md#automatic-maker-pairing) |
+| Fund both sides at acceptance | The previous transfer includes the taker’s funds. Maker escrow comes first, taker escrow second, then each party's change. A joint return pays both sides in full if the funded match fails. | A + P using the maker’s permit on the maker inputs. Taker + P on the added inputs. [Wallet](web/src/wallet/joint-funding.ts) · [Coordinator](server/internal/market/joint_funding.go) · [Return](server/internal/market/joint_return.go) |
 | Normal release | Both paired locks → buyer's script: principal + buyer bond − buyer fee; seller's script: seller bond − seller fee; coordinator's fee script: both fees. | B + S + P. Buyer signs first; seller signs the saved transaction after confirming fiat receipt. [Output and signature checks](server/internal/market/funded.go); [same-total wrong-recipient test](server/internal/market/funded_test.go); [wallet signing and recovery](web/src/wallet/trade.ts). |
 | Release after verified renewal | Both replacement locks → the same amounts and recipients as normal release, including both fees. A verified provider key change also updates the receiving scripts. | S + A + P. The buyer's signed payment report and the seller's exact proposal must agree. [Coordinator checks](server/internal/market/renewed_release.go) · [Wallet signing and recovery tests](web/src/wallet/renewed-release.test.ts) |
 | Dispute payout | Both paired locks → buyer, seller and arbiter scripts with the exact sats derived from the signed allocation matrix; omit zero awards. | Selected trader + A + P. The other trader cannot replace the selected executor, even if both were eligible. [Ruling verification](server/internal/market/dispute.go); [competing approvals](server/internal/httpapi/trade_test.go); [wallet branch tests](web/src/wallet/dispute.test.ts). |
@@ -650,7 +655,7 @@ The wallet prefers longer-lived funding inputs for escrow.
 
 ### Renewal while a trade is open
 
-- **Permission.** The seller signs a zero-fee renewal at an immediately
+- **Permission.** The taker signs a zero-fee renewal at an immediately
   ready joint match. Otherwise the buyer signs it with the initial payout. An opening dispute supplies a new permission for that pair.
   The trader signs the registration, partial forfeits and expiring proofs
   for queue lookup and cancellation. The arbitrator co-signs. The provider

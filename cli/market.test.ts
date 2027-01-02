@@ -94,7 +94,7 @@ test("available actions distinguish maker, taker, timeout, cancellation and disp
 });
 
 for(const maker of ["buyer","seller"] as const){
-  test(`seller chat waits for payment readiness with a ${maker} maker, including during cancellation`,()=>{
+  test(`seller can queue before payment readiness with a ${maker} maker, except during cancellation`,()=>{
     for(const scene of ["matched","seller-funded","funded","payment_sent"] as const){
       const {trade,actor:seller}=labFixture({scene,maker,viewer:"seller"});
       const buyer=maker==="buyer"?trade.maker:trade.taker!;
@@ -105,7 +105,7 @@ for(const maker of ["buyer","seller"] as const){
         const context=`${scene} → ${current.state}`;
         const sellerActions=room(current,seller,LAB_TIME).actions;
         assert.ok(sellerActions.includes("trade.chat"),context);
-        assert.equal(sellerActions.includes("trade.message"),trade.state!=="matched",context);
+        assert.equal(sellerActions.includes("trade.message"),current.state==="matched"||trade.state!=="matched",context);
         assert.ok(room(current,buyer,LAB_TIME).actions.includes("trade.message"),context);
         if(terms.deadline){
           const expired=room(current,seller,terms.deadline*1000).actions;
@@ -372,13 +372,15 @@ test("trade.message distinguishes refusal and delivery from pending 20 seconds a
     const event={id:"signed-"+text,trade:id};
     if(text==="slow")await delayed;
     else if(text==="closed")notify!({...event,status:"refused",message:"Chat closed"});
+    else if(text==="held")notify!({...event,status:"held"});
     else notify!({...event,status:"delivered"});
     return {id:event.id};
   });
   t.mock.timers.enable({apis:["setTimeout"]});
   await assert.rejects(send("closed"),/Chat closed/);
   assert.equal(notify,undefined);
-  assert.deepEqual(await send("ok"),{id,messageID:"signed-ok",status:"delivered",actions:["trade.chat"]});
+  assert.deepEqual(await send("ok"),{id,messageID:"signed-ok",status:"sent",actions:["trade.chat"]});
+  assert.deepEqual(await send("held"),{id,messageID:"signed-held",status:"pending",actions:["trade.chat"]});
   assert.equal(notify,undefined);
   const sending=send("slow");
   await setImmediate();
@@ -389,6 +391,23 @@ test("trade.message distinguishes refusal and delivery from pending 20 seconds a
   t.mock.timers.tick(1);
   assert.deepEqual(await sending,{id,messageID:"signed-slow",status:"pending",actions:["trade.chat"]});
   assert.equal(notify,undefined);
+});
+
+test("trade.chat shows outgoing receipts only and keeps pending messages out of the cursor",async t=>{
+  const f=await paidTradeFixture();
+  t.after(()=>f.close());
+  await signDirectFixture(f);
+  const actor=f.buyerMember.actor,state=tradeSession(t,f.trade,actor);
+  const messages=["first","next","peer","waiting"].map(id=>({
+    id,text:id,actor:id==="peer"?f.sellerMember.actor:actor,pending:id==="waiting",
+  }));
+  t.mock.method(wallet,"tradeChat",async()=>({messages,chatReads:{read:["first"],seen:[]}}));
+  for(const readReceipts of [undefined,false]){
+    const page=await market("trade.chat",{id:f.trade.id},()=>({...state(),readReceipts})) as {
+      cursor:string;messages:{status?:string}[]};
+    assert.equal(page.cursor,"peer");
+    assert.deepEqual(page.messages.map(m=>m.status),[readReceipts===false?"sent":"read","sent",undefined,"pending"]);
+  }
 });
 
 async function listedOffer(t:TestContext,maker:"buyer"|"seller",economics?:TradeEconomics,autoPairBuyer=false){
@@ -419,8 +438,8 @@ test(`publication binds the exact funding mode and limit for a ${maker} with ${a
   const state=()=>({...session(),availableSats});
   const deferred=maker==="seller"&&availableSats==="5000";
   const action=t.mock.method(wallet,"tradeAction",async (command:Parameters<typeof wallet.tradeAction>[0])=>({trade:command.trade}));
-  const args={id:trade.id},automatic={...args,automatic:"true"};
-  const manual=await market("offer.publish",args,state) as {review:object;bind:Record<string,string>};
+  const automatic={id:trade.id},manualArgs={...automatic,automatic:"false"};
+  const manual=await market("offer.publish",manualArgs,state) as {review:object;bind:Record<string,string>};
   assert.ok(!("autoPairLimitSats" in manual.review));
   assert.ok(!("automaticPairing" in manual.review));
   assert.ok(!("prepareAfterTopUp" in manual.review));
@@ -452,12 +471,12 @@ test(`publication binds the exact funding mode and limit for a ${maker} with ${a
     await assert.rejects(market("offer.publish",{...automatic,...bind,confirm:"true"},changed),/changed/);
   }
   await assert.rejects(market("offer.publish",{...automatic,...manual.bind,confirm:"true"},state),/changed/);
-  await assert.rejects(market("offer.publish",{...args,...bind,confirm:"true"},state),/changed/);
+  await assert.rejects(market("offer.publish",{...manualArgs,...bind,confirm:"true"},state),/changed/);
   assert.equal(action.mock.callCount(),0);
   await market("offer.publish",{...automatic,...bind,confirm:"true"},state);
   assert.equal(action.mock.calls[0].arguments[0].autoPairLimitSats,maker==="buyer"?"0":"110000");
   assert.equal(action.mock.calls[0].arguments[0].deferSale,deferred?true:undefined);
-  await market("offer.publish",{...args,...manual.bind,confirm:"true"},state);
+  await market("offer.publish",{...manualArgs,...manual.bind,confirm:"true"},state);
   assert.equal(action.mock.calls.at(-1)!.arguments[0].autoPairLimitSats,undefined);
   assert.equal(action.mock.calls.at(-1)!.arguments[0].deferSale,undefined);
 });
@@ -472,7 +491,7 @@ test("a listed automatic sale warns the maker about funding before a top-up is r
   assert.ok(!view.actions.includes("trade.lock"));
 });
 
-test("an automatic sale over its limit retains the manual funding action and keeps seller chat read-only",()=>{
+test("an automatic sale over its limit retains manual funding and lets the seller queue a message",()=>{
   const {trade,actor}=labFixture({scene:"matched",maker:"seller",viewer:"seller"});
   const d=readTradeDetails(trade);
   const fallback=room({...trade,details:JSON.stringify({...d,offlinePairing:{limitSats:"110000"}})},actor,LAB_TIME);
@@ -487,7 +506,7 @@ test("an automatic sale over its limit retains the manual funding action and kee
   assert.equal(view.autoPairLimitSats,"88000");
   assert.match(view.next!,/exceeds your automatic limit.*trade lock/);
   assert.ok(view.actions.includes("trade.lock"));
-  assert.ok(!view.actions.includes("trade.message"));
+  assert.ok(view.actions.includes("trade.message"));
 });
 
 test("escrow inspection uses only wallet admission and withholds expired observations and messages",async t=>{

@@ -31,7 +31,7 @@ function choices(name:string,required:boolean):Choice[]|undefined{
     {label:"Buyer",value:"buyer"},{label:"Seller",value:"seller"},
   ];
   if(name==="history")return [{label:"Active",value:""},{label:"Past",value:"true"}];
-  if(name==="automatic")return [{label:"Manual",value:""},{label:"Automatic",value:"true"}];
+  if(name==="automatic")return [{label:"Automatic",value:""},{label:"Manual",value:"false"}];
   if(name==="offline")return [{label:"Regular",value:""},{label:"Offline",value:"true"}];
   if(name==="disclosure")return [{label:"None",value:""},{label:"All",value:"all"}];
 }

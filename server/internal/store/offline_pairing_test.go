@@ -132,7 +132,7 @@ func TestSaleActivationIsPrivateAndOneTime(t *testing.T) {
 }
 
 func TestSaleCanReactivateOnlyAfterObservedSiblingSpend(t *testing.T) {
-	for _, name := range []string{"separate", "bundled", "shared"} {
+	for _, name := range []string{"separate", "bundled", "shared", "joint return"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			s, offer, d, saleID := listedSale(t)
@@ -160,7 +160,7 @@ func TestSaleCanReactivateOnlyAfterObservedSiblingSpend(t *testing.T) {
 			case "bundled":
 				old, same, point = saleGrant(""), shared(bond), bond+":1"
 				old.SalePublication = nil
-			case "shared":
+			case "shared", "joint return":
 				old, same, point = shared(saleID), shared(saleID), saleID+":1"
 			}
 			tx, err := s.Pool.Begin(ctx)
@@ -216,7 +216,25 @@ func TestSaleCanReactivateOnlyAfterObservedSiblingSpend(t *testing.T) {
 			assertStatus("")
 			observe(sibling, sibling, "", true)
 			assertStatus("")
-			observe(sibling, sibling, operation, true)
+			if name == "joint return" {
+				returned := func(publication, op string) {
+					var other wire.Trade
+					cmd := wire.TradeCommand{TradeId: sibling, Action: "match", Payload: `{"operation":"` + op + `"}`}
+					market.PutDetails(&other, market.TradeDetails{
+						Generation: sibling, Outcome: "withdrawal", Locks: []market.Lock{{Role: "maker_bond", Txid: publication}},
+						OfflinePairing: &market.OfflinePairing{Joint: true, LimitSats: "110000"},
+						JointReturn:    &market.JointReturn{Take: wire.SignedTradeCommand{Command: cmd}},
+					})
+					exec(`UPDATE arket_v1.trades SET state='withdrawn',taker=NULL,details=$2 WHERE id=$1`, sibling, other.Details)
+				}
+				returned(bond, operation)
+				assertStatus("")
+				returned(saleID, next)
+				assertStatus("")
+				returned(saleID, operation)
+			} else {
+				observe(sibling, sibling, operation, true)
+			}
 			assertStatus(operation, old)
 			apply("wrong", next, saleGrant(next), 409)
 			apply("same", operation, same, 409)

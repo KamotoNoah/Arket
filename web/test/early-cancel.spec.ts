@@ -78,6 +78,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   const cancelPage=canceller==="maker"?maker:taker;let peerPage=canceller==="maker"?taker:maker;
   await expect(cancelPage.getByRole("button",{name:"Cancel trade",exact:true})).toBeEnabled({timeout:30000});
   let restorePayoutDelivery:(()=>void)|undefined;
+  const pendingMessage="Payment details for an unconfirmed match";
   if(approvalRace){
    let reached=false;
    restorePayoutDelivery=f.serviceHook(async(request,phase)=>{
@@ -92,11 +93,17 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
    expect(paired.makerBondPaired).toBe(true);
    expect(paired.payout).toBeUndefined();
    const chat=maker.getByRole("region",{name:"Chat",exact:true});
-   await expect(chat.getByRole("status")).toHaveText(["Chat opens when the payment window starts."]);
-   await expect(chat.getByLabel("Message",{exact:true})).toHaveCount(0);
+   await chat.getByLabel("Message",{exact:true}).fill(pendingMessage);
+   const saved=f.waitCommand("chat");
+   await chat.getByRole("button",{name:"Send",exact:true}).click();
+   await test.step("Save the seller’s pending message",()=>saved,{timeout:15000});
+   await expect(chat.getByRole("img",{name:"Pending",exact:true})).toBeVisible();
+   await expect(taker.getByText(pendingMessage,{exact:true})).toHaveCount(0);
    // Interrupt the in-flight command. The durable recipient approval must
    // remain reserved, then be retired only by the observed independent return.
    await taker.reload();await unlock(taker);
+   await openSavedTrade(taker,id);
+   await expect(taker.getByRole("log",{name:"Trade messages"})).toBeEmpty();
   }
   const before=await f.trade(id),actor=canceller==="maker"?before.maker:before.taker!;
   const peerActor=canceller==="maker"?before.taker!:before.maker;
@@ -207,6 +214,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   const collect=peerPage.getByRole("button",{name:/^Return my [\d,]+ sats$/});
   await waitForTradeAccess(peerPage);
   await openSavedTrade(peerPage,id,automatic);
+  if(approvalRace)await expect(peerPage.getByText(pendingMessage,{exact:true})).toHaveCount(0);
   if(automatic)await expect(collect).toHaveCount(0);
   else await expect(collect).toBeEnabled();
   expect(f.calls.submitArk).toBe(submitted);

@@ -559,7 +559,7 @@ remains usable when they leave:
 | Stage | Required participation |
 | --- | --- |
 | Publish and accept | Maker publishes their bond, then can leave. Takers can fund competing takes while the listing remains visible. Only one wins. Each losing taker can recover their contribution. |
-| Finish funding | A buyer can authorize offline deposit pairing. A seller can include principal in that approval for a fixed sale. Otherwise the maker’s wallet handles pairing. A seller-taker already funded the combined output. |
+| Finish funding | For an eligible automatic buy or fixed sell offer, one transaction can fund both sides while the maker is offline. Otherwise the maker’s contribution moves separately under the applicable approval. |
 | Authorize payout | After verified funding/pairing, buyer saves the exact payout authorization through the existing journal and command owner; seller need not be online. |
 | Chat and payment report | After sending fiat, the buyer signs a payment report. Both release paths require this report. It also authorizes the same distribution after verified renewal. |
 | Release | The seller checks their account and approves the exact payout. The buyer can be offline. The wallet saves the signed transaction and checkpoints before finalization. Full Bitcoin ancestry is collected separately. |
@@ -604,10 +604,10 @@ remains usable when they leave:
   cannot alter the signed payout or spend alone, but losing its only copy before recipient
   import can lose required recovery material.
 
-Encrypted Nostr hints wake authenticated SQL cursor reads (`changes`). Private chat has
-its own exact outbox and bounded catch-up: the composer clears after the local command
-save commits, tracks the exact signed ID and resumes pending sends across trade switches
-through the command receipt owner.
+Encrypted Nostr hints wake authenticated SQL cursor reads (`changes`). Private chat shows
+a pending bubble immediately. Once the worker saves the signed command, the outbox
+tracks that exact ID across trade switches. A failed save leaves the text available
+to edit or retry.
 
 ## Combined coordinator/arbitrator over Nostr
 
@@ -666,8 +666,9 @@ event's audience, including when a renewed offer remains paused.
 The client uses `web/src/trade/market-reads.ts` to decide which updates require
 newer trade details. Only a trade change advances the sequence on those details.
 Chat messages, private arbitrator replies and escrow follow-ups advance the
-cursor and read positions independently. Only a trader chat message wakes the
-trader conversation. An arbitrator reply wakes the addressed trader's private thread.
+cursor and read positions independently. A trader chat message wakes the
+conversation. A read receipt wakes only the sender. An arbitrator reply wakes
+the addressed trader's private thread.
 
 One [chat session](web/src/trade/trade-chat.ts) keeps drafts by trade, offer
 generation and participants until the wallet locks or the account changes.
@@ -679,6 +680,21 @@ cursor. A change of state or escrow outpoints requires fresh
 chat admission. At most two live rooms retain their last 100 messages for
 reopening. Frozen chat reads the complete transcript separately. The wallet
 worker owns persistence and retries of signed commands.
+
+Until payment opens, the seller signs each message with `holdForPayment` bound
+to the current generation. The [private queue](server/internal/store/pending_chat.go)
+shares the transcript’s byte limit and command IDs. Only the seller sees these
+messages. The payout transition appends unexpired messages in order after the
+last visible message in the same transaction. Any other exit from `matched`
+discards them. They cannot trigger peer alerts, advance the shared cursor
+or enter dispute evidence while pending.
+
+The [participant read](server/internal/store/chat.go) returns one snapshot of
+shared messages, pending messages and exact read IDs for both directions.
+The [room](web/src/trade/useChatReadReceipts.ts) acknowledges incoming text
+visible in the focused, unlocked app. No alert or background fetch marks it
+read. A participant can turn off sending and displaying receipts per device.
+Acknowledging messages changes no trade revision and sends no notification.
 
 Installed apps and supported browsers show live alerts while the unlocked wallet
 is out of focus and connected. The existing authenticated observer works over
@@ -1254,14 +1270,18 @@ operator and current transaction state.
 
 The buyer checks the maker's signed receipt and can sign locally while observing
 the outputs. Saving or sending approval requires verified locks and a current
-wallet session. Fiat instructions require verified pairing, all three
-contributions and the buyer's payout authorization.
+wallet session. Seller messages can reach the buyer once payment opens.
+The buyer's wallet verifies both escrow outputs and approves the exact
+payout before prompting the buyer to send fiat.
 
 **Automatic pairing** is a separate, optional publication approval for
 buyers. The app selects it for eligible deposits unless the buyer chooses
 **Advanced → Manual pairing**. The approved deposit moves at match even
-with the wallet closed. On new offers both traders sign `readyOnJoint`.
-When one transaction funds both outputs, the seller includes a zero-fee
+with the wallet closed.
+
+**Joint funding** can cover automatic buy offers and fixed sales. When
+both traders sign `readyOnJoint` and one transaction funds both outputs,
+the taker includes a zero-fee
 renewal approval. The coordinator verifies the outputs and records a
 single `funded` match. The seller can send instructions immediately.
 Cancellation then needs both traders and the seller has no automatic
@@ -1282,7 +1302,11 @@ API require explicit approval for either automatic mode.
 The sale output stays spendable. The wallet prefers independent funds,
 then an eligible sale output it already owns. Otherwise it can publish
 with only the deposit and use `activate_sale` after a top-up. Each permit
-binds both checkpoints and the terms of one offer. For a shared output
+binds both checkpoints and the terms of one offer. A joint sale requires the
+original publication’s sale output and matching `salePermit`. Shared and
+later sale inputs require separate pairing. A stale sale can switch to
+separate funding only after a terminal refusal of the exact signed attempt.
+For a shared output
 the wallet signs with both independently derived keys. The private grant
 links those offers to the coordinator. Public listings omit that link.
 
@@ -1301,7 +1325,7 @@ and recovery proof](api/signing.md#automatic-maker-pairing).
 
 #### Funding deadline and returns
 
-The coordinator includes maker funding-window choices and defaults in the existing wallet-network configuration. The offer wizard and worker use that policy for new drafts, and draft admission checks the selected duration. The fastest category in a mixed offer sets the funding choices. By default instant methods allow 2, 2.5 or 3 hours (default 2.5). Regular and slow methods each allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both traders can read chat at match. The buyer can write immediately. The seller can write once the payment window opens.
+The coordinator includes maker funding-window choices and defaults in the existing wallet-network configuration. The offer wizard and worker use that policy for new drafts, and draft admission checks the selected duration. The fastest category in a mixed offer sets the funding choices. By default instant methods allow 2, 2.5 or 3 hours (default 2.5). Regular and slow methods each allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both traders can write at match. Seller messages stay pending until the payment window opens.
 
 A take that still requires buyer approval for readiness can include a [detached approval](api/signing.md#early-cancellation-and-independent-returns)
 for the exact full return if the maker misses pairing or the buyer misses approval after delegated pairing. The escrow monitor
@@ -1568,7 +1592,7 @@ publication drains cannot restart failed preparation before its backoff expires.
 The [trade room projection](web/src/trade/room-view.ts) reconciles local commands
 and per-trade wallet feedback with the latest trade details. It uses the resulting
 progress for sync and funding review, then projects chat hints and action controls.
-A seller can read messages while waiting for buyer approval. A signed payment report
+A seller can write pending messages while waiting for buyer approval. A signed payment report
 supersedes a late locking message. Release requires an exact payout or
 a verified renewal in addition to the report. The wallet
 still verifies consent independently. `scripts/check-boundaries.mjs` keeps the

@@ -13,21 +13,26 @@ type ContractMap=EscrowFunding["contracts"];
 type Coin=Pick<ExtendedVirtualCoin,"txid"|"vout"|"value"|"script">;
 type Target=ReturnType<typeof fundingTarget>;
 
+// Delegated checkpoints precede the taker's own inputs. A seller contributes
+// both outputs of the original publication, never another offer's sale coin.
+export function makerInputCount(funding?:FundingApproval){
+  return funding?.joint?(funding.snapshot.maker_role==="seller"?2:1):0;
+}
 function jointDeposit(d:TradeDetails){
   if(!d.offlinePairing?.joint||d.offlinePairing.operation||d.makerBondPaired)
-    throw new TradeValidationError("The buyer did not approve this joint deposit.");
-  return pairingTree(d.maker.payoutKey,d.arbiter,d.operator,d.delay,true);
+    throw new TradeValidationError("The maker did not approve this joint deposit.");
+  return pairingTree(d.maker.payoutKey,d.arbiter,d.operator,d.delay,true,d.offlinePairing.limitSats!=="0");
 }
 
-// The maker's fill leaf names a different operator key from the seller's
+// The maker's fill leaf names a different operator key from the taker's
 // ordinary inputs. Always derive it from the approved program, never the reply.
 export function jointSigners(d:TradeDetails){
   const leaf=jointDeposit(d).functionByName("fill")!.leafScript;
   const [arbiter,operator]=MultisigTapscript.decode(leaf).params.pubkeys;
-  return {operator:d.operator,maker:[hex(arbiter),hex(operator)]};
+  return {operator:d.operator,maker:[hex(arbiter),hex(operator)],makerInputs:d.offlinePairing!.limitSats==="0"?1:2};
 }
 
-// The only supported seller inputs are ordinary owner + operator leaves with
+// The only supported taker inputs are ordinary owner + operator leaves with
 // the trade's CSV exit. Other SDK contracts keep their own funding path.
 function ordinaryInput(coin:Coin,contracts:ContractMap,d:TradeDetails){
   const contract=contracts[coin.script];
@@ -44,21 +49,23 @@ function build(wallet:Pick<Wallet,"serverUnrollScript">,approval:FundingApproval
   inputs:Parameters<typeof jointFunding>[8],change:number){
   const {snapshot,member}=approval,[lock]=d.locks;
   const maker=binding(snapshot,"maker_bond",d),bond=escrowContract(maker);
-  if(snapshot.state!=="listed"||snapshot.maker_role!=="buyer"||snapshot.taker!==member.actor||target.binding.role!=="taker_bond"||
-    !maker.pairing?.joint||!d.buyerPermit||d.locks.length!==1||lock.role!=="maker_bond"||lock.vout!==0||
+  const seller=snapshot.maker_role==="seller",permit=seller?d.salePermit:d.buyerPermit;
+  if(snapshot.state!=="listed"||snapshot.taker!==member.actor||target.binding.role!=="taker_bond"||
+    !maker.pairing?.joint||!permit||seller&&!d.directFunding.readyOnJoint||d.locks.length!==1||lock.role!=="maker_bond"||lock.vout!==0||
     lock.value!==Number(snapshot.maker_bond_sats)||lock.script!==hex(bond.pkScript)||lock.signer!==undefined||
     !d.taker||d.taker.actor!==member.actor||d.taker.key===maker.pairing.owner||d.taker.address!==member.address||
     d.taker.payoutKey!==member.params.pubKey||member.coordinator.authority!==d.arbiter||
     approval.retryTag||approval.offlinePairing||approval.deferSale||approval.sharedSale)
     throw new TradeValidationError("The joint deposit differs from the approved offer.");
   return jointFunding(wallet,maker.pairing,jointDeposit(d),bond,escrowContract(target.binding),lock.txid,
-    d.taker.key,d.buyerPermit,inputs,target.value,ArkAddress.decode(member.address).pkScript,change);
+    d.taker.key,permit,inputs,target.value,ArkAddress.decode(member.address).pkScript,change,seller?snapshot.principal_sats:"0");
 }
 
 export async function signJointFunding(wallet:Wallet,approval:FundingApproval,target:Target,d:TradeDetails,
   coins:ExtendedVirtualCoin[],contracts:ContractMap){
   const change=coins.reduce((total,coin)=>total+coin.value,0)-target.value;
-  if(!coins.length||coins.length>=MAX_ARK_INPUTS||change!==0&&change<330||
+  const offset=approval.snapshot.maker_role==="seller"?2:1;
+  if(!coins.length||coins.length+offset>MAX_ARK_INPUTS||change!==0&&change<330||
     coins.some(c=>c.assets?.length||c.operatorKeyTweaks?.length))return;
   const inputs=[];
   for(const coin of coins){
@@ -72,25 +79,25 @@ export async function signJointFunding(wallet:Wallet,approval:FundingApproval,ta
   const signers=new Map(await Promise.all([...new Set(coins.map(c=>c.script))].map(async script=>
     [script,await contractSigner(wallet,contracts[script].descriptor)] as const)));
   let signed=arkTx;
-  const checkpointTxs=[psbtString(checkpoints[0])];
+  const checkpointTxs=checkpoints.slice(0,offset).map(cp=>psbtString(cp));
   for(const [i,coin] of coins.entries()){
     const signer=signers.get(coin.script)!;
-    signed=await signer.sign(signed,[i+1]);
-    checkpointTxs.push(psbtString(await signer.sign(checkpoints[i+1],[0])));
+    signed=await signer.sign(signed,[i+offset]);
+    checkpointTxs.push(psbtString(await signer.sign(checkpoints[i+offset],[0])));
   }
-  return {request:{signedArkTx:psbtString(signed),checkpointTxs},joint:{checkpoints:checkpoints.slice(1).map(cp=>cp.id),change}};
+  return {request:{signedArkTx:psbtString(signed),checkpointTxs},joint:{checkpoints:checkpoints.slice(offset).map(cp=>cp.id),change}};
 }
 
 // Rebuild from the journal on restore. The grant commits to the maker
 // checkpoint, which pins the unroll script for every other checkpoint too.
 export function validateJointFunding({tx,inputs}:ReturnType<typeof parseSubmit>,funding:EscrowFunding,target:Target){
-  const joint=funding.joint,d=details(funding.snapshot),{contracts}=funding;
+  const offset=makerInputCount(funding),joint=funding.joint,d=details(funding.snapshot),{contracts}=funding;
   const invalid=()=>new TradeValidationError("The saved joint funding differs from the approved contribution.");
-  if(!joint||Object.keys(joint).length!==2||!Array.isArray(joint.checkpoints)||joint.checkpoints.length!==inputs.length-1||
+  if(!joint||Object.keys(joint).length!==2||!Array.isArray(joint.checkpoints)||!joint.checkpoints.length||joint.checkpoints.length!==inputs.length-offset||
     funding.subdust||joint.change&&contracts[hex(ArkAddress.decode(funding.member.address).pkScript)]?.descriptor!==funding.member.descriptor)
     throw invalid();
   const unroll=VtxoScript.decode(getArkPsbtFields(tx,0,VtxoTaprootTree)[0]).scripts[0];
-  const coins=inputs.slice(1).map(({txid,vout,value,script,checkpoint},i)=>{
+  const coins=inputs.slice(offset).map(({txid,vout,value,script,checkpoint},i)=>{
     const coin=ordinaryInput({txid,vout,value:Number(value),script},contracts,d);
     if(!coin||joint.checkpoints[i]!==checkpoint.id)throw invalid();
     return coin;
@@ -103,7 +110,7 @@ export function validateJointFunding({tx,inputs}:ReturnType<typeof parseSubmit>,
     template.updateInput(index,{tapScriptSig},true);
   }
   for(const [i,{script,checkpoint}] of inputs.entries()){
-    if(i){
+    if(i>=offset){
       const owner=contracts[script].params.pubKey;
       attach(expected.arkTx,tx,i,owner);
       attach(expected.checkpoints[i],checkpoint,0,owner);

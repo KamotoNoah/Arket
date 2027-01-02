@@ -12,6 +12,7 @@ WITH required(relation, definition) AS (VALUES
   ('events', 'PRIMARY KEY (seq)'),
   ('events', 'UNIQUE (trade_id, revision, kind)'),
   ('trade_chat', 'PRIMARY KEY (trade_id, command_id)'),
+  ('pending_chat', 'PRIMARY KEY (trade_id, command_id)'),
   ('case_chat', 'PRIMARY KEY (trade_id, dispute_id, participant, ordinal)'),
   ('case_chat', 'UNIQUE (trade_id, dispute_id, participant, message_id)'),
   ('challenges', 'PRIMARY KEY (nonce)'),

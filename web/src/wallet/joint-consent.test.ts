@@ -7,8 +7,8 @@ import {serviceUnit} from "../../test/service-unit";
 import {fixtureCheckpointScript,observeTakeFixture,renewalConsent,renewEscrowFixture,signDirectFixture,stampPaymentReady,tradeCryptoFixture} from "../../test/trade-fixture";
 import {hex,unhex} from "../protocol";
 import {tradeActivity,tradeActivityBindings} from "../trade/activity";
-import {binding,checkpointTrade,details,jointMakerBond,jointRefundTemplate,pairedDeposit,pairingLocks,payoutTemplate,
-  takeReturnTemplate,takeTimeoutPayload,tradeCommandBytes,tradeCommandPayload,tradeCommandSlot,validatePayoutBundle,verifyTradeConsent,
+import {binding,checkpointTrade,details,jointMakerBond,jointRefundTemplate,pairedDeposit,pairingEvidence,pairingLocks,payoutTemplate,
+  takeReturnTemplate,takeTimeoutPayload,tradeCommandBytes,tradeCommandPayload,tradeCommandSlot,validatePayoutBundle,validateTradePolicy,verifyTradeConsent,
   type SignedTradeCommand,type TradeDetails} from "../trade/model";
 import {needsRenewedPayout} from "../trade/lifecycle";
 import {read,writeMember} from "../trade/storage";
@@ -25,41 +25,46 @@ import {jointFunding,pairingInputs,pairingTree,permissionHash} from "./offline-p
 import {financialPSBT,psbtString} from "./psbt";
 import {signDisputeRefresh,signTakePermissions} from "./trade";
 
-async function jointFixture(t:TestContext,ready=false){
-  const f=await tradeCryptoFixture("buyer",undefined,undefined,undefined,false);
+async function jointFixture(t:TestContext,ready=false,maker:"buyer"|"seller"="buyer"){
+  const f=await tradeCryptoFixture(maker,undefined,undefined,undefined,false);
   t.after(f.close);
-  const {trade,data:d,wallet,seller,sellerMember}=f;
+  const {trade,data:d,wallet}=f;
+  const sale=maker==="seller",taker=sale?"buyer":"seller";
   trade.state="matched";
-  d.directFunding.autoPairBuyer=true;
+  if(!sale)d.directFunding.autoPairBuyer=true;
   if(ready)d.directFunding.readyOnJoint=true;
   delete d.paymentReadyAt;delete d.deadline;delete d.timingProof;
   await signDirectFixture(f);
   const original=JSON.parse(d.takerConsent!.command.payload);
-  d.offlinePairing={limitSats:"0",joint:true};
-  const bound=binding(trade,"maker_bond",d),terms=bound.pairing!,buyer=escrowContract(bound);
-  const deposit=pairingTree(terms.owner,d.arbiter,d.operator,d.delay,true);
-  const publication={...d.locks[0],script:hex(buyer.pkScript)};
-  const {inputs}=pairingInputs(terms,deposit,buyer,publication.txid);
-  const {checkpoints}=buildOffchainTx(inputs,[{script:buyer.pkScript,amount:BigInt(publication.value)}],wallet.serverUnrollScript);
-  const permit=hex(await f.buyer.bitcoin.signMessage(permissionHash(terms,checkpoints),"schnorr"));
-  const approval=renewalConsent(f,"buyer","pair_bond",{generation:d.generation,locks:[publication],limitSats:"0",permit});
-  const listing:TradeDetails={...d,buyerPermit:permit,locks:[publication],matchedAt:undefined,matchProof:undefined,fundingDeadline:undefined,takerConsent:undefined};
+  const limitSats=sale?"110000":"0";
+  d.offlinePairing={limitSats,joint:true};
+  const bound=binding(trade,"maker_bond",d),terms=bound.pairing!,contract=escrowContract(bound);
+  const deposit=pairingTree(terms.owner,d.arbiter,d.operator,d.delay,true,sale);
+  const publication={...d.locks[0],script:hex(contract.pkScript)};
+  const {inputs}=pairingInputs(terms,deposit,contract,publication.txid);
+  const amount=inputs.reduce((total,coin)=>total+BigInt(coin.value),0n);
+  const {checkpoints}=buildOffchainTx(inputs,[{script:contract.pkScript,amount}],wallet.serverUnrollScript);
+  const permit=hex(await f[maker].bitcoin.signMessage(permissionHash(terms,checkpoints),"schnorr"));
+  const approval=renewalConsent(f,maker,"pair_bond",{generation:d.generation,locks:[publication],limitSats,permit});
+  if(sale)d.salePermit=permit;else d.buyerPermit=permit;
+  const listing:TradeDetails={...d,locks:[publication],matchedAt:undefined,matchProof:undefined,fundingDeadline:undefined,takerConsent:undefined};
   const candidate={...trade,state:"listed" as const,details:JSON.stringify(listing)};
   const escrow=escrowContract(binding(trade,"taker_bond",d)),change=330;
   const coin=new DefaultVtxo.Script({pubKey:unhex(d.taker!.payoutKey),serverPubKey:unhex(d.operator),csvTimelock:{type:"seconds",value:BigInt(d.delay)}});
-  const takeInputs=[5000,100000+change].map((value,vout)=>({txid:"cd".repeat(32),vout,value,tapTree:coin.encode(),tapLeafScript:coin.forfeit()}));
-  const tx=jointFunding(wallet,terms,deposit,buyer,escrow,publication.txid,d.taker!.key,permit,takeInputs,105000,
-    ArkAddress.decode(d.taker!.address).pkScript,change);
-  const lock={role:"taker_bond" as const,txid:tx.arkTx.id,vout:1,value:105000,script:hex(escrow.pkScript)};
+  const value=sale?5000:105000;
+  const takeInputs=[4000,value-4000+change].map((value,vout)=>({txid:"cd".repeat(32),vout,value,tapTree:coin.encode(),tapLeafScript:coin.forfeit()}));
+  const tx=jointFunding(wallet,terms,deposit,contract,escrow,publication.txid,d.taker!.key,permit,takeInputs,value,
+    ArkAddress.decode(d.taker!.address).pkScript,change,sale?trade.principal_sats:"0");
+  const lock={role:"taker_bond" as const,txid:tx.arkTx.id,vout:1,value,script:hex(escrow.pkScript)};
   const bond=jointMakerBond(trade,lock),locks=[bond,lock];
   const expiry=d.matchedAt!+30*86400;
-  const funding={member:sellerMember,snapshot:candidate,joint:{checkpoints:tx.checkpoints.slice(1).map(cp=>cp.id),change}};
-  const {payout,permissions,joint}=await signTakePermissions(wallet,seller,funding,[lock],expiry);
+  const funding={member:f[`${taker}Member`],snapshot:candidate,joint:{checkpoints:tx.checkpoints.slice(inputs.length).map(cp=>cp.id),change}};
+  const {payout,permissions,joint}=await signTakePermissions(wallet,f[taker],funding,[lock],expiry);
   assert.ok(joint);
   const payload={...original,operation:lock.txid,locks:[lock],payout,...permissions,take:{...original.take,joint}};
-  const take=renewalConsent(f,"seller","match",payload);
+  const take=renewalConsent(f,taker,"match",payload);
   d.takerConsent=await observeTakeFixture(f,take);
-  d.buyerPermit=permit;d.locks=locks;d.makerBondPaired=true;d.pairingConsent=approval;
+  d.locks=locks;d.makerBondPaired=true;d.pairingConsent=approval;
   d.offlinePairing={...d.offlinePairing,operation:lock.txid};
   if(ready){
     trade.state="funded";
@@ -72,7 +77,7 @@ async function jointFixture(t:TestContext,ready=false){
   assert.deepEqual(pairedDeposit(wallet,trade,d,publication,permit),bond);
   verifyTradeConsent(trade,d,options);
   verifyTradeConsent(checkpointTrade(trade));
-  return {f,options,publication,permit,approval,listing,candidate,lock,bond,locks,payout,joint,payload,take,permissions,expiry};
+  return {f,options,publication,permit,approval,listing,candidate,lock,bond,locks,payout,joint,payload,take,permissions,expiry,tx};
 }
 
 test("a buyer grant binds both joint outputs through restore, renewal and a late neutral refund",async t=>{
@@ -153,14 +158,16 @@ test("a buyer grant binds both joint outputs through restore, renewal and a late
   verifyTradeConsent(checkpointTrade(trade),undefined,{wallet});
 });
 
-test("both traders sign immediate joint readiness and the seller can only renew the exact pair for free",async t=>{
-  const {f,options,candidate,lock,locks,payout,joint,payload,take,permissions,expiry,listing,approval}=await jointFixture(t,true);
-  const {trade,data:d,wallet,seller,sellerMember}=f;
+for(const maker of ["buyer","seller"] as const)
+test(`joint ${maker} offer opens immediately and the taker can only renew the exact pair for free`,async t=>{
+  const {f,options,candidate,lock,locks,payout,joint,payload,take,permissions,expiry,listing,approval,tx,permit,publication}=await jointFixture(t,true,maker);
+  const {trade,data:d,wallet}=f;
+  const taker=maker==="seller"?"buyer":"seller",keys=f[taker],member=f[`${taker}Member`];
   assert.deepEqual(Object.keys(permissions).sort(),["jointRenewal","returnIfCancelled"]);
   assert.equal(permissions.returnIfCancelled,true);
   const grant=permissions.jointRenewal!;
   assert.equal(grant.command.action,"renew_escrow");
-  assert.equal(grant.command.actor,sellerMember.actor);
+  assert.equal(grant.command.actor,member.actor);
   assert.equal(grant.command.expected_revision,candidate.revision);
   assert.notEqual(grant.command.command_id,take.command.command_id);
   const renewal=JSON.parse(grant.command.payload);
@@ -173,10 +180,48 @@ test("both traders sign immediate joint readiness and the seller can only renew 
   const receipt=verifyMatchReceipt({signed:take,id:tradeCommandSlot(take.command)},{command_id:take.command.command_id,trade});
   assert.equal(receipt.receipt.trade.state,"funded");
 
-  await t.test("mutations fail even when the seller signs the altered match and the platform observes it",async()=>{
+  if(maker==="seller")await t.test("only a same-publication sale may join, with separate maker and taker change",()=>{
+    assert.equal(details(checkpointTrade(trade)).salePermit,permit);
+    assert.deepEqual(joint.checkpoints,tx.checkpoints.slice(2).map(cp=>cp.id));
+    const outputs=Array.from({length:4},(_,i)=>tx.arkTx.getOutput(i));
+    assert.deepEqual(outputs.map(o=>o.amount),[105000n,5000n,10330n,330n]);
+    assert.deepEqual(outputs.map(o=>hex(o.script!)),[lock.script,lock.script,
+      hex(ArkAddress.decode(d.maker.address).pkScript),hex(ArkAddress.decode(d.taker!.address).pkScript)]);
+    const refund=financialPSBT(joint.refund.signedArkTx);
+    assert.deepEqual([0,1].map(i=>refund.getOutput(i).amount),[105000n,5000n]);
+    assert.deepEqual([0,1].map(i=>hex(refund.getOutput(i).script!)),outputs.slice(2).map(o=>hex(o.script!)));
+    const single=financialPSBT(payout.signedArkTx);
+    assert.equal(single.inputsLength,1);
+    assert.equal(single.getOutput(0).amount,5000n);
+    assert.equal(hex(single.getOutput(0).script!),hex(outputs[3].script!));
+
+    const deferred={...listing,salePermit:undefined};
+    validateTradePolicy(candidate,deferred);
+    assert.throws(()=>takeReturnTemplate(wallet,{...candidate,details:JSON.stringify(deferred)},member.actor,[lock]));
+    const ordinary={...lock,vout:0};
+    assert.equal(takeReturnTemplate(wallet,{...candidate,details:JSON.stringify(deferred)},member.actor,[ordinary]).checkpoints.length,1);
+    for(const change of [{salePermit:undefined},{salePermit:"ff".repeat(64)},{buyerPermit:permit}]){
+      assert.throws(()=>verifyTradeConsent(trade,{...d,...change},options));
+    }
+    assert.throws(()=>validateTradePolicy({...candidate,minimum_sats:"50000"},listing),/fixed sale/);
+    assert.throws(()=>validateTradePolicy(candidate,{...listing,minimumFiat:"5000"}),/fixed sale/);
+    assert.throws(()=>validateTradePolicy(candidate,{...listing,directFunding:{...listing.directFunding,autoPairBuyer:true}}));
+    assert.throws(()=>validateTradePolicy(candidate,{...listing,directFunding:{...listing.directFunding,autoPairSellerMaxSats:"100000"}}));
+    const saleTxid="ab".repeat(32);
+    const changed=renewalConsent(f,"seller","pair_bond",{...JSON.parse(approval.command.payload),saleTxid});
+    const standalone={...d,takerConsent:undefined};
+    assert.equal(pairingEvidence(trade,standalone)?.kind,"offline");
+    assert.throws(()=>pairingEvidence(trade,{...standalone,salePermit:undefined}),/approved offer/);
+    assert.throws(()=>pairingEvidence(trade,{...standalone,salePermit:"ff".repeat(64)}),/approved offer/);
+    assert.equal(pairingEvidence(trade,{...standalone,pairingConsent:changed,salePermit:undefined})?.kind,"offline");
+    assert.throws(()=>verifyTradeConsent(trade,{...d,pairingConsent:changed},options),/original offer approval/);
+    assert.throws(()=>pairedDeposit(wallet,trade,d,publication,permit,{saleTxid}),/original offer approval/);
+  });
+
+  await t.test("mutations fail even when the taker signs the altered match and the platform observes it",async()=>{
     const alteredGrant=(changes:Partial<typeof grant.command>)=>{
       const command={...grant.command,...changes};
-      return {command,signature:signTrade(tradeCommandBytes(command),seller,trade.id)};
+      return {command,signature:signTrade(tradeCommandBytes(command),keys,trade.id)};
     };
     const invalid=[
       undefined,{...grant,signature:"00".repeat(64)},
@@ -191,7 +236,7 @@ test("both traders sign immediate joint readiness and the seller can only renew 
       {returnIfCancelled:false},{payout:joint.refund},{take:{...payload.take,joint:{...joint,refund:payout}}}];
     for(const change of changes){
       const command={...take.command,payload:tradeCommandPayload({...payload,...change})};
-      const takerConsent=await observeTakeFixture(f,{command,signature:signTrade(tradeCommandBytes(command),seller,trade.id)});
+      const takerConsent=await observeTakeFixture(f,{command,signature:signTrade(tradeCommandBytes(command),keys,trade.id)});
       const readinessRenewal="jointRenewal" in change?change.jointRenewal:grant;
       assert.throws(()=>verifyTradeConsent(trade,{...d,takerConsent,readinessRenewal},options));
     }
@@ -202,25 +247,43 @@ test("both traders sign immediate joint readiness and the seller can only renew 
     assert.throws(()=>verifyTradeConsent({...trade,state:"matched"},d,options));
   });
 
-  await t.test("split funding on this same listing retains the original deadline and paired penalty",async()=>{
-    const split=await signTakePermissions(wallet,seller,{snapshot:candidate,member:sellerMember},[{...lock,vout:0}]);
+  await t.test("split funding on the same listing retains the original deadline and role-specific penalty",async()=>{
+    const split=await signTakePermissions(wallet,keys,{snapshot:candidate,member},[{...lock,vout:0}]);
     assert.equal(split.joint,undefined);
     assert.equal(split.permissions.jointRenewal,undefined);
-    assert.ok(split.permissions.returnIfOutbid&&split.permissions.pairedPenalty);
-    assert.ok(split.permissions.timeoutReturn?.pairedSignature&&split.permissions.timeoutReturn.conflictSignature);
+    assert.ok(split.permissions.returnIfOutbid&&split.permissions.timeoutReturn?.conflictSignature);
+    assert.equal(!!split.permissions.pairedPenalty,maker==="buyer");
+    assert.equal(!!split.permissions.timeoutReturn.pairedSignature,maker==="buyer");
   });
 
   // A joint spend observed too late for matching still has its neutral return.
   const withdrawn:TradeDetails={...listing,taker:undefined,acceptedRate:undefined,outcome:"withdrawal",jointReturn:{take,approval}};
-  verifyTradeConsent(checkpointTrade({...trade,state:"withdrawn",taker:undefined,details:JSON.stringify(withdrawn)}));
+  const restored=checkpointTrade({...trade,state:"withdrawn",taker:undefined,details:JSON.stringify(withdrawn)});
+  verifyTradeConsent(restored);
+  if(maker==="seller")await t.test("a restored late return wakes overlapping sales once, only for the verified publication",t=>{
+    const prior={arbiter:walletNetwork.arbiter,signer:walletNetwork.signer,feeAddress:walletNetwork.feeAddress};
+    t.after(()=>{Object.assign(walletNetwork,prior);});
+    Object.assign(walletNetwork,{arbiter:d.arbiter,signer:"02"+d.operator,feeAddress:d.feeAddress});
+    const journal=new FinancialJournal(f.seller.accountID,f.seller.recovery);
+    const session=tradeSession({keys:f.seller,connection:{wallet},journal,standing:{}} as unknown as Parameters<typeof tradeSession>[0]);
+    t.after(()=>session.close());
+    const wakes=t.mock.method(session.sales,"afterSale");
+    const forged={...withdrawn,jointReturn:{take,approval:{...approval,signature:"00".repeat(64)}}};
+    session.observeSaleFill({...restored,details:JSON.stringify(forged)});
+    assert.equal(wakes.mock.callCount(),0);
+    session.observeSaleFill(restored);
+    session.observeSaleFill(restored);
+    assert.deepEqual(wakes.mock.calls.map(call=>call.arguments[1]),[publication.txid]);
+  });
   await renewEscrowFixture(f);
   assert.deepEqual(pairingLocks(trade,d),locks);
   assert.equal(d.paymentReadyAt,d.matchedAt);
   verifyTradeConsent(checkpointTrade(trade),undefined,{wallet});
 });
 
-for(const reported of [false,true])test(`joint payout sync ${reported?"after a payment report":"when the buyer reconnects"} preserves the original clock and exact approval`,async t=>{
-  const {f,take}=await jointFixture(t,true);
+for(const [maker,reported] of [["buyer",false],["buyer",true],["seller",true]] as const)
+test(`joint ${maker} offer payout sync ${reported?"after a payment report":"when the buyer reconnects"} preserves the original clock and exact approval`,async t=>{
+  const {f,take}=await jointFixture(t,true,maker);
   const {data:d,trade,arbiter}=f;
   const prior={arbiter:walletNetwork.arbiter,signer:walletNetwork.signer,feeAddress:walletNetwork.feeAddress};
   t.after(()=>{Object.assign(walletNetwork,prior);});
@@ -248,7 +311,7 @@ for(const reported of [false,true])test(`joint payout sync ${reported?"after a p
     approval=signed;
     assert.deepEqual(Object.keys(payload).sort(),["generation","locks","payout"]);
     assert.deepEqual(payload.locks,d.locks);
-    validatePayoutBundle(current,payload.payout,payoutTemplate(f.wallet,current),[d.maker.key]);
+    validatePayoutBundle(current,payload.payout,payoutTemplate(f.wallet,current),[maker==="buyer"?d.maker.key:d.taker!.key]);
     current={...current,revision,details:JSON.stringify({...terms,payout:payload.payout})};
     const signature=hex(await arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery))));
     receipt=Response.json({command_id:c.command_id,trade:current},{headers:{"Arket-Recovery-Receipt":signature}});

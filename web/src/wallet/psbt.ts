@@ -90,7 +90,7 @@ export function validateSubmissionResponse(parsed:ReturnType<typeof parseSubmit>
   return matchCheckpoints(parsed,response.signedCheckpointTxs);
 }
 
-export type SubmissionSigners=string|{operator:string;maker:string[]};
+export type SubmissionSigners=string|{operator:string;maker:string[];makerInputs:number};
 
 export function verifySubmissionResponse(parsed:ReturnType<typeof parseSubmit>,response:PendingTx,operator:SubmissionSigners,
   arkSigners?:(tx:Transaction,index:number)=>string[]){
@@ -115,7 +115,9 @@ export function verifySubmissionResponse(parsed:ReturnType<typeof parseSubmit>,r
   }
   // The SDK verifies every signature in one pass. Only the final Ark inputs
   // need the participant shares here. Operator checkpoints are still partial.
-  for(let i=0;i<signed.inputsLength;i++)check(parsed.tx,signed,i,i===0,arkSigners?.(signed,i));
-  for(const {local,server} of pairs)check(local,server,0,local===parsed.inputs[0].checkpoint);
+  const makers=typeof operator==="string"?0:operator.makerInputs;
+  for(let i=0;i<signed.inputsLength;i++)check(parsed.tx,signed,i,i<makers,arkSigners?.(signed,i));
+  const delegated=parsed.inputs.slice(0,makers).map(input=>input.checkpoint);
+  for(const {local,server} of pairs)check(local,server,0,delegated.includes(local));
   return {signed,pairs};
 }

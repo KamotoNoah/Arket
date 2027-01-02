@@ -41,9 +41,10 @@ function emulatorEntries(tx:Transaction){
 }
 export async function signFixtureTransfer(operator:SingleKey,arbiter:string,tx:Transaction,checkpoints:Transaction[],entries=emulatorEntries(tx)){
   if(!entries)return {tx:await operator.sign(tx),signed:await Promise.all(checkpoints.map(cp=>operator.sign(cp)))};
-  const joint=entries.length===1&&tx.inputsLength>1;
-  if(checkpoints.length!==tx.inputsLength||(joint?![4,5].includes(tx.outputsLength):
-    ![1,2].includes(entries.length)||tx.inputsLength!==entries.length||tx.outputsLength!==entries.length+2))
+  const joint=tx.inputsLength>entries.length;
+  const outputs=entries.length+2; // Maker outputs, emulator packet and anchor.
+  if(checkpoints.length!==tx.inputsLength||![1,2].includes(entries.length)||tx.inputsLength<entries.length||
+    (joint?![outputs+1,outputs+2].includes(tx.outputsLength):tx.outputsLength!==outputs))
     throw new Error("Unexpected pairing input count");
   if(entries.length===2){
     // Both permissions describe the same fill, even for a sale approved
@@ -72,13 +73,13 @@ export async function signFixtureTransfer(operator:SingleKey,arbiter:string,tx:T
     tx=await signer.sign(tx,[i]);
     signed.push(await signer.sign(cp,[0]));
   }
-  // Only the buyer deposit has an emulator entry. The seller's HD inputs
-  // must already be signed on both transactions for a one-shot submission.
+  // After the maker's delegated inputs, the taker's HD inputs must
+  // already be signed on both transactions for a one-shot submission.
   for(let i=entries.length;i<tx.inputsLength;i++){
     const cp=checkpoints[i],leaf=cp.getInput(0).tapLeafScript![0][1];
     const keys=MultisigTapscript.decode(leaf.slice(0,-1)).params.pubkeys;
     if(cp.id!==hex(tx.getInput(i).txid!)||keys.length!==2||hex(keys[1])!==hex(await operator.xOnlyPublicKey())||
-      hex(tx.getInput(i).tapLeafScript![0][1])!==hex(leaf))throw new Error("Unexpected joint seller input");
+      hex(tx.getInput(i).tapLeafScript![0][1])!==hex(leaf))throw new Error("Unexpected joint taker input");
     verifyTapscriptSignatures(tx,i,[hex(keys[0])]);
     verifyTapscriptSignatures(cp,0,[hex(keys[0])]);
     tx=await operator.sign(tx,[i]);
@@ -349,7 +350,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
           calls.submitArk++;
           if(arkSubmitGate&&(!arkSubmitAmount||Array.from({length:decode(data.signedArkTx).outputsLength},(_,i)=>decode(data.signedArkTx).getOutput(i).amount).includes(BigInt(arkSubmitAmount)))){arkSubmitEntered?.();await arkSubmitGate;}
           const submitted=decode(data.signedArkTx),entries=emulatorEntries(submitted);
-          const joint=entries?.length===1&&submitted.inputsLength>1;
+          const joint=entries&&submitted.inputsLength>entries.length;
           const checkpoints:Transaction[]=data.checkpointTxs.map((value:string)=>{
             const checkpoint=decode(value);
             const input=checkpoint.getInput(0);

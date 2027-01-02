@@ -301,7 +301,7 @@ type Challenge struct {
 	Nonce       string            `json:"nonce"`
 }
 
-// Change defines model for Change.
+// Change A read receipt sends only the sender a chat_changed hint with no trade update or notification.
 type Change struct {
 	Detail   *Trade       `json:"detail,omitempty"`
 	Kind     ChangeKind   `json:"kind"`
@@ -313,6 +313,21 @@ type Change struct {
 
 // ChangeKind defines model for Change.Kind.
 type ChangeKind string
+
+// ChatPage Participant view of an active room. Only messages advance the shared cursor. Read and seen IDs can refer to earlier pages.
+type ChatPage struct {
+	// Messages Shared messages after the cursor, or the latest 100 on first open, in transcript order.
+	Messages []SignedTradeCommand `json:"messages"`
+
+	// Pending Only this actor's unexpired seller messages waiting for payment readiness.
+	Pending []SignedTradeCommand `json:"pending"`
+
+	// Read Outgoing command IDs acknowledged by the other participant.
+	Read []string `json:"read"`
+
+	// Seen Incoming command IDs acknowledged by this actor.
+	Seen []string `json:"seen"`
+}
 
 // CoordinatorArchive defines model for CoordinatorArchive.
 type CoordinatorArchive struct {
@@ -370,7 +385,7 @@ type DirectFundingTerms struct {
 	// FundingWindow Seconds from match. The fastest selected category sets the choices.
 	FundingWindow int64 `json:"fundingWindow"`
 
-	// ReadyOnJoint Both parties accept the payment clock and mutual cancellation rules at a verified joint match, even while the buyer is offline. Separate funding keeps the buyer approval step.
+	// ReadyOnJoint On automatic buy or fixed sell offers both parties accept the payment clock and mutual cancellation rules at a verified joint match, even while the maker is offline. Separate funding keeps the buyer approval step.
 	ReadyOnJoint bool `json:"readyOnJoint,omitempty"`
 }
 
@@ -389,7 +404,7 @@ type ExchangeRate struct {
 // ExchangeRateSource defines model for ExchangeRate.Source.
 type ExchangeRateSource string
 
-// Failure defines model for Failure.
+// Failure On 409 joint_sale_unavailable, use separate funding only after take status confirms refused for the exact signed attempt and its pending operation has been retired. A lost response is not a refusal.
 type Failure struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -408,7 +423,7 @@ type FundingWindows struct {
 	Slow    FundingWindowPolicy `json:"slow"`
 }
 
-// JointContribution Signed seller contribution to an automatic buyer offer, with a full return of both contributions if the funding cannot become a valid match.
+// JointContribution Signed taker contribution to an eligible automatic offer. Checkpoints and change cover only the taker. At most 99 taker inputs fit with a buyer maker, 98 with a seller maker. Refund covers both contributions if the funding cannot become a valid match.
 type JointContribution struct {
 	Change      int64            `json:"change"`
 	Checkpoints []string         `json:"checkpoints"`
@@ -473,7 +488,7 @@ type OfflineGrant struct {
 
 // OfflinePairing Optional offline maker approval. A buyer authorizes only the unchanged deposit (limitSats "0"). A fixed sale has a positive spendable limit. The coordinator adds operation only when the grant is exercised.
 type OfflinePairing struct {
-	// Joint The buyer deposit also permits joint funding with a seller contribution.
+	// Joint The maker deposit permits joint funding. A fixed sale also needs the original salePermit and the matching unspent sale input.
 	Joint     bool    `json:"joint,omitempty"`
 	LimitSats Decimal `json:"limitSats"`
 	Operation string  `json:"operation,omitempty"`
@@ -492,7 +507,7 @@ type PaymentMethodPolicy struct {
 // PaymentMethodPolicyClass defines model for PaymentMethodPolicy.Class.
 type PaymentMethodPolicyClass string
 
-// Receipt defines model for Receipt.
+// Receipt Acknowledges command acceptance. A seller chat receipt while matched can still be pending and private to the sender.
 type Receipt struct {
 	CommandId string `json:"command_id"`
 
@@ -546,10 +561,12 @@ type ServiceConnection struct {
 // ServiceRequestHeader One UTF-8 JSON line followed by LF and the exact JSON input or its single gzip member. Only the input can be compressed.
 type ServiceRequestHeader struct {
 	// Digest Lowercase SHA-256 of the exact uncompressed input bytes
-	Digest    string                        `json:"digest"`
-	Expires   int64                         `json:"expires"`
-	Id        string                        `json:"id"`
-	Network   DeploymentNetwork             `json:"network"`
+	Digest  string            `json:"digest"`
+	Expires int64             `json:"expires"`
+	Id      string            `json:"id"`
+	Network DeploymentNetwork `json:"network"`
+
+	// Operation For chat, {id, actor, after?} returns ChatPage for that participant. {id, actor, seen} acknowledges 1 to 100 distinct peer command IDs idempotently and returns {}. Do not combine seen with after or all. Without actor, {id, after?, all?} returns only the shared transcript as a SignedTradeCommand array and never marks messages read.
 	Operation ServiceRequestHeaderOperation `json:"operation"`
 	Protocol  ServiceRequestHeaderProtocol  `json:"protocol"`
 	Reply     string                        `json:"reply"`
@@ -557,7 +574,7 @@ type ServiceRequestHeader struct {
 	Session   *string                       `json:"session,omitempty"`
 }
 
-// ServiceRequestHeaderOperation defines model for ServiceRequestHeader.Operation.
+// ServiceRequestHeaderOperation For chat, {id, actor, after?} returns ChatPage for that participant. {id, actor, seen} acknowledges 1 to 100 distinct peer command IDs idempotently and returns {}. Do not combine seen with after or all. Without actor, {id, after?, all?} returns only the shared transcript as a SignedTradeCommand array and never marks messages read.
 type ServiceRequestHeaderOperation string
 
 // ServiceRequestHeaderProtocol defines model for ServiceRequestHeader.Protocol.
@@ -631,6 +648,7 @@ type Snapshot struct {
 
 // StoredCoordinatorRecovery defines model for StoredCoordinatorRecovery.
 type StoredCoordinatorRecovery struct {
+	// MatchReceipt Acknowledges command acceptance. A seller chat receipt while matched can still be pending and private to the sender.
 	MatchReceipt *Receipt            `json:"matchReceipt,omitempty"`
 	Recovery     CoordinatorRecovery `json:"recovery"`
 
@@ -660,9 +678,11 @@ type TakeObservation struct {
 
 // TakePreparation defines model for TakePreparation.
 type TakePreparation struct {
-	Signature   string       `json:"signature"`
-	Writer      *WriterState `json:"writer,omitempty"`
-	WriterError *Failure     `json:"writerError,omitempty"`
+	Signature string       `json:"signature"`
+	Writer    *WriterState `json:"writer,omitempty"`
+
+	// WriterError On 409 joint_sale_unavailable, use separate funding only after take status confirms refused for the exact signed attempt and its pending operation has been retired. A lost response is not a refusal.
+	WriterError *Failure `json:"writerError,omitempty"`
 }
 
 // TakeRequest defines model for TakeRequest.
@@ -684,7 +704,7 @@ type TakeReturnPayout struct {
 	SignedArkTx   string   `json:"signedArkTx"`
 }
 
-// TakeReturnPermissions Signed recovery and renewal permissions in match. Immediate joint funding replaces the paired buyer timeout and penalty with a seller renewal.
+// TakeReturnPermissions Signed recovery and renewal permissions in match. Immediate joint funding replaces the paired timeout and penalty with a renewal signed by the taker.
 type TakeReturnPermissions struct {
 	JointRenewal      *SignedTradeCommand    `json:"jointRenewal,omitempty"`
 	PairedPenalty     *TakeReturnPayout      `json:"pairedPenalty,omitempty"`
@@ -695,13 +715,15 @@ type TakeReturnPermissions struct {
 
 // TakeStatus defines model for TakeStatus.
 type TakeStatus struct {
-	AwaitingMatch *bool              `json:"awaitingMatch,omitempty"`
-	Batch         *TakeBatchReceipt  `json:"batch,omitempty"`
-	OtherWinner   bool               `json:"otherWinner"`
-	Payout        *TakeReturnPayout  `json:"payout,omitempty"`
-	Receipt       *Receipt           `json:"receipt,omitempty"`
-	Refresh       *TakeBatchApproval `json:"refresh,omitempty"`
-	State         TakeStatusState    `json:"state"`
+	AwaitingMatch *bool             `json:"awaitingMatch,omitempty"`
+	Batch         *TakeBatchReceipt `json:"batch,omitempty"`
+	OtherWinner   bool              `json:"otherWinner"`
+	Payout        *TakeReturnPayout `json:"payout,omitempty"`
+
+	// Receipt Acknowledges command acceptance. A seller chat receipt while matched can still be pending and private to the sender.
+	Receipt *Receipt           `json:"receipt,omitempty"`
+	Refresh *TakeBatchApproval `json:"refresh,omitempty"`
+	State   TakeStatusState    `json:"state"`
 }
 
 // TakeStatusState defines model for TakeStatus.State.
@@ -711,7 +733,7 @@ type TakeStatusState string
 type TakeTerms struct {
 	AccountBinding string `json:"accountBinding"`
 
-	// Joint Signed seller contribution to an automatic buyer offer, with a full return of both contributions if the funding cannot become a valid match.
+	// Joint Signed taker contribution to an eligible automatic offer. Checkpoints and change cover only the taker. At most 99 taker inputs fit with a buyer maker, 98 with a seller maker. Refund covers both contributions if the funding cannot become a valid match.
 	Joint         *JointContribution `json:"joint,omitempty"`
 	Rail          TakeTermsRail      `json:"rail"`
 	ReturnAddress string             `json:"returnAddress"`
@@ -737,7 +759,7 @@ type TimeoutReturnApproval struct {
 
 // Trade defines model for Trade.
 type Trade struct {
-	// Details Exact JSON trade terms and applicable signed proofs, including prior ruling authority after renewal. Optional offlinePairing uses OfflinePairing. For a buyer, buyerPermit carries the scoped signature for that deposit. Excludes the private OfflineGrant, plaintext chat and wallet backups.
+	// Details Exact JSON trade terms and applicable signed proofs, including prior ruling authority after renewal. Optional offlinePairing uses OfflinePairing. For a buyer, buyerPermit carries the scoped signature for that deposit. For an eligible fixed sale, salePermit binds joint funding to the original sale output from the deposit publication. Deferred and shared sources do not supply this permit. Excludes the private OfflineGrant, plaintext chat and wallet backups.
 	Details *string `json:"details,omitempty"`
 
 	// Economics Maker and taker sign these integer terms. Omission selects the fixed protocol defaults.
@@ -788,7 +810,7 @@ type TradeCommand struct {
 	ExpectedRevision Decimal            `json:"expected_revision"`
 	Network          DeploymentNetwork  `json:"network"`
 
-	// Payload Exact signed JSON bytes. The funding and publish actions may include offlinePairing. The private offlineGrant travels with funding or, for a seller preparing the sale later, with activate_sale. The match action may include the fields in TakeReturnPermissions. See api/signing.md for the exact commitments.
+	// Payload Exact signed JSON bytes. The funding and publish actions may include offlinePairing. The private offlineGrant travels with funding or, for a seller preparing the sale later, with activate_sale. The match action may include the fields in TakeReturnPermissions. Chat signs cipher and commitment. A seller writing before payment must also sign holdForPayment with the current generation. Preapproved instructions instead require fundedOnly. See api/signing.md for the exact commitments.
 	Payload string `json:"payload"`
 	TradeId string `json:"trade_id"`
 }
@@ -911,11 +933,14 @@ type WriterExecution struct {
 
 // WriterReceipts defines model for WriterReceipts.
 type WriterReceipts struct {
+	// Completion Acknowledges command acceptance. A seller chat receipt while matched can still be pending and private to the sender.
 	Completion *Receipt `json:"completion,omitempty"`
 
 	// CompletionRecovery Separate publish recovery signature when funding and publish travel together
-	CompletionRecovery *string  `json:"completionRecovery,omitempty"`
-	Preparation        *Receipt `json:"preparation,omitempty"`
+	CompletionRecovery *string `json:"completionRecovery,omitempty"`
+
+	// Preparation Acknowledges command acceptance. A seller chat receipt while matched can still be pending and private to the sender.
+	Preparation *Receipt `json:"preparation,omitempty"`
 
 	// Recovery Recovery signature for the accompanying funding, publish or prepared command
 	Recovery   *string `json:"recovery,omitempty"`

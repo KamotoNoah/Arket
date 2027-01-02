@@ -4,7 +4,7 @@ Arket counts elapsed hours, including weekends and holidays. The examples below 
 
 ## 1. Timing policy
 
-The maker selects payment methods and reviews their durations. The taker chooses one method. The fastest offered category determines the maker’s funding choices. A match starts the funding clock. Both traders can read chat at match. The buyer can write immediately. The seller can reply once the payment window opens, even if they locked their Bitcoin earlier.
+The maker selects payment methods and reviews their durations. The taker chooses one method. The fastest offered category determines the maker’s funding choices. A match starts the funding clock. Both traders can write at match. Buyer messages go through immediately. Seller messages stay pending until the payment window opens, even if the seller locked the Bitcoin earlier.
 
 | Payment method | Built-in payment window | What to check |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ See the [catalog](../server/internal/market/catalog.json), [window settings](../
 
 The maker signs the method options, including each payment duration, applicable chat override, reserve and any SWIFT profile. The taker accepts those terms and signs the selection. The [match proof](../server/internal/market/matchproof.go) authenticates the match and funding deadline. The selected method’s signed option governs payment even when the offer lists several methods.
 
-Before fiat payment, the buyer’s unlocked wallet checks both escrow outputs and signs the exact payout. The seller’s output holds the sale amount and seller deposit. The buyer’s holds the buyer deposit. On new automatic buy offers funded in a single transaction the coordinator verifies both outputs and signs the timing proof at match. Otherwise it signs the proof after verifying the payout and observed funds. Both wallets derive the chat deadline from the same start time. Chat visibility alone gives no permission to pay. Wait for the wallet to finish checking the payout before sending money. A buyer can still report money already sent.
+Before fiat payment, the buyer’s unlocked wallet checks both escrow outputs and signs the exact payout. The seller’s output holds the sale amount and seller deposit. The buyer’s holds the buyer deposit. When both participants approve immediate readiness and one transaction funds both sides, the coordinator verifies both outputs and signs the timing proof at match. Otherwise it signs the proof after verifying the payout and observed funds. Both wallets derive the chat deadline from the same start time. Chat visibility alone gives no permission to pay. Wait for the wallet to finish checking the payout before sending money. A buyer can still report money already sent.
 
 Reloads, later configuration changes and escrow renewal preserve the original deadlines. See [trade transitions](../server/internal/market/transition.go), [wallet verification](../web/src/trade/model.ts) and [signing formats](../api/signing.md).
 
@@ -46,11 +46,15 @@ The [wallet](../web/src/wallet/contribution-coverage.ts) checks input lifetimes.
 
 Reviewing an offer keeps it visible and open to everyone. Once the user approves funding, the [wallet](../web/src/wallet/ark.ts) prefers eligible unreserved funds that already cover the required time. If needed, [wallet maintenance](../web/src/wallet/sdk-maintenance.ts) can refresh selected ordinary inputs at zero cost. The wallet checks the replacements again. If the funds still expire too soon, the maker may be offered a shorter listing or payment window for review.
 
-The coordinator confirms one funded match. A competing taker’s signed return covers their whole contribution, including the principal if they are selling. The maker then secures the match. A seller who posted the offer combines their original deposit and principal in one transfer. A buyer who posted the offer can authorize automatic pairing. A joint take moves the deposit and funds the sale together, with no second funding step.
+The coordinator confirms one funded match. Eligible automatic buy and fixed sell offers can fund both contributions in one transaction. A seller who posted the offer must still have the original sale output prepared with the deposit. Shared or later sale funds use separate pairing. If a joint transaction settles without a valid match, the taker’s signed return covers both contributions. With separate funding it covers the taker’s full contribution, including the principal if they are selling.
 
-For immediate joint readiness the seller authorizes one free renewal of both outputs in the take. Otherwise the buyer supplies it at readiness. Each replacement pair needs its own authorization for another renewal. A paid renewal requires separate consent. Before a payment report, the buyer’s wallet can replace the payout after renewal. Once the buyer reports payment and an exact payout or verified renewal is available, [the seller can release after confirming receipt](../ARCHITECTURE.md#release-after-payment) with the buyer offline. Both release paths check the agreed recipients, amounts and fees.
+For immediate joint readiness the taker authorizes one free renewal of both outputs in the take. Otherwise the buyer supplies it at readiness. Each replacement pair needs its own authorization for another renewal. A paid renewal requires separate consent. Before a payment report, the buyer’s wallet can replace the payout after renewal. Once the buyer reports payment and an exact payout or verified renewal is available, [the seller can release after confirming receipt](../ARCHITECTURE.md#release-after-payment) with the buyer offline. Both release paths check the agreed recipients, amounts and fees.
 
-## 5. Chat closure and follow-up
+## 5. Message delivery, read receipts and closure
+
+Before payment readiness a seller can still cancel alone. The wallet signs each encrypted message with the current generation in `holdForPayment`. The [coordinator](../server/internal/store/pending_chat.go) stores it privately until the verified payout opens payment. It then appends unexpired messages in order after the latest shared message, even if the seller is offline. A different departure from `matched` discards them. Pending messages expire at the funding deadline and never enter notifications, the shared cursor or dispute evidence while held.
+
+**Pending** means the message is waiting to go out. **Sent** means it has entered the shared transcript. **Read** means the other participant’s wallet acknowledged that exact message. The [wallet](../web/src/trade/useChatReadReceipts.ts) checks that the text is visible in the focused, unlocked room. Alerts, transcript fetches and background refreshes send no read receipt. Turning off **Settings → Wallet settings → Read receipts** disables sending and showing receipts on that device.
 
 At the signed chat deadline, [the room](../web/src/trade/TradeRoom.tsx) becomes read-only. A cancellation request preserves the previous state’s chat permissions and deadline. The [store](../server/internal/store/trade.go) checks prior receipts before admitting a command under the trade lock. New messages at or after the deadline fail with `chat_closed`. Replaying an accepted message can retrieve its original receipt.
 
@@ -66,6 +70,8 @@ The [follow-up scheduler](../server/internal/market/payment_timing.go) uses the 
 | --- | --- |
 | Method options and signed deadlines | [Go policy](../server/internal/market/window_test.go), [match proofs and reserve](../server/internal/market/payment_timing_test.go), [wallet calculations](../web/src/trade/payment-timing.test.ts) |
 | Funding and lifetime | [Wallet selection](../web/src/wallet/ark-funding.test.ts), [offer availability](../web/test/offer-availability.spec.ts), [competing takes](../web/test/direct-take.ts) |
+| Joint funding and recovery | [Both maker roles and signed returns](../web/src/wallet/joint-consent.test.ts) |
+| Message delivery and visibility | [Private holds](../server/internal/httpapi/pending_chat_test.go), [payment readiness](../web/test/trade.spec.ts), [early cancellation](../web/test/early-cancel.spec.ts), [visible read receipts](../web/test/market-reads.spec.ts) |
 | Locked deadline, follow-up and renewal | [PostgreSQL acceptance](../server/internal/httpapi/window_binding_test.go) |
 | Review, reload and late payment | [Offer wizard](../web/test/offer-wizard.spec.ts), [payment window](../web/test/payment-window.spec.ts) |
 

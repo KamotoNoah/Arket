@@ -2,6 +2,8 @@
 
 When Sofa Owl sends Herb Rabbit bank details in the trade chat, only Owl and Rabbit can read the message unless one shares it. Arket knows the trade, sender and time.
 
+With [read receipts](../problems/trade-payment.md#what-do-the-marks-beside-my-messages-mean) on, Arket and your partner can also tell which messages your wallet displayed. You can turn them off in **Settings → Wallet settings**.
+
 Your wallet uses Nostr to send encrypted messages through servers called **relays**.
 
 ![A relay delivers encrypted messages. Arket reads an offer or match request, the other trader reads chat and a restored wallet reads its own backups.](../../../../public/assets/help/diagrams/nostr-messages.svg)

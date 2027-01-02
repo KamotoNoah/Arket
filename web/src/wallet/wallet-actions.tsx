@@ -8,6 +8,7 @@ import {RecoveryFailure, type WalletState} from "./types";
 type Scope =
   | "deposits"
   | "delegation"
+  | "readReceipts"
   | "setup"
   | "wallet"
   | "services"

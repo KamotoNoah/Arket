@@ -9,11 +9,11 @@ import (
 	btcwire "github.com/btcsuite/btcd/wire"
 )
 
-// JointBond derives the paired buyer output from the signed seller lock.
+// JointBond derives the paired maker output from the signed taker lock.
 // The two outputs have the same escrow script but distinct indexes.
 func JointBond(t wire.Trade, contribution Lock) (Lock, error) {
-	value := Bond(t, "maker_bond")
-	if t.MakerRole != "buyer" || value <= 0 || !ValidKey(contribution.Txid) || contribution.Role != "taker_bond" ||
+	value := LockValue(t, TradeDetails{MakerBondPaired: true}, "maker_bond")
+	if t.MakerRole != "buyer" && t.MakerRole != "seller" || value <= 0 || !ValidKey(contribution.Txid) || contribution.Role != "taker_bond" ||
 		contribution.Vout != 1 || contribution.Value != LockValue(t, TradeDetails{}, "taker_bond") || contribution.Signer != "" || contribution.Script == "" {
 		return Lock{}, errors.New("invalid joint contribution")
 	}
@@ -23,11 +23,20 @@ func JointBond(t wire.Trade, contribution Lock) (Lock, error) {
 // The neutral return is always required. Only a match that still waits for
 // buyer approval can have a timeout and a paired buyer penalty.
 func (a *Authority) validateJointReturns(t wire.Trade, d TradeDetails, signed wire.SignedTradeCommand, p TradePayload) error {
-	if d.OfflinePairing == nil || !d.OfflinePairing.Joint || d.BuyerPermit == "" || p.ReturnIfOutbid {
+	if d.OfflinePairing == nil || !d.OfflinePairing.Joint || p.ReturnIfOutbid ||
+		t.MakerRole == "buyer" && d.BuyerPermit == "" ||
+		t.MakerRole == "seller" && (!d.DirectFunding.ReadyOnJoint || !hexSignature.MatchString(d.SalePermit)) {
 		return errors.New("missing joint return authorizations")
 	}
+	if t.MakerRole == "seller" {
+		policy, err := offlinePolicy(t, d)
+		price, priceErr := Decimal(t.PrincipalSats)
+		if err != nil || priceErr != nil || price > policy.limit {
+			return errors.New("joint sale exceeds its approval")
+		}
+	}
 	terms := p.Take.Joint
-	if len(terms.Checkpoints) == 0 || len(terms.Checkpoints) >= 100 || terms.Change < 0 || terms.Change > 21e14 || terms.Change != 0 && terms.Change < dust {
+	if len(terms.Checkpoints) == 0 || len(terms.Checkpoints)+JointMakerInputs(t) > 100 || terms.Change < 0 || terms.Change > 21e14 || terms.Change != 0 && terms.Change < dust {
 		return errors.New("invalid joint funding terms")
 	}
 	seen := make(map[string]bool)
@@ -71,7 +80,8 @@ func (a *Authority) jointRefund(t wire.Trade, d TradeDetails, p TradePayload, si
 	if d.Arbiter != a.PublicKey || d.MatchedAt != 0 || d.MatchProof != nil || d.PaymentReadyAt != 0 || d.Released != nil || d.Payout != nil ||
 		d.OfflinePairing == nil || !d.OfflinePairing.Joint || !d.MakerBondPaired || d.OfflinePairing.Operation != p.Operation ||
 		p.Take == nil || p.Take.Joint == nil || !validEscrows(t, d, d.Locks) || !slices.Equal(d.Locks[1:], p.Locks) ||
-		d.Locks[0].Txid != p.Operation || d.Locks[0].Vout != 0 || d.Locks[1].Txid != p.Operation || d.Locks[1].Vout != 1 || t.MakerRole != "buyer" {
+		d.Locks[0].Txid != p.Operation || d.Locks[0].Vout != 0 || d.Locks[1].Txid != p.Operation || d.Locks[1].Vout != 1 ||
+		string(p.Take.Role) != Role(t, d.Taker.Actor) {
 		return empty, errors.New("joint refund requires the original unmatched escrow")
 	}
 	var outputs []*btcwire.TxOut
@@ -97,7 +107,7 @@ func (a *Authority) jointRefund(t wire.Trade, d TradeDetails, p TradePayload, si
 		required = append(required, a.PublicKey)
 	}
 	d.Outcome = "early_refund"
-	return refund, validatePayout(t, d, refund, a.CheckpointScript, outputs, "seller", required...)
+	return refund, validatePayout(t, d, refund, a.CheckpointScript, outputs, string(p.Take.Role), required...)
 }
 
 func (a *Authority) savedJointRefund(t wire.Trade, d TradeDetails, signed *Submission) (Submission, error) {

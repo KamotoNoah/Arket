@@ -152,6 +152,7 @@ export type WalletState = {
     funding?:import("./bitcoin-exit-funding").ExitFunding;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string};
   receivingEnabled?:boolean;
   delegationEnabled?:boolean;
+  readReceipts?:boolean;
   executorURL?:string;
   receiving?:{deposits?:{outpoint:string;value:number;confirmed:boolean}[];address?:string;pendingSats:string;stage:string;error?:string};
   conversion?:{phase:"needs_review"|"review"|"running"|"completed"|"paused";stage:string;id?:string;
@@ -245,6 +246,7 @@ export type WalletCommand =
   | { method:"offlineDeposit" }
   | { method:"bitcoinDeposits" }
   | { method:"delegation";enabled:boolean }
+  | { method:"readReceipts";enabled:boolean }
   | { method:"retryDelegation" }
   | {method:"conversion";action:"review"|"send"|"cancel"|"inspect";id?:string}
   | { method:"receiveLightning";amount?:string;id?:string;reusable?:boolean }
@@ -270,6 +272,7 @@ export type WalletCommand =
   | {method:"tradeEvidence";trade:import("../protocol").Trade;statement:string;chatDisclosure:"all"|"none"}
   | {method:"caseChat";trade:import("../protocol").Trade;after?:string;message?:{id:string;text:string}}
   | {method:"tradeChat";admissionOnly?:boolean;after?:string;trade:import("../protocol").Trade;text?:string}
+  | {method:"tradeChat";trade:{id:string};seen:string[];text?:never}
   | {method:"tradeObserved";trade:import("../protocol").Trade}
   | {method:"bitcoinDispute";action:"review"|"approve"|"handoff";trade:import("../protocol").Trade;id?:string}
   | { method: "writer"; action: "status" | "claim" | "release" }
@@ -279,7 +282,7 @@ export type WalletCommand =
       tradeID: string;
       sessionActor: string;
     };
-export type ChatResult={id:string;trade:string}&({status:"delivered"}|{status:"refused";message:string});
+export type ChatResult={id:string;trade:string}&({status:"delivered"}|{status:"held"}|{status:"refused";message:string});
 export type CaseChatEntry={id:string;author:"trader"|"arbiter";text:string;createdAt:string};
 export type CaseChatPage={messages:CaseChatEntry[];closed:boolean};
 export type WalletReply = {
@@ -314,7 +317,8 @@ export type WalletReply = {
   pendingAvailability?:import("../trade/offer-actions").SavedAvailability[];
   availabilityFailure?:string;
   activity?:import("./activity").WalletActivityPage;
-  messages?:{id:string;actor:string;text:string;pending:boolean}[];
+  messages?:{id:string;actor:string;text:string;pending:boolean;localOnly?:boolean;read?:boolean;seen?:boolean}[];
+  chatReads?:{read:string[];seen:string[]};
   escrowCheck?:{at:number;expiresAt?:number};
   chatSaved?:{id:string};
 };

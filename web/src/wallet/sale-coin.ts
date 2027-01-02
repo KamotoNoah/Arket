@@ -17,25 +17,30 @@ import type {FinancialJournal,SharedSale} from "./financial";
 // seller's exact program has a normal wallet spend and a solo delayed exit.
 export const ownedContractTypes=[...walletContractTypes,"arkade"];
 export type OwnedType=WalletContractType|"arkade";
-let program:string|undefined;
-const saleProgram=()=>program??=arkade.stringifyProgram(offlinePairingProgram());
+let program:string|undefined,jointProgram:string|undefined;
+function saleProgram(joint=false){
+  if(joint)return jointProgram??=arkade.stringifyProgram(offlinePairingProgram(true,true));
+  return program??=arkade.stringifyProgram(offlinePairingProgram());
+}
 
 export function isOwnedContract(c:Contract):c is Contract & {type:OwnedType}{
   return isWalletContract(c)||c.type==="arkade"&&c.metadata?.genericallySpendable===true&&
-    typeof c.metadata.signingDescriptor==="string"&&c.params.program===saleProgram();
+    typeof c.metadata.signingDescriptor==="string"&&(c.params.program===saleProgram(true)||c.params.program===saleProgram());
 }
 
 // Keep the SDK's flattened constructor arguments in the encrypted journal.
 // The executable program always comes from this build, never from a backup.
 export function ownedLocator(c:{type:OwnedType;params:Contract["params"]}){
   if(isWalletContract(c))return {owner:walletContractKey(c),params:c.params};
-  if(c.type!=="arkade"||c.params.program!==undefined&&c.params.program!==saleProgram())
+  const {program,saleJoint,...args}=c.params;
+  const joint=program===undefined?saleJoint==="1":program===saleProgram(true);
+  if(c.type!=="arkade"||saleJoint!==undefined&&(saleJoint!=="1"||program!==undefined)||
+     program!==undefined&&program!==saleProgram(joint))
     throw new TradeValidationError("The sale contract differs from the approved offer.");
-  const {program:_,...params}=c.params;
-  const sale=ArkadeContractHandler.createScript({...params,program:saleProgram()});
+  const sale=ArkadeContractHandler.createScript({...args,program:saleProgram(joint)});
   const owner=sale.functionByName("spend")?.signerKeys[0];
   if(!owner)throw new TradeValidationError("The sale is missing its wallet key.");
-  return {sale,owner:hex(owner),params};
+  return {sale,owner:hex(owner),params:joint?{...args,saleJoint:"1"}:args};
 }
 
 export async function installSaleCoin(wallet:Wallet,snapshot:Trade,member:TradeMember,restoring=false,shared?:SharedSale){
@@ -78,12 +83,19 @@ export function checkSharedSale(snapshot:Trade,shared:SharedSale){
     throw invalid();
   const parent=financialPSBT(shared.signedArkTx),output=parent.getOutput(shared.vout);
   const owner=hex(deriveDescriptorLeafPubKey(shared.descriptor));
-  const tree=pairingTree(owner,d.arbiter,d.operator,d.delay);
+  // Sharing preserves the source's original fill leaf, even across an
+  // upgrade. Derive it from the exact output, never the receiving offer.
+  let joint=!!d.offlinePairing?.joint;
+  let tree=pairingTree(owner,d.arbiter,d.operator,d.delay,joint,true);
+  if(output?.script&&hex(output.script)!==hex(tree.pkScript)){
+    joint=!joint;
+    tree=pairingTree(owner,d.arbiter,d.operator,d.delay,joint,true);
+  }
   if(owner===d.maker.payoutKey||owner===d.maker.key||owner===d.operator||owner===d.arbiter||
       !output?.script||hex(output.script)!==hex(tree.pkScript)||output.amount===undefined||
       output.amount<spendableSaleSats(limit)||output.amount>21_000_000n*100_000_000n)
     throw invalid();
-  return {parent,owner,value:Number(output.amount),tree};
+  return {parent,owner,value:Number(output.amount),tree,joint:joint?true as const:undefined};
 }
 
 type SaleCoin=VirtualCoin & {operatorKeyTweaks?:Uint8Array[]};

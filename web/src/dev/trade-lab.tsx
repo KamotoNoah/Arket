@@ -85,11 +85,14 @@ function TradePreview() {
     prepareMarketplace:async()=>{},prepareTrade:async()=>{},paymentInstructions:async()=>"",
     escrowRenewal:async()=>({}),
     bitcoinDispute:async()=>({}),
+    markChatRead:async()=>({}),
     tradeChat:async (current,after)=>{
       if(initial.scenario==="failed"&&initial.scene==="payment_sent")throw new Error("Sample conversation could not be authenticated.");
       if(initial.scene==="verifying")return new Promise<WalletReply>(()=>{});
       const rows=messages.get(current.id)??(initial.scenario==="empty"?[]:labMessages(current));
-      return {messages:after?rows.slice(rows.findIndex(row=>row.id===after)+1):[...rows]};
+      const suffix=rows.slice(after?rows.findIndex(row=>row.id===after)+1:0);
+      return {messages:suffix.flatMap(m=>!m.pending||current.state==="matched"?[m]:
+        current.state==="funded"?[{...m,pending:false}]:[])};
     },
     watchTradeChat:notify=>{
       chatResults.add(notify);
@@ -98,10 +101,11 @@ function TradePreview() {
     sendTradeChat:async(current,text)=>{
       const rows=messages.get(current.id)??(initial.scenario==="empty"?[]:labMessages(current));
       const id=`lab-message-${rows.length}`;
-      messages.set(current.id,[...rows,{id,actor:actorFor(current),text,pending:false}]);
-      for(const notify of chatResults)notify({id,trade:current.id,status:"delivered"});
       const sender=actorFor(current)===current.maker?current.maker_role:current.maker_role==="buyer"?"seller":"buyer";
-      announce("chat",current,clock,sender);
+      const pending=sender==="seller"&&current.state==="matched";
+      messages.set(current.id,[...rows,{id,actor:actorFor(current),text,pending}]);
+      for(const notify of chatResults)notify({id,trade:current.id,status:pending?"held":"delivered"});
+      if(!pending)announce("chat",current,clock,sender);
       return {id};
     },
     caseChat:async(current,after,message)=>{

@@ -22,9 +22,9 @@ type jointRenewalTerms struct {
 }
 
 func validateJointRenewal(t wire.Trade, d TradeDetails, p TradePayload) error {
-	invalid := errors.New("joint payment readiness needs an exact seller renewal")
+	invalid := errors.New("joint payment readiness needs an exact taker renewal")
 	signed := p.JointRenewal
-	if !d.DirectFunding.ReadyOnJoint || t.MakerRole != "buyer" || d.TakerConsent == nil ||
+	if !d.DirectFunding.ReadyOnJoint || d.TakerConsent == nil || t.Taker == nil ||
 		p.Take == nil || p.Take.Joint == nil || p.Payout == nil || !p.ReturnIfCancelled || p.ReturnIfOutbid ||
 		p.TimeoutReturn != nil || p.PairedPenalty != nil || p.Refresh != nil ||
 		signed == nil || signed.Recovery != nil || signed.TakeObservation != nil {
@@ -32,7 +32,8 @@ func validateJointRenewal(t wire.Trade, d TradeDetails, p TradePayload) error {
 	}
 	match, c := d.TakerConsent.Command, signed.Command
 	var terms jointRenewalTerms
-	if !ValidateTradeCommand(c) || c.Action != "renew_escrow" || c.Actor != match.Actor || Role(t, c.Actor) != "seller" ||
+	if !ValidateTradeCommand(c) || c.Action != "renew_escrow" || c.Actor != match.Actor || c.Actor != *t.Taker ||
+		string(p.Take.Role) != Role(t, c.Actor) ||
 		c.TradeId != t.Id || c.ExpectedRevision != match.ExpectedRevision || c.CommandId == match.CommandId ||
 		!Verify(c.Actor, signed.Signature, TradeCommandBytes(c)) || !decodeSignedObject(c.Payload, &terms) ||
 		terms.Generation != d.Generation || !slices.Equal(terms.Locks, d.Locks) || terms.Refresh.Queue == nil {
@@ -62,9 +63,10 @@ func (d TradeDetails) jointQueueCovers(now, expiry int64) bool {
 }
 
 // The caller holds the listing and operation locks and has claimed the
-// original buyer approval. The paired match is persisted in one revision.
+// original maker approval. The paired match is persisted in one revision.
 func (f FundedTake) commitJoint(ctx context.Context, t *wire.Trade, d *TradeDetails, p TradePayload, expiry int64) error {
-	if f.JointConsent == nil || d.OfflinePairing == nil || !d.OfflinePairing.Joint || len(d.Locks) != EscrowLockCount {
+	if f.JointConsent == nil || d.OfflinePairing == nil || !d.OfflinePairing.Joint || len(d.Locks) != EscrowLockCount ||
+		!validJointConsent(*t, *d, *f.JointConsent) {
 		return errors.New("missing joint pairing approval")
 	}
 	bond, err := JointBond(*t, d.Locks[1])
@@ -90,7 +92,8 @@ func (f FundedTake) commitJoint(ctx context.Context, t *wire.Trade, d *TradeDeta
 }
 
 func signedJointReadiness(t wire.Trade, d TradeDetails, p TradePayload) bool {
-	return d.pairedBuyer(t) && d.OfflinePairing.Joint && d.Taker != nil && t.Taker != nil && d.Taker.Actor == *t.Taker && d.TakerConsent != nil &&
+	return d.MakerBondPaired && d.OfflinePaired() && d.OfflinePairing.Joint && d.PairingConsent != nil &&
+		d.Taker != nil && t.Taker != nil && d.Taker.Actor == *t.Taker && d.TakerConsent != nil &&
 		authorizedMakerBond(t, d) && signedBondTerms(t, d, *d.TakerConsent, "match", *d.Taker, t.PrincipalSats, t.FiatMinor) &&
 		len(d.Locks) == EscrowLockCount && p.Operation == d.OfflinePairing.Operation && p.Operation == d.Locks[0].Txid &&
 		d.Locks[0].Vout == 0 && d.Locks[1].Txid == p.Operation && d.Locks[1].Vout == 1 &&
@@ -106,6 +109,6 @@ func initialJointPayment(t wire.Trade, d TradeDetails) bool {
 		return false
 	}
 	p, err := DecodeTradePayload(d.TakerConsent.Command.Payload)
-	return err == nil && signedJointReadiness(t, d, p) &&
+	return err == nil && signedJointReadiness(t, d, p) && validJointConsent(t, d, *d.PairingConsent) &&
 		p.JointRenewal.Command == d.ReadinessRenewal.Command && p.JointRenewal.Signature == d.ReadinessRenewal.Signature
 }

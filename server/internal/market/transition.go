@@ -96,9 +96,16 @@ func ProposeContribution(t wire.Trade, d TradeDetails, c wire.TradeCommand, p Tr
 		if t.MakerRole == "buyer" {
 			// The taker needs only this scoped permit to reconstruct the
 			// future deposit outpoint and sign its timeout before matching.
-			d.BuyerPermit = BuyerPermit(p)
+			d.BuyerPermit = pairingPermit(p)
 			if d.BuyerPermit == "" {
 				return refuse("missing automatic deposit approval.")
+			}
+		} else if p.OfflinePairing.Joint && p.OfflineGrant != nil && len(p.OfflineGrant.SalePublication) == 0 {
+			// Publish only the permission over this deposit and its sibling
+			// sale output. Later activations and shared sources stay private.
+			d.SalePermit = pairingPermit(p)
+			if d.SalePermit == "" {
+				return refuse("missing automatic sale approval.")
 			}
 		}
 	} else if p.OfflineGrant != nil || (p.OfflinePairing == nil) != (d.OfflinePairing == nil) ||
@@ -290,6 +297,48 @@ func CanWriteTradeChat(t wire.Trade, d TradeDetails, actor string) bool {
 	return state == "matched" && d.Taker != nil && role == "buyer"
 }
 
+// A seller may store ciphertext for this match without permission to publish
+// it. Never turn a normal send or automatic payment instructions into a hold.
+func canHoldTradeChat(t wire.Trade, d TradeDetails, actor string, now int64) bool {
+	return t.State == "matched" && Role(t, actor) == "seller" && t.Taker != nil && d.Taker != nil &&
+		*t.Taker == d.Taker.Actor && d.Maker.Actor == t.Maker && d.PaymentReadyAt == 0 &&
+		(d.Outcome == "" || d.Outcome == "pairing") && d.EarlyCancellation == nil &&
+		d.Cancellation == nil && d.Dispute == nil && !FundingAdmissionClosed(t.Id, d, now)
+}
+
+func checkChat(t wire.Trade, d TradeDetails, c wire.TradeCommand, now int64) wire.Failure {
+	closed := wire.Failure{Code: "chat_closed", Message: "Trade chat is closed."}
+	p, err := DecodeTradePayload(c.Payload)
+	if err != nil {
+		return closed
+	}
+	if p.HoldForPayment != "" {
+		if p.HoldForPayment != d.Generation || p.FundedOnly {
+			return closed
+		}
+		if canHoldTradeChat(t, d, c.Actor, now) {
+			return wire.Failure{}
+		}
+		// An in-flight hold racing payment must have the same expiry as a
+		// stored hold. A late retry is never a new, unrestricted send.
+		if now >= d.FundingDeadline {
+			return closed
+		}
+	}
+	if !CanWriteTradeChat(t, d, c.Actor) {
+		return closed
+	}
+	if t.State != "matched" && (t.State != "cancelling" || d.CancellationState != "matched" || d.PaymentReadyAt != 0) &&
+		(now >= d.ChatDeadline() || VerifyTiming(t.Id, d, d.Arbiter) != nil) {
+		return wire.Failure{Code: "chat_closed", Message: "The chat deadline passed. You can still report, confirm or get help with payment."}
+	}
+	if (p.FundedOnly || p.HoldForPayment != "") && (t.State != "funded" || Role(t, c.Actor) != "seller" ||
+		now < d.PaymentReadyAt || now >= d.Deadline) {
+		return wire.Failure{Code: "chat_closed", Message: "Payment instructions can only be sent by the seller while payment is open."}
+	}
+	return wire.Failure{}
+}
+
 // A dispute can open at the original match funding deadline, including when
 // the escrow became ready early. Only the coordinator clock admits a claim.
 func DisputeWindowOpen(d TradeDetails, now int64) bool {
@@ -351,19 +400,8 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 		return wire.Failure{Code: "trade_state", Message: "The trade advanced. Early cancellation is no longer available."}
 	} else if currentDetails.Bitcoin != nil && !chat && !validBitcoinHandoff(current, next, currentDetails, c) && !validBitcoinProgress(current, next, currentDetails, c) && !(c.Action == "complete" && next.State == "resolved" && bitcoinCompletion(currentDetails, next)) {
 		return wire.Failure{Code: "bitcoin_authorized", Message: "Continue the exact saved Bitcoin outcome. Existing signatures cannot be revoked."}
-	} else if chat && !CanWriteTradeChat(current, currentDetails, c.Actor) {
-		return wire.Failure{Code: "chat_closed", Message: "Trade chat is closed."}
-	} else if chat && current.State != "matched" && (current.State != "cancelling" || currentDetails.CancellationState != "matched" || currentDetails.PaymentReadyAt != 0) &&
-		(lockedAt >= currentDetails.ChatDeadline() || VerifyTiming(current.Id, currentDetails, currentDetails.Arbiter) != nil) {
-		return wire.Failure{Code: "chat_closed", Message: "The chat deadline passed. You can still report, confirm or get help with payment."}
-	} else if chat && (current.State != "funded" || Role(current, c.Actor) != "seller" ||
-		lockedAt < currentDetails.PaymentReadyAt || lockedAt >= currentDetails.Deadline) {
-		// A queued message can outlive the payment window or race a payment
-		// report. Read its signed restriction only when manual chat is still
-		// allowed but automatic instructions would arrive outside that window.
-		if p, err := DecodeTradePayload(c.Payload); err != nil || p.FundedOnly {
-			return wire.Failure{Code: "chat_closed", Message: "Payment instructions can only be sent by the seller while payment is open."}
-		}
+	} else if chat {
+		return checkChat(current, currentDetails, c, lockedAt)
 	} else if (c.Action == "paid" || c.Action == "release") && (!currentDetails.matchesOfferWindow(current.TradeWindow) ||
 		VerifyMatch(current.Id, currentDetails, currentDetails.Arbiter) != nil ||
 		VerifyTiming(current.Id, currentDetails, currentDetails.Arbiter) != nil) {
@@ -586,7 +624,8 @@ func validPairingTerms(p TradePayload) bool {
 		return p.MakerRole == "buyer" && f.AutoPairSellerMaxSats == ""
 	}
 	if f.ReadyOnJoint {
-		return false
+		return p.MakerRole == "seller" && f.AutoPairSellerMaxSats == "" && p.RenewFrom == "" &&
+			p.MinimumFiat == p.Fiat && p.Minimum == p.Principal
 	}
 	return f.AutoPairSellerMaxSats == "" ||
 		p.MakerRole == "seller" && p.RenewFrom == "" && p.MinimumFiat == p.Fiat && p.Minimum == p.Principal && f.AutoPairSellerMaxSats == p.Principal

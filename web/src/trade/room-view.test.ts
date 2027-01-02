@@ -68,17 +68,18 @@ test("joint funding opens both chats and mutual cancellation before the buyer ap
   assert.equal(project("payment_sent",renewed).control?.action,"release");
 });
 
-test("an offline buyer's paired deposit keeps the seller read-only and recoverable until payout approval",()=>{
+test("a paired seller can queue for an offline buyer until the deposit becomes recoverable",()=>{
   const terms={offlinePairing:{limitSats:"0",operation:"ab".repeat(32)},buyerPermit:"ab".repeat(64)};
   const setup={maker:"buyer",viewer:"seller",terms} as const;
   const waiting=project("seller-funded",setup).guide;
   assert.equal(waiting.next,"securing");
-  assert.equal(waiting.chat,"locked");
+  assert.equal(waiting.chat,"queue");
   assert.equal(waiting.dispute,undefined);
   const {trade}=labFixture({scene:"seller-funded",maker:"buyer",viewer:"seller"});
   const now=details(trade).fundingDeadline!*1000;
   const expired=project("seller-funded",{...setup,now}).guide;
   assert.equal(expired.next,"recover");
+  assert.equal(expired.chat,"locked");
   assert.equal(expired.closure,true);
   assert.equal(expired.dispute,undefined);
   assert.equal(expired.cancelEarly,false);
@@ -273,7 +274,8 @@ test("a manual funding step explains a price above the automatic limit only to t
   const seller=project("matched",{terms});
   assert.deepEqual(seller.control,{action:"lock",disabled:false});
   assert.match(seller.message!,/exceeds your automatic limit.*before the deadline/);
-  assert.equal(seller.canChat,false);
+  assert.equal(seller.canChat,true);
+  assert.equal(seller.guide.chat,"queue");
   assert.equal(project("matched",{terms,viewer:"buyer"}).guide.lockReason,undefined);
   assert.equal(project("matched",{terms:{...terms,outcome:"pairing"}}).guide.lockReason,undefined);
   assert.equal(project("maker-absent",{terms}).guide.lockReason,undefined);
@@ -283,32 +285,36 @@ test("a manual funding step explains a price above the automatic limit only to t
   assert.equal(project("matched").message,"Your offer was accepted.");
 });
 
-test("the seller maker sees locking, then read-only chat while the buyer approves",()=>{
+test("seller messages stay queued throughout locking and payout approval",()=>{
   const before=project("buyer-funded");
   assert.deepEqual(before.control,{action:"lock",disabled:false});
   assert.equal(before.chatView,"live");
-  assert.equal(before.canChat,false);
-  assert.equal(before.chatHint,"Lock the bitcoin principal before you can chat.");
+  assert.equal(before.canChat,true);
+  assert.equal(before.guide.chat,"queue");
+  assert.equal(before.chatHint,undefined);
 
   const waiting=project("buyer-funded",{command:lock,feedback:securing});
   assert.equal(waiting.message,"Locking your Bitcoin…");
   assert.equal(waiting.status?.working,true);
   assert.equal(waiting.control,undefined);
-  assert.equal(waiting.canChat,false);
+  assert.equal(waiting.canChat,true);
+  assert.equal(waiting.guide.chat,"queue");
   assert.equal(waiting.chatHint,undefined);
 
   const submitted=project("buyer-funded",{terms:{outcome:"pairing"},connected:false});
   assert.equal(submitted.message,"Lock approved. Arket will finish in the background.");
   assert.equal(submitted.status?.working,false);
   assert.equal(submitted.control,undefined);
-  assert.equal(submitted.canChat,false);
+  assert.equal(submitted.canChat,true);
+  assert.equal(submitted.guide.chat,"queue");
   assert.equal(submitted.chatHint,undefined);
 
   for(const options of [{command:lock,feedback:securing},{feedback:securing},{connected:false},{}]){
     const paired=project("seller-funded",options);
     assert.equal(paired.status,undefined);
-    assert.equal(paired.canChat,false);
-    assert.equal(paired.chatHint,"Chat opens when the payment window starts.");
+    assert.equal(paired.canChat,true);
+    assert.equal(paired.guide.chat,"queue");
+    assert.equal(paired.chatHint,undefined);
     assert.equal(paired.control,undefined);
   }
   const paused=project("seller-funded",{failed:true});
@@ -316,13 +322,13 @@ test("the seller maker sees locking, then read-only chat while the buyer approve
   assert.equal(project("seller-funded",{visible:false}).status,undefined);
 });
 
-test("requesting or receiving cancellation never unlocks a seller's chat",()=>{
+test("a pending prepayment cancellation prevents further seller messages",()=>{
   for(const scene of ["cancel-requested","cancel-received"] as const){
     const terms={cancellationState:"matched" as const,makerBondPaired:undefined};
     const seller=project(scene,{terms});
     assert.equal(seller.chatView,"live");
     assert.equal(seller.canChat,false);
-    assert.equal(seller.chatHint,"Lock the bitcoin principal before you can chat.");
+    assert.equal(seller.chatHint,undefined);
     assert.equal(project(scene,{viewer:"buyer",terms}).canChat,true);
     assert.equal(project(scene,{maker:"buyer",terms}).canChat,false);
     assert.equal(project(scene,{terms:{...terms,makerBondPaired:true}}).canChat,false);
@@ -330,17 +336,18 @@ test("requesting or receiving cancellation never unlocks a seller's chat",()=>{
   }
 });
 
-test("a seller taker can read without a loading message while the maker is away",()=>{
+test("a seller taker can queue messages quietly while the maker is away",()=>{
   for(const terms of [{},{outcome:"pairing" as const},{directFunding:undefined}]){
     const seller=project("matched",{maker:"buyer",terms});
     assert.equal(seller.status,undefined);
-    assert.equal(seller.canChat,false);
-    assert.equal(seller.chatHint,"Chat opens when the payment window starts.");
+    assert.equal(seller.canChat,true);
+    assert.equal(seller.guide.chat,"queue");
+    assert.equal(seller.chatHint,undefined);
     assert.equal(seller.control,undefined);
   }
   const buyer=project("matched",{viewer:"buyer"});
   assert.equal(buyer.status,undefined);
-  assert.match(buyer.chatHint!,/seller can reply/);
+  assert.equal(buyer.chatHint,undefined);
   assert.equal(buyer.control,undefined);
 });
 
@@ -405,10 +412,15 @@ for(const maker of ["seller","buyer"] as const){
     assert.deepEqual(reported.control,{action:"release",disabled:false});
   });
 
-  test(`only the buyer can send before payment readiness with the ${maker} as maker`,()=>{
+  test(`seller messages wait for payment readiness with the ${maker} as maker`,()=>{
     const seller=project("seller-funded",{maker});
     assert.equal(seller.chatView,"live");
-    assert.equal(seller.canChat,false);
+    assert.equal(seller.canChat,true);
+    assert.equal(seller.guide.chat,"queue");
+    assert.equal(project("funded",{maker}).guide.chat,"write");
+    for(const terms of [{fundingDeadline:undefined},{fundingDeadline:LAB_TIME/1000},{generation:""}]){
+      assert.equal(project("matched",{maker,terms}).canChat,false);
+    }
     assert.equal(project("funded",{maker}).canChat,true);
     assert.equal(seller.securing,false);
     assert.equal(seller.status,undefined);
@@ -416,6 +428,7 @@ for(const maker of ["seller","buyer"] as const){
     assert.equal(project("seller-funded",{maker,visible:false}).chatView,undefined);
     const buyer=project("seller-funded",{maker,viewer:"buyer"});
     assert.equal(buyer.canChat,true);
+    assert.equal(buyer.guide.chat,"write");
     assert.equal(buyer.securing,true);
     assert.match(buyer.chatHint!,/Wait until escrow is ready/);
     assert.equal(buyer.control,undefined);

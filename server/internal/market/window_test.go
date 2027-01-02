@@ -380,6 +380,32 @@ func signedChatWindow(t *testing.T, readyAt int64) (wire.Trade, TradeDetails) {
 	return trade, d
 }
 
+func TestHeldChatExpiresAtFundingDeadlineEvenIfPaymentOpened(t *testing.T) {
+	const readyAt = 1772816400
+	trade, d := signedChatWindow(t, readyAt)
+	seller := "seller"
+	trade.Taker = &seller
+	d.Maker.Actor, d.Taker = trade.Maker, &Participant{Actor: seller}
+	d.FundingDeadline = d.MatchedAt + d.DirectFunding.FundingWindow
+	d.PaymentOptions[0].ChatSeconds = MaxFundingWindow
+	c := wire.TradeCommand{Action: "chat", Actor: seller, Payload: `{"holdForPayment":"generation"}`}
+	check := func(at int64, allowed bool) {
+		t.Helper()
+		if failure := CheckLockedTrade(trade, trade, d, c, true, at); (failure.Code == "") != allowed {
+			t.Fatalf("%s at %d: want allowed=%t, got %+v", trade.State, at, allowed, failure)
+		}
+	}
+	check(readyAt, true)
+	check(d.FundingDeadline, false)
+	trade.State = "matched"
+	d.PaymentReadyAt, d.Deadline, d.TimingProof = 0, 0, nil
+	d.Outcome = "pairing"
+	check(d.FundingDeadline-1, true)
+	check(d.FundingDeadline, false)
+	d.MatchProof = nil
+	check(d.FundingDeadline-1, false)
+}
+
 func TestFundedOnlyChatRequiresOpenSellerWindow(t *testing.T) {
 	const readyAt = 1772816400
 	const instructions = `{"cipher":"encrypted","commitment":"commitment","fundedOnly":true}`

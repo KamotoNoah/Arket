@@ -28,11 +28,12 @@ for(const c of cases)test(c.name,()=>{
   [!!c.secured,!!c.early,!!c.makerTimeout]);
 });
 
-test("only an actual joint take wakes the buyer to attach an initial payout, including after reporting",()=>{
- const {trade}=labFixture({scene:"funded",maker:"buyer",viewer:"buyer"});
+for(const maker of ["buyer","seller"] as const)
+test(`only an actual joint take wakes the buyer for the payout with a ${maker} maker, including after reporting`,()=>{
+ const {trade}=labFixture({scene:"funded",maker,viewer:"buyer"});
  const d:TradeDetails=JSON.parse(trade.details!);
  d.directFunding.readyOnJoint=true;
- d.offlinePairing={limitSats:"0",joint:true,operation:d.locks[0].txid};
+ d.offlinePairing={limitSats:maker==="buyer"?"0":"110000",joint:true,operation:d.locks[0].txid};
  d.locks[1]={...d.locks[1],txid:d.locks[0].txid,vout:1};
  d.readinessRenewal=labCommand("renew_escrow",trade.taker!,{locks:d.locks});
  const view=(edits:Partial<TradeDetails>={},state:Trade["state"]="funded")=>({...trade,state,details:JSON.stringify({...d,...edits})});
@@ -48,7 +49,7 @@ test("only an actual joint take wakes the buyer to attach an initial payout, inc
  assert.equal(canCloseMakerTimeout(stripped,trade.taker!,d.fundingDeadline!*1000),false);
  assert.equal(needsRenewedPayout(view({},"cancelling")),false);
  assert.equal(needsRenewedPayout(view({},"payment_sent")),false);
- const paymentReport=labCommand("paid",trade.maker);
+ const paymentReport=labCommand("paid",maker==="buyer"?trade.maker:trade.taker!);
  const payout={signedArkTx:"lab-only",pendingProof:"lab-only",checkpointTxs:[]};
  for(const pending of [view(),view({paymentReport},"payment_sent")]){
   assert.equal(needsRenewedPayout(pending),true);

@@ -33,21 +33,35 @@ async function publishSale(maker:Page,f:Fixture){
   return {id,offer,listed,bond,deposit};
 }
 
-test("a deposit-only seller can fund manually when the buyer arrives before a top-up",async({browser})=>{
+for(const spentDuringTake of [false,true])
+test(spentDuringTake?"a sale spent after buyer approval falls back to one deposit without a second spend":
+  "a deposit-only seller can fund manually when the buyer arrives before a top-up",async({browser})=>{
   test.setTimeout(120000);
   const f=await boardingFixture({verifyArkScripts:true,oneShot:true});
   const a=await browser.newContext(),b=await browser.newContext();
   try{
     const maker=await a.newPage(),buyer=await b.newPage();
-    const address=await fundedWallet(maker,f,5000);
+    const address=await fundedWallet(maker,f,spentDuringTake?115330:5000);
     await fundedWallet(buyer,f,300000);
     const {id,bond,deposit}=await publishSale(maker,f);
     expect(f.calls.submitArk).toBe(1);
     await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();
     await expect(maker.getByLabel("Wallet password",{exact:true})).toBeVisible();
+    const attempts=new Map<string,boolean>();
+    f.serviceHook(async(request,phase)=>{
+      if(phase!=="request"||request.operation!=="take")return;
+      const take=JSON.parse(request.payload);
+      if(take.phase!=="prepare")return;
+      const {command}=take.signed, joint=!!JSON.parse(command.payload).take.joint;
+      attempts.set(command.command_id,joint);
+      // The buyer has signed, but the coordinator has yet to check the sale.
+      if(spentDuringTake&&joint)f.coins.find(c=>c.outpoint.txid===bond.txid&&c.outpoint.vout===1)!.isSpent=true;
+    });
     await buyer.locator(`[data-offer-id="${id}"]`).click();
     await confirmTradeAction(buyer,"Lock 5,000 sats and accept offer");
     await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("matched");
+    expect([...attempts.values()]).toEqual(spentDuringTake?[true,false]:[false]);
+    expect(f.calls.submitArk).toBe(2);
     await unlockWallet(maker,false);
     await openSavedTrade(maker,id);
     await expect(maker.getByRole("button",{name:"Receive 100,000 sats",exact:true})).toBeEnabled({timeout:30000});
@@ -262,6 +276,8 @@ test("the first offer wins offline and a second buyer can still be funded manual
   try{
     const maker=await a.newPage(),buyer=await b.newPage(),other=await c.newPage();
     const {address,first,second,sale,locked}=await publishSharedSales(f,maker,[buyer,other]);
+    expect(first.listed.salePermit).toMatch(/^[a-f0-9]{128}$/);
+    expect(second.listed.salePermit).toBeUndefined();
     const {operation}=await winSharedSale(f,buyer,first.id);
     expect(sale).toMatchObject({isSpent:true,arkTxid:operation});
 
@@ -271,7 +287,7 @@ test("the first offer wins offline and a second buyer can still be funded manual
     await expect.poll(async()=>(await f.trade(second.id)).state,{timeout:30000}).toBe("matched");
     const matched=details(await f.trade(second.id));
     expect(matched.locks[0]).toEqual(second.bond);
-    expect(matched.offlinePairing).toEqual({limitSats:"110000"});
+    expect(matched.offlinePairing).toEqual({limitSats:"110000",joint:true});
     expect(matched.pairingConsent).toBeUndefined();
     await expect(locked).toBeVisible();
 
@@ -281,7 +297,7 @@ test("the first offer wins offline and a second buyer can still be funded manual
     const lock="Lock 100,000 sats";
     await expect(maker.getByRole("button",{name:lock,exact:true})).toBeEnabled({timeout:30000});
     expect(second.deposit.isSpent).toBe(false);
-    expect(f.calls.submitArk).toBe(5);
+    expect(f.calls.submitArk).toBe(4);
     await confirmTradeAction(maker,lock);
     await expect.poll(async()=>(await f.trade(second.id)).state,{timeout:60000}).toBe("funded");
     const funded=await f.trade(second.id),manual=details(funded);
@@ -296,7 +312,7 @@ test("the first offer wins offline and a second buyer can still be funded manual
     expect(winner.state).toBe("funded");
     expect(details(winner).offlinePairing?.operation).toBe(operation);
     for(const coin of [first.deposit,sale])expect(coin).toMatchObject({isSpent:true,arkTxid:operation});
-    expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([6,6]);
+    expect([f.calls.submitArk,f.calls.finalizeArk]).toEqual([5,4]);
     expect(f.calls.errors).toEqual([]);
   }finally{await a.close();await b.close();await c.close();await f.close();}
 });
@@ -317,14 +333,15 @@ const scenarios={
   "offline-before-finalize":"offline-before-finalize",
 };
 for(const makerRole of ["buyer","seller"] as const)
-for(const mode of makerRole==="seller"?["pair","automatic","spent","shortfall","lost-pairing-reply","timeout","unattended","offline-before-submit","offline-before-finalize"] as const:["pair","automatic-buyer","joint-interrupted","joint-short","joint-cancel","timeout","unattended"] as const)
+for(const mode of makerRole==="seller"?["pair","automatic","joint-interrupted","joint-short","spent","shortfall","lost-pairing-reply","timeout","unattended","offline-before-submit","offline-before-finalize"] as const:["pair","automatic-buyer","joint-interrupted","joint-short","joint-cancel","timeout","unattended"] as const)
 test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({browser})=>{
   test.setTimeout(mode.startsWith("offline-")?180000:120000);
   const timeout=mode==="timeout"||mode==="unattended";
-  const automaticBuyer=mode==="automatic-buyer"||mode==="joint-cancel"||mode==="joint-interrupted"||mode==="joint-short";
-  const optIn=automaticBuyer||mode==="automatic"||mode==="spent"||mode==="shortfall";
+  const joint=mode==="automatic"||mode==="automatic-buyer"||mode==="joint-cancel"||mode==="joint-interrupted"||mode==="joint-short";
+  const automaticBuyer=makerRole==="buyer"&&joint;
+  const optIn=joint||mode==="spent"||mode==="shortfall";
   const interrupted=mode.startsWith("offline-");
-  const oneShot=mode==="automatic"||automaticBuyer;
+  const oneShot=joint;
   let shorten=false;
   const f:Fixture=await boardingFixture({verifyArkScripts:true,oneShot,
     afterArkFinalize(txid){
@@ -393,13 +410,13 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
       await navigate(maker,"Home");
       await expect(maker.locator("[data-wallet-balance]")).toContainText("295,000",{timeout:30000});
     }else if(optIn){
-      expect(listed.offlinePairing).toEqual({limitSats:"110000"});
+      expect(listed.offlinePairing).toEqual({limitSats:"110000",joint:true});
       expect(listed.locks).toHaveLength(1);
       const sale=f.coins.find(c=>c.outpoint.txid===listed.locks[0].txid&&c.outpoint.vout===1);
       expect(sale).toMatchObject({amount:"110330",isSpent:false});
       await navigate(maker,"Home");
       await expect(maker.locator("[data-wallet-balance]")).toContainText("295,000",{timeout:30000});
-      if(mode!=="automatic"){
+      if(!joint){
         // Refresh the change and current HD address before reviewing a spend.
         // The wallet need not rotate past every script in the fixture.
         await connectWallet(maker);
@@ -428,7 +445,7 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
     let checkingMatch:()=>void;
     const matchRequested=new Promise<void>(resolve=>{checkingMatch=resolve;});
     const writerActions:string[]=[];
-    const unhook=timeout||automaticBuyer?undefined:f.serviceHook(async(request,phase)=>{
+    const unhook=timeout||joint?undefined:f.serviceHook(async(request,phase)=>{
       if(phase==="request"&&request.operation==="take"){
         const take=JSON.parse(request.payload);
         if(take.phase==="prepare"){
@@ -490,14 +507,14 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
       expect(refund).toMatch(/^[a-f0-9]{64}$/);
       expect(inputs.every(c=>c.isSpent&&c.arkTxid===refund)).toBe(true);
       const outputs=f.coins.filter(c=>c.outpoint.txid===refund);
-      expect(outputs.map(c=>c.amount)).toEqual(["5000","105000"]);
+      expect(outputs.map(c=>c.amount)).toEqual(automaticBuyer?["5000","105000"]:["105000","5000"]);
       expect(outputs.map(c=>c.script)).toEqual([d.maker.address,JSON.parse(d.jointReturn!.take.command.payload).person.address].map(a=>hex(ArkAddress.decode(a).pkScript)));
-      await expect(taker.getByText(/Your 105,000 sats have been returned/)).toBeVisible({timeout:30000});
+      await expect(taker.getByText(`Your ${amount} sats have been returned`,{exact:false})).toBeVisible({timeout:30000});
       expect(f.calls.submitArk).toBe(beforeTake+2);
       expect(f.calls.errors).toEqual([]);
       return;
     }
-    if(automaticBuyer){
+    if(joint){
       if(dropped){
         await test.step("Drop the joint request before registration",()=>dropped,{timeout:15000});
         await taker.reload();
@@ -508,15 +525,15 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
       const paired=await f.trade(id),terms=details(paired);
       expect(paired.state).toBe("funded");
       verifyTradeConsent(checkpointTrade(paired));
-      expect(terms.offlinePairing).toEqual({limitSats:"0",joint:true,operation:terms.locks[0].txid});
+      expect(terms.offlinePairing).toEqual({...listed.offlinePairing,operation:terms.locks[0].txid});
       expect(terms.locks[0].txid).not.toBe(bond.txid);
       expect(terms.locks.map(l=>[l.txid,l.vout])).toEqual([[terms.locks[0].txid,0],[terms.locks[0].txid,1]]);
       expect(terms.locks[0].script).toBe(terms.locks[1].script);
-      expect(terms.locks.map(lock=>lock.value)).toEqual([5000,105000]);
+      expect(terms.locks.map(lock=>lock.value)).toEqual(automaticBuyer?[5000,105000]:[105000,5000]);
       expect(terms.paymentReadyAt).toBe(terms.matchedAt);
       expect(terms.timingProof?.readyAt).toBe(terms.matchedAt);
       expect(terms.readinessRenewal?.command.actor).toBe(paired.taker);
-      expect(terms.payout).toBeUndefined();
+      if(automaticBuyer)expect(terms.payout).toBeUndefined();
       const take=JSON.parse(terms.takerConsent!.command.payload);
       expect(take.jointRenewal).toEqual(terms.readinessRenewal);
       expect(take.timeoutReturn).toBeUndefined();
@@ -532,7 +549,15 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
         await expect(chat.getByText(note,{exact:true})).toBeVisible();
         await expect.poll(()=>f.serviceCalls.filter(c=>c.trade===id&&c.operation==="command"&&c.action==="chat").length).toBe(1);
       }
-      expect(details(await f.trade(id)).payout).toBeUndefined();
+      if(automaticBuyer)expect(details(await f.trade(id)).payout).toBeUndefined();
+      else{
+        const operation=terms.locks[0].txid;
+        expect(listed.salePermit).toMatch(/^[a-f0-9]{128}$/);
+        expect(f.coins.find(c=>c.outpoint.txid===bond.txid&&c.outpoint.vout===1)).toMatchObject({isSpent:true,arkTxid:operation});
+        expect(f.coins.find(c=>c.outpoint.txid===operation&&c.outpoint.vout===2)).toMatchObject({
+          amount:"10330",script:hex(ArkAddress.decode(terms.maker.address).pkScript),isSpent:false});
+        await expect(taker.getByRole("button",{name:/^I've sent /})).toBeEnabled({timeout:30000});
+      }
       if(mode==="joint-cancel"){
         await confirmTradeAction(taker,"Ask to cancel");
         await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000,message:"Coordinator received joint cancellation request"}).toBe("cancelling");
@@ -548,6 +573,11 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
         await unlockWallet(maker);
         await navigate(maker,"Home");
         await expect.poll(async()=>!!details(await f.trade(id)).payout,{timeout:60000}).toBe(true);
+        if(!automaticBuyer){
+          await expect(maker.locator("[data-wallet-balance]")).toContainText("195,000",{timeout:30000});
+          await openSavedTrade(maker,id);
+          await expect(room).toHaveAttribute("data-trade-state","funded",{timeout:30000});
+        }
         const checked=details(await f.trade(id));
         expect(checked.timingProof).toEqual(terms.timingProof);
         if(queueNote){
@@ -559,31 +589,6 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
         expect(f.calls.submitArk).toBe(beforeTake+1);
       }
       expect(f.calls.errors).toEqual(mode==="automatic-buyer"?["fixture lost Ark submit reply"]:[]);
-      return;
-    }
-    if(mode==="automatic"){
-      await f.monitorEscrow();
-      await expect.poll(async()=>{
-        const current=await f.trade(id);
-        return {state:current.state,paired:!!details(current).makerBondPaired,errors:f.calls.errors};
-      },{timeout:60000}).toEqual({state:"funded",paired:true,errors:[]});
-      expect([f.calls.inlineArk,f.calls.finalizeArk]).toEqual([3,0]);
-      const funded=details(await f.trade(id)),operation=funded.locks[0].txid;
-      expect(funded.offlinePairing).toEqual({limitSats:"110000",operation});
-      expect(funded.locks.map(lock=>lock.value)).toEqual([105000,5000]);
-      expect(f.coins.find(c=>c.outpoint.txid===bond.txid&&c.outpoint.vout===1)).toMatchObject({isSpent:true,arkTxid:operation});
-      expect(f.coins.find(c=>c.outpoint.txid===operation&&c.outpoint.vout===1)).toMatchObject({
-        amount:"10330",script:hex(ArkAddress.decode(funded.maker.address).pkScript),isSpent:false});
-      expect(f.calls.submitArk).toBe(beforeTake+2);
-      expect(f.serviceCalls.some(c=>c.trade===id&&c.action==="pair_bond"&&c.operation==="command")).toBe(false);
-      await expect(maker.getByLabel("Wallet password",{exact:true})).toBeVisible();
-      await expect(taker.getByRole("button",{name:/^I've sent /})).toBeEnabled({timeout:30000});
-      await unlockWallet(maker);
-      await navigate(maker,"Home");
-      await expect(maker.locator("[data-wallet-balance]")).toContainText("195,000",{timeout:30000});
-      await openSavedTrade(maker,id);
-      await expect(room).toHaveAttribute("data-trade-state","funded",{timeout:30000});
-      expect(f.calls.submitArk).toBe(beforeTake+2);
       return;
     }
     await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("matched");
@@ -661,18 +666,10 @@ test(`funded take with offline ${makerRole}-maker ${scenarios[mode]}`,async({bro
     const chat=taker.getByRole("region",{name:"Chat",exact:true});
     const composer=chat.getByRole("textbox",{name:"Message",exact:true});
     const send=chat.getByRole("button",{name:"Send",exact:true});
-    const sellerHint=chat.getByText("The seller can reply once the payment window opens.",{exact:true});
-    if(makerRole==="seller"){
-      await expect(sellerHint).toBeVisible();
-      await expect(composer).toBeEnabled();
-      await composer.fill("I’m here.");
-      await expect(send).toBeEnabled();
-    }else{
-      await expect(chat.getByRole("status")).toHaveText(["Chat opens when the payment window starts."]);
-      await expect(sellerHint).toHaveCount(0);
-      await expect(composer).toHaveCount(0);
-      await expect(send).toHaveCount(0);
-    }
+    await expect(composer).toBeEditable();
+    await composer.fill("I’m here.");
+    await expect(send).toBeEnabled();
+    await expect(chat.getByRole("status")).toHaveCount(0);
     await expect(taker.locator("#trade-next-action")).toHaveCount(0);
     await expect(taker.locator("[data-trade-state]").getByRole("progressbar")).toHaveCount(0);
     expect(!!listed.directFunding?.autoPairBuyer).toBe(makerRole==="buyer");

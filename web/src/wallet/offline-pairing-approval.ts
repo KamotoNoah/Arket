@@ -21,11 +21,11 @@ export async function approveOfflinePairing(wallet:Wallet,keys:WalletKeys,record
   const {snapshot,member}=funding,d=details(snapshot);
   const bound=binding(snapshot,"maker_bond",d),terms=bound.pairing!;
   const bond=escrowContract(bound),tx=financialPSBT(record.request.signedArkTx);
-  const deposit=pairingTree(terms.owner,d.arbiter,d.operator,d.delay,terms.joint);
+  const deposit=pairingTree(terms.owner,d.arbiter,d.operator,d.delay,terms.joint,snapshot.maker_role==="seller");
   const selected=activation?activation.shared:funding.sharedSale;
   const coin=selected&&checkSharedSale(snapshot,selected);
   const transfer=coin?.parent??(activation&&financialPSBT(activation.signedArkTx));
-  const shared=coin&&{owner:coin.owner,value:coin.value,vout:selected!.vout};
+  const shared=coin&&{owner:coin.owner,value:coin.value,vout:selected!.vout,joint:coin.joint};
   const output=terms.maximum==="0"?undefined:transfer?transfer.getOutput(selected?.vout??0):tx.getOutput(1);
   if(funding.offlinePairing.limitSats!==terms.maximum||!!funding.offlinePairing.joint!==!!terms.joint||member.actor!==snapshot.maker||
     tx.id!==locks[0]?.txid||locks.length!==1||locks[0].role!=="maker_bond"||locks[0].vout!==0||

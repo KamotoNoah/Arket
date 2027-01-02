@@ -21,8 +21,8 @@ import (
 	btcwire "github.com/btcsuite/btcd/wire"
 )
 
-// The private lookup proof stays with the funding reservation. For a buyer
-// offer, the taker needs the permit to reconstruct the paired bond in advance.
+// The private lookup proof stays with the funding reservation. A joint
+// taker needs the permit to reconstruct the paired escrow in advance.
 type OfflinePairing = wire.OfflinePairing
 type OfflineGrant = wire.OfflineGrant
 
@@ -31,6 +31,7 @@ type sharedInput struct {
 	Vout   uint32 `json:"vout"`
 	Value  int64  `json:"value"`
 	Permit string `json:"permit"`
+	Joint  bool   `json:"joint,omitempty"`
 }
 
 type pairingApproval struct {
@@ -46,6 +47,7 @@ type pairingApproval struct {
 // pending sale has no approved output. Neither is evidence of spendability.
 type SaleSource struct {
 	Pending bool
+	Joint   bool
 	Txid    string
 	Vout    uint32
 	Owner   string
@@ -66,14 +68,14 @@ func (p pairingApproval) source() (SaleSource, error) {
 		if p.SaleTxid == "" || a.Vout > 1 || a.Value <= dust || a.Value > 21e14 || !ValidKey(a.Owner) || !hexSignature.MatchString(a.Permit) {
 			return SaleSource{}, errors.New("invalid shared sale approval")
 		}
-		source.Owner, source.Value, source.Vout = a.Owner, a.Value, a.Vout
+		source.Owner, source.Value, source.Vout, source.Joint = a.Owner, a.Value, a.Vout, a.Joint
 	}
 	return source, nil
 }
 
 // Extract only the public permit. ValidateOfflineGrant binds it to the consent,
 // generation and exact publication checkpoint before the reservation can commit.
-func BuyerPermit(p TradePayload) string {
+func pairingPermit(p TradePayload) string {
 	var approved pairingApproval
 	if p.OfflineGrant == nil || !decodeSignedObject(p.OfflineGrant.Consent.Command.Payload, &approved) || !hexSignature.MatchString(approved.Permit) {
 		return ""
@@ -126,7 +128,8 @@ func offlinePolicy(t wire.Trade, d TradeDetails) (pairingPolicy, error) {
 	var limit int64
 	switch t.MakerRole {
 	case "seller":
-		if d.OfflinePairing.Joint || d.DirectFunding.AutoPairBuyer || d.BuyerPermit != "" || *t.MinimumSats != *t.MaximumSats ||
+		if d.OfflinePairing.Joint && !d.DirectFunding.ReadyOnJoint || d.DirectFunding.AutoPairBuyer || d.BuyerPermit != "" ||
+			d.SalePermit != "" && (!d.OfflinePairing.Joint || !hexSignature.MatchString(d.SalePermit)) || *t.MinimumSats != *t.MaximumSats ||
 			d.MinimumFiat != *t.MaximumFiatMinor || d.MinimumFiat != t.FiatMinor {
 			return empty, invalid
 		}
@@ -135,7 +138,7 @@ func offlinePolicy(t wire.Trade, d TradeDetails) (pairingPolicy, error) {
 	case "buyer":
 		// A buyer always pairs the original deposit in full, including on
 		// a partial fill. No wallet input or change is authorized.
-		if !d.DirectFunding.AutoPairBuyer {
+		if !d.DirectFunding.AutoPairBuyer || d.SalePermit != "" {
 			return empty, invalid
 		}
 	default:
@@ -164,10 +167,10 @@ func offlinePolicy(t wire.Trade, d TradeDetails) (pairingPolicy, error) {
 	if err != nil || !txscript.IsPayToTaproot(change) {
 		return empty, invalid
 	}
-	return newPairingPolicy(d, owner, arb, operator, change, limit)
+	return newPairingPolicy(d, owner, arb, operator, change, limit, d.OfflinePairing.Joint)
 }
 
-func newPairingPolicy(d TradeDetails, owner, arb, operator *btcec.PublicKey, change []byte, limit int64) (pairingPolicy, error) {
+func newPairingPolicy(d TradeDetails, owner, arb, operator *btcec.PublicKey, change []byte, limit int64, joint bool) (pairingPolicy, error) {
 	var empty pairingPolicy
 	invalid := errors.New("invalid automatic pairing program")
 	scope := sha256.Sum256([]byte(strings.Join([]string{"arket.offline-pairing.v2", Network, Coordinator}, "|")))
@@ -176,7 +179,9 @@ func newPairingPolicy(d TradeDetails, owner, arb, operator *btcec.PublicKey, cha
 	delayValue := int64(1<<22 | d.Delay/512)
 	var program []byte
 	template := offlinePairingTemplate
-	if d.OfflinePairing.Joint {
+	if joint && limit > 0 {
+		template = sellerJointPairingTemplate
+	} else if joint {
 		template = jointPairingTemplate
 	}
 	for _, token := range template {
@@ -235,7 +240,7 @@ func (p pairingPolicy) salePolicy(d TradeDetails, source SaleSource) (pairingPol
 	if err != nil {
 		return pairingPolicy{}, err
 	}
-	return newPairingPolicy(d, owner, arb, op, p.change, p.limit)
+	return newPairingPolicy(d, owner, arb, op, p.change, p.limit, source.Joint)
 }
 
 func (p pairingPolicy) coin(deposit string, source SaleSource) (Lock, error) {
@@ -268,6 +273,30 @@ func (a *Authority) offlineBundle(t wire.Trade, d TradeDetails, g OfflineGrant) 
 	return a.pairingBundle(t, d, g, nil)
 }
 
+func readPairingApproval(t wire.Trade, d TradeDetails, signed wire.SignedTradeCommand) (pairingApproval, bool) {
+	c := signed.Command
+	var approved pairingApproval
+	valid := d.OfflinePairing != nil && ValidateTradeCommand(c) && signed.Recovery == nil && signed.TakeObservation == nil &&
+		c.Action == "pair_bond" && c.Actor == t.Maker && c.TradeId == t.Id && len(c.Payload) <= 1536 &&
+		Verify(c.Actor, signed.Signature, TradeCommandBytes(c)) && decodeSignedObject(c.Payload, &approved) &&
+		len(approved.Locks) == 1 && approved.Generation == d.Generation &&
+		approved.LimitSats == d.OfflinePairing.LimitSats && hexSignature.MatchString(approved.Permit)
+	return approved, valid
+}
+
+// Recheck the exact public permit against the original maker deposit under
+// the match lock. A later activation can only fund a separate pairing.
+func validJointConsent(t wire.Trade, d TradeDetails, signed wire.SignedTradeCommand) bool {
+	p, ok := readPairingApproval(t, d, signed)
+	if !ok || p.SaleTxid != "" || p.Shared != nil || !d.MakerBondPaired && p.Locks[0] != d.Locks[0] {
+		return false
+	}
+	if t.MakerRole == "buyer" {
+		return d.BuyerPermit == p.Permit && d.OfflinePairing.LimitSats == "0"
+	}
+	return t.MakerRole == "seller" && d.DirectFunding.ReadyOnJoint && d.SalePermit == p.Permit
+}
+
 func (a *Authority) pairingBundle(t wire.Trade, d TradeDetails, g OfflineGrant, joint []*psbt.Packet) (Submission, []string, error) {
 	var empty Submission
 	invalid := errors.New("automatic pairing approval differs from the offer")
@@ -277,13 +306,12 @@ func (a *Authority) pairingBundle(t wire.Trade, d TradeDetails, g OfflineGrant, 
 		return empty, nil, invalid
 	}
 	c := g.Consent.Command
-	var approved pairingApproval
-	if !ValidateTradeCommand(c) || g.Consent.Recovery != nil || g.Consent.TakeObservation != nil || c.Action != "pair_bond" ||
-		c.Actor != t.Maker || c.TradeId != t.Id || len(c.Payload) > 1536 || !Verify(c.Actor, g.Consent.Signature, TradeCommandBytes(c)) ||
-		!decodeSignedObject(c.Payload, &approved) || !slices.Equal(approved.Locks, d.Locks[:1]) || approved.Generation != d.Generation ||
-		approved.LimitSats != d.OfflinePairing.LimitSats || !hexSignature.MatchString(approved.Permit) ||
+	approved, valid := readPairingApproval(t, d, g.Consent)
+	if !valid || approved.Locks[0] != d.Locks[0] ||
 		(approved.SaleTxid != "") != (len(g.SalePublication) > 0) ||
-		t.MakerRole == "buyer" && (d.BuyerPermit != approved.Permit || approved.SaleTxid != "") {
+		t.MakerRole == "buyer" && (d.BuyerPermit != approved.Permit || approved.SaleTxid != "") ||
+		t.MakerRole == "seller" && d.OfflinePairing.Joint && approved.SaleTxid == "" && d.SalePermit != approved.Permit ||
+		joint != nil && approved.SaleTxid != "" {
 		return empty, nil, invalid
 	}
 	source, err := approved.source()
@@ -361,7 +389,10 @@ func (a *Authority) pairingBundle(t wire.Trade, d TradeDetails, g OfflineGrant, 
 			return empty, nil, invalid
 		}
 		if joint != nil {
-			contribution, err = jointSeller(t, d, take, joint[1:], policy.operatorKey())
+			if len(joint) <= len(points) {
+				return empty, nil, invalid
+			}
+			contribution, err = jointTaker(t, d, take, joint[len(points):], policy.operatorKey())
 			if err != nil {
 				return empty, nil, err
 			}
@@ -393,7 +424,7 @@ func (a *Authority) pairingBundle(t wire.Trade, d TradeDetails, g OfflineGrant, 
 	}
 	digest := sha256.New()
 	digest.Write(policy.scope[:])
-	// The permit binds only the maker inputs. A joint seller signs the complete transaction.
+	// The permit binds only the maker inputs. The taker signs the complete transaction.
 	for _, encoded := range bundle.CheckpointTxs[:len(points)] {
 		cp, err := ParsePSBT(encoded)
 		if err != nil {

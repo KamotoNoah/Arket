@@ -24,8 +24,8 @@ type jointContribution struct {
 	outputs []*btcwire.TxOut
 }
 
-// JointFundingInputs returns only the seller's funding sources for the Ark
-// observation and reservation. The buyer's original deposit is already known.
+// JointFundingInputs returns all sources after the published maker bond.
+// For a seller offer the first is its same-parent sale, checked separately.
 func JointFundingInputs(s Submission) ([]Lock, error) {
 	checkpoints, err := jointCheckpoints(s)
 	if err != nil {
@@ -62,11 +62,11 @@ func jointCheckpoints(s Submission) ([]*psbt.Packet, error) {
 	return checkpoints, nil
 }
 
-// A seller can supply multiple HD wallet keys, but no custom scripts or
+// A taker can supply multiple HD wallet keys, but no custom scripts or
 // additional outputs. Each signature covers both escrow outputs and change.
-func jointSeller(t wire.Trade, d TradeDetails, p TradePayload, funds []*psbt.Packet, fillOperator string) (*jointContribution, error) {
-	if t.State != "listed" || t.MakerRole != "buyer" || !d.OfflinePairing.Joint || d.OfflinePaired() || d.Outcome != "" ||
-		d.TakerConsent.Command.ExpectedRevision != t.Revision || p.Take == nil || p.Take.Joint == nil || p.Take.Role != "seller" ||
+func jointTaker(t wire.Trade, d TradeDetails, p TradePayload, funds []*psbt.Packet, fillOperator string) (*jointContribution, error) {
+	if t.State != "listed" || !d.OfflinePairing.Joint || d.OfflinePaired() || d.Outcome != "" ||
+		d.TakerConsent.Command.ExpectedRevision != t.Revision || p.Take == nil || p.Take.Joint == nil || string(p.Take.Role) != Role(t, d.Taker.Actor) ||
 		p.Take.Rail != "ark" || p.Take.ReturnAddress != d.Taker.Address || !ValidKey(p.Take.AccountBinding) ||
 		d.Locks[1].Vout != 1 || p.Operation != d.Locks[1].Txid || !ValidKey(p.Operation) || d.Locks[1].Signer != "" {
 		return nil, errors.New("joint funding differs from the signed take")
@@ -85,7 +85,7 @@ func jointSeller(t wire.Trade, d TradeDetails, p TradePayload, funds []*psbt.Pac
 	for i, cp := range funds {
 		coin := cp.Inputs[0].WitnessUtxo
 		if cp.UnsignedTx.TxID() != terms.Checkpoints[i] || len(cp.Inputs[0].TaprootScriptSpendSig) != 1 {
-			return nil, errors.New("joint funding requires the exact signed seller checkpoints")
+			return nil, errors.New("joint funding requires the exact signed taker checkpoints")
 		}
 		raw := cp.Inputs[0].TaprootScriptSpendSig[0].XOnlyPubKey
 		owner, err := schnorr.ParsePubKey(raw)
@@ -117,7 +117,7 @@ func jointSeller(t wire.Trade, d TradeDetails, p TradePayload, funds []*psbt.Pac
 	return contribution, nil
 }
 
-// PrepareJointFunding signs only the buyer's fill and lookup. The caller
+// PrepareJointFunding signs only the maker's fill and lookup. The caller
 // reserves the exact listing and wallet inputs before releasing the packet.
 func (a *Authority) PrepareJointFunding(ctx context.Context, t wire.Trade, d TradeDetails, grant OfflineGrant, request Submission) (Submission, error) {
 	approved, err := a.checkJointFunding(t, d, grant, request, false)
@@ -151,8 +151,9 @@ func (a *Authority) checkJointFunding(t wire.Trade, d TradeDetails, g OfflineGra
 	if err != nil {
 		return empty, err
 	}
+	makerInputs := JointMakerInputs(t)
 	if signed {
-		if err := verifySignedLookup(approved.PendingProof, s.PendingProof, 1); err != nil {
+		if err := verifySignedLookup(approved.PendingProof, s.PendingProof, makerInputs); err != nil {
 			return empty, err
 		}
 	}
@@ -160,12 +161,16 @@ func (a *Authority) checkJointFunding(t wire.Trade, d TradeDetails, g OfflineGra
 	if !signed {
 		skip = append(skip, d.Arbiter)
 	}
-	approved.SignedArkTx, err = verifyJointPacket(tx, approved.SignedArkTx, true, signed, skip)
+	approved.SignedArkTx, err = verifyJointPacket(tx, approved.SignedArkTx, makerInputs, signed, skip)
 	if err != nil {
 		return empty, err
 	}
 	for i, cp := range checkpoints {
-		approved.CheckpointTxs[i], err = verifyJointPacket(cp, approved.CheckpointTxs[i], i == 0, signed, skip)
+		n := 0
+		if i < makerInputs {
+			n = 1
+		}
+		approved.CheckpointTxs[i], err = verifyJointPacket(cp, approved.CheckpointTxs[i], n, signed, skip)
 		if err != nil {
 			return empty, err
 		}
@@ -173,8 +178,15 @@ func (a *Authority) checkJointFunding(t wire.Trade, d TradeDetails, g OfflineGra
 	return approved, nil
 }
 
+func JointMakerInputs(t wire.Trade) int {
+	if t.MakerRole == "seller" {
+		return 2
+	}
+	return 1
+}
+
 // Return the rebuilt packet with only verified signatures copied over.
-func verifyJointPacket(got *psbt.Packet, expected string, hasBuyer, signed bool, skip []string) (string, error) {
+func verifyJointPacket(got *psbt.Packet, expected string, makerInputs int, signed bool, skip []string) (string, error) {
 	want, err := ParsePSBT(expected)
 	if err != nil {
 		return "", err
@@ -184,15 +196,15 @@ func verifyJointPacket(got *psbt.Packet, expected string, hasBuyer, signed bool,
 	}
 	for i := range got.Inputs {
 		in := &got.Inputs[i]
-		buyer := hasBuyer && i == 0
-		if buyer && !signed {
+		maker := i < makerInputs
+		if maker && !signed {
 			if len(in.TaprootScriptSpendSig) != 0 {
-				return "", errors.New("unexpected buyer fill signature")
+				return "", errors.New("unexpected maker fill signature")
 			}
 		} else if len(in.TaprootScriptSpendSig) != 1 {
 			return "", errors.New("missing joint funding signature")
 		}
-		if buyer && len(got.Inputs) == 1 && !signed {
+		if maker && len(got.Inputs) == 1 && !signed {
 			// JS records a constant depth for every leaf. ark-lib derives
 			// depths from the ordered scripts. Only those depths may differ.
 			fields := want.Inputs[i].Unknowns
@@ -208,7 +220,9 @@ func verifyJointPacket(got *psbt.Packet, expected string, hasBuyer, signed bool,
 	}
 	if len(got.Inputs) > 1 && !signed {
 		// Only the coordinator supplies the authorized publication.
-		got.Inputs[0].Unknowns = append(got.Inputs[0].Unknowns, want.Inputs[0].Unknowns[1])
+		for i := range makerInputs {
+			got.Inputs[i].Unknowns = append(got.Inputs[i].Unknowns, want.Inputs[i].Unknowns[1])
+		}
 	}
 	gotBytes, err := got.B64Encode()
 	if err != nil {

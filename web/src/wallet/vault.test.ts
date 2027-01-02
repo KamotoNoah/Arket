@@ -73,13 +73,15 @@ test("receiving and offline renewal persist only for the installed wallet",async
     const initial=await loadWalletSettings();
     assert.equal(initial.receivingEnabled,undefined);
     assert.equal(initial.delegationEnabled,true);
-    for(const key of ["receiving","delegation"] as const){
+    assert.equal(initial.readReceipts,true);
+    for(const key of ["receiving","delegation","readReceipts"] as const){
       await saveWalletFlag(id,key,false);
       await assert.rejects(saveWalletFlag("15".repeat(32),key,true));
     }
     const saved=await loadWalletSettings();
     assert.equal(saved.receivingEnabled,false);
     assert.equal(saved.delegationEnabled,false);
+    assert.equal(saved.readReceipts,false);
   }finally{globalThis.indexedDB=previous;}
 });
 

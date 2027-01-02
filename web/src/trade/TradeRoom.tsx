@@ -33,12 +33,13 @@ import {tradeRoomStatus,type RoomCommand,type RoomFailure} from "./room-view";
 import {chatDeadline} from "./payment-timing";
 import {DeadlineChip,TradeNavigation,TradeWorking,type RoomNavigation} from "./TradeNavigation";
 import { Button, Dialog, Disclosure, Empty, Field, HelpTip, Notice } from "../ui/controls";
-import { ArrowUp, Check, CircleCheck, Copy, LockKeyhole, Maximize2, Minimize2 } from "lucide-react";
+import { ArrowUp, Check, CheckCheck, CircleCheck, Clock3, Copy, LockKeyhole, Maximize2, Minimize2 } from "lucide-react";
 import {appVisible,mobileShell} from "../installed";
 import {TradeExchange} from "./TradeExchange";
 import {ArbiterChat} from "./CaseChat";
 import {StatementDeadline} from "./StatementDeadline";
 import {chatScope,tradeChats,type ChatWallet} from "./trade-chat";
+import {useChatReadReceipts} from "./useChatReadReceipts";
 import {useTradeSync} from "./useTradeSync";
 import {useBankingReturn} from "./useBankingReturn";
 import { feedbackCue, feedbackHaptic } from "../ui/feedback";
@@ -50,6 +51,14 @@ import {PaymentTerms,MethodChoices} from "./PaymentMethod";
 
 export type TradeRoomActions = ChatWallet & Pick<typeof import("../wallet/client").wallet,
   "tradeIdentity" | "prepareTrade" | "prepareMarketplace" | "tradeAction" | "paymentInstructions" | "escrowRenewal" | "caseChat" | "tradeEvidence" | "bitcoinDispute">;
+
+function MessageStatus({pending,read}:{pending:boolean;read:boolean}){
+  const label=pending?"Pending":read?"Read":"Sent";
+  const Icon=pending?Clock3:read?CheckCheck:Check;
+  return <span className={read&&!pending?"chat-receipt is-read":"chat-receipt"} role="img" title={label} aria-label={label}>
+    <Icon size={15} aria-hidden="true"/>
+  </span>;
+}
 
 function BitcoinAwardHelp({wallet,id,address}:{wallet:TradeRoomActions;id:string;address:string}){
   const [path,setPath]=useState<string>();
@@ -443,7 +452,7 @@ function ReadyTradeRoom({
     securing,reconcilePairing,buyerApproval,release,myTurn}=room.view({funding:fundingState,chatReady,
       failed:!!failure,checking});
   const {closure:makerTimeoutAvailable,rotating,paymentEnded:agreedTimeElapsed,cancellationRequester,statementExpired}=guide;
-  const canSubmitChat=canChat&&(chatReady||loaded&&!chatError);
+  const canSubmitChat=canChat&&loaded&&(chatReady||!chatError);
   useEffect(() => {
     if (ownActor) return;
     let alive = true;
@@ -452,7 +461,7 @@ function ReadyTradeRoom({
   }, [trade.id,state.sessionActor,ownActor]);
   useLayoutEffect(()=>{
     thread.observe(chatView?{
-      wallet,trade,admission:scope.admission,revision:chatRevision,
+      wallet,trade,admission:scope.admission,revision:chatRevision,canQueue:guide.chat==="queue",
       connected:state.connected,connecting:state.preparation?.phase==="connecting",
       onMessage(){
         if(appVisible()&&!matchMedia("(prefers-reduced-motion: reduce)").matches)
@@ -462,7 +471,9 @@ function ReadyTradeRoom({
           ],{duration:380,easing:"ease-out"});
       },
     }:undefined);
-  },[thread,scope.admission,chatView,chatRevision,state.connected,trade,wallet]);
+  },[thread,scope.admission,chatView,chatRevision,guide.chat,state.connected,trade,wallet]);
+  useChatReadReceipts(messageList,messages,thread.markRead,
+    !!chatView&&conversation&&chatReady&&!chatError&&state.connected&&state.status==="unlocked"&&state.readReceipts!==false);
   async function run(request:TradeReview|"decline"|"retract"|"sync",paymentInstructions?:Instructions) {
     const action=typeof request==="string"?request:request.action;
     let review=typeof request==="string"?undefined:request;
@@ -1039,7 +1050,7 @@ function ReadyTradeRoom({
                   key={message.id}
                 >
                   {message.actor===actor
-                    ? <small className={message===draft.saving||message.pending?"caption":"sr-only"}>You{message===draft.saving?" · saving…":message.pending?" · queued":""}</small>
+                    ? <small className="sr-only">You</small>
                     : <div className="chat-message-author">
                     <PersonaName
                       publicKey={message.actor}
@@ -1051,12 +1062,13 @@ function ReadyTradeRoom({
                       {copied===message.id?<Check size={15} aria-hidden="true"/>:<Copy size={15} aria-hidden="true"/>}
                     </Button>}
                   </div>}
-                  <p onCopy={banking?event=>{
+                  <p data-unread-chat={message.actor!==actor&&!message.seen&&!message.pending?message.id:undefined} onCopy={banking?event=>{
                     const selection=window.getSelection();
                     if(!selection||selection.isCollapsed||!event.currentTarget.contains(selection.anchorNode)||!event.currentTarget.contains(selection.focusNode))return;
                     event.preventDefault();
                     void copyDetail(message.id,selection.toString());
                   }:undefined}>{message.text}</p>
+                  {message.actor===actor&&<MessageStatus pending={message.pending} read={state.readReceipts!==false&&!!message.read}/>}
                 </div>
               ))}
             </div>
@@ -1084,7 +1096,7 @@ function ReadyTradeRoom({
               </div>)}
               <div className="chat-input">
                 <textarea ref={composer} aria-label="Message" placeholder="Message" rows={1}
-                  disabled={!chatReady&&!loaded} value={draft.text} maxLength={2000}
+                  value={draft.text} maxLength={2000}
                   onChange={event=>thread.edit(event.target.value)}/>
                 <Button
                   type="submit"
@@ -1559,12 +1571,6 @@ function ReadyTradeRoom({
             {financialReview.action==="publish"&&saleReserve&&<p>Your unlocked wallet can fund up to {sats(saleReserve)} sats for this listing only. You approve any increase and confirm payment before release.</p>}
             {reviewedSecure&&<p>Lock {sats(String(reviewedAmount))} sats from your wallet together with your existing {sats(String(financialReview.lockedDeposit))}-sat deposit in escrow.</p>}
             {financialReview.action==="match"&&financialReview.trade.maker_role==="buyer"&&<p>You lock {sats(financialReview.trade.principal_sats)} sats for the sale and a {sats(financialReview.trade.taker_bond_sats)}-sat deposit together in escrow.</p>}
-            {financialReview.jointTerms&&<>
-              <p>{financialReview.jointTerms}</p>
-              <p className="caption">{financialReview.action==="match"?
-                "For joint funding, you approve one free renewal of both escrow outputs.":
-                "Unlock Arket after a match and wait for your wallet to approve the payout before paying."}</p>
-            </>}
             {financialReview.action==="match"&&(
               <PersonaChoice appearance={financialReview.choice.appearance} disabled={busy||!!actionError} onChange={appearance=>{
                 setCandidateAppearance(appearance);
@@ -1597,6 +1603,11 @@ function ReadyTradeRoom({
               </div>
             </>}
             <Disclosure title="Trade terms">
+              {financialReview.jointTerms&&<p>
+                {financialReview.jointTerms}
+                {financialReview.action==="match"&&" You approve one free escrow renewal."}
+                {financialReview.trade.maker_role==="buyer"&&" There’s no compensation for a late payout approval."}
+              </p>}
               <p>{financialReview.depositTerms}</p>
               {financialReview.action!=="match"&&<dl className="value-list">
                 <div><dt>Funding window after match</dt><dd>{formatWindow(financialReview.terms.directFunding.fundingWindow)}</dd></div>
@@ -1606,7 +1617,7 @@ function ReadyTradeRoom({
 
                 {financialReview.terms.acceptedRate&&<p>Rate on acceptance: {exchangeRateLabel(financialReview.terms.acceptedRate,financialReview.terms.premiumBps)} · {premiumLabel(financialReview.terms.premiumBps)} · {new Date(financialReview.terms.acceptedRate.as_of).toLocaleTimeString()}.</p>}
                 <p>{financialReview.jointTerms?
-                  "If joint funding cannot complete the match, you authorize both contributions to return in full. With separate funding, you authorize a full return if someone else accepts first or the buyer cancels early or misses the approval deadline.":
+                  "If the match fails, you authorize a full return to both wallets. If the deposits lock separately, you get a full return if someone else accepts first or the maker cancels early or misses the funding deadline.":
                   "Your funds lock before the match. You authorize a full automatic return to your wallet if someone else accepts first, or if the maker cancels early or misses the funding deadline."}</p>
               </>}
               {financialReview.trade.state==="draft"&&!saleReserve&&!saleLimit&&roleOf(financialReview.trade,financialReview.actor)==="seller"&&<p>Keep about {sats(financialReview.trade.principal_sats)} sats available to fund the sale when someone accepts.</p>}

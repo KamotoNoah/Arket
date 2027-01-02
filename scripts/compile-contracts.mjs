@@ -200,23 +200,25 @@ export const releasePolicy = {
 } as const;
 `;
 
-// Only opt-in pairing adds a programmable leaf. The compiler groups
+// Only automatic pairing adds a programmable leaf. The compiler groups
 // covenants first. Keep the ordinary spend and exit at their SDK indexes.
 const offline = arkade.programFromArtifact(await compilePolicy("OfflinePairing"), { singleOperatorKey: true });
-const { spend, exit, fill, joint } = offline.functions;
-assert.deepEqual(Object.keys(offline.functions).sort(), ["exit", "fill", "joint", "spend"]);
-assert.deepEqual(fill.tapscript.signers, ["$arbiter", { tweak: "$operatorKey", fn: "verifyFill" }]);
-assert.deepEqual(joint.tapscript.signers, ["$arbiter", { tweak: "$operatorKey", fn: "verifyJoint" }]);
-assert.deepEqual(joint.arkadeScript.inputs, fill.arkadeScript.inputs);
-assert.deepEqual(joint.arkadeScript.witness, fill.arkadeScript.witness);
+const { spend, exit, fill, joint, sellerJoint } = offline.functions;
+assert.deepEqual(Object.keys(offline.functions).sort(), ["exit", "fill", "joint", "sellerJoint", "spend"]);
 assert.deepEqual(spend.tapscript.signers, ["$owner", "$operatorKey"]);
 assert.deepEqual(exit.tapscript.signers, ["$owner"]);
 const program = arkade.stringifyProgram({ ...offline, functions: { spend, exit, fill } });
-// Install one fill leaf per offer. Only new buyer deposits opt into joint.
-const jointFill = JSON.parse(arkade.stringifyProgram(offline)).functions.joint;
+// Install one fill leaf per offer. Existing deposits keep their own script.
+const variants = JSON.parse(arkade.stringifyProgram(offline)).functions;
 // Encode the fixed opcode runs once with the SDK. At runtime the Go side
 // only inserts minimal pushes of the contract parameters between them.
-for (const [name, policy] of [["offlinePairing", fill], ["jointPairing", joint]]) {
+for (const [name, policy, fn] of [
+  ["offlinePairing", fill, "verifyFill"], ["jointPairing", joint, "verifyJoint"],
+  ["sellerJointPairing", sellerJoint, "verifySellerJoint"],
+]) {
+  assert.deepEqual(policy.tapscript.signers, ["$arbiter", { tweak: "$operatorKey", fn }]);
+  assert.deepEqual(policy.arkadeScript.inputs, fill.arkadeScript.inputs);
+  assert.deepEqual(policy.arkadeScript.witness, fill.arkadeScript.witness);
   const chunks = [];
   let run = [];
   function encodeRun() {
@@ -237,7 +239,7 @@ ${chunks.map(part => "\t" + JSON.stringify(part) + ",").join("\n")}
 `;
 }
 for (const [path, source] of [
-  ["web/src/wallet/offline-pairing.gen.ts", `${header}\nexport const offlinePairing = ${program} as const;\nexport const jointFill = ${JSON.stringify(jointFill)} as const;\n`],
+  ["web/src/wallet/offline-pairing.gen.ts", `${header}\nexport const offlinePairing = ${program} as const;\nexport const jointFill = ${JSON.stringify(variants.joint)} as const;\nexport const sellerJointFill = ${JSON.stringify(variants.sellerJoint)} as const;\n`],
   ["web/src/wallet/contracts.gen.ts", ts],
   ["server/internal/market/contracts.gen.go", go],
 ]) {

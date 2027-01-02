@@ -185,7 +185,7 @@ async function message(trade:Trade,text:string){
       delivery.onResult(resolve);
     });
     if(result?.status==="refused")throw new Error(result.message);
-    return {id:trade.id,messageID:delivery.id,status:result?.status??"pending",actions:["trade.chat"]};
+    return {id:trade.id,messageID:delivery.id,status:result?.status==="delivered"?"sent":"pending",actions:["trade.chat"]};
   }finally{delivery.stop();clearTimeout(timer);}
 }
 
@@ -233,7 +233,7 @@ async function execute(op:string,args:Args,session:string,trade:Trade,actor:stri
     }
     return act({trade,action,retryRevision},actor,availability);
   }
-  const captured=captureTradeReview(trade,actor,session,{action,automatic:args.automatic==="true",availableSats});
+  const captured=captureTradeReview(trade,actor,session,{action,automatic:args.automatic!=="false",availableSats});
   if(!tradeReviewIsCurrent(captured,trade,actor,session))throw new Error("Trade changed. Review it again.");
   const paymentInstructions=sellerNote(args,action==="lock"&&roleOf(trade,actor)==="seller");
   const {autoPairLimitSats}=captured;
@@ -306,10 +306,12 @@ export async function market(op:string,args:Args,state:()=>WalletState):Promise<
   if(op==="trade.escrow")return escrow(trade,state);
   if(op==="trade.chat"){
     const terms=details(trade),frozen=!!terms.dispute;
-    const {messages=[]}=await wallet.tradeChat(trade,frozen?undefined:args.after);
+    const {messages=[],chatReads}=await wallet.tradeChat(trade,frozen?undefined:args.after);
+    const read=new Set(state().readReceipts!==false?chatReads?.read:[]);
     const warning=paymentConflict(trade,terms,state().escrowConflicts);
     return {id,frozen,...(warning&&{warning}),cursor:frozen?undefined:messages.findLast(m=>!m.pending)?.id??args.after,
-      messages:messages.map(m=>({id:m.id,author:m.actor===actor?"trader":"peer",text:m.text,pending:m.pending})),
+      messages:messages.map(m=>({id:m.id,author:m.actor===actor?"trader":"peer",text:m.text,pending:m.pending,
+        ...(m.actor===actor&&!frozen&&{status:m.pending?"pending":read.has(m.id)?"read":"sent"})})),
       actions:view.actions.filter(a=>a==="trade.message")};
   }
   if(op==="trade.case")return caseChat(trade,args.after);

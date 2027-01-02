@@ -17,13 +17,41 @@ import (
 // command and both recovery records must already be durable at this point.
 var errJointBusy = errors.New("listing is being updated")
 var errJointPending = errors.New("An approved take is being confirmed.")
+var ErrJointSaleUnavailable = errors.New("the sale input is no longer available for joint funding")
 
 type jointDispatch struct {
-	consent wire.SignedTradeCommand
-	funding market.Submission
+	consent  wire.SignedTradeCommand
+	funding  market.Submission
+	approval []byte
 }
 
 func jointKey(id string) string { return "joint:" + id }
+
+// The exact seller input can be claimed by another buyer on this listing
+// or by a sibling sale. Only the latter permits a separate take.
+func jointInputConflict(ctx context.Context, q rowQuerier, c wire.WriterCommand) error {
+	g, err := takeWriterGrant(ctx, q, c)
+	if err != nil || g == nil || g.Joint == "" || g.Funding != c.OperationId || c.Phase != "submit" {
+		return err
+	}
+	var owner string
+	err = q.QueryRow(ctx, `SELECT i.trade_id FROM arket_v1.pending_observations p
+		JOIN arket_v1.trades t ON t.id=p.trade_id AND t.revision=p.revision
+		JOIN arket_v1.trade_bitcoin_inputs i ON i.point=(t.details::jsonb#>>'{locks,0,txid}')||':1'
+		WHERE t.state='listed' AND t.maker_role='seller' AND p.trade_id=$1 AND p.actor=$2 AND p.command_id=$3
+		AND p.operation=$4 AND p.account=$5 AND i.operation_id<>p.operation AND p.expires_at>now()`,
+		c.Scope.TradeId, c.Scope.Actor, g.Joint, c.OperationId, c.Key).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if owner == c.Scope.TradeId {
+		return ErrTakeAdmission
+	}
+	return ErrJointSaleUnavailable
+}
 
 func jointOwner(ctx context.Context, q rowQuerier, id string) (string, error) {
 	var digest string
@@ -68,11 +96,15 @@ func (d *TradeDispatch) prepareJoint(ctx context.Context, q rowQuerier, c wire.W
 	}
 	var grant market.OfflineGrant
 	var j jointDispatch
+	if t.MakerRole == "seller" && approval == nil {
+		return ErrJointSaleUnavailable
+	}
 	if json.Unmarshal(raw, &j.consent) != nil || json.Unmarshal(approval, &grant) != nil {
 		return errors.New("missing joint funding consent")
 	}
 	j.funding, err = d.PrepareJoint(t, j.consent, grant)
 	if err == nil {
+		j.approval = approval
 		d.joint = &j
 	}
 	return err
@@ -113,6 +145,28 @@ func (j *jointDispatch) arm(ctx context.Context, conn *pgxpool.Conn, key string,
 	if tag.RowsAffected() != 1 {
 		return ErrTakeAdmission
 	}
+	if t.MakerRole == "seller" {
+		// ExecuteWriter holds the exact input locks. Check the private grant
+		// again because activation does not change the listing revision.
+		// Keep the sale claim after dispatch even if the taker goes offline.
+		if len(d.Locks) != 1 || d.SalePermit == "" {
+			return ErrJointSaleUnavailable
+		}
+		bond := d.Locks[0].Txid
+		tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.trade_bitcoin_inputs(point,trade_id,generation,operation_id)
+			SELECT $1,$2,$3,$4 WHERE EXISTS (SELECT FROM arket_v1.commands
+				WHERE actor=$5 AND command_id=$6 AND digest=$2 AND status=200 AND result=$7)
+			AND NOT EXISTS (SELECT FROM arket_v1.writer_operations WHERE NOT completed
+				AND input_points && ARRAY[$1::text] AND (key,operation_id)<>($8,$4))
+			ON CONFLICT DO NOTHING`, bond+":1", t.Id, d.Generation, c.OperationId,
+			escrowReservationOwner, "offline-pairing:"+bond, j.approval, key)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrJointSaleUnavailable
+		}
+	}
 	tag, err = tx.Exec(ctx, `UPDATE arket_v1.pending_observations SET expires_at='infinity',due=now()+`+writerObservationFallback+`
  WHERE actor=$1 AND command_id=$2 AND operation=$3 AND account=$4 AND signed=$5 AND expires_at>clock_timestamp()`, cmd.Actor, cmd.CommandId, c.OperationId, c.Key, j.consent)
 	if err != nil {
@@ -133,7 +187,7 @@ func (j *jointDispatch) arm(ctx context.Context, conn *pgxpool.Conn, key string,
 
 // Retire only an unstarted writer. Both the encrypted recovery and the
 // exact negative decision survive a lost admission response.
-func refuseJoint(ctx context.Context, conn *pgxpool.Conn, c wire.WriterCommand) (Result, error) {
+func refuseJoint(ctx context.Context, conn *pgxpool.Conn, c wire.WriterCommand, reason error) (Result, error) {
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return Result{}, err
@@ -149,6 +203,9 @@ func refuseJoint(ctx context.Context, conn *pgxpool.Conn, c wire.WriterCommand) 
 	}
 	if err = recordJointRefusal(ctx, tx, key, c.Scope.Actor, c.Scope.TradeId, c.OperationId); err != nil {
 		return Result{}, err
+	}
+	if errors.Is(reason, ErrJointSaleUnavailable) {
+		return result(409, wire.Failure{Code: "joint_sale_unavailable", Message: "The seller needs to fund this sale separately."}), tx.Commit(ctx)
 	}
 	return result(409, wire.Failure{Code: "take_admission", Message: "The offer is no longer available. No funds were sent."}), tx.Commit(ctx)
 }
@@ -211,7 +268,7 @@ func removeJoint(ctx context.Context, tx pgx.Tx, c wire.TradeCommand) error {
 	return nil
 }
 
-// A saved dispatch remains private. It carries the actual seller inputs
+// A saved dispatch remains private. It carries the actual wallet inputs
 // needed to resume a pending registration after transport or process loss.
 func (s *Store) JointDispatch(ctx context.Context, c wire.TradeCommand) (t wire.Trade, funding market.Submission, grant market.OfflineGrant, ok bool, err error) {
 	var tx, approval []byte
@@ -309,6 +366,9 @@ func (s *Store) FinishJointReturn(ctx context.Context, c wire.TradeCommand, oper
 	if err != nil {
 		return err
 	}
+	if grant == nil {
+		return errors.New("missing joint approval")
+	}
 	var raw []byte
 	err = tx.QueryRow(ctx, `DELETE FROM arket_v1.pending_observations WHERE actor=$1 AND command_id=$2 AND operation=$3 RETURNING signed`, c.Actor, c.CommandId, operation).Scan(&raw)
 	if err != nil {
@@ -400,6 +460,19 @@ func excludeJoint(ctx context.Context, conn *pgxpool.Conn, t wire.Trade, c wire.
 	}
 	if err = recordJointRefusal(ctx, tx, key, c.Actor, t.Id, id); err != nil {
 		return err
+	}
+	if t.MakerRole == "seller" {
+		if len(d.Locks) != 1 {
+			return errors.New("missing joint sale publication")
+		}
+		tag, err = tx.Exec(ctx, `DELETE FROM arket_v1.trade_bitcoin_inputs
+			WHERE point=$1 AND trade_id=$2 AND generation=$3 AND operation_id=$4`, d.Locks[0].Txid+":1", t.Id, d.Generation, id)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("missing joint sale reservation")
+		}
 	}
 	if expiry == nil {
 		return tx.Commit(ctx)

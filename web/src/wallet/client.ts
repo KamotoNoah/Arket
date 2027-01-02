@@ -590,6 +590,7 @@ export const wallet = {
   bitcoinDeposits:()=>rpc({method:"bitcoinDeposits"}),
   receiveView:(open:boolean)=>worker?.postMessage({command:{method:"receiveView",open}}),
   delegation:(enabled:boolean)=>rpc({method:"delegation",enabled}),
+  readReceipts:(enabled:boolean)=>rpc({method:"readReceipts",enabled}),
   retryDelegation:()=>rpc({method:"retryDelegation"}),
   receiveLightning:(amount?:string,id?:string,reusable?:boolean)=>rpc({method:"receiveLightning",amount,id,reusable}),
   quoteLightning:(invoice:string,target?:string)=>rpc({method:"quoteLightning",invoice,target}),
@@ -624,6 +625,7 @@ export const wallet = {
   caseChat:async(trade:import("../protocol").Trade,after?:string,message?:{id:string;text:string})=>
     (await rpc({method:"caseChat",trade,after,message})).caseChat!,
   tradeChat:(trade:import("../protocol").Trade,after?:string,admissionOnly?:boolean)=>rpc({method:"tradeChat",trade,after,admissionOnly}),
+  markChatRead:(trade:import("../protocol").Trade,seen:string[])=>rpc({method:"tradeChat",trade:{id:trade.id},seen}),
   watchTradeChat(notify:(result:import("./types").ChatResult)=>void){
     chatResults.add(notify);
     return ()=>{chatResults.delete(notify);};

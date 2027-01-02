@@ -88,9 +88,10 @@ export function captureTradeReview(current:Trade, actor:string, session:string|u
  const autoPairLimitSats=requested.action==="publish"&&requested.automatic!==false?pairingLimit:undefined;
  // The seller's available coins determine whether funding can be combined.
  // Describe both paths before either trader gives permission.
- const jointTerms=terms.directFunding?.readyOnJoint&&trade.maker_role==="buyer"&&
-  (autoPairLimitSats==="0"||requested.action==="match"&&terms.offlinePairing?.joint)
-  ?"Joint funding starts chat and the payment clock at match, even if the buyer is offline. The seller gets no compensation for delayed payout approval. A refund requires both traders’ consent. Either can open a dispute after the funding window. With separate funding, the buyer’s approval deadline and deposit penalty still apply."
+ const jointTerms=terms.directFunding?.readyOnJoint&&
+  (autoPairLimitSats!==undefined||requested.action==="match"&&terms.offlinePairing?.joint&&
+    (trade.maker_role==="buyer"||terms.salePermit&&BigInt(trade.principal_sats)<=BigInt(terms.offlinePairing.limitSats)))
+  ?"Payment can start at match while the maker is offline. Both traders must then agree to cancel. With separate funding, the funding deadline and deposit penalty still apply."
   :undefined;
  const amounts=requested.action==="publish"?publicationAmounts(trade,terms,autoPairLimitSats):undefined;
  const deferSale=!!amounts?.spendable&&requested.action==="publish"&&requested.availableSats!==undefined&&
@@ -169,7 +170,7 @@ export function tradeSigningDiagram(review:SigningReview,publicationView:"deposi
   const penalty=review.jointTerms?review.jointTerms+" ":
     buyerPairing?"After pairing, Arket enforces the deadline using the seller’s advance approval. The penalty has no timelock. ":"";
   const signs=automatic?role==="buyer"?"Lock and pair only your deposit on match":"Lock the deposit and authorize the sale on match":
-   review.jointTerms?"Lock your contribution and approve one free joint renewal, or the buyer’s deposit split on a separate funding timeout":
+   review.jointTerms?"Lock your contribution and approve one free escrow renewal, or the agreed deposit split if separate funding times out":
    taking&&role==="seller"&&d.offlinePairing?"Lock your contribution and approve the buyer’s deposit split if they miss the deadline":"Fund your contribution";
   const source=action==="lock"&&role==="seller"&&!d.makerBondPaired?d.locks.find(l=>l.role==="maker_bond"):undefined;
   return {...(depositOnly?{inputLabel:"From",outputLabel:"To"}:{}),

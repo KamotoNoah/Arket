@@ -1976,7 +1976,8 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
   }
   if(operation==="chat"){
    if(++chatReads===2)unblock?.();
-   return Response.json([]);
+   assert.ok(JSON.parse(options.body as string).actor);
+   return Response.json({messages:[],pending:[],read:[],seen:[]});
   }
   if(operation==="trade"){tradeReads++;return Response.json(currentTrade);}
   if(operation==="writer")return Response.json({fence:"1",device:devicePub,expires_at:new Date(Date.now()+120_000).toISOString(),active_operation:""});

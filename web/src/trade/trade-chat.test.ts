@@ -9,7 +9,7 @@ import {chatScope,tradeChats,type ChatWallet} from "./trade-chat";
 const trade={id:"one",state:"funded",maker:"alice",taker:"bob"} as Trade;
 const details={generation:"original",locks:[{txid:"funding",vout:0}]} as TradeDetails;
 const row=(id:string,actor="alice")=>({id,actor,text:id,pending:false});
-const quiet:ChatWallet={watchTradeChat:()=>()=>{},tradeChat:async()=>({messages:[]}),sendTradeChat:async()=>({id:"sent"})};
+const quiet:ChatWallet={markChatRead:async()=>({}),watchTradeChat:()=>()=>{},tradeChat:async()=>({messages:[]}),sendTradeChat:async()=>({id:"sent"})};
 
 function deferred<T>(){
   let resolve!:(value:T)=>void;
@@ -73,7 +73,7 @@ test("a refusal follows the signed message across rooms without overwriting a ne
 test("an early delivery and later transcript render a signed message exactly once",async()=>{
   const saved=deferred<{id:string}>();
   let reads=0,notify!:(result:ChatResult)=>void,stopped=0;
-  const room=open(tradeChats(),{
+  const room=open(tradeChats(),{...quiet,
     tradeChat:async()=>({messages:++reads===1?[]:[row("sent")]}),
     watchTradeChat:listener=>{notify=listener;return ()=>{stopped++;};},
     sendTradeChat:async()=>{
@@ -83,10 +83,11 @@ test("an early delivery and later transcript render a signed message exactly onc
     },
   });
   room.observe(room.read);await setImmediate();
+  assert.equal(stopped,1,"an empty outbox needs no listener");
   room.edit("sent");const send=room.send();
   saved.resolve({id:"sent"});await send;await setImmediate();
   assert.equal(reads,2);
-  assert.equal(stopped,1);
+  assert.equal(stopped,2);
   assert.deepEqual(room.snapshot().messages,[row("sent")]);
   assert.equal(room.snapshot().draft.text,"");
   room.close();
@@ -95,7 +96,7 @@ test("an early delivery and later transcript render a signed message exactly onc
 test("a reopened room can confirm a message before its save reply without clearing a new draft",async()=>{
   const chats=tradeChats(),save=deferred<{id:string}>();
   let reads=0,stopped=0;
-  const wallet:ChatWallet={
+  const wallet:ChatWallet={...quiet,
     tradeChat:async()=>({messages:++reads===1?[]:[row("sent")]}),
     watchTradeChat:()=>()=>{stopped++;},
     sendTradeChat:()=>save.promise,
@@ -109,7 +110,7 @@ test("a reopened room can confirm a message before its save reply without cleari
   back.observe(back.read);await setImmediate();
   back.edit("next");
   save.resolve({id:"sent"});await sending;
-  assert.equal(stopped,1);
+  assert.equal(stopped,2);
   assert.deepEqual(back.snapshot().messages,[row("sent")]);
   assert.equal(back.snapshot().draft.text,"next");
   back.close();
@@ -118,7 +119,7 @@ test("a reopened room can confirm a message before its save reply without cleari
 test("a verified transcript settles just its own pending send after a room reopens",async()=>{
   const chats=tradeChats(),listeners=new Set<(result:ChatResult)=>void>();
   const messages:ReturnType<typeof row>[]=[];
-  const wallet:ChatWallet={
+  const wallet:ChatWallet={...quiet,
     tradeChat:async()=>({messages:[...messages]}),
     watchTradeChat:listener=>{listeners.add(listener);return ()=>{listeners.delete(listener);};},
     sendTradeChat:async(_,text)=>({id:text}),
@@ -140,6 +141,69 @@ test("a verified transcript settles just its own pending send after a room reope
   assert.equal(reopened.snapshot().draft.text,"draft");
   assert.equal(reopened.snapshot().draft.refused?.[0].text,"second");
   reopened.close();
+});
+
+for(const early of [false,true])test(`a terminal refusal removes a local outbox row even if it races a refresh · early=${early}`,async()=>{
+  const chats=tradeChats(),listeners=new Set<(result:ChatResult)=>void>();
+  const page=deferred<WalletReply>();
+  let reads=0;
+  const wallet:ChatWallet={...quiet,
+    watchTradeChat:listener=>{listeners.add(listener);return ()=>{listeners.delete(listener);};},
+    tradeChat:async()=>++reads===1?{messages:[row("previous","bob")]}:page.promise,
+  };
+  const room=open(chats,wallet);
+  room.observe(room.read);await setImmediate();
+  assert.equal(listeners.size,0);
+  room.edit("sent");await room.send();
+  room.edit("new draft");
+  room.observe({...room.read,revision:1});
+  assert.equal(listeners.size,1);
+  const refuse=()=>{
+    for(const listener of listeners)listener({trade:trade.id,id:"sent",status:"refused",message:"Closed"});
+  };
+  if(early)refuse();
+  page.resolve({messages:[{...row("sent"),pending:true,localOnly:true}]});await setImmediate();
+  if(!early){
+    assert.deepEqual(room.snapshot().messages.map(m=>m.id),["previous","sent"]);
+    refuse();
+  }
+  assert.equal(listeners.size,0);
+  assert.equal(reads,2);
+  assert.deepEqual(room.snapshot().messages,[row("previous","bob")]);
+  assert.equal(room.snapshot().draft.text,"new draft");
+  assert.equal(room.snapshot().draft.refused?.[0].text,"sent");
+  room.close();
+  const back=open(chats,wallet);
+  assert.deepEqual(back.snapshot().messages,[row("previous","bob")]);
+  back.close();
+});
+
+test("restored sends share one listener and reconcile an early refusal, a hold and a verified send",async()=>{
+  const chats=tradeChats(),listeners=new Set<(result:ChatResult)=>void>();
+  const page=deferred<WalletReply>(),matched={...trade,state:"matched" as const};
+  const queued={...row("held"),pending:true};
+  const local=(id:string)=>({...row(id),pending:true,localOnly:true});
+  let reads=0;
+  const wallet:ChatWallet={...quiet,
+    watchTradeChat:listener=>{listeners.add(listener);return ()=>{listeners.delete(listener);};},
+    tradeChat:async()=>++reads===1?page.promise:{messages:[row("sent"),queued]},
+  };
+  const room=open(chats,wallet,matched);
+  room.observe(room.read);
+  for(const listener of listeners)listener({trade:trade.id,id:"lost",status:"refused",message:"Closed"});
+  page.resolve({messages:[local("lost"),local("held"),local("sent")]});await setImmediate();
+  assert.equal(room.snapshot().draft.error,"Closed");
+  assert.equal(room.snapshot().draft.text,"lost");
+  assert.deepEqual(room.snapshot().messages.map(m=>m.id),["held","sent"]);
+  assert.equal(listeners.size,1);
+  room.close();
+  const back=open(chats,wallet,matched);
+  for(const listener of listeners)listener({trade:trade.id,id:"held",status:"held"});
+  back.observe(back.read);await setImmediate();
+  assert.equal(listeners.size,0);
+  assert.equal(back.snapshot().draft.pending?.length,0);
+  assert.deepEqual(back.snapshot().messages,[row("sent"),queued]);
+  back.close();
 });
 
 test("a failed save retains the text and a retry only clears the original draft",async()=>{
@@ -355,8 +419,7 @@ test("a hidden read cannot settle a later request with identical view inputs",as
 
 test("a new trade revision updates the next send without a redundant chat read",async()=>{
   let reads=0,sent:Trade|undefined;
-  const room=open(tradeChats(),{
-    ...quiet,
+  const room=open(tradeChats(),{...quiet,
     tradeChat:async()=>{reads++;return {messages:[row("first")]};},
     sendTradeChat:async current=>{sent=current;return {id:"second"};},
   });
@@ -396,7 +459,7 @@ test("new locks preserve a forced transcript refresh even without a revision hin
   const chats=tradeChats(),held=deferred<WalletReply>();
   const reads:[string|undefined,boolean|undefined][]=[];
   let delivered!:(result:ChatResult)=>void;
-  const wallet:ChatWallet={
+  const wallet:ChatWallet={...quiet,
     tradeChat:async(_,cursor,admissionOnly)=>{
       reads.push([cursor,admissionOnly]);
       if(reads.length===2)return held.promise;
@@ -419,4 +482,87 @@ test("new locks preserve a forced transcript refresh even without a revision hin
   const reopened=open(chats,wallet,trade,changed);
   assert.deepEqual(reopened.snapshot().messages,[row("first"),row("outgoing")]);
   reopened.close();
+});
+
+for(const release of [true,false])test(`a queued seller message stays private until ${release?"release":"cancellation"} and never moves the cursor`,async()=>{
+  const cursors:(string|undefined)[]=[];
+  let notify!:(result:ChatResult)=>void;
+  const room=open(tradeChats(),{...quiet,
+    watchTradeChat:onResult=>{notify=onResult;return ()=>{};},
+    tradeChat:async(_,after)=>{
+      cursors.push(after);
+      if(!after)return {messages:[row("previous","bob")]};
+      if(cursors.length===2)return {messages:[{...row("sent"),pending:true}]};
+      return {messages:release?[row("sent")]:[],chatReads:{read:release?["sent"]:[],seen:[]}};
+    },
+  },{...trade,state:"matched"});
+  room.observe(room.read);await setImmediate();
+  room.edit("sent");await room.send();
+  notify({id:"sent",trade:trade.id,status:"held"});
+  await setImmediate();
+  assert.equal(room.snapshot().messages.at(-1)?.pending,true);
+  assert.equal(room.snapshot().draft.pending?.length??0,0);
+  room.observe({...room.read,trade:{...trade,state:release?"funded":"cancelling"},admission:"updated"});
+  await setImmediate();
+  assert.deepEqual(cursors,[undefined,"previous","previous"]);
+  assert.deepEqual(room.snapshot().messages,[row("previous","bob"),...(release?[{...row("sent"),read:true}]:[])]);
+  room.close();
+});
+
+test("a hold acknowledged while away can expire before its first snapshot without dropping other sends",async()=>{
+  const chats=tradeChats(),matched={...trade,state:"matched" as const};
+  const listeners=new Set<(result:ChatResult)=>void>();
+  const wallet:ChatWallet={...quiet,
+    watchTradeChat:listener=>{listeners.add(listener);return ()=>{listeners.delete(listener);};},
+    sendTradeChat:async(_,text)=>({id:text}),
+  };
+  const room=open(chats,wallet,matched);
+  room.observe(room.read);await setImmediate();
+  room.edit("held");await room.send();
+  room.edit("unsent");await room.send();
+  room.close();
+  for(const listener of listeners)listener({trade:trade.id,id:"held",status:"held"});
+  const back=open(chats,wallet,matched);
+  assert.deepEqual(back.snapshot().messages.map(m=>m.id),["held","unsent"]);
+  back.observe(back.read);await setImmediate();
+  assert.deepEqual(back.snapshot().messages,[{...row("unsent"),pending:true}]);
+  assert.equal(listeners.size,1);
+  back.close();
+});
+
+test("a private queue expiring without a trade hint removes held messages in one read",async()=>{
+  let reads=0;
+  const room=open(tradeChats(),{...quiet,tradeChat:async()=>({messages:++reads===1?
+    [row("delivered","bob"),{...row("held"),pending:true}]:[]})},{...trade,state:"matched"});
+  room.observe({...room.read,canQueue:true});await setImmediate();
+  assert.equal(room.snapshot().messages.length,2);
+  room.observe({...room.read,canQueue:false});await setImmediate();
+  room.observe({...room.read,canQueue:false});await setImmediate();
+  assert.equal(reads,2);
+  assert.deepEqual(room.snapshot().messages,[row("delivered","bob")]);
+  room.close();
+});
+
+test("read receipts only acknowledge visible incoming IDs, coalesce in flight and never imply earlier reads",async()=>{
+  const done=deferred<WalletReply>(),batches:string[][]=[];
+  let reads=0;
+  const room=open(tradeChats(),{...quiet,
+    markChatRead:async(_,ids)=>{batches.push(ids);return done.promise;},
+    tradeChat:async()=>++reads===1?{messages:[row("older","bob"),row("mine"),row("visible","bob")]}:
+      {messages:[],chatReads:{read:["mine"],seen:["visible"]}},
+  });
+  room.observe(room.read);await setImmediate();
+  room.markRead(["visible","mine","visible","unknown"]);
+  room.markRead(["visible"]);
+  done.resolve({});await setImmediate();
+  room.markRead(["visible"]);
+  room.observe({...room.read,revision:1});await setImmediate();
+  assert.deepEqual(batches,[["visible"]]);
+  const [older,mine,visible]=room.snapshot().messages;
+  assert.equal(older.seen,undefined);
+  assert.equal(mine.read,true);
+  assert.equal(visible.seen,true);
+  room.close();
+  room.markRead(["older"]);
+  assert.equal(batches.length,1);
 });

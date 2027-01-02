@@ -76,7 +76,8 @@ func (s *Store) AdminSnapshot(ctx context.Context, q AdminQuery) (wire.AdminSnap
 		rows, err = tx.Query(ctx, `SELECT e.seq::text,e.kind,e.trade_id,e.revision::text,e.occurred_at,e.actor,e.action,e.command_id,e.state,
  CASE WHEN e.actor=t.maker THEN t.maker_role WHEN e.actor=t.taker THEN CASE WHEN t.maker_role='buyer' THEN 'seller' ELSE 'buyer' END WHEN e.actor<>ALL(e.audience) THEN 'arbiter' END
  FROM arket_v1.events e JOIN arket_v1.trades t ON t.id=e.trade_id
- WHERE e.kind<>'listing_changed' AND ($1::bigint=0 OR e.seq<$1)
+ WHERE e.kind<>'listing_changed' AND NOT (e.kind='chat_changed' AND e.audience IS NOT NULL AND e.action IS NULL)
+ AND ($1::bigint=0 OR e.seq<$1)
  AND `+searchWhere+`
  AND ($7='' OR e.trade_id=$7)
  AND ($3='' OR e.action=$3) AND ($4='' OR e.state=$4)

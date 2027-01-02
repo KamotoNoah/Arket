@@ -157,14 +157,14 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
   await expect.poll(async()=>(await f.trade(id)).state).toBe("payment_sent");
   // Payment can reach the service while a message is still local. Exercise
   // sender recovery explicitly and confirm delivery before switching peers.
-  const status=()=>buyer.locator(".chat-message.is-own").filter({hasText:"Already agreed."}).locator("small");
+  const status=()=>buyer.locator(".chat-message.is-own").filter({hasText:"Already agreed."}).getByRole("img");
   if(interruptChat){
-   await expect(status()).toHaveText("You · queued");
+   await expect(status()).toHaveAccessibleName("Pending");
    await close(buyerContext);
    stop();
    buyer=await reopen(buyerContext,id);
   }
-  await expect(status()).toHaveText("You");
+  await expect(status()).toHaveAccessibleName("Sent");
   await close(buyerContext);
   let seller:Page;
   if(parkedChange){

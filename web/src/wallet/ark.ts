@@ -11,7 +11,7 @@ import {sdkMaintenance,durableSdkIntents} from "./sdk-maintenance";
 import {walletDiscoveryComplete,saveNetworkConfig} from "./storage";
 import {InputExclusions} from "./input-exclusions";
 import {TradeValidationError,PaymentAmountError,paymentAmount,hex,unhex} from "../protocol";
-import {signJointFunding} from "./joint-funding";
+import {makerInputCount,signJointFunding} from "./joint-funding";
 import {
   type Recipient, type VirtualCoin,
   CachingOperatorProvider,
@@ -441,9 +441,8 @@ export class PinnedArkProvider extends RestOperatorProvider {
         submission(id);
         fence();
         const parsed=parseSubmit(submit.request);
-        // The buyer's deposit is not owned by this seller. One seller input
-        // is sufficient for an authenticated pending lookup of the whole tx.
-        const coins=(submit.funding?.joint?parsed.inputs.slice(1):parsed.inputs).map(input=>({
+        // Pending lookup must sign only inputs owned by this wallet.
+        const coins=(submit.funding?.joint?parsed.inputs.slice(makerInputCount(submit.funding)):parsed.inputs).map(input=>({
           txid:input.txid,vout:input.vout,value:Number(input.value),script:input.script,
           createdAt:new Date(),isUnrolled:false,
           tapTree:getArkPsbtFields(input.checkpoint,0,VtxoTaprootTree)[0],
@@ -852,7 +851,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       for(;;){
         checkSelection();
         let funds=selection.coins,sharedSale:SharedSale|undefined;
-        if(action==="lock"&&!execution.automaticSale&&funds.some(c=>c.operatorKeyTweaks?.length)){
+        if((action==="lock"&&!execution.automaticSale||action==="take"&&terms.offlinePairing?.joint)&&funds.some(c=>c.operatorKeyTweaks?.length)){
           // Preserve other listings when ordinary inputs suffice. Manual
           // funding may still use the sale coins if it actually needs them.
           const ordinary=fresh(funds.filter(c=>!c.operatorKeyTweaks?.length),assess);
@@ -950,7 +949,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       if(execution.deferSale&&(!execution.autoPairLimitSats||snapshot.maker_role!=="seller"))
         throw new TradeValidationError("Only an automatic sale can prepare its funding later.");
       const offlinePairing=execution.autoPairLimitSats?
-        {limitSats:execution.autoPairLimitSats,...(snapshot.maker_role==="buyer"&&{joint:true})}:undefined;
+        {limitSats:execution.autoPairLimitSats,...((snapshot.maker_role==="buyer"||details(snapshot).directFunding.readyOnJoint)&&{joint:true})}:undefined;
       if(offlinePairing){
         const terms=details(snapshot);
         if(action!=="publish")throw new TradeValidationError("Only a new offer can enable automatic funding.");
@@ -1014,7 +1013,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
         key==="oneShotSubmit"?true:Reflect.get(target,key,receiver)});
       return await measured(this.account,member.id,"SDK funding send (includes journal)",async()=>{
         const {observed}=selection.admission;
-        if(action==="take"&&terms.offlinePairing?.joint&&!retry&&observed?.length===1){
+        if(action==="take"&&terms.offlinePairing?.joint&&!retry&&observed?.length===(snapshot.maker_role==="seller"?2:1)){
           const result=await wallet.withTransactionLock(async()=>{
             const coins=selection.coins;
             const scripts=new Set(coins.map(coin=>coin.script));

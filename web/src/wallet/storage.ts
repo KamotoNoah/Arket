@@ -19,7 +19,7 @@ export async function deviceScope(account:string):Promise<string>{
 }
 
 // A late completion must never change another wallet's settings or clear its recovery checks.
-export async function saveWalletFlag(account:string, key:"discoveryPending"|"reservationRestorePending"|"receiving"|"delegation", value:boolean) {
+export async function saveWalletFlag(account:string, key:"discoveryPending"|"reservationRestorePending"|"receiving"|"delegation"|"readReceipts", value:boolean) {
   const db=await vaultDatabase();
   try {
     await new Promise<void>((resolve,reject)=>{
@@ -108,6 +108,7 @@ export async function loadWalletSettings(): Promise<{
   recoveryLocations: string[] | undefined;
   receivingEnabled: boolean | undefined;
   delegationEnabled: boolean;
+  readReceipts: boolean;
   discoveryRequired: boolean;
   marketRecoveryRequired: boolean;
   networkConfig?: CachedNetworkConfig;
@@ -121,6 +122,7 @@ export async function loadWalletSettings(): Promise<{
       const recoveryLocations = store.get("recoveryLocations");
       const receiving = store.get("receiving");
       const delegation = store.get("delegation");
+      const readReceipts = store.get("readReceipts");
       const discovery = store.get("discoveryPending");
       const reservations = store.get("reservationRestorePending");
       const networkConfig = store.get("networkConfig");
@@ -132,6 +134,7 @@ export async function loadWalletSettings(): Promise<{
           receivingEnabled:
             typeof receiving.result === "boolean" ? receiving.result : undefined,
           delegationEnabled: delegation.result !== false,
+          readReceipts: readReceipts.result !== false,
           discoveryRequired: discovery.result === true,
           // A missing marker cannot establish that the wallet has no pending reservations.
           marketRecoveryRequired: reservations.result !== false,

@@ -21,6 +21,60 @@ const until=async(check:()=>boolean)=>{
 };
 const deferred=()=>{let resolve!:(trade:Trade)=>void;const promise=new Promise<Trade>(done=>resolve=done);return {promise,resolve};};
 
+export async function chatReceiptProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement("div"),dialog=document.createElement("dialog");
+ document.body.replaceChildren(host,dialog);
+ const root=createRoot(host);
+ const {trade,actor,state}=labFixture({scene:"funded",maker:"buyer",viewer:"seller"});
+ const batches:string[][]=[];
+ const messages=[
+  {id:"mine",actor,text:"Sent earlier",pending:false,read:true},
+  ...["older","long","first","second"].map(id=>({id,actor:trade.maker,text:id==="long"?"line\n".repeat(20):id,pending:false})),
+ ];
+ const actions:TradeRoomActions={...wallet,tradeAction:async()=>({}),prepareMarketplace:async()=>{},escrowRenewal:async()=>({}),
+  tradeChat:async(_,after)=>({messages:after?[]:messages}),
+  markChatRead:async(_,ids)=>{batches.push(ids);return {};},
+ };
+ const render=(readReceipts?:boolean,connected=true)=>act(async()=>root.render(<>
+  <style>{`
+   .chat-transcript {position:fixed;top:0;left:0;z-index:10;width:270px;height:100px;overflow:auto}
+   .chat-message-author {display:none}
+   .chat-message p {margin:0;white-space:pre;line-height:20px;min-height:50px}
+  `}</style>
+  <TradeRoom trade={trade} ownActor={actor} state={{...state,readReceipts,connected}} at={LAB_TIME}
+    wallet={actions} readRate={async()=>labRate()} onTrade={()=>{}} onActor={()=>{}} onWallet={()=>{}}
+    onRecovery={()=>{}} chatRevision={0} receivedAt={0} availability={{state:()=>undefined,change:async()=>{}}}/>
+ </>));
+ const receipt=()=>host.querySelector(".chat-receipt")?.getAttribute("aria-label");
+ // Leave a stationary transcript in view past the read delay for each guard.
+ const count=async()=>{await act(()=>new Promise<void>(done=>setTimeout(done,500)));return batches.length;};
+ try{
+  dialog.showModal();
+  await render();
+  const read=receipt(),covered=await count();
+  dialog.close();
+  await until(()=>batches.length>=1);
+  await render(false);
+  const sent=receipt();
+  const log=host.querySelector<HTMLElement>(".chat-transcript")!;
+  log.scrollTop=host.querySelector<HTMLElement>('[data-unread-chat="long"]')!.offsetTop+10;
+  const disabled=await count();
+  await render(true,false);
+  const disconnected=await count();
+  Object.defineProperty(document,"hasFocus",{value:()=>false,configurable:true});
+  await render(true);
+  const background=await count();
+  Reflect.deleteProperty(document,"hasFocus");
+  window.dispatchEvent(new Event("focus"));
+  await until(()=>batches.length>=2);
+  return {read,sent,covered,disabled,disconnected,background,batches};
+ }finally{
+  Reflect.deleteProperty(document,"hasFocus");
+  await act(async()=>root.unmount());
+ }
+}
+
 export async function disputeRenewalProbe(){
  (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
  const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
@@ -741,7 +795,7 @@ export async function chatReadProbe(){
   return {protocol:"arket.service.v1",network:NETWORK,service:"f".repeat(64),id:crypto.randomUUID(),operation,digest:"",status:200,payload:JSON.stringify(result)};
  };
  const actions:TradeRoomActions={
-  ...wallet,tradeAction:async()=>({}),
+  ...wallet,tradeAction:async()=>({}),markChatRead:async()=>({}),
   tradeChat:async(_trade,after)=>{
    if(reads>0&&!after)throw new Error("Expected an incremental chat read");
    reads++;const snapshot=messages.slice(after?messages.findIndex(m=>m.id===after)+1:0);await hold;return {messages:snapshot};

@@ -239,6 +239,7 @@ type TradeDetails struct {
 	JointReturn             *JointReturn                       `json:"jointReturn,omitempty"`
 	OfflinePairing          *OfflinePairing                    `json:"offlinePairing,omitempty"`
 	BuyerPermit             string                             `json:"buyerPermit,omitempty"`
+	SalePermit              string                             `json:"salePermit,omitempty"`
 	PaymentReport           *wire.SignedTradeCommand           `json:"paymentReport,omitempty"`
 	RenewedRelease          bool                               `json:"renewedRelease,omitempty"`
 	Rollover                *MakerPenalty                      `json:"rollover,omitempty"`
@@ -381,6 +382,7 @@ type TradePayload struct {
 	Cipher            string                   `json:"cipher,omitempty"`
 	Commitment        string                   `json:"commitment,omitempty"`
 	FundedOnly        bool                     `json:"fundedOnly,omitempty"`
+	HoldForPayment    string                   `json:"holdForPayment,omitempty"`
 	Standing          *StandingWindowEnvelope  `json:"standing,omitempty"`
 	StandingRevision  *string                  `json:"standingRevision,omitempty"`
 	Count             int                      `json:"count,omitempty"`

@@ -40,7 +40,7 @@ import {escrowSigner,sameEscrowLocks} from "../trade/lifecycle";
 import {sha256} from "@noble/hashes/sha2.js";
 import {checkSharedSale,ownedLocator,type OwnedType} from "./sale-coin";
 import {saleCoinContract} from "./offline-pairing-contract";
-import {jointSigners,validateJointFunding} from "./joint-funding";
+import {jointSigners,makerInputCount,validateJointFunding} from "./joint-funding";
 
 export type SharedSale={signedArkTx:string;vout:0|1;descriptor:string};
 export type FundingApproval = {
@@ -75,11 +75,11 @@ function checkFinalization(parsed:ReturnType<typeof parseSubmit>,{request,respon
 }
 // Match the SDK's one-shot decision by checkpoint txid, leaf, key and exact
 // signature. An operator-only response still requires explicit finalization.
-function includesFundingSignatures(pairs:ReturnType<typeof matchCheckpoints>,maker?:Transaction){
+function includesFundingSignatures(pairs:ReturnType<typeof matchCheckpoints>,joint:boolean){
   return pairs.every(({local,server})=>{
     const sent=local.getInput(0).tapScriptSig;
     const received=server.getInput(0).tapScriptSig;
-    if(local===maker)return !sent?.length&&received?.length===2;
+    if(joint&&!sent?.length)return received?.length===2;
     return sent?.length&&sent.every(([key,sig])=>received?.some(([other,value])=>
       hex(key.pubKey)===hex(other.pubKey)&&hex(key.leafHash)===hex(other.leafHash)&&hex(sig)===hex(value)));
   });
@@ -130,7 +130,7 @@ export function recordedSigners(saved:SubmitRecord|undefined,active:string):Subm
   const operator=recordedOperator(saved,active);
   if(!saved?.funding?.joint)return operator;
   const signers=jointSigners(details(saved.funding.snapshot));
-  if(signers.operator!==operator)throw new TradeValidationError("The buyer deposit belongs to another Ark operator.");
+  if(signers.operator!==operator)throw new TradeValidationError("The maker deposit belongs to another Ark operator.");
   return signers;
 }
 const entityFor = (id: string, stage: string) => `financial:${id}:${stage}`;
@@ -218,7 +218,8 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
       throw new TradeValidationError("The automatic sale differs from the approved offer.");
   }
   if(funding.joint!==undefined)validateJointFunding({tx,inputs},funding,target);
-  const scripts=new Set((funding.joint?inputs.slice(1):inputs).map(input=>input.script));
+  const makers=makerInputCount(funding);
+  const scripts=new Set((makers?inputs.slice(makers):inputs).map(input=>input.script));
   for(const script of scripts)if(!Object.hasOwn(contracts,script))
     throw new Error("Financial funding input locators differ from exact inputs.");
   if(subdust&&(!Number.isInteger(subdust.vout)||subdust.vout<1||subdust.vout>=tx.outputsLength||
@@ -231,7 +232,8 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
   // The joint template already checked the exact change, emulator packet
   // and anchor. Only spendable change needs a wallet locator.
   const end=funding.joint?tx.outputsLength-2:tx.outputsLength;
-  for(let i=target.vout+1;i<end;i++){
+  // A seller maker also receives the exact change verified by validateJointFunding.
+  for(let i=makers?makers+1:target.vout+1;i<end;i++){
     const out=tx.getOutput(i),script=hex(out.script!);
     if(subdust?.vout===i){
       if(script!==subdust.script||out.amount!==BigInt(subdust.value))throw new Error("Financial funding subdust change differs.");
@@ -346,12 +348,12 @@ export async function indexedSubmission(indexer:Pick<IndexerProvider,"getVirtual
     current();
     if(txs.length!==batch.length||page&&page.current<page.total)throw new ProviderConfirmationRequired();
     const replies=new Map(txs.map(financialPSBT).map(tx=>[tx.id,tx]));
-    for(const original of batch){
+    for(const [position,original] of batch.entries()){
       const remote=replies.get(original.id),tx=original.clone();
       if(!remote)throw new TradeValidationError("Ark returned a different transaction.");
       for(let j=0;j<tx.inputsLength;j++){
         const keys=typeof operator==="string"?[operator]:
-          j===0&&(original===parsed.tx||original===parsed.inputs[0].checkpoint)?operator.maker:[operator.operator];
+          (original===parsed.tx?j:i+position-1)<operator.makerInputs?operator.maker:[operator.operator];
         const shares=remote.getInput(j).tapScriptSig?.filter(([key])=>keys.includes(hex(key.pubKey)));
         if(shares?.length!==keys.length)throw new TradeValidationError("The transaction is missing the Ark signature.");
         tx.updateInput(j,{tapScriptSig:shares},true);
@@ -790,7 +792,7 @@ export class FinancialJournal {
     await this.saveRefusal(id,submit,current,record);
   }
   // Only after the exact Take returned an authenticated terminal refusal.
-  // A seller's signed joint transaction cannot spend without the buyer fill.
+  // A taker's signed joint transaction cannot spend without the maker fill.
   // Lack of dispatch metadata on restore is neither proof nor a reason to retry.
   async refuseJoint(id:string,submit:SubmitRecord,record:SavedRecord,current:()=>void){
     await this.run(async()=>{
@@ -931,7 +933,7 @@ export class FinancialJournal {
       const dispatch=phase?.record?.dispatch;
       if(this.operations.get(id)?.status==="refused"||dispatch && (dispatch.state!=="attempted"||dispatch.response))return false;
       const parsed=parseSubmit(submit.request);
-      if(parsed.tx.id!==id||!parsed.inputs.every(({input},i)=>i===0&&submit.funding?.joint||input.tapScriptSig?.length))return false;
+      if(parsed.tx.id!==id||!parsed.inputs.every(({input},i)=>i<makerInputCount(submit.funding)||input.tapScriptSig?.length))return false;
       const {reader,active}=this.fundingIndex();
       const response=await indexedSubmission(reader,parsed,recordedSigners(submit,active),current).catch(error=>{
         if(!(error instanceof ProviderConfirmationRequired))throw error;
@@ -1051,14 +1053,14 @@ export function journaledOffchainProvider(
         let indexed=false;
         const accept=async(reply:PendingTx,save:boolean,verify?:typeof duringCommit)=>{
           const pairs=validateSubmissionResponse(parsed,reply);
-          if(saved.funding&&includesFundingSignatures(pairs,saved.funding.joint?parsed.inputs[0].checkpoint:undefined)){
+          if(saved.funding&&includesFundingSignatures(pairs,!!saved.funding.joint)){
             const scope=authorityScope?.();
             const current=()=>{if(authorityScope?.()!==scope)throw new ProviderConfirmationRequired();};
             if(!await journal.observeFunding(id,saved,reply,observe,current,indexed))
               throw new ProviderConfirmationRequired();
           }else if(saved.funding?.joint){
             // No second submit or wallet signature can complete an absent
-            // buyer checkpoint. Retain every input for exact reconciliation.
+            // maker checkpoint. Retain every input for exact reconciliation.
             throw new ProviderConfirmationRequired();
           }else if(save){
             // An older operator may return only its own signatures. Do
@@ -1147,7 +1149,7 @@ export function journaledOffchainProvider(
           throw new TradeValidationError("Recover the exact submission before finalizing.");
         const finalValue = finalRecord(request,response);
         const parsed=parseSubmit(submit.request),pairs=checkFinalization(parsed,finalValue);
-        if(submit.funding&&final.value&&includesFundingSignatures(pairs,submit.funding.joint?parsed.inputs[0].checkpoint:undefined)){
+        if(submit.funding&&final.value&&includesFundingSignatures(pairs,!!submit.funding.joint)){
           if(!await journal.observe(arkTxid,observe))throw new ProviderConfirmationRequired();
           return;
         }

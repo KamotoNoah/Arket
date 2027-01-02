@@ -39,7 +39,7 @@ func takeCandidate(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade
 		p.Rate == nil || p.Rate.Currency != offer.FiatCurrency || VerifyRate(*p.Rate, d.Arbiter, false) != nil ||
 		p.Policy != offer.PolicyId || !sameEconomics(p.Economics, offer.Economics) || p.Currency != offer.FiatCurrency ||
 		p.DirectFunding == nil || d.DirectFunding != *p.DirectFunding || !d.ValidFundingTerms() ||
-		d.DirectFunding.ReadyOnJoint && (offer.MakerRole != "buyer" || !authorizedMakerBond(offer, d)) ||
+		d.DirectFunding.ReadyOnJoint && (d.DirectFunding.AutoPairBuyer != (offer.MakerRole == "buyer") || !authorizedMakerBond(offer, d)) ||
 		p.JointRenewal != nil && (!d.DirectFunding.ReadyOnJoint || p.Take == nil || p.Take.Joint == nil) ||
 		p.PremiumBps != d.PremiumBps || p.PublicDuration != d.PublicDuration ||
 		p.LatestMatchAt != d.LatestMatchAt || p.Reserve != d.Reserve || !slices.Equal(p.PaymentOptions, d.PaymentOptions) || !equalSWIFT(p.SWIFT, d.SWIFT) {

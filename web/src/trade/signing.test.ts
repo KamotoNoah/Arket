@@ -51,12 +51,12 @@ test("both reviews explain the joint clock, renewal, cancellation and separate f
  offer.details=JSON.stringify({...details(offer),offlinePairing:{joint:true,limitSats:"0"},buyerPermit:"ab".repeat(64)});
  const take=captureTradeReview(offer,seller,"session",{action:"match",offer,choice});
  for(const review of [publish,take]){
-  assert.match(review.jointTerms!,/payment clock at match.*offline.*no compensation.*both traders.*dispute.*separate funding.*penalty/i);
+  assert.match(review.jointTerms!,/payment can start at match.*offline.*both traders.*cancel.*separate funding.*penalty/i);
   assert.match(review.depositTerms!,/With separate funding/);
   assert.ok(tradeSigningDiagram(review)!.note!.includes(review.jointTerms!));
   assert.doesNotMatch(tradeSigningDiagram(review)!.note!,/After pairing, Arket enforces/);
  }
- assert.match(tradeSigningDiagram(take)!.signers[0].signs,/free joint renewal/);
+ assert.match(tradeSigningDiagram(take)!.signers[0].signs,/free escrow renewal/);
 });
 
 for(const maker of ["buyer","seller"] as const){

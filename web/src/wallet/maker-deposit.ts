@@ -70,9 +70,9 @@ export function makerDeposit(member:TradeMember,id:string,submit:SubmitRecord){
           !matchesPendingRecovery(member,signed))
           throw new TradeValidationError("The saved reservation differs from the approved deposit.");
         if(sharedSale){
-          const {parent,owner,value}=checkSharedSale(snapshot,sharedSale);
+          const {parent,owner,value,joint}=checkSharedSale(snapshot,sharedSale);
           const {saleTxid,shared}=JSON.parse(offlineGrant.consent.command.payload);
-          if(saleTxid!==parent.id||shared?.owner!==owner||shared.value!==value||shared.vout!==sharedSale.vout)
+          if(saleTxid!==parent.id||shared?.owner!==owner||shared.value!==value||shared.vout!==sharedSale.vout||shared.joint!==joint)
             throw new TradeValidationError("The saved reservation differs from the approved sale funds.");
         }
         return saved;
@@ -97,8 +97,12 @@ export async function verifyDepositReceipt(signed:SignedTradeCommand,receipt:Rec
   // operation ID and bound the generation in their recovery envelope.
   const id=operation??(!reservation&&generation===undefined?locks?.[0]?.txid:undefined);
   const d=details(trade),pending=d.funding?.[command.actor];
+  // Only a same-publication seller grant exposes a permit. A shared or
+  // deferred approval cannot be reconstructed from the public deposit.
+  const sale=trade.maker_role==="seller"&&offlinePairing?.joint&&offlineGrant&&!offlineGrant.salePublication;
   if(!sameRecoveryValue(d.offlinePairing??null,offlinePairing??null)||receipt.command_id!==command.command_id||trade.id!==command.trade_id||trade.maker!==command.actor||
      reservation&&trade.maker_role==="buyer"&&offlinePairing&&(!d.buyerPermit||!offlineGrant||d.buyerPermit!==JSON.parse(offlineGrant.consent.command.payload).permit)||
+     reservation&&(sale?!d.salePermit||d.salePermit!==JSON.parse(offlineGrant.consent.command.payload).permit:d.salePermit!==undefined)||
      trade.revision!==String(BigInt(command.expected_revision)+1n)||d.generation!==(generation??recovery?.generation)||
      recovery&&recovery.generation!==d.generation||!id||!Array.isArray(locks)||locks.length!==1||
      locks[0]?.role!=="maker_bond"||locks[0].txid!==id||

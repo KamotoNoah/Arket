@@ -7,7 +7,7 @@ import {saleReserveIssue} from "./terms";
 import {closedTrade} from "./view";
 
 type Funding = ReturnType<typeof fundingReviewState>;
-type ChatAccess = "write"|"locked"|"expired"|"frozen";
+type ChatAccess = "write"|"queue"|"locked"|"expired"|"frozen";
 type PrimaryAction = {action:"paid"|"release"|"retract"|"refund";disabled:boolean};
 
 function saleFundingReason(trade:Trade,d:TradeDetails){
@@ -46,16 +46,16 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
   // already made and releasing after receipt remain available.
   const paymentEnded=paying&&Number.isSafeInteger(d.deadline)&&d.deadline!>0&&now>=d.deadline!*1000;
 
-  // Both clocks start at payment readiness but can expire in either order.
-  // A frozen transcript is readable only until the trader submits a statement.
+  // The seller can queue messages before the payment clock starts. The peer
+  // cannot read those messages until the seller loses unilateral cancellation.
   const chatClosesAt=chatDeadline(d);
   const frozen=trade.state==="disputed"||trade.state==="adjudicating";
   const readable=participant&&(matched||paying||trade.state==="cancelling"||frozen)&&!d.evidence?.[actor]&&!d.ruling;
-  const chatRestriction=readable&&!frozen&&role==="seller"?sellerChatRestriction(trade,d):undefined;
   const chat:ChatAccess|undefined=!readable?undefined:
     frozen?"frozen":
-    chatRestriction?"locked":
-    chatClosesAt&&now>=chatClosesAt*1000?"expired":"write";
+    role==="seller"&&sellerChatRestriction(trade,d,now)?"locked":
+    chatClosesAt&&now>=chatClosesAt*1000?"expired":
+    matched&&role==="seller"?"queue":"write";
 
   const missingReport=trade.state==="payment_sent"&&!d.paymentReport;
   const awaitingPayout=paying&&!d.payout&&!d.readinessProof&&jointPaymentReady(d);
@@ -109,7 +109,7 @@ export function tradeGuidance(trade:Trade,actor:string,d:TradeDetails,now:number
   }
 
   const next=nextStep();
-  return {role,closed,matched,chat,chatRestriction,chatClosesAt,rotating,approvingPayment,primary,next,
+  return {role,closed,matched,chat,chatClosesAt,rotating,approvingPayment,primary,next,
     lockReason:next==="lock"?saleFundingReason(trade,d):undefined,
     paymentEnded,cancellationRequester,canCancel,cancelEarly,closure,timedOut,dispute,
     caseOpen,statementExpired,canSubmitStatement:caseOpen&&!d.evidence?.[actor]&&!statementExpired};

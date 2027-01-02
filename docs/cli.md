@@ -99,13 +99,17 @@ Offer amounts use decimal fiat units. Use the payment method IDs and limits retu
 ./arket-cli offer publish ID
 ```
 
-For a buy offer, `./arket-cli offer publish ID --automatic true` lets Arket and the Ark provider pair only your deposit with the seller’s contribution while you’re offline. This works for fixed amounts and ranges. Without this option your wallet pairs the deposit when you sync. On a new automatic buy offer funded in one transaction, the payment window and chat start immediately. Cancellation then requires both traders, with no automatic penalty for a missed approval. For older offers and separate funding, run `trade sync ID` before the funding deadline to avoid a deposit penalty. In every case, sync to check both outputs and approve the payout before paying.
+Eligible offers use automatic funding by default. Choose **Manual** in the terminal or use `./arket-cli offer publish ID --automatic false` for a single offer. Review the exact approval before publishing.
 
-In the CLI, seller funding is manual by default. For a fixed-amount sale, use `./arket-cli offer publish ID --automatic true` to approve automatic funding. Review the limit, up to 10% above the original quote. Only the deposit locks at publication.
+For a buy offer, Arket and the Ark provider can pair only your deposit with the seller’s contribution while you’re offline. This works for fixed amounts and ranges. With manual pairing, your wallet pairs the deposit when you sync.
+
+For a fixed-amount sale, review the automatic funding limit, up to 10% above the original quote. Only the deposit locks at publication. The sale funds remain spendable. Sales with an amount range require manual funding.
 
 Your wallet needs the limit plus 330 sats available after locking the deposit. If you top up later, unlock the wallet while the offer is still listed and leave it open to prepare the sale. No second approval is needed. Arket and the Ark provider can then fund the match while your wallet is offline.
 
-Each offer needs a separate deposit. With `--automatic true`, two offers can use the same sale funds if there aren’t enough for both. The first to reserve them wins. Top up and unlock to prepare any remaining listing again. A second matched offer needs manual funding. This also applies to MCP.
+Each offer needs a separate deposit. Two automatic offers can use the same sale funds if there aren’t enough for both. The first to reserve them wins. Top up and unlock to prepare any remaining listing again. A second matched offer needs manual funding.
+
+When a single transaction funds both traders, the payment window can start immediately, even if the maker is offline. Cancellation then requires both traders. For separate funding, run `trade sync ID` before the funding deadline to avoid a deposit penalty. Buyers should always sync to check both outputs and approve the payout before paying.
 
 Use `trade show ID` and `trade lock ID` before the funding deadline if a buyer accepts before the funds are ready, if the price exceeds your limit or if you spend the sale funds. Your wallet won’t replace spent funds automatically. The usual missed-deadline penalty also applies during service outages. You still check payment and release the bitcoin yourself.
 
@@ -116,7 +120,7 @@ If a pause, resume or discard is interrupted, open `trade show ID`. Follow the s
 As a taker, use `offer take ID` with `--amount` for a range and `--method` to choose among methods. Review the terms and funding before accepting. Use `trades` for your active offers and trades, `trades --history true` for older ones and `--after CURSOR` to follow a returned `next` cursor. A page can contain no matching trades. Keep following `next` until the cursor is absent.
 
 1. Open `trade show ID` after each step. It suggests commands for your role and the current state. Use `trade lock ID` when the seller must fund and `trade sync ID` to continue saved funding, authorization or settlement. Both participants may need to sync.
-2. Read `trade chat ID` after matching. Buyers can write immediately. Sellers can reply once the payment window opens. Use `trade message ID "text"` or the TUI while chat is open. Shell arguments can remain in shell history.
+2. Read `trade chat ID` after matching. Use `trade message ID "text"` or the TUI to reply. Seller messages stay pending until the payment window opens. Outgoing messages show `pending`, `sent` or `read` when the other trader shares a read receipt. Fetching chat through the CLI or MCP sends no read receipt. Shell arguments can remain in shell history.
 3. Wait for payout approval. The buyer transfers fiat outside Arket and only then uses `trade paid ID`. Check the buyer’s payout and fee. Bitcoin stays in escrow. The report authorizes the seller, Arket’s arbitrator and the Ark provider to release the same amounts to the same destinations after renewal without another buyer signature. The seller checks their own account for the full payment before `trade release ID`.
 4. Check settlement with `trade show ID` and `history`.
 
@@ -196,7 +200,9 @@ To access one private profile, have a trusted launcher supply an inherited passw
 
 **By default, MCP returns reviews without execution authority. Adding `--allow-actions` gives the client authority to spend and sign.** The same client receives and can redeem the approval token. Enforce human confirmation in the host if required.
 
-To opt in, call `arket_offer_publish` with `{"id":"OFFER_ID","automatic":"true"}`. Review deposit pairing for a buy offer or the automatic funding limit for a fixed sale. If you top up later, keep the session unlocked while the wallet prepares the sale. Run `arket_trade_sync` before paying. A joint match under the new terms can start the payment clock offline. Other buy offers still require a sync before the funding deadline. `arket_trade_show` lists available actions, including `arket_trade_lock` for manual funding. `arket_trade_escrow` checks escrow without an approval. Sellers can include an optional `instructions` string in `arket_trade_lock` or `arket_offer_take`. Only include details you want the MCP client to see.
+Call `arket_offer_publish` with `{"id":"OFFER_ID"}` for the same defaults as the CLI. Review deposit pairing for a buy offer or the automatic funding limit for a fixed sale. For manual funding, pass `{"id":"OFFER_ID","automatic":"false"}` and keep that choice when confirming. If you top up later, keep the session unlocked while the wallet prepares the sale.
+
+Run `arket_trade_sync` before paying. A joint match can start the payment clock offline. Separate funding still requires a sync before the funding deadline. `arket_trade_show` lists available actions, including `arket_trade_lock` for manual funding. `arket_trade_escrow` checks escrow without an approval. Sellers can include an optional `instructions` string in `arket_trade_lock` or `arket_offer_take`. Only include details you want the MCP client to see.
 
 1. Call an action without `approval`. Show the full review to the user.
 2. With authorization, repeat the identical call with its returned `approval`. Only the newest review is valid. It expires after 90 seconds and is consumed on the first attempt.

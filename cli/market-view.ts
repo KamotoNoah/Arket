@@ -155,7 +155,7 @@ function guidance(t:Trade,d:TradeDetails,actor:string,now:number,availability?:A
   }
   if(chat)actions.push("trade.chat");
   if(t.state==="matched"||t.state==="funded"||t.state==="payment_sent")actions.push("trade.escrow");
-  if(chat==="write")actions.push("trade.message");
+  if(chat==="write"||chat==="queue")actions.push("trade.message");
   if(guide.dispute==="open")actions.push("trade.dispute");
   if(d.dispute){
     actions.push("trade.case");

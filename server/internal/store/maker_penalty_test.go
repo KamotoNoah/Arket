@@ -192,6 +192,43 @@ func TestExpiredReturnReservesOnlyReviewedRevisionAndCompletesOnce(t *testing.T)
 
 }
 
+func TestPausedRolloverPreservesOnlyBuyerJointReadiness(t *testing.T) {
+	ctx := t.Context()
+	s, trade, old, _ := listedSale(t)
+	// The offer is eligible for joint funding, but the maker chose to
+	// publish the deposit alone. Renewal moves only that deposit.
+	old.OfflinePairing, old.PublicUntil = nil, time.Now().Unix()-1
+	old.Maker.Key = "original"
+	c := wire.TradeCommand{TradeId: trade.Id, Actor: trade.Maker, Action: "draft", ExpectedRevision: trade.Revision}
+	for _, role := range []wire.TradeMakerRole{"seller", "buyer"} {
+		t.Run(string(role), func(t *testing.T) {
+			tx, err := s.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			old.DirectFunding = wire.DirectFundingTerms{FundingWindow: market.DefaultFundingWindow, AutoPairBuyer: role == "buyer", ReadyOnJoint: true}
+			market.PutDetails(&trade, old)
+			if _, err = tx.Exec(ctx, `UPDATE arket_v1.trades SET state='paused',maker_role=$2,details=$3 WHERE id=$1`, trade.Id, role, trade.Details); err != nil {
+				t.Fatal(err)
+			}
+			replacement, next := trade, old
+			replacement.State, replacement.MakerRole = "draft", role
+			replacement.FiatCurrency, replacement.FiatMinor, replacement.PrincipalSats = "USD", "10000", "100000"
+			next.Generation, next.Maker.Key, next.Locks = "renewed", "fresh", nil
+			next.Rollover = &market.MakerPenalty{Operation: "rollover"}
+			want := role == "buyer"
+			for _, ready := range []bool{!want, want} {
+				next.DirectFunding.ReadyOnJoint = ready
+				market.PutDetails(&replacement, next)
+				if ok, err := resetReturnedOffer(ctx, tx, c, old.Generation, replacement, nil); err != nil || ok != (ready == want) {
+					t.Fatalf("renewal with readyOnJoint=%v: accepted=%v, error=%v", ready, ok, err)
+				}
+			}
+		})
+	}
+}
+
 func TestRolloverCheckpointIsBoundToOneOperation(t *testing.T) {
 	dsn := os.Getenv("ARKET_TEST_DATABASE_URL")
 	if dsn == "" {

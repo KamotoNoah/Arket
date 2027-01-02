@@ -21,7 +21,7 @@ import {makerDeposit,savedMakerDeposit} from "./maker-deposit";
 import {writeCommand} from "../trade/storage";
 import {escrowSigner,installOwnedContract,newTradeMember,signJointRefund,signPairedPenalty,signSellerPairing,signTakeReturn} from "./trade";
 import {approveOfflinePairing} from "./offline-pairing-approval";
-import {installSaleCoin,isOwnedContract,saleInputs} from "./sale-coin";
+import {checkSharedSale,installSaleCoin,isOwnedContract,ownedLocator,saleInputs} from "./sale-coin";
 import {saleApprovalUntil} from "./sale-reserve";
 import {walletContractSigner} from "./contract-signing";
 import {escrowContract} from "./contracts";
@@ -450,8 +450,9 @@ test("an approved offline sale survives restore, can exit and spends with its HD
   assert.notEqual(owner,hex(await sender.identity.xOnlyPublicKey()));
   d.maker={...d.maker,payoutKey:owner,address:member.address};
   await signDirectFixture(market);
-  const asDraft=({trade,data}:typeof market,offlinePairing?:{limitSats:string})=>({...trade,state:"draft" as const,taker:undefined,
-    details:JSON.stringify({...data,offlinePairing,locks:[],taker:undefined,takerConsent:undefined,matchedAt:undefined,
+  const asDraft=({trade,data}:typeof market,offlinePairing?:{limitSats:string;joint?:boolean})=>({...trade,state:"draft" as const,taker:undefined,
+    details:JSON.stringify({...data,...(offlinePairing?.joint&&{directFunding:{...data.directFunding,readyOnJoint:true}}),
+      offlinePairing,locks:[],taker:undefined,takerConsent:undefined,matchedAt:undefined,
       matchProof:undefined,fundingDeadline:undefined,acceptedRate:undefined,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined})});
   const terms={limitSats:"110000"},draft=asDraft(market,terms),approved=details(draft);
   assert.equal(automaticPairingLimit(draft,approved),terms.limitSats);
@@ -532,6 +533,28 @@ test("an approved offline sale survives restore, can exit and spends with its HD
     } as never);
     transport.wallet=sender;
     const expected:SharedSale={signedArkTx:request.signedArkTx,descriptor:member.descriptor,vout:1};
+    await t.test("restore and share the source sale script across offer versions",async()=>{
+      const jointTerms={...terms,joint:true};
+      const joint=await installSaleCoin(sender,asDraft(market,jointTerms),member);
+      const jointScript=hex(joint.pkScript);
+      assert.notEqual(jointScript,script);
+      try{
+        const [stored]=await collectContracts(sender.contractRepository,{script:jointScript});
+        assert.ok(isOwnedContract(stored));
+        const params:typeof stored.params=ownedLocator(stored).params;
+        assert.equal(params.program,undefined);
+        assert.equal(params.saleJoint,"1");
+        const restored=ownedLocator({type:"arkade",params});
+        assert.equal(hex(restored.sale!.pkScript),jointScript);
+        assert.equal(restored.owner,owner);
+        assert.throws(()=>ownedLocator({type:"arkade",params:{...params,saleJoint:"2"}}));
+        const {arkTx}=buildOffchainTx([{txid:"ad".repeat(32),vout:0,value:110330,
+          tapTree:input.encode(),tapLeafScript:input.forfeit()}],[{script:joint.pkScript,amount:110330n}],sender.serverUnrollScript);
+        const signedArkTx=psbtString(await fundingKey.sign(arkTx));
+        assert.equal(checkSharedSale(snapshot,{...expected,vout:0,signedArkTx}).joint,true);
+        assert.equal(checkSharedSale(asDraft(next,jointTerms),expected).joint,undefined);
+      }finally{await manager.deleteContract(jointScript);}
+    });
     let selected:SharedSale|undefined,deferred:true|undefined;
     const send=t.mock.method(sender,"send",async(...[args]:Parameters<Wallet["send"]>)=>{
       const prep=transport["preparation"];

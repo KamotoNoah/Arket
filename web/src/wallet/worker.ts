@@ -294,7 +294,7 @@ function rememberSaleFills(trades:Trade[]){
     if(trade.maker_role!=="seller"||!trade.details||saleFills.get(trade.id)?.revision===trade.revision)continue;
     let d:TradeDetails;
     try{d=details(trade);}catch{continue;}
-    if(!d.makerBondPaired||!d.offlinePairing?.operation||!d.pairingConsent||
+    if(!(d.jointReturn||d.makerBondPaired&&d.offlinePairing?.operation&&d.pairingConsent)||
        !keys||trade.maker!==tradeActor(keys,trade.id))continue;
     saleFills.set(trade.id,trade);
     trading?.observeSaleFill(trade,d);
@@ -542,6 +542,7 @@ async function adopt(phrase: string) {
       recoveryLocations: settings.recoveryLocations,
       receivingEnabled: settings.receivingEnabled,
       delegationEnabled: settings.delegationEnabled,
+      readReceipts: settings.readReceipts,
       discoveryRequired: settings.discoveryRequired,
       marketRecoveryRequired: settings.marketRecoveryRequired,
       ...(saved?{totalSats:saved.totalSats,availableSats:saved.availableSats,reservedSats:saved.reservedSats,
@@ -1021,6 +1022,10 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
     if(command.method==="tradeStart")return {trade:await trades().start(command.terms)};
     if(command.method==="escrowRenewal")return trades().sponsoredRenewal(command.trade,command.reviewID);
     if(command.method==="tradeEvidence")return {trade:await trades().evidence(command.trade,command.statement,command.chatDisclosure)};
+    if(command.method==="tradeChat"&&"seen" in command){
+      if(state.readReceipts!==false)await trades().markChatRead(command.trade.id,command.seen);
+      return {};
+    }
     if(command.method==="tradeChat")return command.text===undefined
       ? await trades().chat(command.trade,false,command.after,command.admissionOnly)
       : {chatSaved:await trades().sendChat(command.trade,command.text)};
@@ -1146,6 +1151,13 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
   if(command.method==="receiveLightning"){
     const lightningInvoiceID=await receiving!.receive(command);
     return command.reusable ? {state,receiverLnurl:lightningInvoiceID} : {state,lightningInvoiceID};
+  }
+  if(command.method==="readReceipts"){
+    const owner=keys;
+    await saveWalletFlag(owner.accountID,"readReceipts",command.enabled);
+    if(keys!==owner)throw new Error("Wallet session changed.");
+    state={...state,readReceipts:command.enabled};
+    return {state};
   }
   if(command.method==="delegation"){
     const owner=keys;

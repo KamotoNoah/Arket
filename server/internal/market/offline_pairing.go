@@ -204,7 +204,9 @@ func buildOfflinePairing(checkpointScript string, bond, sale *script.TapscriptsV
 	}
 	if joint != nil {
 		inputs = append(inputs, joint.inputs...)
-		outputs = append(slices.Clip(outputs), joint.outputs...)
+		// Escrows always occupy indexes zero and one. Change follows in
+		// the same maker-then-taker order, even if only one side has it.
+		outputs = append(slices.Insert(slices.Clip(outputs), 1, joint.outputs[0]), joint.outputs[1:]...)
 	}
 	packet, err := offlineExtension(fills)
 	if err != nil {

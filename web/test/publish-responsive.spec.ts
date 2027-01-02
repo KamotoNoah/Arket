@@ -167,7 +167,10 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   const sellerChat=taker.getByRole('region',{name:'Chat',exact:true});
   expect(takerSession).toBeTruthy();
   await expect(sellerChat).toBeVisible();
-  await expect(sellerChat.getByLabel('Message',{exact:true})).toHaveCount(0);
+  const sellerComposer=sellerChat.getByLabel('Message',{exact:true});
+  const sellerSend=sellerChat.getByRole("button",{name:"Send",exact:true});
+  await sellerComposer.fill("My payment details");
+  await expect(sellerSend).toBeDisabled();
   fallback.release();writer.release();
   await test.step("Wait for the signed pairing",()=>pairing.entered,{timeout:15000});
   await expect(chat).toBeVisible();
@@ -176,15 +179,14 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   await uiCapture(maker,'buyer-maker-secure','pairing',true);
   openingChat.release();
   await expect(maker.getByLabel('Message',{exact:true})).toBeEnabled();
-  const sellerComposer=sellerChat.getByLabel('Message',{exact:true});
-  await expect(sellerChat.getByRole('status')).toHaveText(['Chat opens when the payment window starts.']);
-  await expect(sellerComposer).toHaveCount(0);
+  await expect(sellerSend).toBeEnabled();
+  await expect(sellerChat.getByRole('status')).toHaveCount(0);
   const terms=maker.getByRole('region',{name:'Trade amounts and platform fees'});
   await expect(terms).toContainText('100,000');
   pairing.release();
   await test.step("Wait for the buyer’s payout approval",()=>payout.entered,{timeout:15000});
   await expect(paid).toHaveCount(0);
-  await expect(sellerComposer).toHaveCount(0);
+  await expect(sellerComposer).toHaveValue("My payment details");
   await expect(maker.locator('#trade-next-action')).toHaveText('Securing your trade…');
   // Release the pointer at the same screen position after the payment action
   // replaces the progress panel. The tap must still reach Send exactly once.
@@ -200,7 +202,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   await expect(paid).toBeEnabled();
   await maker.mouse.up();
   await expect(taker.locator(".chat-message > p")).toHaveText([message]);
-  await expect(sellerComposer).toBeEnabled();
+  await expect(sellerComposer).toHaveValue("My payment details");
   await maker.emulateMedia({reducedMotion:'reduce'});
   expect(await maker.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await uiCapture(maker,'buyer-maker-secure','funded',true);
