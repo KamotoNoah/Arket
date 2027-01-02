@@ -40,6 +40,13 @@ test("terminal offline deposits require approval and leave regular receiving sep
   const offline=await wallet.call("bitcoin.receive",{...options,confirm:"true"});
   assert.equal(deposits().length,1);
   assert.deepEqual(offline,{address:deposits()[0].address,maxFeeSatsPerDeposit:1000});
+  // A watch on the initial Ark receive key would be extended to another
+  // Bitcoin address as soon as the SDK finishes separating the two keys.
+  const initialRenewal=attempts.find(a=>!a.onchain);
+  assert.ok(initialRenewal);
+  assert.notEqual(deposits()[0].owner,initialRenewal.owner);
+  assert.deepEqual(await wallet.call("bitcoin.receive",{...options,confirm:"true"}),offline);
+  assert.equal(deposits().length,1);
   const regular=await wallet.call<{address:string}>("bitcoin.receive",{confirm:"true"});
   assert.match(regular.address,/^tb1p/);
   assert.notEqual(regular.address,deposits()[0].address);

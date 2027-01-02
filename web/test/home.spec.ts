@@ -272,7 +272,10 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await navigate(page,"Home");await uiReflow(page,`home/${width}`,"reflow");
     expect(f.calls.submitArk).toBe(1);expect(f.calls.register).toBe(0);
     if(width===1689){
-      await createOffer.click();
+      // The first offer used the pointer. Reopen by keyboard after reflow
+      // so activation doesn't depend on the button's screen position.
+      await expect(createOffer).toBeVisible();
+      await createOffer.press("Enter");
       await prepareOfferReview(page);await confirmOffer(page);
       await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
       const otherOffer=await expectPublished(page,f);

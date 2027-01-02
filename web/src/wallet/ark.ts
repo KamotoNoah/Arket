@@ -1347,6 +1347,15 @@ export async function connectArk(
         const available = () => spending?.delegating?.() && spending.receiving?.() && !lifetime.signal.aborted;
         if (!executorProvider || !available()) throw new WalletRefusal("Offline Bitcoin receiving is unavailable right now.");
         try {
+          // On a new HD wallet, renewal queues a rotation to separate the Ark
+          // and Bitcoin keys. A watch registered before it would be copied to
+          // the next key. Don't block later deposits on unrelated rotations.
+          const sharedKey = () => hex(wallet.boardingTapscript.options.pubKey) === hex(wallet.offchainTapscript.options.pubKey);
+          if (sharedKey()) {
+            await registerOfflineRenewal();
+            if (available() && sharedKey()) await wallet.refreshExecutorWatches();
+            if (!available() || sharedKey()) throw new Error("Bitcoin deposit key unavailable");
+          }
           const executor = await wallet.getExecutorManager();
           if (!executor) throw new Error("Missing executor");
           const watch = await executor.registerBoarding(executorPolicy);

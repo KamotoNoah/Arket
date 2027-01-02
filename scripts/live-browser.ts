@@ -45,7 +45,10 @@ export async function replaceOfferMethod(dialog:Locator,method:string){
 // confirmation through confirmTradeAction; this helper never locks funds.
 export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"seller";minimum?:string;maximum?:string;currency?:string;method?:string;contractDescription?:string}={}){
  const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
- await dialog.getByRole("radio",{name:options.role==="seller"?"Sell Bitcoin":"Buy Bitcoin",exact:false}).check();
+ await expect(dialog).toBeVisible();
+ const side=dialog.getByRole("radio",{name:options.role==="seller"?/^Sell Bitcoin\b/:/^Buy Bitcoin\b/});
+ if(!await side.isChecked())await side.check();
+ await expect(side).toBeChecked();
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
  if(options.currency)await chooseOfferCurrency(dialog,options.currency);
  const trigger=dialog.getByRole("button",{name:"Payment methods",exact:true});
