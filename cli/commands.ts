@@ -40,7 +40,8 @@ add("lightning.receive","Create a Lightning invoice",amount,{},true);
 add("lightning.lnurl","Create or look up a reusable Lightning receiving code",{},{},true);
 add("lightning.pay","Quote and pay a Lightning invoice or address",{invoice:"BOLT11, LNURL or Lightning address"},{amount:"Sats for a Lightning address or LNURL"},true);
 add("lightning.status","Check a Lightning payment or receipt",{},{id:"Lightning payment or receipt ID"});
-add("bitcoin.receive","Enable Bitcoin deposits and show the boarding address",{},{},true);
+add("bitcoin.receive","Enable Bitcoin deposits and show the boarding address",{},
+  {offline:"Request a separate address for automatic conversion while closed, up to 1,000 sats in fees per deposit."},true);
 add("bitcoin.pause","Pause automatic conversion of incoming Bitcoin",{},{},true);
 add("bitcoin.convert","Review and convert confirmed Bitcoin deposits to Ark",{},{},true);
 add("bitcoin.withdraw","Review and withdraw to a Bitcoin address",{...address,...amount},{},true);
@@ -102,6 +103,7 @@ const rules:Record<string,Rule>={
   role:{choices:["buyer","seller"]},
   history:{choices:["true","false"]},
   automatic:{choices:["true","false"]},
+  offline:{choices:["true","false"]},
   disclosure:{choices:["none","all"]},
   currency:{pattern:/^[A-Za-z]{3}$/,issue:"Choose a currency using its three-letter code, such as EUR."},
   amount:{...integer,issue:"Use a positive whole number of sats."},

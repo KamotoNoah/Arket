@@ -3,7 +3,7 @@ import {test} from "node:test";
 import {
   ArkAddress, collectBatchRegistrations, collectContracts, DelegateVtxo, deriveDescriptorLeafCompressedPubKey, ExecutorContractHandler, HDDescriptorProvider,
   InMemoryContractRepository, InMemoryBatchRegistrationRepository, InMemoryWalletRepository, MnemonicIdentity,
-  RestOperatorProvider, RestExecutorProvider, RestIndexerProvider, timelockToSequence, Transaction, Wallet,
+  networks, RestOperatorProvider, RestExecutorProvider, RestIndexerProvider, timelockToSequence, Transaction, verifyTapscriptSignatures, Wallet,
 } from "@arkade-os/sdk";
 import {arkFixtureInfo} from "../../test/ark-fixture";
 import {arkOnly, arkSnapshot, restoreExecutorFunds} from "./ark";
@@ -43,7 +43,7 @@ function fundOutput(script: Uint8Array, index: number) {
 }
 
 for (const network of ["bitcoin", "mutinynet"] as const) {
-  test(`seed restore finds trade payouts and signs delegated and executor outputs on ${network}`, async t => {
+  test(`seed restore finds trade payouts and signs delegated, executor and boarding outputs on ${network}`, async t => {
     const mainnet = network === "bitcoin";
     const operator = {...arkFixtureInfo(), network};
     if (mainnet) {
@@ -68,22 +68,26 @@ for (const network of ["bitcoin", "mutinynet"] as const) {
     const historicalEmulator = mainnet ? "0239c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e" :
       "03f823b9b2febc81f4af967e77aed2f541cbd3397c6d8f5a72e32eb7b471af889a";
     const exitDelay = timelockToSequence({type: "seconds", value: BigInt(operator.unilateralExitDelay)});
-    // The same receive key has distinct addresses under the two renewal templates.
-    const outputs = [0, 3].flatMap(index => {
+    const boardingExitDelay = timelockToSequence({type: "seconds", value: BigInt(operator.boardingExitDelay)});
+    function executorOutput(index: number, template: "renewal" | "boarding", emulatorPubKey?: Uint8Array) {
       const descriptor = descriptors.materializeDescriptorAt(index);
-      const pubkey = deriveDescriptorLeafCompressedPubKey(descriptor);
-      const owner = Uint8Array.from(pubkey);
+      const owner = Uint8Array.from(deriveDescriptorLeafCompressedPubKey(descriptor));
       if (index !== 0) owner[0] = 2; // SDK registration of a rotated receive key.
-      return [undefined, Buffer.from(historicalEmulator, "hex")].map(emulatorPubKey => {
-        const params = ExecutorContractHandler.serializeParams({
-          template: "renewal", owner, exitDelay, maxFee: 1_000, renewalWindow: 1800,
-          operatorPubKey: Buffer.from(service.operatorPubkey, "hex"), batchCosignerPubKey: Buffer.from(service.batchCosignerPubkey, "hex"),
-          emulatorPubKey,
-        });
-        const script = ExecutorContractHandler.createScript(params);
-        return {descriptor, script, coin: fundOutput(script.pkScript, index)};
+      const params = ExecutorContractHandler.serializeParams({
+        template, owner, exitDelay, maxFee: 1_000, renewalWindow: 1800,
+        boardingExitDelay: template === "boarding" ? boardingExitDelay : undefined,
+        operatorPubKey: Buffer.from(service.operatorPubkey, "hex"), batchCosignerPubKey: Buffer.from(service.batchCosignerPubkey, "hex"),
+        emulatorPubKey,
       });
-    });
+      const script = ExecutorContractHandler.createScript(params);
+      return {descriptor, script, coin: fundOutput(script.pkScript, index)};
+    }
+    // The same receive key has distinct addresses under the two renewal templates.
+    const outputs = [0, 3].flatMap(index => [executorOutput(index, "renewal"),
+      executorOutput(index, "renewal", Buffer.from(historicalEmulator, "hex"))]);
+    // No Ark output at this index. Only Bitcoin history can reveal this deposit.
+    const deposit = executorOutput(7, "boarding");
+    const address = deposit.script.onchainAddress(networks[network]);
     // The current executor-enabled SDK can also import funds sent to a
     // delegated address in another wallet. No authorization or service is needed.
     const descriptor = descriptors.materializeDescriptorAt(5);
@@ -106,13 +110,19 @@ for (const network of ["bitcoin", "mutinynet"] as const) {
     }("https://indexer.invalid");
     const executorProvider = new RestExecutorProvider("https://executor.invalid");
     const registration = t.mock.method(executorProvider, "registerDelegation", async () => {
-      throw new Error("Phrase recovery cannot register a renewal");
+      throw new Error("Phrase recovery cannot register a delegation");
     });
     const openWallet = () => Wallet.create({
       identity: identity(), walletMode: "hd", settlementConfig: false, manualOnchainSync: true,
       operatorProvider: new RestOperatorProvider("https://operator.invalid"), indexerProvider: indexer,
       executorProvider,
-      onchainProvider: {...arkOnly, async getCoins() { return []; }, async getTransactions() { return []; }},
+      onchainProvider: {...arkOnly,
+        async getCoins(target) { return target === address ? [deposit.coin] : []; },
+        async getTransactions(target) {
+          return target === address ? [{txid: deposit.coin.txid, vout: [{scriptpubkey_address: address, value: deposit.coin.value}],
+            status: {confirmed: true, block_time: 1700000000}}] : [];
+        },
+      },
       storage: {walletRepository: new InMemoryWalletRepository(), contractRepository: new InMemoryContractRepository(),
         intentRepository: new InMemoryBatchRegistrationRepository()},
     });
@@ -135,6 +145,17 @@ for (const network of ["bitcoin", "mutinynet"] as const) {
       assert.deepEqual(await collectContracts(wallet.contractRepository, {type: ["executor"]}), []);
       await restoreExecutorFunds(wallet, executorProvider, () => true);
       assert.equal((await wallet.getSpendableVtxos()).length, coins.length);
+      const [coin] = await wallet.getBoardingUtxos();
+      assert.equal(coin.txid, deposit.coin.txid);
+      const [row] = await collectContracts(wallet.contractRepository, {script: deposit.coin.script});
+      assert.equal(row.metadata?.signingDescriptor, deposit.descriptor);
+      const signer = await wallet.signerForDescriptor(String(row.metadata?.signingDescriptor));
+      const boarding = ExecutorContractHandler.createScript(row.params);
+      const exit = new Transaction({version: 2});
+      exit.addInput({txid: coin.txid, index: coin.vout, sequence: boardingExitDelay,
+        witnessUtxo: {amount: BigInt(coin.value), script: boarding.pkScript}, tapLeafScript: [boarding.exit()]});
+      exit.addOutput({amount: BigInt(coin.value) - 500n, script: wallet.boardingTapscript.pkScript});
+      verifyTapscriptSignatures(await signer.sign(exit, [0]), 0, [hex(boarding.options.pubKey)]);
       const priorExecutor = {getInfo: async () => ({...service, emulatorPubkey: historicalEmulator})};
       await restoreExecutorFunds(wallet, priorExecutor, () => true);
       const snapshot = await arkSnapshot(wallet);

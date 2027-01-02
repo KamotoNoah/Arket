@@ -6,6 +6,7 @@ import {test} from "node:test";
 import {OnchainWallet,SingleKey} from "@arkade-os/sdk";
 import {expect} from "@playwright/test";
 import {boardingFixture} from "../web/test/boarding-fixture";
+import {routeExecutor} from "../web/test/executor-fixture";
 import {arkOnly} from "../web/src/wallet/ark";
 import type {ActivityList} from "../web/src/wallet/activity";
 import type {WalletState} from "../web/src/wallet/types";
@@ -15,6 +16,37 @@ import {browserFactory,type BrowserWallet} from "./browser.ts";
 
 type Review<T>={review:T;bind:Record<string,string>};
 type Withdrawal=NonNullable<WalletState["withdrawal"]>;
+
+test("terminal offline deposits require approval and leave regular receiving separate",{
+  skip:!process.env.ARKET_TEST_DATABASE_URL,timeout:60_000,
+},async t=>{
+  const fixture=await boardingFixture({executor:true});
+  const profile=await mkdtemp(join(tmpdir(),"arket-cli-offline-"));
+  const open=browserFactory({origin:fixture.url,network:"mutinynet",coordinator:"arket-local-v1",release:null});
+  let active:BrowserWallet|undefined;
+  t.after(async()=>{
+    try{await active?.close();}
+    finally{await fixture.close();await rm(profile,{recursive:true,force:true});}
+  });
+  const wallet=active=await open(profile);
+  const {attempts}=await routeExecutor(wallet.context,fixture.url+"/executor",fixture.info.signerPubkey);
+  const deposits=()=>attempts.filter(a=>a.onchain);
+  await wallet.call("generate");
+  await wallet.call("protect",{password:crypto.randomUUID()});
+  const options={offline:"true"};
+  const {review}=await wallet.call<Review<{maxFeeSatsPerDeposit:number}>>("bitcoin.receive",options);
+  assert.equal(review.maxFeeSatsPerDeposit,1000);
+  assert.equal(deposits().length,0);
+  const offline=await wallet.call("bitcoin.receive",{...options,confirm:"true"});
+  assert.equal(deposits().length,1);
+  assert.deepEqual(offline,{address:deposits()[0].address,maxFeeSatsPerDeposit:1000});
+  const regular=await wallet.call<{address:string}>("bitcoin.receive",{confirm:"true"});
+  assert.match(regular.address,/^tb1p/);
+  assert.notEqual(regular.address,deposits()[0].address);
+  await wallet.call("bitcoin.pause",{confirm:"true"});
+  await assert.rejects(wallet.call("bitcoin.receive",options),/resume conversion/);
+  assert.equal(deposits().length,1);
+});
 
 test("terminal Bitcoin deposit, reviewed conversion and withdrawal receipt after reopening",{
   skip:!process.env.ARKET_TEST_DATABASE_URL,timeout:120_000,
@@ -43,6 +75,8 @@ test("terminal Bitcoin deposit, reviewed conversion and withdrawal receipt after
   const {address}=await wallet.call<{address:string}>("bitcoin.receive",{...receive.bind,confirm:"true"});
   assert.match(address,/^tb1p/);
   assert.equal(await automatic(),true);
+  // Without an executor the regular address must never be advertised as offline.
+  await assert.rejects(wallet.call("bitcoin.receive",{offline:"true"}),/Offline Bitcoin deposits are unavailable/);
   await wallet.call("bitcoin.pause",{confirm:"true"});
   const deposit=await fixture.deposit(address,42_000);
   const pending=await wallet.call<{bitcoin:{pendingSats:string;confirmedSats:string}}>("balance");

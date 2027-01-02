@@ -11,7 +11,7 @@ type Field={
 };
 const idleMs=30*60_000;
 const labels:Args={
-  name:"Wallet name",address:"Address",invoice:"Invoice or address",currency:"Currency",
+  name:"Wallet name",address:"Address",offline:"Address",invoice:"Invoice or address",currency:"Currency",
   minimum:"Minimum",premium:"Premium %",duration:"Listing seconds",funding:"Funding seconds",
   description:"Public terms",history:"Show trades",disclosure:"Share chat",automatic:"On match",instructions:"Payment note",
 };
@@ -32,6 +32,7 @@ function choices(name:string,required:boolean):Choice[]|undefined{
   ];
   if(name==="history")return [{label:"Active",value:""},{label:"Past",value:"true"}];
   if(name==="automatic")return [{label:"Manual",value:""},{label:"Automatic",value:"true"}];
+  if(name==="offline")return [{label:"Regular",value:""},{label:"Offline",value:"true"}];
   if(name==="disclosure")return [{label:"None",value:""},{label:"All",value:"all"}];
 }
 function field(op:string,name:string,hint:string,required:boolean,initial=""):Field{

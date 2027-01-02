@@ -32,7 +32,7 @@ test("a verified receiver is shared only for the same wallet, destinations and u
  const operator=await SingleKey.fromRandomBytes().xOnlyPublicKey();
  const address=async()=>new ArkAddress(operator,await SingleKey.fromRandomBytes().xOnlyPublicKey(),"tark").encode();
  let ark=await address(),btc="btc-a",reads=0,now=Date.now();
- const wallet={identity,getAddress:async()=>ark,getBoardingAddress:async()=>btc};
+ const wallet={identity,getAddress:async()=>ark,ownBoardingAddress:()=>btc};
  const lifetime=new AbortController(),links=receiverLinks(lifetime.signal);
  t.mock.method(Date,"now",()=>now);
  t.mock.method(globalThis,"fetch",async(input:string,init?:RequestInit)=>{

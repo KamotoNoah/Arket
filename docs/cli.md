@@ -75,6 +75,8 @@ For a Lightning address or LNURL, `send ADDRESS 12000` requests a direct Ark tra
 
 `bitcoin receive` enables automatic conversion of eligible deposits at zero fee while the wallet is running. Use `bitcoin pause` to pause it and `bitcoin convert` to review a conversion, including any fee. `bitcoin status` checks deposits and confirmations without enabling conversion. Once receiving has been configured, `balance` also shows pending Bitcoin, including the confirmed portion. These deposits become spendable in Ark after conversion.
 
+For a separate [offline deposit address](../web/src/help/guides/wallet/receive.md), use `bitcoin receive --offline true`. The Ark operator can sign conversions for deposits to that address, with a fee limit of 1,000 sats each. Existing offline addresses keep their terms after `bitcoin pause`.
+
 Check the destination, amount, fees and network in each review. Type `yes` to approve. Use `--preview` to stop at the review. If a result is pending or the process stops, check status and history before repeating an action. Use `wallet check-payments` to check and finalize saved Ark payments.
 
 Follow the next page command in `history`. With `--json`, pass the `next` cursor to `history --before CURSOR` until no cursor remains. Older trade transfers may appear individually.

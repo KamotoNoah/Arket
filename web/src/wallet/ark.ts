@@ -23,7 +23,7 @@ import {
   Wallet,
   EsploraProvider,
   identityDescriptor,deriveDescriptorLeafPubKey,
-  RestExecutorProvider, READ_TIMEOUT_MS,
+  RestExecutorProvider, ExecutorRequestError, type ExecutorWatchRegistration, type ExecutorDelegation, READ_TIMEOUT_MS,
   defaultEmulatorPubkey, timelockToSequence, watchExecutorContracts,
   RestOperatorProvider,
   SendDeadlineExceededError,
@@ -64,7 +64,7 @@ import {
   MAX_ARK_PSBT_CHARS,
 } from "./psbt";
 import {requireFreshInputs, type ReleaseInputs, type SelectedEligibility} from "./payment";
-import {paymentAddress} from "./destination";
+import {paymentAddress,withdrawalScript} from "./destination";
 import {validStandingEnvelope} from "./standing-window";
 import type {EscrowBinding} from "./contracts";
 import {installOwnedContract,signSellerPairing} from "./trade";
@@ -74,7 +74,7 @@ import type {Trade} from "../protocol";
 import {checkPaymentFields,verifyMixedPayment,details,fundingTarget,fundingRecipient,payoutPeer,roleOf,checkpointTrade,settlementPlan,type TradeInput,type TradeMember,type Payout} from "../trade/model";
 import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
-import {WalletPaymentPending,FinancialPending,RenewalPaused,ProviderConfirmationRequired,BatchConnectionUnavailable,PublishRefusal,TradeFundsUnavailable,WalletRefusal} from "./types";
+import {executorMaxFeeSats,WalletPaymentPending,FinancialPending,RenewalPaused,ProviderConfirmationRequired,BatchConnectionUnavailable,PublishRefusal,TradeFundsUnavailable,WalletRefusal} from "./types";
 import {walletErrorMessage} from "./command-admission";
 import type {FinalizationAuthorization,ReservationAuthorization,WriterSession} from "./writer";
 
@@ -1152,8 +1152,37 @@ export const sdkIntents=(actor:string)=>new IndexedDBBatchRegistrationRepository
 export async function sdkPending(repository:Pick<Wallet["walletRepository"],"getWalletState">){
   return (await repository.getWalletState())?.settings?.hasPendingTx===true;
 }
-// Arkade Money's ordinary wallet contract parameters, shared by registration and seed restore.
-const walletRenewal = {renewalWindow: 30 * 60, maxFee: 1_000} as const;
+// Offline deposits land in the renewal contract with these same parameters.
+// Seed recovery derives both contracts without registering either watch.
+const executorPolicy = {renewalWindow: 30 * 60, maxFee: executorMaxFeeSats} as const;
+
+// Only an explicit request for an offline QR may revive a forgotten watch.
+// Bind the reply to this registration even if the displayed HD key has rotated.
+async function confirmBoarding(provider: RestExecutorProvider, watch: ExecutorWatchRegistration, signal: AbortSignal) {
+  const {address, templateId, variables} = watch;
+  let live = watch.delegation;
+  if (!live) {
+    const options = {signal: AbortSignal.any([signal, AbortSignal.timeout(READ_TIMEOUT_MS)])};
+    try {
+      live = (await provider.getDelegation(address, options)).delegation;
+    } catch (error) {
+      if (!(error instanceof ExecutorRequestError && error.status === 404)) throw error;
+    }
+    // Repeat only the original terms. The provider rechecks both permissions.
+    if (!live || live.status === "expired" && matches(live))
+      live = await provider.registerDelegation(templateId, variables, options);
+  }
+  return live.status === "active" && (!live.expiresAt || live.expiresAt > Date.now()/1000) && matches(live);
+
+  function matches(reply: ExecutorDelegation) {
+    const [input] = reply.inputs;
+    return reply.templateId === templateId &&
+      reply.inputs.length === 1 && input.onchain && input.address.toLowerCase() === address &&
+      input.script.toLowerCase() === withdrawalScript(address) &&
+      Object.keys(reply.variables).length === Object.keys(variables).length &&
+      Object.entries(variables).every(([key, value]) => reply.variables[key]?.toLowerCase() === value);
+  }
+}
 
 // Seed restore needs the same contract parameters as the issuing wallet.
 // These local watches let the SDK scan rotated keys without registering any delegation.
@@ -1173,7 +1202,7 @@ export async function restoreExecutorFunds(wallet: Wallet, executor: Pick<RestEx
     const keys = {operatorPubkey: operator.signerPubkey, batchCosignerPubkey: service.batchCosignerPubkey};
     const sequence = (value: bigint) => timelockToSequence({type: value < 512n ? "blocks" : "seconds", value});
     guard();
-    await watchExecutorContracts(wallet, keys, {...walletRenewal, exitDelay: sequence(operator.unilateralExitDelay),
+    await watchExecutorContracts(wallet, keys, {...executorPolicy, exitDelay: sequence(operator.unilateralExitDelay),
       boardingExitDelay: sequence(operator.boardingExitDelay)});
   } finally {
     // A failed executor lookup still leaves ordinary funds discoverable.
@@ -1229,7 +1258,8 @@ export async function connectArk(
     if (executorProvider) {
       const register = executorProvider.registerDelegation.bind(executorProvider);
       executorProvider.registerDelegation = (...args) => {
-        if (spending?.delegating?.() !== true)
+        // The SDK also extends watches when an HD key rotates.
+        if (spending?.delegating?.() !== true || ("boarding_exit_delay" in args[1] && !spending.receiving?.()))
           throw new Error("Address registration is paused.");
         return register(...args);
       };
@@ -1279,7 +1309,7 @@ export async function connectArk(
       if (!executorProvider || spending?.delegating?.() !== true) return Promise.resolve();
       registration ??= (async () => {
         const executor = await wallet.getExecutorManager();
-        await executor?.registerRenewal(walletRenewal);
+        await executor?.registerRenewal(executorPolicy);
       })().finally(() => { registration = undefined; });
       return registration;
     };
@@ -1314,6 +1344,17 @@ export async function connectArk(
       get maintenanceStarted(){return transport.maintenance!.started;},
       executorURL,
       registerOfflineRenewal,
+      async offlineDepositAddress() {
+        const available = () => spending?.delegating?.() && spending.receiving?.() && !lifetime.signal.aborted;
+        if (!executorProvider || !available()) throw new WalletRefusal("Offline Bitcoin receiving is unavailable right now.");
+        try {
+          const executor = await wallet.getExecutorManager();
+          if (!executor) throw new Error("Missing executor");
+          const watch = await executor.registerBoarding(executorPolicy);
+          if (await confirmBoarding(executorProvider, watch, lifetime.signal) && available()) return watch.address;
+        } catch { /* Never return the ordinary address as an offline one. */ }
+        throw new WalletRefusal("Couldn’t prepare an offline Bitcoin address. Try again or use the regular address.");
+      },
       startMaintenance:()=>transport.maintenance!.start(),
       async retryDelegation(){
         if (!executorProvider) throw new FinancialPending("Address registration is unavailable.");

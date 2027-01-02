@@ -28,7 +28,11 @@ Once Arket has prepared a reusable Lightning link on this device, it checks your
 
 A receiving fee can leave you short of the deposit. Check **You receive in Ark** when a quote is available. Wait for the Ark funds to appear in your available balance before trading.
 
-For an **on-chain deposit**, choose **Bitcoin**. Keep Arket open after confirmation so it can convert the deposit to Ark. Only free conversions run automatically. Otherwise, **Review conversion** shows the fee and what you’ll receive.
+For an **on-chain deposit**, choose **Bitcoin**. The regular and Unified codes use your wallet’s own Bitcoin address. Keep Arket open after confirmation. Only free conversions run automatically. Otherwise, **Review conversion** shows the fee and what you’ll receive.
+
+To close Arket after sharing the code, open **Bitcoin → Receive while Arket is closed → Get offline address**. This separate address lets the Ark operator sign the conversion for you. You trust it to return the funds to your wallet and respect the limit of 1,000 sats per deposit. The resulting Ark funds use your usual renewal terms.
+
+This option requires automatic conversion and wallet renewal. Pausing either stops new registrations. Previously shared offline addresses keep their terms. Reopening Receive starts with the regular code.
 
 ## Open a request to pay someone
 

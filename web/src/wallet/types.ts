@@ -1,6 +1,9 @@
 import type {CorridorSwapRecord} from "@arkade-os/swap";
 import type {Trade} from "../protocol";
 
+// The deposit script and the renewal output it creates share this limit.
+export const executorMaxFeeSats = 1_000;
+
 // Display facts only: a finalize response is not observed completion. The SDK
 // still owns eligibility, exact resumption and input exclusion independently.
 export function lightningAttemptStatus(record:Pick<CorridorSwapRecord,"attempts">):"prepared"|"submitted"|undefined{
@@ -239,6 +242,7 @@ export type WalletCommand =
   | { method: "configure" }
   | ({ method:"activity" } & import("./activity").ActivityRequest)
   | { method:"receiveBitcoin";enabled?:boolean }
+  | { method:"offlineDeposit" }
   | { method:"bitcoinDeposits" }
   | { method:"delegation";enabled:boolean }
   | { method:"retryDelegation" }
@@ -284,6 +288,7 @@ export type WalletReply = {
   renewalFeeReview?:{id:string;fee:number;change:number};
   lightningInvoiceID?:string;
   receiverLnurl?:string;
+  offlineAddress?:string;
   deposits?:NonNullable<WalletState["receiving"]>["deposits"];
  reload?:{ticket:string;capsule:import("./reload-session").ReloadCapsule};
  offerPolicy?:import("../trade/offer-limits").OfferTimingPolicy;

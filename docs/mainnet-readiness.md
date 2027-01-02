@@ -49,6 +49,20 @@ Use separate service and arbiter keys, standing issuers, PostgreSQL databases an
 | Lightning | [Arkade Money receiver](../web/src/wallet/lnurl-receiver.ts), [invoice validation](../web/src/wallet/invoice.ts) and [outgoing swaps](../web/src/wallet/lightning.ts) | Exercise an invoice and reusable link through incoming Ark credit. For outgoing swaps test quote, unified HTLC funding, lost replies, restart, settlement, refund and saved Bitcoin recovery. |
 | Wallet renewal | [Online maintenance](../web/src/wallet/sdk-maintenance.ts) and [executor registration](../web/src/wallet/ark.ts) | Qualify a live renewal, fee limits, offline coverage, restore, and exclusions for trades or unfinished payments. |
 
+### What the signer check establishes
+
+The [executor check](../scripts/executor-watch.mjs) compares the network and
+signer advertised by the operator and executor with the wallet release. Record
+enclave attestation separately. A matching public key alone cannot establish
+which software used it.
+
+1. Independently build the reviewed [arkd signer revision](https://github.com/arkade-os/arkd/blob/v0.9.29/flake.nix) on x86_64 Linux. Run `nix build .#eif-prod` for mainnet or `nix build .#eif-mutinynet` for Mutinynet. Read the expected image measurement from `result/pcr.json` under `PCR0`. The setting `ENCLAVE_PREVIOUS_PCR0` identifies the preceding image.
+2. Connect to the signer's enclave endpoint with a fresh [enclave client](https://github.com/ArkLabsHQ/enclave/blob/v0.4.0/README.md#go-client) configured with `ExpectedPCR0`. Use `GRPCConn` to verify the Nitro attestation, nonce, measurement and TLS binding. Call [`/signer.v1.SignerService/GetPubkey`](https://github.com/arkade-os/arkd/blob/v0.9.29/api-spec/protobuf/signer/v1/service.proto) over that connection and compare `pubkey` with the [network's signer pin](../web/src/deployment.ts).
+3. Record **unattested** if the endpoint, evidence or expected measurement is unavailable. Record **failed** for an invalid attestation or a measurement or key mismatch.
+
+The referenced builds import existing keys. Even a successful check cannot
+establish that only this enclave holds the key.
+
 ## Release checks
 
 Record results for the actual commit, package digests, service identities and provider

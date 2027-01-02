@@ -1186,9 +1186,8 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       state={...state,receivingEnabled:true};
     }
     const active=connection!;
-    const address=await active.wallet.getBoardingAddress();
-    if(connection!==active)throw new Error("Wallet session changed.");
-    // The wallet observer can publish a new Ark address during the boarding lookup.
+    // A previously registered offline address has a separate fee policy.
+    const address=active.wallet.ownBoardingAddress();
     state={...state,receiving:{...state.receiving,address,pendingSats:state.receiving?.pendingSats??"0",
       stage:state.receivingEnabled?state.receiving?.stage??"Waiting for Bitcoin":"Automatic conversion is paused"}};
     await active.conversion("inspect");
@@ -1845,7 +1844,19 @@ self.onmessage = (
     void rawCoordinator(reportTorRoute).catch(()=>reportTorRoute(false));
   if(command.method==="networkChanged"){recovery?.journal.invalidateFinalize();if(globalThis.navigator?.onLine!==false)notices?.wake();return;}
   if(command.method==="marketIdle"){marketIdle=command.idle;return;}
-  if(command.method==="receiveView"){receiveViewOpen=command.open&&state.status==="unlocked";return;}
+  if(command.method==="receiveView"){
+    receiveViewOpen=command.open&&state.status==="unlocked";
+    // An HD rotation may have finished since the last opening. Read the
+    // displayed key locally once, then keep it stable across QR formats.
+    if(receiveViewOpen&&connection&&state.receivingEnabled&&state.receiving?.address){
+      const address=connection.wallet.ownBoardingAddress();
+      if(address!==state.receiving.address){
+        state={...state,receiving:{...state.receiving,address}};
+        self.postMessage({state});
+      }
+    }
+    return;
+  }
   if (command.method === "retryTorRelay") {
     if (reportTorRoute) void rawCoordinator(reportTorRoute).then(channel => channel.wake(), () => reportTorRoute(false));
     return;
@@ -2065,17 +2076,23 @@ self.onmessage = (
       error.message:"Financial wallet discovery is incomplete. Funds already found remain visible; retry when the provider is available."}));
     return;
   }
-  if(command.method==="retryDelegation"){
-    const active=connection,owner=keys;
-    if(!active||!owner||state.status!=="unlocked"||!state.delegationEnabled){
-      self.postMessage({id,error:"Connect your wallet and enable “Allow Arkade to renew funds” first."});return;
-    }
-    void active.retryDelegation().then(()=>{
-      if(active!==connection||owner!==keys)throw new Error("Wallet session changed.");
+  if(command.method==="retryDelegation"||command.method==="offlineDeposit"){
+    admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),async guard=>{
+      writer?.checkLease();
+      const active=connection;
+      if(!active||!state.delegationEnabled)
+        throw new WalletRefusal("Connect your wallet and enable “Allow Arkade to renew funds” first.");
+      if(command.method==="offlineDeposit"){
+        if(!state.boardingEnabled||!state.receivingEnabled)
+          throw new WalletRefusal("Enable Bitcoin receiving first.");
+        return {offlineAddress:await active.offlineDepositAddress()};
+      }
+      await active.retryDelegation();
+      guard();
+      if(active!==connection)throw new Error("Wallet session changed.");
       void observation?.refresh().catch(()=>{});
-      self.postMessage({id,result:{state}});
-    }).catch(error=>self.postMessage({id,error:active===connection&&owner===keys&&error instanceof FinancialPending
-      ?error.message:"Wallet session changed."}));
+      return {state};
+    },error=>error instanceof FinancialPending||error instanceof WalletRefusal?error.message:"Wallet session changed.");
     return;
   }
   if(command.method==="destination"){

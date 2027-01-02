@@ -3,7 +3,7 @@
 import {TxType} from "@arkade-os/sdk";
 import {subscribeWallet,wallet} from "../web/src/wallet/client";
 import {payer,recipientArk,recipientInvoice} from "../web/src/wallet/lnurl-payer";
-import {FinancialPending,receivingFee,WalletStorageError,type LightningDetails} from "../web/src/wallet/types";
+import {executorMaxFeeSats,FinancialPending,receivingFee,WalletStorageError,type LightningDetails} from "../web/src/wallet/types";
 import {market} from "./market";
 import {takeRecoveries} from "./market-view";
 import {waitForTrade} from "./trade-wait";
@@ -191,9 +191,21 @@ async function operation(op:string,a:Args):Promise<unknown>{
       const details=(await wallet.lightningDetails(a.id)).lightningDetails;
       return details&&{...details,lightning:incoming(details.lightning)};
     case "bitcoin.pause":
-      if(!confirm)return {review:{pause:"Automatic conversion of Bitcoin deposits"},bind:{}};
+      if(!confirm)return {review:{pause:"Automatic conversion in this wallet. Existing offline addresses keep their terms."},bind:{}};
       return (await wallet.receiveBitcoin(false)).state?.receiving;
     case "bitcoin.receive":
+      if(a.offline==="true"){
+        if(!s.executorURL||!s.boardingEnabled)throw Error("Offline Bitcoin deposits are unavailable.");
+        if(!s.delegationEnabled)throw Error("Enable wallet renewal before requesting an offline address.");
+        if(s.receivingEnabled===false)throw Error("Run bitcoin receive to resume conversion first.");
+        if(!confirm)return {review:{enable:"Allow the Ark operator to convert deposits sent to a separate address while offline. This address keeps its terms even if you pause conversion.",
+          ...(s.receivingEnabled===undefined&&{regularAddress:"Also enable automatic zero-fee conversion while open."}),
+          maxFeeSatsPerDeposit:executorMaxFeeSats},bind:{}};
+        if(s.receivingEnabled===undefined)await wallet.receiveBitcoin();
+        const {offlineAddress}=await wallet.offlineDeposit();
+        if(!offlineAddress)throw Error("Offline address unavailable.");
+        return {address:offlineAddress,maxFeeSatsPerDeposit:executorMaxFeeSats};
+      }
       if(!confirm)return {review:{enable:"Bitcoin deposits with automatic zero-fee conversion to Ark"},bind:{}};
       return (await wallet.receiveBitcoin(true)).state?.receiving;
     case "bitcoin.convert":{

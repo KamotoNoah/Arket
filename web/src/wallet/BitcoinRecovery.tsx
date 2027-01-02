@@ -170,7 +170,8 @@ export function BitcoinRecovery({
         </p>
         <p>
           Finding deposits needs Ark and Bitcoin services and pauses new
-          automatic conversions. You can use saved unilateral exit records without Ark.
+          conversions in this wallet. Existing offline addresses keep their terms.
+          You can use saved unilateral exit records without Ark.
           Recovery of the original Bitcoin deposits requires confirmation that
           their conversion was cancelled.
         </p>

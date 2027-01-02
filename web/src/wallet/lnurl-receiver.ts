@@ -1,4 +1,5 @@
-import {arkadeLnurl,type LnurlWallet} from "@arkade-os/lnurl-client/arkade";
+import {arkadeLnurl} from "@arkade-os/lnurl-client/arkade";
+import type {Wallet} from "@arkade-os/sdk";
 import {createLnurlClient,type AddressListEntry,type AmountObject,type PaymentQuote} from "@arkade-os/lnurl-client";
 import {lightningRange} from "./lnurl-payer";
 import {lightningInvoice} from "./invoice";
@@ -19,6 +20,8 @@ function receiverClient(signal:AbortSignal,readOnly=false){
 }
 
 export type ReceiverLink={url:string;invalidate:()=>void};
+// An offline deposit address applies only to a Bitcoin QR chosen explicitly.
+type LnurlWallet=Pick<Wallet,"identity"|"getAddress"|"ownBoardingAddress">;
 
 // One binding per unlocked wallet. Fixed invoices reuse the registration,
 // never the invoice, amount, payment request or quote.
@@ -52,7 +55,7 @@ export function receiverLinks(lifetime:AbortSignal){
       }
       // A network lookup may cross an address rotation. Cache hits already
       // checked the local addresses and need no second trip to storage.
-      const [ark,btc]=await Promise.all([wallet.getAddress(),wallet.getBoardingAddress()]);
+      const ark=await wallet.getAddress(),btc=wallet.ownBoardingAddress();
       lifetime.throwIfAborted();
       if(ark!==arkadeAddress||btc!==boardingAddress)throw new Error("Wallet address changed.");
       return {url:receiver.lnurl,invalidate(){if(cached===entry)cached=undefined;}};
@@ -67,7 +70,7 @@ export function receiverLinks(lifetime:AbortSignal){
     return entry;
   }
   return async (wallet:LnurlWallet)=>{
-    const [ark,bitcoin]=await Promise.all([wallet.getAddress(),wallet.getBoardingAddress()]);
+    const ark=await wallet.getAddress(),bitcoin=wallet.ownBoardingAddress();
     lifetime.throwIfAborted();
     const now=Date.now();
     if(!cached||cached.wallet!==wallet||cached.arkadeAddress!==ark||cached.boardingAddress!==bitcoin||

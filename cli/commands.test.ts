@@ -75,17 +75,19 @@ test("trade wait is private, read-only and bounded without restricting other cur
   invalid(()=>validate(op,{id:"t",approval:"token"}),/Unexpected/);
 });
 
-test("role, history and disclosure choices agree across discovery and validation",()=>{
+test("command choices agree across discovery and validation",()=>{
   for(const [op,key,values,other] of [
     ["book","role",["buyer","seller"],{}],
     ["offer.create","role",["buyer","seller"],draft],
     ["trades","history",["true","false"],{}],
+    ["bitcoin.receive","offline",["true","false"],{}],
     ["trade.evidence","disclosure",["none","all"],{id:"trade",text:"statement"}],
   ] as const){
     assert.deepEqual(schema(op).properties[key].enum,values);
     for(const value of values)validate(op,{...other,[key]:value});
     invalid(()=>validate(op,{...other,[key]:"invalid"}),new RegExp("Choose "+values.join(" or ")));
   }
+  assert.equal(parse(["bitcoin","receive","--offline","true"]).args.offline,"true");
   invalid(()=>parse(["book","--role","maker"]),/Choose buyer or seller/);
   invalid(()=>parse(["market","policy","--currency","unknown"]),/Choose a currency/);
   assert.equal(parse(["book","--currency","eUr"]).args.currency,"eUr");

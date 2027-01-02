@@ -10,7 +10,7 @@ import {forgetPush} from "../trade/browser-notifications";
 import {WebInstall} from "../ui/WebInstall";
 import {installed,mobileShell} from "../installed";
 import {BackupDetails} from "./BackupStatus";
-import {recoveryMessage,RecoveryFailure,FinancialPending} from "./types";
+import {executorMaxFeeSats,recoveryMessage,RecoveryFailure,FinancialPending,type WalletState} from "./types";
 import {
   lazy,
   Suspense,
@@ -42,7 +42,6 @@ import {
 } from "lucide-react";
 import { wallet } from "./client";
 import {formatLockMinutes,lockOptions,readLockMinutes,type LockMinutes} from "./reload-session";
-import type { WalletState } from "./types";
 import { sats, paymentAmount, type Trade } from "../protocol";
 import {
   Button,
@@ -648,12 +647,12 @@ export function WalletPanel({
               aria-describedby="maintenance-fee" onChange={event=>{const enabled=event.target.checked;void run("delegation",enabled?enablingService:pausingService,()=>wallet.delegation(enabled));}}/>
             Allow Arkade to renew funds
           </label>
-          <p id="maintenance-fee" className="caption">Up to 1,000 sats per renewal.</p>
+          <p id="maintenance-fee" className="caption">Up to {sats(String(executorMaxFeeSats))} sats per renewal.</p>
           {feedback("delegation")}
           {state.delegationEnabled&&state.executorURL&&<Button disabled={!!pending.delegation} onClick={()=>void run("delegation","Registering address…",()=>wallet.retryDelegation())}>Retry registration</Button>}
           {state.executorURL&&<Disclosure title="Service address"><p className="caption">{state.executorURL}</p></Disclosure>}
         </Section>
-        {state.boardingEnabled&&<Section title="Bitcoin receiving" description="Convert incoming Bitcoin into spendable Ark funds while this wallet is open.">
+        {state.boardingEnabled&&<Section title="Bitcoin receiving" description="Convert deposits while Arket is open. Existing offline addresses keep their terms.">
           <Button disabled={!!pending.receive} onClick={()=>void run("receive",state.receivingEnabled?"Pausing conversion…":"Resuming conversion…",()=>wallet.receiveBitcoin(!state.receivingEnabled))}>
             {state.receivingEnabled?"Pause automatic conversion":"Resume automatic conversion"}
           </Button>{feedback("receive")}
@@ -1055,12 +1054,10 @@ export function WalletPanel({
                 : "Receive with Lightning"}
           </h3>
           {receive&&<ReceiveFeedback key={state.accountID} state={state} displayedInvoice={showInvoice&&invoicePaid?receiveInvoice.id:undefined}/>}
-          {receiveRail !== "default" && !(receiveRail==="lightning"&&receiveInvoice) && <p>
+          {receiveRail !== "default" && receiveRail !== "bitcoin" && !(receiveRail==="lightning"&&receiveInvoice) && <p>
             {receiveRail === "ark"
               ? "Share this code with someone sending from an Ark wallet. Both wallets must use the same network."
-              : receiveRail === "bitcoin"
-                ? "Incoming Bitcoin converts into Ark funds you can spend. Automatic conversion only accepts a zero fee. Keep this wallet open until the funds are available."
-                : newLightning
+              : newLightning
                   ? lightningAmount ? "Create an invoice to check the receiving fee." : "The sender chooses the amount. Set an amount to check the receiving fee."
                   : "New Lightning invoices are unavailable with this wallet’s provider. Find past invoices in Activity."}
           </p>}
@@ -1073,15 +1070,16 @@ export function WalletPanel({
           {receiveRail === "ark" && state.address && (
             <ReceiveCode value={state.address} />
           )}
-          {receiveRail === "bitcoin" && state.receiving?.address && (
+          {receiveRail === "bitcoin" && state.receiving && (
             <>
               {state.conversion&&state.conversion.phase!=="completed"&&<div className="form-stack">
                 <p role="status">{state.conversion.stage}</p>
                 <Button variant="primary" onClick={()=>openConversion()}>{state.conversion.phase==="needs_review"||state.conversion.phase==="review"?"Review conversion":"View conversion details"}</Button>
               </div>}
               {state.conversion?.phase==="completed"&&!!state.conversion.pending?.length&&<Button onClick={()=>openSavedConversion(state.conversion!.pending![0].id)}>View saved conversions</Button>}
-              <ReceiveCode value={`bitcoin:${state.receiving.address}`}
-                variant={state.conversion && state.conversion.phase !== "completed" ? "secondary" : "primary"}/>
+              {receive && boardingAddress && <BitcoinReceiveCode key={state.sessionActor} address={boardingAddress}
+                secondary={!!state.conversion && state.conversion.phase !== "completed"}
+                offline={!!state.executorURL && !!state.delegationEnabled}/>}
             </>
           )}
           {receiveRail==="lightning" && newLightning && !receiveInvoice && !lightningAmount && !state.marketRecoveryRequired && (lnurl
@@ -1110,9 +1108,7 @@ export function WalletPanel({
           {receiveRail === "bitcoin" && state.receiving && (
             <>
               <p role="status">{state.conversion?.phase==="completed"?state.conversion.stage:state.receiving.stage}</p>
-              {state.receivingEnabled ? (
-                <p className="caption">Automatic conversion is on. You can pause it in Settings.</p>
-              ) : (
+              {!state.receivingEnabled && (
                 <p>
                   Saved transfers are still checked.
                   <Button disabled={!!pending.receive} onClick={()=>void run("receive","Resuming automatic conversion…",()=>wallet.receiveBitcoin(true))}>Resume conversion</Button>
@@ -1136,7 +1132,7 @@ export function WalletPanel({
             closeConversion();
             setReceiveRail(rail);
 
-            if (rail === "bitcoin")
+            if (rail === "bitcoin" && !state.receiving)
               void run("receive", "Opening Bitcoin receiving…", () =>
                 wallet.receiveBitcoin(),
               );
@@ -1415,6 +1411,38 @@ export function WalletPanel({
       </Dialog>
     </>
   );
+}
+
+// Keep the paid address local to this view. Closing or switching rails also
+// discards a late reply, without changing the unified QR or Lightning binding.
+function BitcoinReceiveCode({address,secondary,offline}:{address:string;secondary:boolean;offline:boolean}){
+  const [request,setRequest]=useState<"pending"|{address:string}|{error:string}>();
+  async function prepare(){
+    setRequest("pending");
+    try {
+      const {offlineAddress}=await wallet.offlineDeposit();
+      if(!offlineAddress)throw new Error("Offline address unavailable.");
+      setRequest({address:offlineAddress});
+    } catch(error) {
+      setRequest({error:error instanceof Error?error.message:"Offline address unavailable."});
+    }
+  }
+  const variant=secondary?"secondary":"primary";
+  const limit=sats(String(executorMaxFeeSats));
+  if(request==="pending")return <p role="status">Preparing offline address…</p>;
+  if(request)return <>
+    {"error" in request ? <Notice tone="danger">{request.error}</Notice>
+      : <ReceiveCode value={`bitcoin:${request.address}`} variant={variant} caption={`Offline address · Up to ${limit} sats per conversion.`}/>}
+    <Button variant="quiet" onClick={()=>setRequest(undefined)}>Use regular address</Button>
+  </>;
+  return <>
+    <ReceiveCode value={`bitcoin:${address}`} variant={variant}
+      caption="Keep Arket open after confirmation. Only free conversions run automatically."/>
+    {offline && <Disclosure title="Receive while Arket is closed">
+      <p>Allow the Ark operator to sign conversions for deposits to a separate address, up to {limit} sats in fees per deposit. This address keeps its terms even if you pause conversion.</p>
+      <Button onClick={()=>void prepare()}>Get offline address</Button>
+    </Disclosure>}
+  </>;
 }
 
 function PaymentSummary({

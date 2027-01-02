@@ -6,7 +6,7 @@ A unilateral exit uses saved records to move eligible funds onto Bitcoin without
 
 For a brief outage, try [reconnecting your wallet](../problems/connection.md) first. Once the provider is back, you can [withdraw using Send](receive.md#withdraw-to-a-bitcoin-address) and skip the exit delay.
 
-If a deposit never converted to Ark, choose **Settings → Advanced tools → Find Bitcoin deposits**. The scan needs the provider and pauses automatic conversion. You can recover the original deposit only after Arket verifies that conversion was cancelled.
+If a deposit never converted to Ark, choose **Settings → Advanced tools → Find Bitcoin deposits**. The scan needs the provider and pauses automatic conversion in this wallet. Existing offline addresses keep their terms. You can recover the original deposit only after Arket verifies that conversion was cancelled.
 
 ## How do I start?
 

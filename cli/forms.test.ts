@@ -66,6 +66,18 @@ test("publication starts manual and opt-in applies to just one review",async t=>
   term.clean();
 });
 
+test("offline Bitcoin receiving applies only to the selected request",async t=>{
+  const term=terminal(t);
+  const offline=parameters("bitcoin.receive",{});
+  assert.match(term.frame(),/\[Regular\].*Offline/);
+  term.write("\x1b[C\r");
+  assert.deepEqual(await offline,{offline:"true"});
+  const regular=parameters("bitcoin.receive",{});
+  term.write("\r");
+  assert.deepEqual(await regular,{});
+  term.clean();
+});
+
 test("Tab can add optional terms and arrows can correct the required ones",async t=>{
   const term=terminal(t),answer=parameters("offer.create",{});
   term.write("\x1b[C\rEUR\r120\rsepa\t30\t0\x1b[Z\x1b[A\x1b[A\x7f5\r");

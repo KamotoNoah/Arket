@@ -586,6 +586,7 @@ export const wallet = {
   },
   activity:(request:import("./activity").ActivityRequest)=>rpc({method:"activity",...request}),
   receiveBitcoin:(enabled?:boolean)=>rpc({method:"receiveBitcoin",enabled}),
+  offlineDeposit:()=>rpc({method:"offlineDeposit"}),
   bitcoinDeposits:()=>rpc({method:"bitcoinDeposits"}),
   receiveView:(open:boolean)=>worker?.postMessage({command:{method:"receiveView",open}}),
   delegation:(enabled:boolean)=>rpc({method:"delegation",enabled}),

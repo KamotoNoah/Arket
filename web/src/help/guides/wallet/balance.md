@@ -28,7 +28,7 @@ Keep the original device and its browser data. If the cloud icon shows a [pendin
 
 ## I’m waiting for an incoming payment
 
-On-chain deposits show as **Incoming** until they confirm and convert to Ark. Keep the wallet open and choose **Review conversion** if prompted. If you paused conversion, open **Settings → Wallet settings → Resume automatic conversion**.
+On-chain deposits show as **Incoming** until they confirm and convert to Ark. For a regular address, keep the wallet open and choose **Review conversion** if prompted. If you paused conversion, open **Settings → Wallet settings → Resume automatic conversion**. For an [offline address](receive.md), the Ark operator handles conversion after confirmation.
 
 For Lightning, check **Activity** for the incoming Ark funds even if the invoice says paid. Choose **Continue saved invoice** if offered and keep Arket open to collect before the refund deadline shown.
 
